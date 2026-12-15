@@ -30,3 +30,6 @@ relay/deploy/oracle/fcm-service-account.json
 
 # Cloudflare Wrangler local state and cache.
 .wrangler/
+
+# MC-416: the browser extension's private signing key never goes in the repository.
+browser-extension/*.pem

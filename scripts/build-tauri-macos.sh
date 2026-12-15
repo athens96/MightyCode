@@ -212,6 +212,8 @@ rsync -a --exclude /tests "$ROOT/mods/mighty-bridge/" "$RESOURCES/mods/mighty-br
 mkdir -p "$RESOURCES/claude-marketplace"
 ditto "$ROOT/.claude-plugin" "$RESOURCES/claude-marketplace/.claude-plugin"
 ditto "$ROOT/claude-plugins" "$RESOURCES/claude-marketplace/claude-plugins"
+# MC-416: the browser extension the person loads unpacked (Settings › 구성 요소 copies it to the data folder); no private key in it.
+ditto "$ROOT/browser-extension" "$RESOURCES/browser-extension"
 # The agents' files (Tauri's resource folder is Contents/Resources: runs.rs `agents_directory`).
 mkdir -p "$RESOURCES/Agents"
 find "$ROOT/assets/Agents" -maxdepth 1 -type f -exec cp {} "$RESOURCES/Agents/" \;
@@ -221,12 +223,13 @@ for required in Contents/MacOS/MightyCode Contents/Info.plist Contents/Resources
     Contents/Resources/ghostty/shell-integration/zsh/.zshenv Contents/Resources/ghostty/shell-integration/bash/ghostty.bash \
     Contents/Resources/terminfo/78/xterm-ghostty Contents/Resources/pets/mighty-raccoon/pet.json \
     Contents/Resources/mods/mighty-bridge/.claude-plugin/plugin.json Contents/Resources/claude-marketplace/.claude-plugin/marketplace.json \
-    Contents/Resources/Agents/pi-ask-user.js \
+    Contents/Resources/Agents/pi-ask-user.js Contents/Resources/browser-extension/manifest.json \
     Contents/Resources/Agents/opencode-questions.md Contents/Resources/ThirdPartyLicenses/Ghostty-LICENSE \
     Contents/Resources/ThirdPartyLicenses/rust-crates-NOTICES.txt Contents/Resources/ThirdPartyLicenses/page-packages-NOTICES.txt; do
     [ -f "$APP/$required" ] || fail "the bundle lacks $required"
 done
 [ ! -e "$APP/Contents/Resources/mods/mighty-bridge/tests" ] || fail "the mod's tests/ were bundled"
+! find "$APP/Contents/Resources/browser-extension" -name '*.pem' | grep -q . || fail "a private key is in the browser extension"
 [ ! -e "$APP/Contents/Frameworks" ] || fail "the bundle holds a Frameworks folder: no browser engine (no in-app browser) and no WebRTC.framework (plan D13)"
 LINKS="$(find "$APP" -type l -print)"
 [ -z "$LINKS" ] || fail "the bundle holds links: $LINKS"

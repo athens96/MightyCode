@@ -1,0 +1,41 @@
+{
+  "extensionName": {
+    "message": "Mighty Code"
+  },
+  "extensionDescription": {
+    "message": "共有ボタンを押したときだけ、見ているタブを Mighty Code に読み取り専用で共有します。"
+  },
+  "actionTitle": {
+    "message": "このタブを Mighty Code に共有"
+  },
+  "shareNote": {
+    "message": "このタブのタイトル、アドレス、表示されているテキストをこのコンピューターの Mighty Code に送ります。エージェントはアプリで許可した後にだけ読みます。"
+  },
+  "shareButton": {
+    "message": "このタブを共有"
+  },
+  "untitled": {
+    "message": "(タイトルなし)"
+  },
+  "sharing": {
+    "message": "共有しています…"
+  },
+  "shared": {
+    "message": "Mighty Code に共有しました。エージェントが読む前にもう一度確認します。"
+  },
+  "errorNotShareable": {
+    "message": "このページは共有できません。http・https のページだけを共有します。"
+  },
+  "errorNoHost": {
+    "message": "Mighty Code のブラウザー接続がインストールされていません。Mighty Code › 設定 › コンポーネントでインストールしてください。"
+  },
+  "errorHost": {
+    "message": "Mighty Code がタブを受け取れませんでした。"
+  },
+  "errorNotRunning": {
+    "message": "Mighty Code が起動していません。アプリを開いてからもう一度共有してください。"
+  },
+  "errorRefused": {
+    "message": "Mighty Code がこのタブを拒否しました。"
+  }
+}

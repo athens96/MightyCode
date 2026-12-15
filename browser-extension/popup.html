@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon-32.png" width="20" height="20" alt="">
+    <h1 data-i18n="extensionName"></h1>
+  </header>
+  <section id="tab" class="card">
+    <p id="tab-title" class="title"></p>
+    <p id="tab-site" class="site"></p>
+  </section>
+  <p class="note" data-i18n="shareNote"></p>
+  <button id="share" type="button" data-i18n="shareButton"></button>
+  <p id="status" class="status" role="status" aria-live="polite" hidden><span class="dot"></span><span id="status-text"></span></p>
+  <script src="share.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

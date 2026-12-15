@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extensionName__",
+  "short_name": "Mighty Code",
+  "description": "__MSG_extensionDescription__",
+  "version": "0.1.0",
+  "default_locale": "en",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqVFYBuqYnf+loGMB4gpLeUmatzUDZHF9BOUm7GUyRW2xOa6s4CPimg20B7d3LsY9Ac2dRWHg3pXPyGAS30xGWA+iUAyMi9RXlct/7RIffZ04KQn2iab4+frimubMEIaNPtl0tngwZn81qwCpQzyXwKz1CzXBLz3GusBAk/KlVPXoUfSgonJNT1mFGDlZCFqtOzg9tVjv3IwWWf+u12a2eT0yIvEh+NqxUcgHKECS0pBbKyrAc66q7mBHBPeg482/dRquSpGYiRDdAgBh0ANkNr/x98LnIkhidOcJjHB0DiTfYwAOKEgJy9HpFadhsZUOS09w4CKPagIE6PlGQPRx8QIDAQAB",
+  "minimum_chrome_version": "116",
+  "incognito": "not_allowed",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {
+    "default_title": "__MSG_actionTitle__",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" }
+  },
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" }
+}

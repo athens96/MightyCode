@@ -1,0 +1,41 @@
+{
+  "extensionName": {
+    "message": "Mighty Code"
+  },
+  "extensionDescription": {
+    "message": "공유 버튼을 누를 때만 지금 보는 탭을 Mighty Code에 읽기 전용으로 공유합니다."
+  },
+  "actionTitle": {
+    "message": "이 탭을 Mighty Code에 공유"
+  },
+  "shareNote": {
+    "message": "이 탭의 제목, 주소, 화면에 보이는 글을 이 컴퓨터의 Mighty Code로 보냅니다. 에이전트는 앱에서 허용한 뒤에만 읽습니다."
+  },
+  "shareButton": {
+    "message": "이 탭 공유"
+  },
+  "untitled": {
+    "message": "(제목 없음)"
+  },
+  "sharing": {
+    "message": "공유하는 중…"
+  },
+  "shared": {
+    "message": "Mighty Code에 공유했습니다. 에이전트가 읽기 전에 다시 묻습니다."
+  },
+  "errorNotShareable": {
+    "message": "이 페이지는 공유할 수 없습니다. http·https 페이지만 공유합니다."
+  },
+  "errorNoHost": {
+    "message": "Mighty Code의 브라우저 연결이 설치되지 않았습니다. Mighty Code › 설정 › 구성 요소에서 설치하세요."
+  },
+  "errorHost": {
+    "message": "Mighty Code가 탭을 받지 못했습니다."
+  },
+  "errorNotRunning": {
+    "message": "Mighty Code가 실행 중이 아닙니다. 앱을 연 뒤 다시 공유하세요."
+  },
+  "errorRefused": {
+    "message": "Mighty Code가 이 탭을 거절했습니다."
+  }
+}

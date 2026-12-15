@@ -1,0 +1,41 @@
+{
+  "extensionName": {
+    "message": "Mighty Code"
+  },
+  "extensionDescription": {
+    "message": "仅在按下共享按钮时,以只读方式将正在查看的标签页共享给 Mighty Code。"
+  },
+  "actionTitle": {
+    "message": "将此标签页共享给 Mighty Code"
+  },
+  "shareNote": {
+    "message": "将此标签页的标题、地址和可见文字发送到这台电脑上的 Mighty Code。只有在应用中允许后,智能体才会读取。"
+  },
+  "shareButton": {
+    "message": "共享此标签页"
+  },
+  "untitled": {
+    "message": "(无标题)"
+  },
+  "sharing": {
+    "message": "正在共享…"
+  },
+  "shared": {
+    "message": "已共享给 Mighty Code。智能体读取前会再次询问。"
+  },
+  "errorNotShareable": {
+    "message": "无法共享此页面。仅共享 http 和 https 页面。"
+  },
+  "errorNoHost": {
+    "message": "未安装 Mighty Code 的浏览器连接。请在 Mighty Code › 设置 › 组件中安装。"
+  },
+  "errorHost": {
+    "message": "Mighty Code 未能接收此标签页。"
+  },
+  "errorNotRunning": {
+    "message": "Mighty Code 未在运行。请打开应用后再共享。"
+  },
+  "errorRefused": {
+    "message": "Mighty Code 拒绝了此标签页。"
+  }
+}

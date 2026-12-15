@@ -1,0 +1,41 @@
+{
+  "extensionName": {
+    "message": "Mighty Code"
+  },
+  "extensionDescription": {
+    "message": "Share the tab you are looking at with Mighty Code, read-only, when you press Share."
+  },
+  "actionTitle": {
+    "message": "Share this tab with Mighty Code"
+  },
+  "shareNote": {
+    "message": "Sends this tab's title, address and visible text to Mighty Code on this computer. An agent reads it only after you allow it there."
+  },
+  "shareButton": {
+    "message": "Share this tab"
+  },
+  "untitled": {
+    "message": "(untitled)"
+  },
+  "sharing": {
+    "message": "Sharing…"
+  },
+  "shared": {
+    "message": "Shared with Mighty Code. You will be asked again before an agent reads it."
+  },
+  "errorNotShareable": {
+    "message": "This page cannot be shared. Only http and https pages can."
+  },
+  "errorNoHost": {
+    "message": "Mighty Code's browser connection is not installed. Install it in Mighty Code › Settings › Components."
+  },
+  "errorHost": {
+    "message": "Mighty Code did not take the tab."
+  },
+  "errorNotRunning": {
+    "message": "Mighty Code is not running. Open it and share again."
+  },
+  "errorRefused": {
+    "message": "Mighty Code refused the tab."
+  }
+}

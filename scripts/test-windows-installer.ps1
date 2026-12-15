@@ -32,7 +32,7 @@ $oldShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Mighty Clau
 Set-Content $oldShortcut 'old'
 Invoke-Quiet $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"")
 if (Test-Path $oldShortcut) { throw "setup left the shortcut from before the rename: $oldShortcut" }
-$requiredFiles = @('MightyCode.exe', 'bin\mighty.exe', 'build-info.json', 'claude-mods\.claude-plugin\plugin.json', 'Agents\pi-ask-user.js', 'pets\mighty-raccoon\pet.json')
+$requiredFiles = @('MightyCode.exe', 'bin\mighty.exe', 'build-info.json', 'claude-mods\.claude-plugin\plugin.json', 'Agents\pi-ask-user.js', 'pets\mighty-raccoon\pet.json', 'browser-extension\manifest.json')
 foreach ($required in $requiredFiles) {
     if (-not (Test-Path (Join-Path $installDirectory $required) -PathType Leaf)) { throw "setup did not install $required (log: $log)" }
 }

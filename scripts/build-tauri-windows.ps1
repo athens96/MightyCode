@@ -152,6 +152,9 @@ try {
     $marketplace = Join-Path $OutputDirectory 'claude-marketplace'
     New-Item -ItemType Directory -Force $marketplace | Out-Null
     foreach ($folder in @('.claude-plugin', 'claude-plugins')) { Copy-Item -LiteralPath (Join-Path $root $folder) -Destination $marketplace -Recurse }
+    # MC-416: the browser extension the person loads unpacked (Settings > Components copies it to the data folder); never a key file.
+    Copy-Item -LiteralPath (Join-Path $root 'browser-extension') -Destination (Join-Path $OutputDirectory 'browser-extension') -Recurse
+    if (Get-ChildItem -LiteralPath (Join-Path $OutputDirectory 'browser-extension') -Recurse -Filter '*.pem') { throw 'a private key is in the browser extension' }
     # The agents' files (assets\Agents, flat).
     $agents = Join-Path $OutputDirectory 'Agents'
     New-Item -ItemType Directory -Force $agents | Out-Null
