@@ -108,6 +108,11 @@ function canShow(session: MobileSessionSummary): boolean {
 }
 
 /** Use the source pane only once. A loop takes precedence over its bot, then comes the plain conversation. */
+/** A name the user gave a pane. A delegated child's fixed title is its task text (a prompt), so it never names a widget row. */
+function namedTitle(session: MobileSessionSummary): string | undefined {
+  return session.titleMode === 'fixed' && !session.parentSessionId ? session.title : undefined;
+}
+
 export function hostTasks(host: GlanceHost): GlanceTask[] {
   const { state } = host;
   if (!state) return [];
@@ -122,7 +127,7 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     if (!waiting && session.status !== 'running') continue;
     rows.set(session.id, {
       ...source, kind: 'session', id: session.id, title: session.title, waiting,
-      widgetTitle: session.titleMode === 'fixed' ? session.title : undefined,
+      widgetTitle: namedTitle(session),
       at: time(waiting ? session.attention?.at : undefined) || time(session.updatedAt),
     });
   }
@@ -143,7 +148,7 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     const session = panes.get(loop.paneId);
     rows.set(loop.paneId || 'loop|' + loop.id, {
       ...source, kind: 'loop', id: loop.id, title: loop.title,
-      widgetTitle: session?.titleMode === 'fixed' ? session.title : undefined,
+      widgetTitle: session ? namedTitle(session) : undefined,
       waiting: loop.state === 'paused' || !!pane?.waiting,
       at: pane?.at || time(loop.activeAt) || time(loop.startedAt),
     });

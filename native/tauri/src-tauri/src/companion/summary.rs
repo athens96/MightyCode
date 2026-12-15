@@ -208,7 +208,9 @@ fn task_name(pane: &mighty_core::model::RunSession, handle: Option<&str>, detail
     if !details {
         return None;
     }
-    let fixed = (pane.title_mode.as_deref() == Some(mighty_core::rename::FIXED)).then(|| pane.title());
+    // A delegated child is titled from its task text and marked fixed (mighty-delegation `adding_child`): that is a prompt, not a name.
+    let child = pane.parent_session_id.as_deref().is_some_and(|parent| !parent.is_empty());
+    let fixed = (pane.title_mode.as_deref() == Some(mighty_core::rename::FIXED) && !child).then(|| pane.title());
     short(handle.or(fixed)?)
 }
 
@@ -280,17 +282,24 @@ fn time(ms: i64, format: &str) -> String {
 }
 
 fn tokens(n: i64, locale: &Locale) -> String {
-    let (unit, key) = match (locale.language(), n) {
-        ("en", 1_000_000_000..) => (1_000_000_000, "companion.preview.unitLarge"),
-        ("en", 1_000_000..) => (1_000_000, "companion.preview.unitMedium"),
-        ("en", 1_000..) => (1_000, "companion.preview.unitSmall"),
-        ("en", _) => return n.to_string(),
-        (_, 100_000_000..) => (100_000_000, "companion.preview.unitLarge"),
-        (_, 10_000..) => (10_000, "companion.preview.unitMedium"),
-        _ => return n.to_string(),
+    let units: &[(i64, &str)] = if locale.language() == "en" {
+        &[
+            (1_000_000_000, "companion.preview.unitLarge"),
+            (1_000_000, "companion.preview.unitMedium"),
+            (1_000, "companion.preview.unitSmall"),
+        ]
+    } else {
+        &[(100_000_000, "companion.preview.unitLarge"), (10_000, "companion.preview.unitMedium")]
     };
+    let Some(mut index) = units.iter().position(|(unit, _)| n >= *unit) else { return n.to_string() };
+    let one_decimal = |unit: i64| format!("{:.1}", n as f64 / unit as f64);
+    // Rounding can reach the next unit: 999,999 is "1M", not "1000K".
+    if index > 0 && one_decimal(units[index].0).parse::<f64>().is_ok_and(|v| v * units[index].0 as f64 >= units[index - 1].0 as f64) {
+        index -= 1;
+    }
+    let (unit, key) = units[index];
     let suffix = locale.get(key);
-    let rounded = format!("{:.1}", n as f64 / unit as f64);
+    let rounded = one_decimal(unit);
     format!("{}{suffix}", rounded.trim_end_matches(".0"))
 }
 
@@ -522,6 +531,14 @@ mod tests {
         assert_eq!(data.quotas.iter().filter_map(|q| q.used).collect::<Vec<_>>(), [72, 86]);
         assert_eq!(data.note, "");
         assert_eq!(tokens(128_000, &Locale::new("en")), "128K");
+        let en = Locale::new("en");
+        assert_eq!(tokens(999, &en), "999");
+        assert_eq!(tokens(950_000, &en), format!("950{}", en.get("companion.preview.unitSmall")));
+        assert_eq!(tokens(999_999, &en), format!("1{}", en.get("companion.preview.unitMedium")));
+        assert_eq!(tokens(999_999_999, &en), format!("1{}", en.get("companion.preview.unitLarge")));
+        let ko = Locale::new("ko");
+        assert_eq!(tokens(9_999, &ko), "9999");
+        assert_eq!(tokens(99_999_999, &ko), format!("1{}", ko.get("companion.preview.unitLarge")));
     }
 
     #[test]
@@ -639,6 +656,10 @@ mod tests {
         assert_eq!(task_name(&pane, None, true).as_deref(), Some("Payroll"));
         assert_eq!(task_name(&pane, Some("Bot"), true).as_deref(), Some("Bot"));
         assert!(task_name(&pane, Some("mail@example.org"), true).is_none());
+        // A delegated child's fixed title is its task text.
+        pane.parent_session_id = Some("parent".into());
+        assert!(task_name(&pane, None, true).is_none());
+        assert_eq!(task_name(&pane, Some("Bot"), true).as_deref(), Some("Bot"));
     }
 
     #[test]

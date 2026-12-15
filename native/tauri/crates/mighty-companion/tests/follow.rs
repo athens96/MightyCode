@@ -125,3 +125,16 @@ fn only_the_completion_timer_runs_and_only_while_the_notice_is_visible() {
     follower.advance();
     assert_eq!(follower.refresh(&other, true, 73.0).panel, Panel::Preview);
 }
+
+#[test]
+fn an_automatic_completion_notice_closes_even_if_its_pane_goes_away() {
+    let mut follower = Follower::default();
+    let first = follower.refresh(&[agent("a", "completed", 1)], true, 0.0);
+    assert!(first.panel == Panel::Progress && first.celebrating, "{first:?}");
+    // The finished pane is closed two seconds into its six-second notice.
+    assert_eq!(follower.refresh(&[], true, 2.0).panel, Panel::Progress, "the notice keeps its six seconds");
+    assert_eq!(follower.refresh(&[], true, 6.0).panel, Panel::Closed, "and then goes away");
+    // A panel the user opened stays open on an empty state.
+    follower.advance();
+    assert_eq!(follower.refresh(&[], true, 60.0).panel, Panel::Progress);
+}

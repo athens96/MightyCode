@@ -131,7 +131,8 @@ impl Follower {
         let identity = (current.map(|a| a.id.clone()), current.and_then(|a| a.started), status == "completed");
         if self.identity.as_ref() != Some(&identity) {
             self.identity = Some(identity);
-            self.hide_at = None;
+            // A finished run's notice keeps its deadline when its pane goes away or turns idle, so it never stays open on nothing.
+            let notice = self.hide_at.take();
             // The first refresh after the last request restores the covered screen. The next genuine run change can open it again.
             if self.panel != Panel::Preview
                 && restoring.is_none()
@@ -140,6 +141,8 @@ impl Follower {
             {
                 self.panel = Panel::Progress;
                 self.hide_at = (status == "completed").then_some(now + 6.0);
+            } else if self.panel == Panel::Progress {
+                self.hide_at = notice;
             }
         }
         if self.hide_at.is_some_and(|hide| hide <= now) {

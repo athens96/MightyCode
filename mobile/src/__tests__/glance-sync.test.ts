@@ -292,3 +292,13 @@ describe('widget privacy preference', () => {
     expect(pref.get()).toBe(false);
   });
 });
+
+describe('widget titles', () => {
+  it('never names a delegated child by its fixed title, which is its task text', () => {
+    const base = host();
+    const child = pane('pane-child', { title: 'Review my proposed salary raise', titleMode: 'fixed', parentSessionId: 'pane-app' });
+    const tasks = hostTasks({ ...base, state: { ...base.state!, sessions: [...base.state!.sessions, child] } });
+    expect(tasks.find((t) => t.id === 'pane-child')?.widgetTitle).toBeUndefined();
+    expect(tasks.find((t) => t.id === 'pane-approval')?.widgetTitle).toBe('Tests');
+  });
+});
