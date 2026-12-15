@@ -95,13 +95,13 @@ export default function TabsLayout() {
   return (
     <>
       {hosts.map((host) => (
-        <HostPoller key={host.id} hostId={host.id} />
+        <HostPoller key={`${host.id}:${host.pairedAt}`} hostId={host.id} />
       ))}
       {hosts.map((host) => (
-        <BotsPoller key={`bots:${host.id}`} hostId={host.id} />
+        <BotsPoller key={`bots:${host.id}:${host.pairedAt}`} hostId={host.id} />
       ))}
       {hosts.map((host) => (
-        <LoopsPoller key={`loops:${host.id}`} hostId={host.id} />
+        <LoopsPoller key={`loops:${host.id}:${host.pairedAt}`} hostId={host.id} />
       ))}
       <Tabs
         screenOptions={{

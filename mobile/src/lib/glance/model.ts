@@ -1,0 +1,204 @@
+import { hmac } from '@noble/hashes/hmac';
+import { sha256 } from '@noble/hashes/sha256';
+import { toBase64Url, utf8Encode } from '@/api/relay/crypto';
+import type {
+  GlanceUsage, MobileBots, MobileLoops, MobileSessionSummary, MobileState, Provider,
+} from '@/api/types';
+import { attentionOf } from '@/lib/dashboard';
+import { redactNotificationText } from '@/lib/push/redact';
+
+type Model = GlanceUsage['models'][number];
+type Quota = GlanceUsage['quotas'][number];
+
+const PROVIDERS: ReadonlySet<string> = new Set<Provider>(['claude', 'codex', 'gemini', 'opencode', 'pi', 'hermes']);
+const GROUPS = new Set(['Gemini', 'Claude + GPT', 'Sonnet']);
+
+function dateMs(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 253402300799999;
+}
+
+function text(value: unknown, max = 128): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+/** Reject likely credentials and opaque account IDs even on hosts that do not sanitize their own labels. */
+export function safeLabel(value: string): boolean {
+  return !/(?:[a-f\d]{24,}|\b[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\b)/i.test(value) &&
+    redactNotificationText(value) === value;
+}
+
+/** Only the fields explicitly listed here reach the UI. A malformed count is unknown, never a made-up zero. */
+export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const { version, day, timeZone, measuredAt, todayUntil, models, quotaState, quotas } = raw as Partial<GlanceUsage>;
+  if (version !== 1 || !text(day, 10) || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !text(timeZone, 80) ||
+      !/^[a-zA-Z0-9_+/:-]+$/.test(timeZone) || !Number.isFinite(Date.parse(day)) ||
+      new Date(day).toISOString().slice(0, 10) !== day ||
+      !dateMs(measuredAt) || measuredAt > now + 300_000 || !dateMs(todayUntil) || todayUntil <= measuredAt ||
+      todayUntil <= now || todayUntil - measuredAt > 27 * 3_600_000 || !Array.isArray(models) || models.length > 128 ||
+      !Array.isArray(quotas) || quotas.length > 48 ||
+      (quotaState !== 'private' && quotaState !== 'unavailable' && quotaState !== 'shared')) return;
+
+  const clean: GlanceUsage = { version, day, timeZone, measuredAt, todayUntil, models: [], quotaState, quotas: [] };
+  const seen = new Set<string>();
+  for (const row of models) {
+    if (!row || !PROVIDERS.has(row.provider) || !text(row.model, 80) || !safeLabel(row.model) ||
+        !/^[A-Za-z0-9][A-Za-z0-9._+ -]*(?:\/[A-Za-z0-9._+ -]+)?$/.test(row.model) || row.model.includes('..') ||
+        !Number.isSafeInteger(row.tokens) || row.tokens < 0) return;
+    const key = row.provider + '|' + row.model;
+    if (seen.has(key)) return;
+    seen.add(key);
+    clean.models.push({ provider: row.provider, model: row.model, tokens: row.tokens });
+  }
+  if (quotaState === 'shared') {
+    for (const row of quotas) {
+      if (!row || !PROVIDERS.has(row.provider) || (row.group !== row.provider && !GROUPS.has(row.group)) ||
+          !text(row.period, 24) || !/^[1-9]\d{0,5}[hmd]$/.test(row.period) ||
+          !dateMs(row.measuredAt) || row.measuredAt > now + 300_000 || (row.resetsAt !== undefined && !dateMs(row.resetsAt)) ||
+          !Number.isFinite(row.usedPercent) || row.usedPercent < 0 || row.usedPercent > 100) continue;
+      const { provider, group, period, usedPercent, measuredAt, resetsAt } = row;
+      clean.quotas.push({ provider, group, period, usedPercent, measuredAt, resetsAt });
+    }
+  }
+  return clean;
+}
+
+export interface GlanceHost {
+  id: string;
+  name: string;
+  pairedAt: string;
+  /** Phone time of the last confirmed state, including a successful poll with unchanged revision. */
+  checkedAt: number;
+  /** Only an authorized, responding host supplies state. Offline hosts contribute no values. */
+  state?: MobileState;
+  bots?: MobileBots;
+  loops?: MobileLoops;
+  usage?: GlanceUsage;
+  unsupported?: boolean;
+  revoked?: boolean;
+  /** A missing task is conclusive only after all advertised activity lists have caught up. */
+  tasksReady?: boolean;
+}
+
+export interface GlanceTask {
+  hostId: string;
+  hostName: string;
+  pairedAt: string;
+  kind: 'session' | 'bot' | 'loop';
+  id: string;
+  title: string;
+  /** No text inferred from a chat prompt, command or loop goal on the home screen. */
+  widgetTitle?: string;
+  waiting: boolean;
+  at: number;
+}
+
+function time(value: string | undefined | null): number {
+  return (value && Date.parse(value)) || 0;
+}
+
+export function quotaAge(quota: Quota, now: number): 'fresh' | 'stale' | 'expired' {
+  const elapsed = now - quota.measuredAt;
+  if ((quota.resetsAt !== undefined && now >= quota.resetsAt) || elapsed >= 60 * 60_000) return 'expired';
+  return elapsed >= 15 * 60_000 ? 'stale' : 'fresh';
+}
+
+function canShow(session: MobileSessionSummary): boolean {
+  return session.kind === 'claude' && !session.terminal;
+}
+
+/** Use the source pane only once. A loop takes precedence over its bot, then comes the plain conversation. */
+export function hostTasks(host: GlanceHost): GlanceTask[] {
+  const { state } = host;
+  if (!state) return [];
+  const source = { hostId: host.id, hostName: host.name, pairedAt: host.pairedAt };
+  const workspaces = new Set(state.workspaces.map((w) => w.id));
+  const panes = new Map(state.sessions
+    .filter((s) => workspaces.has(s.workspaceId) && canShow(s))
+    .map((s) => [s.id, s]));
+  const rows = new Map<string, GlanceTask>();
+  for (const session of panes.values()) {
+    const waiting = attentionOf(session) > 0;
+    if (!waiting && session.status !== 'running') continue;
+    rows.set(session.id, {
+      ...source, kind: 'session', id: session.id, title: session.title, waiting,
+      widgetTitle: session.titleMode === 'fixed' ? session.title : undefined,
+      at: time(waiting ? session.attention?.at : undefined) || time(session.updatedAt),
+    });
+  }
+  for (const bot of host.bots?.bots ?? []) {
+    if ((bot.kind === 'workspace' && !bot.workspaceId) || (bot.workspaceId && !workspaces.has(bot.workspaceId))) continue;
+    const pane = rows.get(bot.id);
+    const waiting = bot.state === 'needsYou' || !!pane?.waiting;
+    if (!waiting && bot.state !== 'working' && !pane) continue;
+    rows.set(bot.id, {
+      ...source, kind: 'bot', id: bot.id, title: bot.handle, widgetTitle: bot.handle, waiting,
+      at: pane?.at || time(bot.home?.recent[0]?.at) || time(bot.report?.at),
+    });
+  }
+  for (const loop of host.loops?.enabled ? host.loops.loops : []) {
+    if (loop.readOnly || loop.computer || loop.completedAt || !workspaces.has(loop.workspaceId) ||
+        (loop.state !== 'running' && loop.state !== 'paused')) continue;
+    const pane = rows.get(loop.paneId);
+    const session = panes.get(loop.paneId);
+    rows.set(loop.paneId || 'loop|' + loop.id, {
+      ...source, kind: 'loop', id: loop.id, title: loop.title,
+      widgetTitle: session?.titleMode === 'fixed' ? session.title : undefined,
+      waiting: loop.state === 'paused' || !!pane?.waiting,
+      at: pane?.at || time(loop.activeAt) || time(loop.startedAt),
+    });
+  }
+  return [...rows.values()];
+}
+
+/** A widget can outlive its pairing. Bind the link to its installation and pairing, and recheck the target in-app. */
+export function taskKey(salt: string, task: GlanceTask): string {
+  const id = JSON.stringify(['glance-v1', task.hostId, task.pairedAt, task.kind, task.id]);
+  return toBase64Url(hmac(sha256, utf8Encode(salt), utf8Encode(id)));
+}
+
+/** An unknown or expired device must not turn a partial total into a total labelled "today". */
+export function combinedTokens(hosts: GlanceHost[], now: number) {
+  const first = hosts[0]?.usage;
+  if (!first) return;
+  const models = new Map<string, Model>();
+  let tokens = 0;
+  let todayUntil = first.todayUntil;
+  for (const { usage } of hosts) {
+    if (!usage || usage.day !== first.day || usage.timeZone !== first.timeZone || usage.todayUntil <= now) return;
+    todayUntil = Math.min(todayUntil, usage.todayUntil);
+    for (const row of usage.models) {
+      const key = JSON.stringify([row.provider, row.model]);
+      tokens += row.tokens;
+      if (!Number.isSafeInteger(tokens)) return;
+      models.set(key, { ...row, tokens: row.tokens + (models.get(key)?.tokens ?? 0) });
+    }
+  }
+  return { tokens, todayUntil, models: [...models.values()].sort((a, b) => b.tokens - a.tokens) };
+}
+
+/** There is no cross-host account identifier. Preserve the source of each account limit and its own observation time. */
+export function hostQuotas(usage: GlanceUsage | undefined): Quota[] {
+  if (usage?.quotaState !== 'shared') return [];
+  const latest = new Map<string, Quota>();
+  for (const quota of usage.quotas) {
+    const key = JSON.stringify([quota.provider, quota.group, quota.period]);
+    if ((latest.get(key)?.measuredAt ?? 0) < quota.measuredAt) latest.set(key, quota);
+  }
+  return [...latest.values()];
+}
+
+export function summarize(hosts: GlanceHost[], now: number) {
+  const online = hosts.filter((host) => host.state);
+  const tasks = online.flatMap(hostTasks).sort((a, b) =>
+    Number(b.waiting) - Number(a.waiting) ||
+    (a.waiting ? (a.at || Infinity) - (b.at || Infinity) : b.at - a.at) ||
+    a.hostId.localeCompare(b.hostId) || a.id.localeCompare(b.id));
+  const needsAttention = tasks.filter((task) => task.waiting).length;
+  const updatedAt = (online.length ? online : hosts).reduce((latest, host) => Math.max(latest, host.checkedAt), 0);
+  const counts = combinedTokens(online, now);
+  const quotas = online.flatMap((host) => hostQuotas(host.usage).map((q) => ({ ...q, hostId: host.id })));
+  return { hosts, updatedAt, connected: online.length, tasks, needsAttention, counts, quotas };
+}
+
+export type GlanceSummary = ReturnType<typeof summarize>;

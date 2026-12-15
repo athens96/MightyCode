@@ -11,6 +11,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { GlanceRoot } from '@/components/glance-root';
 import { Icon } from '@/components/icons';
 import { PushRoot } from '@/components/push-root';
 import { ToastHost } from '@/components/toast-host';
@@ -136,6 +137,7 @@ export default function RootLayout() {
               options={{ title: t('phone.pair.title'), presentation: 'modal', headerLeft: () => <CloseButton /> }}
             />
             <Stack.Screen name="expo-sharing" options={{ title: t('bot.quick.title') }} />
+            <Stack.Screen name="glance" options={{ title: t('glanceMobile.title') }} />
             <Stack.Screen name="settings" options={{ title: t('phone.settings.title') }} />
             <Stack.Screen name="host/[hostId]/index" options={{ title: t('phone.workspaces.title') }} />
             <Stack.Screen name="host/[hostId]/session/[sessionId]" options={{ title: t('phone.session.title') }} />
@@ -160,6 +162,7 @@ export default function RootLayout() {
               options={{ title: t('workMap.title') }}
             />
           </Stack>
+          <GlanceRoot />
           <PushRoot />
           <ToastHost />
         </GestureHandlerRootView>

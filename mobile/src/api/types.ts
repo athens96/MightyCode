@@ -141,7 +141,9 @@ export type Capability =
    */
   | 'loopControl'
   /** GitHub #101: the desktop's disk cleanup window (`GET`/`POST /m1/disk-cleanup`). */
-  | 'diskCleanup';
+  | 'diskCleanup'
+  /** MC-418: read-only daily token counts and explicitly shared account limits. */
+  | 'glance';
 
 export const CAPABILITIES: readonly Capability[] = [
   'submit-mode',
@@ -174,6 +176,7 @@ export const CAPABILITIES: readonly Capability[] = [
   'loops',
   'loopControl',
   'diskCleanup',
+  'glance',
 ] as const;
 
 export interface HostInfo {
@@ -500,6 +503,25 @@ export interface CompareActionResult {
   rest?: { id: string; label: string }[];
 }
 
+/** MC-418: GET /m1/glance. Timestamps are UNIX ms. A limit group is scoped to the source computer. */
+export interface GlanceUsage {
+  version: 1;
+  day: string;
+  timeZone: string;
+  measuredAt: number;
+  todayUntil: number;
+  models: { provider: string; model: string; tokens: number }[];
+  quotaState: 'shared' | 'private' | 'unavailable';
+  quotas: {
+    provider: string;
+    group: string;
+    period: string;
+    usedPercent: number;
+    measuredAt: number;
+    resetsAt?: number;
+  }[];
+}
+
 export interface MobileState {
   protocol: number;
   revision: number;
@@ -512,6 +534,8 @@ export interface MobileState {
   botsRevision?: number;
   /** MC-158: moves whenever the host's loops change; absent on a host without loops. */
   loopsRevision?: number;
+  /** MC-418: advances on a change to the visible workspaces or to quota sharing. */
+  glanceRevision?: number;
 }
 
 /** MC-107: where a bot stands, as the desktop's 봇 tab says it. */

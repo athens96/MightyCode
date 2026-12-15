@@ -47,6 +47,13 @@ describe('createClient over a relay channel', () => {
     expect(fake.calls.every((call) => call.method === 'GET')).toBe(true);
   });
 
+  it('reads the glance summary from the authenticated host without a request body', async () => {
+    const body = { version: 1, day: '2026-12-15' };
+    const fake = fakeChannel({ status: 200, body });
+    await expect(createClient(fake.channel).glance()).resolves.toEqual(body);
+    expect(fake.calls).toEqual([{ method: 'GET', path: '/m1/glance' }]);
+  });
+
   it('percent-encodes path segments and sends bodies verbatim', async () => {
     const fake = fakeChannel({ status: 200, body: { protocol: 1, accepted: 'started' } });
     const client = createClient(fake.channel);

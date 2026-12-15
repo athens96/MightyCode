@@ -11,6 +11,7 @@ jest.mock('react-native-notify-kit', () => ({
 }));
 
 jest.mock('react-native', () => ({
+  TurboModuleRegistry: { get: () => null },
   Platform: { OS: 'android', Version: 35 },
   AppState: { currentState: 'active', addEventListener: jest.fn(() => ({ remove: jest.fn() })) },
 }));
