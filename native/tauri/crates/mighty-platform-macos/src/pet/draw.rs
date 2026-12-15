@@ -612,7 +612,7 @@ mod tests {
     fn a_result_image_is_upright_and_dropped_as_soon_as_the_preview_is_masked() {
         let mut renderer = Renderer::new(std::sync::Arc::new(Text::default())).unwrap();
         let mut bgra = vec![0; 60 * 40 * 4];
-        for (i, pixel) in bgra.chunks_exact_mut(4).enumerate() {
+        for (i, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             pixel.copy_from_slice(if i < 60 * 20 { &[12, 36, 84, 255] } else { &[224, 72, 41, 255] });
         }
         let bitmap = PetBitmap { key: "slot".into(), width: 60, height: 40, bgra: std::sync::Arc::new(bgra) };
