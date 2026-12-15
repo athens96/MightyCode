@@ -229,7 +229,11 @@ impl View {
                     let mut next = current.clone();
                     change(&mut next);
                     // MC-59: every agent pane of this computer is a bot; a new one is named before the change is normalized.
-                    normalize::name_bots(&mut next, |state| crate::methods::chosen_language(state.language_preference()));
+                    normalize::name_bots_avoiding(
+                        &mut next,
+                        |state| crate::methods::chosen_language(state.language_preference()),
+                        crate::automation::called_bots,
+                    );
                     next
                 })
                 .map_err(|e| e.to_string())?;
@@ -238,7 +242,11 @@ impl View {
         }
         let mut next = self.snapshot.clone();
         change(&mut next);
-        normalize::name_bots(&mut next, |state| crate::methods::chosen_language(state.language_preference()));
+        normalize::name_bots_avoiding(
+            &mut next,
+            |state| crate::methods::chosen_language(state.language_preference()),
+            crate::automation::called_bots,
+        );
         let next = normalize::normalize(&next, false).map_err(|e| e.to_string())?;
         self.snapshot = next;
         self.bump_revision();

@@ -384,6 +384,16 @@ fn unique_bots(sessions: &mut [Arc<RunSession>]) {
 /// without instructions (one made from the pane's title), is replaced once the same way. The app runs this before it normalizes a
 /// change; [`normalize`] itself never names a pane, so it saves what the C# app saves.
 pub fn name_bots(state: &mut AppSnapshot, language: impl FnOnce(&AppSnapshot) -> &'static str) {
+    name_bots_avoiding(state, language, HashSet::new);
+}
+
+/// [`name_bots`], a new name also kept off `reserved` (asked only when a pane needs one; keys as [`crate::model::PaneBot::key`]).
+/// MC-425: the app passes the names its schedules and triggers call, so a new pane never takes a closed bot's name and its jobs with it.
+pub fn name_bots_avoiding(
+    state: &mut AppSnapshot,
+    language: impl FnOnce(&AppSnapshot) -> &'static str,
+    reserved: impl FnOnce() -> HashSet<String>,
+) {
     let remote_ids: HashSet<String> = state.workspaces().iter().filter(|w| w.remote.is_some()).map(|w| w.id().to_string()).collect();
     let home_ids: HashSet<String> = state.workspaces().iter().filter(|w| w.is_bot_home()).map(|w| w.id().to_string()).collect();
     let bot_able = |pane: &RunSession| {
@@ -414,6 +424,9 @@ pub fn name_bots(state: &mut AppSnapshot, language: impl FnOnce(&AppSnapshot) ->
         return;
     }
     let language = if unnamed.is_empty() { "en" } else { language(state) };
+    if !unnamed.is_empty() {
+        seen.extend(reserved());
+    }
     for pane in state.sessions_mut().iter_mut() {
         if !dropped.contains(pane.id()) && !unnamed.iter().any(|id| id == pane.id()) {
             continue;
@@ -2854,6 +2867,29 @@ mod tests {
             Some(one),
             "a name stays, whatever the title or the language"
         );
+    }
+
+    /// MC-425: a new pane's name keeps off the names the app's schedules and triggers call (a closed bot's jobs stay its own), and
+    /// the app is asked for them only when a pane needs a name.
+    #[test]
+    fn a_new_name_keeps_off_the_names_jobs_call() {
+        let s = state(&format!(
+            r#"{{"version":1,"workspaces":[{{"id":"w1","name":"A","path":"{}"}}],"sessions":[
+                {{"id":"s1","workspaceId":"w1","titleMode":"fixed","title":"Claude"}}]}}"#,
+            root()
+        ));
+        let name = |s: &AppSnapshot| s.session("s1").and_then(|p| p.bot.clone()).map(|b| b.handle).unwrap();
+        let mut free = s.clone();
+        name_bots(&mut free, |_| "ko");
+        let first = name(&free);
+        let mut kept_off = s;
+        name_bots_avoiding(&mut kept_off, |_| "ko", || HashSet::from([crate::model::PaneBot::key(&first)]));
+        let other = name(&kept_off);
+        assert_ne!(other, first, "the name a job calls is not given");
+        assert!(crate::bot_names::names("ko").contains(&other.as_str()), "{other}");
+        let mut named = kept_off.clone();
+        name_bots_avoiding(&mut named, |_| "ko", || panic!("asked though no pane needs a name"));
+        assert_eq!(name(&named), other, "a pane keeps the name it has");
     }
 
     /// MC-64: a bot's sleep and its own daily budget survive a write and a read; a budget of zero or less, and `asleep: false`, are
