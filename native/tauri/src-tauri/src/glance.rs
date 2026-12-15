@@ -357,6 +357,20 @@ mod tests {
     }
 
     #[test]
+    fn glance_phone_and_pet_share_the_version_one_wire_contract() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../contracts/fixtures/glance-v1.json")).unwrap();
+        let now = fixture["now"].as_i64().unwrap();
+        let mut total = 0;
+        for raw in fixture["sources"].as_array().unwrap() {
+            let usage = peer(raw.clone(), now).expect("the pet accepts the phone response");
+            assert_eq!(serde_json::to_value(&usage).unwrap(), *raw);
+            total += usage.models.iter().map(|m| m.tokens).sum::<i64>();
+            assert!(peer(raw.clone(), usage.today_until).is_none());
+        }
+        assert_eq!(total, 128_000);
+    }
+
+    #[test]
     fn glance_cache_is_keyed_by_day_and_the_exact_visible_set_and_invalidates_on_append() {
         let mut totals = DailyTokens::default();
         let mut rows = vec![record("shared", "codex", "gpt-6.3", 100), record("hidden", "codex", "gpt-6.3", 800)];

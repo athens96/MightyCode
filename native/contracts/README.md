@@ -12,6 +12,27 @@ platforms; Swift (`MightyCore/…`, `*Tests`) and C# (`MightyCode.Core/…`,
 `*Verification`) names that remain in the text are the history of the rule, not
 files in this repository.
 
+## Glance (MC-418 and MC-421)
+
+The optional `glance` capability enables authenticated `GET /m1/glance`. A full
+`/v2/mirror` reply can carry the same object as `glance`. A successful
+unchanged reply confirms the cached totals. A full reply without the field
+clears them. Never carry a reading over to a different pairing. The phone
+discards a previous reading on a new workspace scope or `glanceRevision`.
+
+[The two example sources](fixtures/glance-v1.json) use epoch milliseconds.
+Both hosts contribute local, shared workspaces only. Add today's token deltas
+by provider and model for the same day and time zone, until `todayUntil`.
+The examples total 128,000 tokens across three models, including 39,000
+Sonnet tokens. Showing just the first host yields 100,000 tokens.
+
+The independent account usage windows require explicit sharing for each
+audience (phones and computers). `private` and `unavailable` carry no rows.
+With `shared`, keep each source's latest percentage per provider, group and
+period. Never sum percentages or infer a linked account from a provider name.
+Age the window by its own `measuredAt`, mark it stale after 15 minutes and
+hide it at `resetsAt` or one hour, whichever comes first. A real 0% is valid.
+
 ## State
 
 `workspace-state.json` remains version 1. Since the Rust app's session state
