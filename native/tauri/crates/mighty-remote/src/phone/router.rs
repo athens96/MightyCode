@@ -1054,10 +1054,25 @@ impl Inner {
             if device == mighty_platform::pairing::identity_file::LEGACY {
                 return Err(MobileError::request(403, l.get("phone.screenShare.refusal.legacyClient"), Some("legacyClient")));
             }
-            let snapshot = self.desk.snapshot();
-            let allowed = self.allowed(&snapshot);
-            let ids: Vec<_> = local_workspaces(&snapshot, allowed.as_deref()).into_iter().map(|w| w.id().to_string()).collect();
-            return self.desk.glance(&ids, false).map(|data| value_reply(200, &data)).ok_or_else(not_found);
+            let inner = self.clone();
+            return blocking(move || {
+                // A cold ledger can require disk I/O. Check both workspace visibility and account
+                // sharing again after the read so an in-flight response cannot restore a revoked view.
+                let scope = || {
+                    let snapshot = inner.desk.snapshot();
+                    let allowed = inner.allowed(&snapshot);
+                    let limits = snapshot.mobile_remote.as_ref().is_some_and(|s| s.phone_share_limits);
+                    let ids: Vec<_> = local_workspaces(&snapshot, allowed.as_deref()).into_iter().map(|w| w.id().to_string()).collect();
+                    (ids, limits)
+                };
+                let initial = scope();
+                let data = inner.desk.glance(&initial.0, false).ok_or_else(not_found)?;
+                if scope() != initial {
+                    return Err(not_found());
+                }
+                Ok(value_reply(200, &data))
+            })
+            .await;
         }
         if route == ["m1", "disk-cleanup"] && query.is_empty() {
             return self.disk_cleanup(method, device, body, &l).await;

@@ -89,6 +89,9 @@ pub(crate) struct GlanceUsage {
 /// Model slugs can be namespaced (e.g. openai/gpt-...). User-defined aliases can contain paths or
 /// account data. Count their tokens under the provider, without exporting such labels.
 fn model_label(value: &str) -> bool {
+    static ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)[a-f0-9]{24,}|\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b").expect("account id")
+    });
     let bytes = value.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 80
@@ -97,7 +100,7 @@ fn model_label(value: &str) -> bool {
         && !value.ends_with('/')
         && value.split('/').count() <= 2
         && bytes.iter().all(|c| c.is_ascii_alphanumeric() || b"-._+/ ".contains(c))
-        && !value.split(|c: char| !c.is_ascii_hexdigit()).any(|word| word.len() >= 24)
+        && !ID.is_match(value)
         && mighty_core::shared_memory::sanitize_secrets_in_words(value).1 == 0
         && mighty_remote::push::progress::redact_preview_extras(value) == value
 }
@@ -439,6 +442,7 @@ mod tests {
             "alias/",
             "a//b",
             "0123456789abcdef0123456789abcdef",
+            "provider/01234567-89ab-cdef-0123-456789abcdef",
             &fake_key,
             "Bearer abcdefghijklmnopqrstuv1234567890",
         ];
