@@ -626,7 +626,19 @@ fn reference_root_falls_back_to_main_workspace_after_merged_bot_pane_is_removed(
         Some(main_dir.path().to_string_lossy().into_owned()),
     );
 
-    // 4. Remote, SSH, and omitted-workspace closed panes remain refused.
+    // 4. A live remote or SSH pane must never preview the local file at a matching path.
+    for workspace in ["ws-remote", "ws-ssh"] {
+        let pane = format!("pane-{workspace}");
+        snapshot.sessions_mut().push(Arc::new(RunSession {
+            id: Some(pane.clone()),
+            workspace_id: Some(workspace.into()),
+            working_folder: Some(wt_dir.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        }));
+        assert_eq!(reference_root_in_snapshot(&snapshot, &json!({ "paneId": pane })), None);
+    }
+
+    // 5. Remote, SSH, and omitted-workspace closed panes remain refused.
     assert_eq!(reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-gone", "workspaceId": "ws-remote" })), None);
     assert_eq!(reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-gone", "workspaceId": "ws-ssh" })), None);
     assert_eq!(reference_root_in_snapshot(&snapshot, &json!({ "paneId": "pane-gone" })), None);

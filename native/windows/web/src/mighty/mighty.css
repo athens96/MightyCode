@@ -333,8 +333,8 @@
 .timeline-result-caption { font-family: var(--font-mono); font-size: var(--type-small); font-weight: 600; white-space: nowrap; color: var(--ink2); }
 .timeline-result-body { display: flex; flex-direction: column; gap: 4px; padding: var(--space-sm) var(--inset-graph-block-body-h) var(--space-md); }
 .timeline-result-text { font-family: var(--font-transcript); font-size: 12.5px; color: var(--ink); white-space: pre-wrap; user-select: text; }
-.timeline-result-text.folded { display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
-.timeline-result-text.folded { max-height: calc(8 * 1.5em); overflow: hidden; }
+/* Keep preview tiles and their links reachable even when a long answer is folded. */
+.timeline-result-text.folded > .markdown { max-height: calc(8 * 1.5em); overflow: hidden; }
 
 /* ── the role view of a Claude pane's flow (docs/mighty-mode.md "역할 보기"; FlowParts.tsx, macOS MightyGraphAgentCard and friends) ── */
 /* A block's header says who it is: its role's ink on its icon, then its marks, the lead's effort and its type. No bar at its left end: every

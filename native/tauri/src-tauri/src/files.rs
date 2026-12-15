@@ -56,6 +56,8 @@ const RENDER_TIME: Duration = Duration::from_secs(20);
 /// How many frame files are read at once (each up to `frames::MAXIMUM_ASSET_BYTES` in memory): a page asking for hundreds waits.
 const FRAME_READS: usize = 8;
 static FRAME_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FRAME_READS);
+// A viewport can reveal several answers at once. Decode at most two originals at a time.
+static ANSWER_PREVIEWS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// The files pane's state for the app's life.
 pub struct Files {
@@ -358,6 +360,43 @@ async fn file_preview(files: Arc<Files>, locale: Locale, root: String, path: Str
     .unwrap_or_else(|| model::failed_preview(&path, "", &locale.get("files.preview.failed")))
 }
 
+/// Enough for a 240-point tile on a high-density screen. The original stays on disk until the link is opened.
+fn answer_thumbnail(bytes: &[u8], vector: bool) -> Option<Vec<u8>> {
+    const EDGE: u32 = 480;
+    if vector {
+        return raster::svg_png(bytes, EDGE, false).ok().map(|drawing| drawing.png);
+    }
+    let size = raster::bitmap_size(bytes)?;
+    let fit = (f64::from(EDGE) / f64::from(size.width.max(size.height))).min(1.0);
+    raster::fitted_png(bytes, fit)
+}
+
+/// Read only the exact local file named in an answer. HTML stays behind the confined HTML protocol;
+/// the inline frame disables scripts. Only the reference bubble can open the interactive page.
+fn answer_preview(files: &Files, locale: &Locale, root: &str, path: &str, app: &AppHandle) -> Option<Value> {
+    let target = reference::resolve_exact(path, root)?;
+    let relative = &target.relative_path;
+    let root = Path::new(root);
+    let extension = mighty_files::classify::file_extension(relative);
+    let (kind, url) = match extension.as_str() {
+        "html" | "htm" => {
+            let file = mighty_core::workspace_files::resolve(relative, root)?;
+            // The frame protocol refuses oversized files. Keep the text link instead of an empty frame.
+            if std::fs::metadata(&file).ok()?.len() > frames::MAXIMUM_ASSET_BYTES as u64 {
+                return None;
+            }
+            ("html", html_address(files, root, &file, frame_scheme(app))?)
+        }
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" => {
+            let data = preview::load(root, relative, files.ports.handles.as_ref(), locale);
+            let png = answer_thumbnail(data.image_bytes.as_deref()?, extension == "svg")?;
+            ("image", web_image_url(Some(png), "image/png")?)
+        }
+        _ => return None,
+    };
+    Some(json!({ "kind": kind, "url": url, "path": relative }))
+}
+
 /// C# `WebImageUrl`: a picture's bytes as a data URL the page's policy allows: PNG, JPEG, GIF and WebP as they are, an SVG drawn to
 /// PNG no longer than 2,048 (NativeSvgRaster); None for any other kind, more than 8 MB, or an SVG that does not draw.
 pub fn web_image_url(data: Option<Vec<u8>>, media_type: &str) -> Option<String> {
@@ -383,10 +422,10 @@ pub fn web_image_bytes(data: Option<Vec<u8>>, media_type: &str) -> Option<(Vec<u
 /// worktree for `paneId` if present, else the local main workspace named by `workspaceId`. None for a remote pane/workspace or an unknown one.
 pub(crate) fn reference_root_in_snapshot(snapshot: &AppSnapshot, args: &Value) -> Option<String> {
     if let Some(pane) = text(args, "paneId").and_then(|id| snapshot.session(id)) {
-        let workspace = snapshot.workspace(pane.workspace_id()).filter(|w| w.remote.is_none())?;
+        let workspace = snapshot.workspace(pane.workspace_id()).filter(|w| w.is_local())?;
         return Some(pane.working_folder.clone().unwrap_or_else(|| workspace.path().to_string()));
     }
-    let workspace = text(args, "workspaceId").and_then(|id| snapshot.workspace(id)).filter(|w| w.remote.is_none() && !w.is_ssh())?;
+    let workspace = text(args, "workspaceId").and_then(|id| snapshot.workspace(id)).filter(|w| w.is_local())?;
     if let Some(pane_id) = text(args, "paneId")
         && let Some(kept) = workspace
             .kept_pane_worktrees
@@ -1094,6 +1133,18 @@ pub fn register(methods: &mut Registry) {
         };
         Ok(json!(desktop(&files, move |desktop| desktop.open(&path).unwrap_or(false)).await.unwrap_or(false)))
     });
+    methods.add("answerPreview", |host: Arc<Host>, args| async move {
+        let Some(root) = reference_root(&host.view(), &args) else { return Ok(Value::Null) };
+        let Some(path) = path_arg(&args) else { return Ok(Value::Null) };
+        let files = state(&host)?;
+        let Ok(permit) = ANSWER_PREVIEWS.acquire().await else { return Ok(Value::Null) };
+        let answer = bounded(move || {
+            let _permit = permit;
+            answer_preview(&files, &host.locale, &root, &path, &host.app)
+        })
+        .await;
+        Ok(answer.flatten().unwrap_or(Value::Null))
+    });
     methods.add("referencePreview", |host: Arc<Host>, args| async move {
         let Some(root) = reference_root(&host.view(), &args) else { return Ok(Value::Null) };
         let Some(path) = path_arg(&args) else { return Ok(Value::Null) };
@@ -1514,6 +1565,21 @@ async fn futures_join<F: std::future::Future<Output = ()>>(loads: impl Iterator<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answer_thumbnail_is_a_bounded_png_for_vectors_and_bitmaps() {
+        let drawing =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600"><rect width="1200" height="600" fill="blue"/></svg>"#;
+        let vector = answer_thumbnail(drawing, true).unwrap();
+        let original = raster::svg_png(drawing, 1200, false).unwrap().png;
+        let bitmap = answer_thumbnail(&original, false).unwrap();
+        for png in [vector, bitmap] {
+            let size = raster::bitmap_size(&png).unwrap();
+            assert_eq!((size.width, size.height), (480, 240));
+            assert!(png.starts_with(b"\x89PNG"));
+        }
+        assert!(answer_thumbnail(b"not a bitmap", false).is_none());
+    }
 
     /// A frame's address and its page's policy follow the page's scheme (`use_https_scheme` moves the custom protocol too) and scope to
     /// the exact requested host rather than wildcarding every previewed folder.

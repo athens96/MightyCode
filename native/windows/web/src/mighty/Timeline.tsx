@@ -126,6 +126,9 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
   }, [onOpenRow]);
   const prompt = group.input.split(/\r?\n/).join(' ').trim();
   const resultTone = group.resultTone ?? 'done';
+  const answer = group.result || run?.finalOutput;
+  const onClick = useReferenceClick(groupRun);
+  const onKeyDown = useReferenceKey(groupRun);
   // M/MightyGraphView.swift timelineGroup: the header, the rows while the request is open, and its result card either way.
   return (
     <section className="timeline-group" data-run-id={group.runId} data-testid="timeline-group" data-pending-request={pending ? group.runId : undefined}>
@@ -149,7 +152,7 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
           ))}
         </div>
       )}
-      {group.result !== undefined && (
+      {(group.result !== undefined || (group.resultNodeId && answer)) && (
         <div className={'timeline-result tone-' + resultTone} data-node-id={group.resultNodeId}>
           <div className="timeline-result-head">
             {/* The outcome as the diagram's result header says it (⑨): a dot in its tone and the title in its ink. */}
@@ -158,9 +161,11 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
             <span className="spacer" />
             {group.resultCaption && <span className="timeline-result-caption">{group.resultCaption}</span>}
           </div>
-          {group.result && (
-            <div className="timeline-result-body">
-              <div className={'timeline-result-text' + (group.resultFolds && !full ? ' folded' : '')}>{group.result}</div>
+          {answer && (
+            <div className="timeline-result-body" onClick={onClick} onKeyDown={onKeyDown}>
+              <div className={'timeline-result-text' + (group.resultFolds && !full ? ' folded' : '')}>
+                <Markdown text={answer} paneId={paneId} answer />
+              </div>
               {group.resultFolds && <button type="button" className="mighty-link" title={t('tooltip.timeline.toggleResult')} onClick={() => setFull((f) => !f)}>{t(full ? 'phone.blocks.resultLess' : 'phone.blocks.resultMore')}</button>}
             </div>
           )}
