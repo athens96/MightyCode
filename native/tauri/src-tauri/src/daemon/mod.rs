@@ -444,37 +444,75 @@ pub fn status(host: &Arc<Host>) -> Option<Value> {
     cached.map(|(_, value)| value)
 }
 
-/// Whether one daemon process is work the quit asks about: an agent run while it runs, a terminal only while a command occupies it
-/// (MC-403: a shell waiting at its prompt is no work). `busy` is the daemon's reading of the terminal; one it could not take counts,
-/// so a running command is never stopped unasked.
-fn at_work(info: &ProcInfo, busy: Option<bool>) -> bool {
-    info.running && (info.kind == Kind::Run || busy != Some(false))
+/// MC-410: the daemon holds agent runs and terminal programs. Neither count
+/// tells us how many named bots are working.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct QuitWork {
+    agents: usize,
+    terminals: usize,
+    unchecked: usize,
+    // An older protocol only gives a process count, which can include idle shells.
+    unclassified: u64,
 }
 
-/// How much work the daemon runs now (the quit's question; `status` answers across protocol versions).
-async fn running(client: &DaemonClient) -> usize {
-    if client.accepted() {
-        let Ok(list) = client.list().await else { return 0 };
-        let mut count = 0;
-        for info in &list {
-            let busy = if info.running && info.kind == Kind::Pty {
-                let read = client.request(Command::Busy { proc: info.proc.clone() }).await;
-                read.ok().and_then(|v| v.get("busy").and_then(Value::as_bool))
-            } else {
-                None
-            };
-            count += usize::from(at_work(info, busy));
+impl QuitWork {
+    fn observe(&mut self, info: &ProcInfo, busy: Option<bool>) {
+        if !info.running {
+            return;
         }
-        count
-    } else {
-        client.status().await.ok().and_then(|s| s.get("running").and_then(Value::as_u64)).unwrap_or(0) as usize
+        match (info.kind, busy) {
+            (Kind::Run, _) => self.agents += 1,
+            (Kind::Pty, Some(true)) => self.terminals += 1,
+            (Kind::Pty, Some(false)) => {} // MC-403: a shell at its prompt.
+            (Kind::Pty, None) => self.unchecked += 1,
+        }
+    }
+
+    fn needs_confirmation(&self) -> bool {
+        self != &Self::default()
+    }
+
+    fn summary(&self, locale: mighty_core::locale::Locale) -> String {
+        if self.unclassified != 0 {
+            return locale.get_with("daemon.quit.unclassified", &[("count", &self.unclassified.to_string())]);
+        }
+        let mut lines = Vec::new();
+        if self.agents != 0 || self.terminals != 0 {
+            lines.push(
+                locale.get_with("daemon.quit.counts", &[("agents", &self.agents.to_string()), ("terminals", &self.terminals.to_string())]),
+            );
+        }
+        if self.terminals != 0 {
+            lines.push(locale.get("daemon.quit.terminalNote"));
+        }
+        if self.unchecked != 0 {
+            lines.push(locale.get_with("daemon.quit.unchecked", &[("count", &self.unchecked.to_string())]));
+        }
+        lines.join("\n")
     }
 }
 
-/// The quit's dialog when a daemon is running: asks whether to stop the daemon too (`Secondary` → [`Quit::StopAll`]) or quit only the
-/// app (`Primary` → [`Quit::Keep`]).
-fn quit_dialog(locale: mighty_core::locale::Locale, count: usize) -> DialogSpec {
-    let text = locale.get_with("daemon.quit.message", &[("count", &count.to_string())]);
+async fn running(client: &DaemonClient) -> QuitWork {
+    if !client.accepted() {
+        let unclassified = client.status().await.ok().and_then(|s| s.get("running").and_then(Value::as_u64)).unwrap_or(0);
+        return QuitWork { unclassified, ..Default::default() };
+    }
+    let mut work = QuitWork::default();
+    let Ok(list) = client.list().await else { return work };
+    for info in &list {
+        let busy = if info.running && info.kind == Kind::Pty {
+            let read = client.request(Command::Busy { proc: info.proc.clone() }).await;
+            read.ok().and_then(|v| v.get("busy").and_then(Value::as_bool))
+        } else {
+            None
+        };
+        work.observe(info, busy);
+    }
+    work
+}
+
+fn quit_dialog(locale: mighty_core::locale::Locale, work: &QuitWork) -> DialogSpec {
+    let text = format!("{}\n\n{}", work.summary(locale), locale.get("daemon.quit.message"));
     let mut spec = DialogSpec::new(locale.get("daemon.quit.title"), move |_| Content::Text(text.clone())).styled(None, None);
     spec.primary = Some(DialogButton::new(locale.get("daemon.quit.keep")));
     spec.secondary = Some(DialogButton::new(locale.get("daemon.quit.stopAll")));
@@ -538,15 +576,15 @@ pub fn on_exit_requested(host: &Arc<Host>, hold: impl FnOnce()) -> bool {
             host.app.exit(0);
             return;
         };
-        let count = running(&client).await;
+        let work = running(&client).await;
         // MC-81: nothing running, nothing to ask: the app quits and the idle daemon stays, as it would have been kept.
-        if count == 0 {
+        if !work.needs_confirmation() {
             app().asking.store(false, Ordering::SeqCst);
             *lock(&app().quit) = Some(Quit::Keep);
             host.app.exit(0);
             return;
         }
-        let spec = quit_dialog(host.locale, count);
+        let spec = quit_dialog(host.locale, &work);
         let choice = quit_choice(crate::native::show_dialog(&host, spec).await);
         app().asking.store(false, Ordering::SeqCst);
         if let Some(choice) = choice {
@@ -653,9 +691,8 @@ mod tests {
         assert!(!enabled_in(Some(&prefs)), "DWORD 0 is off");
     }
 
-    #[test]
-    fn the_quit_counts_runs_and_busy_terminals_but_not_a_shell_at_its_prompt() {
-        let proc = |kind: Kind, running: bool| ProcInfo {
+    fn process(kind: Kind, running: bool) -> ProcInfo {
+        ProcInfo {
             proc: "p1".into(),
             kind,
             key: Some("pane".into()),
@@ -667,20 +704,90 @@ mod tests {
             start: 0,
             started_at: 0,
             attached: 0,
-        };
-        assert!(at_work(&proc(Kind::Run, true), None), "a running agent run");
-        assert!(!at_work(&proc(Kind::Run, false), None), "an ended run");
-        assert!(!at_work(&proc(Kind::Pty, true), Some(false)), "MC-403: a shell at its prompt is no work");
-        assert!(at_work(&proc(Kind::Pty, true), Some(true)), "a command runs in the terminal");
-        assert!(at_work(&proc(Kind::Pty, true), None), "an unread terminal counts, so a command is never stopped unasked");
-        assert!(!at_work(&proc(Kind::Pty, false), Some(true)), "an exited shell");
+        }
+    }
+
+    #[test]
+    fn the_quit_counts_runs_and_busy_terminals_but_not_a_shell_at_its_prompt() {
+        let mut work = QuitWork::default();
+        work.observe(&process(Kind::Run, false), None);
+        work.observe(&process(Kind::Pty, false), Some(true));
+        work.observe(&process(Kind::Pty, true), Some(false));
+        assert!(!work.needs_confirmation(), "empty shells and finished runs need no question");
+        work.observe(&process(Kind::Run, true), None);
+        assert!(work.needs_confirmation());
+        assert_eq!(work, QuitWork { agents: 1, ..Default::default() });
+        work.observe(&process(Kind::Pty, true), Some(true));
+        assert_eq!(work, QuitWork { agents: 1, terminals: 1, ..Default::default() });
+    }
+
+    #[tokio::test]
+    async fn the_quit_dialog_does_not_report_a_terminal_as_a_running_bot() {
+        use mighty_core::daemon::protocol::PtySpec;
+        use mighty_platform::AgentIoListener;
+        use mighty_platform::fake::{FakeAgentIo, FakeProcessHost, FakePtyHost};
+        use mighty_run::daemon::server::{Daemon, Options};
+
+        let io = FakeAgentIo::default();
+        let name = io.bind().unwrap();
+        let token = "a".repeat(64);
+        let ptys = Arc::new(FakePtyHost::default());
+        let daemon = Daemon::new(Arc::new(FakeProcessHost::default()), ptys.clone(), Options::new("test", &token), Arc::new(|_| {}));
+        let served = tokio::spawn(daemon.clone().serve(Arc::new(io.clone())));
+        let client = DaemonClient::connect(&io, &name, &token, "test", Duration::from_secs(5)).await.unwrap();
+        let cwd = std::env::temp_dir();
+        for key in ["prompt", "interactive"] {
+            let spec = PtySpec {
+                program: cwd.join("shell").display().to_string(),
+                cwd: cwd.display().to_string(),
+                columns: 80,
+                rows: 24,
+                ..Default::default()
+            };
+            client.request(Command::PtyOpen { key: Some(key.into()), meta: Value::Null, spec }).await.unwrap();
+        }
+        assert_eq!(client.status().await.unwrap()["running"], 2);
+        assert!(!running(&client).await.needs_confirmation());
+        ptys.set_busy(1, Some(true));
+        let work = running(&client).await;
+        assert_eq!(work, QuitWork { terminals: 1, ..Default::default() });
+        let view = &serde_json::from_str::<Value>(&crate::native::golden_dialog(quit_dialog(Locale::new("ko"), &work))).unwrap()["view"];
+        let text = view["sections"][0]["node"]["text"].as_str().unwrap();
+        assert!(text.contains("터미널 1개") && text.contains("에이전트 0개"), "{text}");
+        assert!(!view["title"].as_str().unwrap().contains("봇"));
+        ptys.set_busy(1, None);
+        assert_eq!(running(&client).await, QuitWork { unchecked: 1, ..Default::default() });
+        ptys.set_busy(1, Some(false));
+        assert!(!running(&client).await.needs_confirmation());
+        assert!(!ptys.closed(0) && !ptys.closed(1));
+        daemon.stop();
+        tokio::time::timeout(Duration::from_secs(5), served).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn unverified_terminals_and_older_processes_are_not_reported_as_active_runs() {
+        let mut work = QuitWork::default();
+        work.observe(&process(Kind::Pty, true), None);
+        assert!(work.needs_confirmation(), "never stop a possible command unasked");
+        assert_eq!(work, QuitWork { unchecked: 1, ..Default::default() });
+        let older = QuitWork { unclassified: 4, ..Default::default() };
+        assert!(older.needs_confirmation());
+        for language in ["ko", "en", "zh", "ja"] {
+            let locale = Locale::new(language);
+            let summary = work.summary(locale);
+            assert_eq!(summary, locale.get_with("daemon.quit.unchecked", &[("count", "1")]));
+            assert!(summary.contains('1') && !summary.contains('{'));
+            assert_eq!(older.summary(locale), locale.get_with("daemon.quit.unclassified", &[("count", "4")]));
+            assert!(!older.summary(locale).contains('{'));
+        }
     }
 
     #[test]
     fn the_quit_dialog_names_the_running_work_and_maps_each_answer() {
         for language in ["ko", "en", "zh", "ja"] {
             let locale = Locale::new(language);
-            let busy: Value = serde_json::from_str(&crate::native::golden_dialog(quit_dialog(locale, 3))).unwrap();
+            let work = QuitWork { agents: 3, terminals: 2, unchecked: 1, ..Default::default() };
+            let busy: Value = serde_json::from_str(&crate::native::golden_dialog(quit_dialog(locale, &work))).unwrap();
             assert_eq!(busy["view"]["title"].as_str(), Some(locale.get("daemon.quit.title").as_str()), "{language}");
             let buttons = busy["view"]["buttons"].as_array().unwrap();
             let label_of = |id: &str| buttons.iter().find(|b| b["id"] == id).and_then(|b| b["label"].as_str());
@@ -688,7 +795,10 @@ mod tests {
             assert_eq!(label_of("secondary"), Some(locale.get("daemon.quit.stopAll").as_str()), "{language}");
             assert_eq!(label_of("close"), Some(locale.get("daemon.quit.cancel").as_str()), "{language}");
             let busy_text = busy["view"]["sections"][0]["node"]["text"].as_str().unwrap();
-            assert!(busy_text.contains('3') && !busy_text.contains("{count}"), "{language}: {busy_text}");
+            assert!(busy_text.contains('3') && busy_text.contains('2') && !busy_text.contains('{'), "{language}: {busy_text}");
+            assert!(busy_text.contains(&locale.get("daemon.quit.terminalNote")));
+            assert!(busy_text.contains(&locale.get_with("daemon.quit.unchecked", &[("count", "1")])));
+            assert!(busy_text.contains(&locale.get("daemon.quit.message")));
         }
         assert_eq!(quit_choice(DialogResult::Primary), Some(Quit::Keep), "UI only: keep daemon running");
         assert_eq!(quit_choice(DialogResult::Secondary), Some(Quit::StopAll), "stop daemon and quit UI");
