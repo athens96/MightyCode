@@ -2108,6 +2108,7 @@
   "companion.preview.title": "一覧",
   "companion.preview.today": "今日 · {count} モデル",
   "companion.preview.todayOne": "今日 · 1 モデル",
+  "companion.preview.todayOnly": "今日",
   "companion.preview.tokens": "トークン",
   "companion.preview.unavailable": "未提供",
   "companion.preview.unitLarge": "億",

@@ -64,7 +64,6 @@ struct Loop {
     id: String,
     workspace: String,
     connection: String,
-    title: String,
     paused: bool,
     stamp: i64,
 }
@@ -142,7 +141,6 @@ fn loops(host: &Host, snapshot: &AppSnapshot, sources: &[Source]) -> HashMap<Str
                     id: r.id.clone(),
                     workspace: r.workspace_id.clone(),
                     connection: String::new(),
-                    title: r.title.clone(),
                     paused: r.state == LoopState::Paused,
                     stamp: at(r.active_at.as_deref().or(r.started_at.as_deref())),
                 },
@@ -174,7 +172,6 @@ fn loops(host: &Host, snapshot: &AppSnapshot, sources: &[Source]) -> HashMap<Str
                     id: id.to_string(),
                     workspace,
                     connection: connection.clone(),
-                    title: text("title").unwrap_or_default().to_string(),
                     paused: text("state") == Some("paused"),
                     stamp: at(text("activeAt").or(text("startedAt"))),
                 },
@@ -182,6 +179,16 @@ fn loops(host: &Host, snapshot: &AppSnapshot, sources: &[Source]) -> HashMap<Str
         }
     }
     by_pane
+}
+
+/// Auto titles and loop names are derived from user prompts. Only explicit pane names and bot
+/// handles may be opted in to the desktop surface, just as on the phone's home screen.
+fn task_name(pane: &mighty_core::model::RunSession, handle: Option<&str>, details: bool) -> Option<String> {
+    if !details {
+        return None;
+    }
+    let fixed = (pane.title_mode.as_deref() == Some(mighty_core::rename::FIXED)).then(|| pane.title());
+    short(handle.or(fixed)?)
 }
 
 fn activities(host: &Host, snapshot: &AppSnapshot, sources: &[Source], details: bool, requests: &[String]) -> Vec<Task> {
@@ -202,21 +209,21 @@ fn activities(host: &Host, snapshot: &AppSnapshot, sources: &[Source], details: 
         let mut waiting = requests.iter().any(|id| id == pane.id()) || mirror.as_ref().is_some_and(|c| c.pending > 0);
         let mut running = pane.status() == "running";
         let mut stamp = at(pane.logs().last().and_then(|l| l.timestamp.as_deref()).or(pane.created_at.as_deref()));
-        let (kind, title) = if let Some(task) = task_loop {
+        let (kind, handle) = if let Some(task) = task_loop {
             waiting |= task.paused;
             running = !task.paused;
             stamp = stamp.max(task.stamp);
-            ("companion.preview.loop", task.title.as_str())
+            ("companion.preview.loop", None)
         } else if let Some(handle) = bot {
             if let Some(b) = &pane.bot {
                 let facts = crate::phone_bots::facts(host, snapshot, pane.id(), now);
                 let status = crate::phone_bots::state_of(b.asleep == Some(true), facts.as_ref());
                 waiting |= status == "needsYou";
-                running = status == "working";
+                running |= status == "working";
             }
-            ("companion.preview.bot", handle.as_str())
+            ("companion.preview.bot", Some(handle.as_str()))
         } else {
-            ("companion.preview.chat", pane.title())
+            ("companion.preview.chat", None)
         };
         if !waiting && !running {
             continue;
@@ -228,7 +235,7 @@ fn activities(host: &Host, snapshot: &AppSnapshot, sources: &[Source], details: 
             loop_id: task_loop.map(|l| l.id.clone()),
         };
         let kind = host.locale.get(kind);
-        let title = if details { short(title) } else { None }.unwrap_or_else(|| kind.clone());
+        let title = task_name(pane, handle, details).unwrap_or_else(|| kind.clone());
         let provider = provider_label(pane.provider());
         let detail =
             if title == kind { format!("{} · {provider}", source.label) } else { format!("{} · {kind} · {provider}", source.label) };
@@ -241,7 +248,7 @@ fn activities(host: &Host, snapshot: &AppSnapshot, sources: &[Source], details: 
         }
         let Some(source) = sources.iter().find(|s| s.id == task.connection) else { continue };
         let target = Target { pane, workspace: task.workspace, connection: task.connection, loop_id: Some(task.id) };
-        let title = if details { short(&task.title) } else { None }.unwrap_or_else(|| host.locale.get("companion.preview.loop"));
+        let title = host.locale.get("companion.preview.loop");
         tasks.push(Task { target, title, detail: source.label.clone(), waiting: task.paused, stamp: task.stamp, opens: true });
     }
     tasks
@@ -328,6 +335,11 @@ fn limits(locale: &Locale, sources: &[Source], now: i64, data: &mut Preview) {
     });
 }
 
+/// Keep combined amounts in the range the mobile clients can represent exactly.
+fn total_tokens<'a>(mut rows: impl Iterator<Item = &'a glance::ModelUsage>) -> Option<i64> {
+    rows.try_fold(0i64, |total, row| total.checked_add(row.tokens)).filter(|n| (0..=9_007_199_254_740_991).contains(n))
+}
+
 fn project(locale: &Locale, mut tasks: Vec<Task>, sources: &[Source], total: usize, now: i64) -> (Preview, Vec<Target>) {
     let mut data = Preview {
         available: !sources.is_empty(),
@@ -347,51 +359,57 @@ fn project(locale: &Locale, mut tasks: Vec<Task>, sources: &[Source], total: usi
         targets.push(task.target);
         data.tasks.push(Activity { title: task.title, detail: task.detail, waiting: task.waiting, opens: task.opens });
     }
-    let mut amounts: BTreeMap<(&str, &str), i64> = BTreeMap::new();
-    let mut known = false;
-    let mut partial = sources.len() < total;
-    let mut stale = false;
-    let mut day = None;
-    for source in sources {
-        let Some(usage) = source.usage.as_ref().filter(|u| u.today_until > now && now.saturating_sub(u.measured_at) < EXPIRED) else {
-            partial = true;
-            continue;
-        };
-        stale |= now.saturating_sub(usage.measured_at) >= STALE;
-        let calendar = (&usage.day, &usage.time_zone);
-        if day.get_or_insert(calendar) != &calendar {
-            let title = format!("{} · {} ({})", source.label, usage.day, usage.time_zone);
-            let count = usage.models.iter().fold(0i64, |sum, m| sum.saturating_add(m.tokens));
-            data.separate.push((title, tokens(count, locale)));
-            continue;
-        }
-        known = true;
-        for row in &usage.models {
-            let sum = amounts.entry((&row.provider, &row.model)).or_default();
-            *sum = sum.saturating_add(row.tokens);
-        }
-    }
-    let count = amounts.values().fold(0i64, |sum, value| sum.saturating_add(*value));
-    data.tokens = if known { tokens(count, locale) } else { "–".into() };
-    let mut amounts: Vec<_> = amounts.into_iter().collect();
-    amounts.sort_by_key(|(_, amount)| Reverse(*amount));
-    data.models = amounts
-        .into_iter()
-        .map(|((provider, model), amount)| {
-            let label = if provider == model {
-                provider_label(provider).to_string()
-            } else {
-                mighty_core::model_label::format(model).unwrap_or_else(|| model.to_string())
-            };
-            (label, tokens(amount, locale))
-        })
-        .collect();
+    // Match the phone's combinedTokens. Only disconnected hosts can be omitted from the
+    // total. A live but unsupported/expired host or a different calendar requires a per-host view.
+    let valid = |u: &&GlanceUsage| u.today_until > now && now.saturating_sub(u.measured_at) < EXPIRED;
+    let current = sources.iter().filter_map(|s| s.usage.as_ref()).filter(valid).collect::<Vec<_>>();
+    let missing = current.len() != sources.len();
+    let different = current.windows(2).any(|pair| pair[0].day != pair[1].day || pair[0].time_zone != pair[1].time_zone);
+    let stale = current.iter().any(|u| now.saturating_sub(u.measured_at) >= STALE);
+    let combined = total_tokens(current.iter().flat_map(|u| &u.models));
     let mut notes = vec![];
-    if partial && data.available {
+    if sources.len() < total && data.available {
         notes.push(locale.get("companion.preview.partial"));
     }
-    if !data.separate.is_empty() {
+    if missing || combined.is_none() {
+        notes.push(locale.get(if current.is_empty() { "companion.preview.unavailable" } else { "companion.preview.someUnavailable" }));
+    }
+    if different {
         notes.push(locale.get("companion.preview.separate"));
+    }
+    if let Some(count) = combined.filter(|_| !current.is_empty() && !missing && !different) {
+        let mut amounts: BTreeMap<(&str, &str), i64> = BTreeMap::new();
+        for usage in current {
+            for row in &usage.models {
+                let sum = amounts.entry((&row.provider, &row.model)).or_default();
+                *sum = sum.saturating_add(row.tokens);
+            }
+        }
+        data.tokens = tokens(count, locale);
+        let mut amounts: Vec<_> = amounts.into_iter().collect();
+        amounts.sort_by_key(|(_, amount)| Reverse(*amount));
+        data.models = amounts
+            .into_iter()
+            .map(|((provider, model), amount)| {
+                let label = if provider == model {
+                    provider_label(provider).to_string()
+                } else {
+                    mighty_core::model_label::format(model).unwrap_or_else(|| model.to_string())
+                };
+                (label, tokens(amount, locale))
+            })
+            .collect();
+    } else {
+        data.tokens = "–".into();
+        for source in sources {
+            if let Some(usage) = source.usage.as_ref().filter(valid) {
+                let title = format!("{} · {} ({})", source.label, usage.day, usage.time_zone);
+                let count = total_tokens(usage.models.iter()).map(|n| tokens(n, locale)).unwrap_or_else(|| "–".into());
+                data.separate.push((title, count));
+            } else {
+                data.separate.push((source.label.clone(), "–".into()));
+            }
+        }
     }
     if stale {
         notes.push(locale.get("companion.preview.stale"));
@@ -503,6 +521,31 @@ mod tests {
     }
 
     #[test]
+    fn an_old_connected_host_prevents_a_partial_total_while_a_disconnected_host_does_not() {
+        let l = Locale::new("en");
+        let sources = [source("one", &[("A", 600)], 12.0), Source { id: "old".into(), label: "old".into(), usage: None }];
+        let (data, _) = project(&l, vec![], &sources, 2, NOW);
+        assert_eq!(data.tokens, "–");
+        assert!(data.models.is_empty());
+        assert_eq!(data.separate[0].1, "600");
+        assert_eq!(data.separate[1], ("old".into(), "–".into()));
+        let (data, _) = project(&l, vec![], &sources[..1], 2, NOW);
+        assert_eq!(data.tokens, "600");
+        assert_eq!(data.models.len(), 1);
+        assert_eq!(data.note, l.get("companion.preview.partial"));
+        assert!(data.separate.is_empty());
+    }
+
+    #[test]
+    fn combined_tokens_stay_within_the_shared_integer_range() {
+        let sources = [source("one", &[("A", 9_007_199_254_740_991)], 12.0), source("two", &[("B", 1)], 23.0)];
+        let (data, _) = project(&Locale::new("en"), vec![], &sources, 2, NOW);
+        assert_eq!(data.tokens, "–");
+        assert!(data.models.is_empty());
+        assert_eq!(data.separate[1].1, "1");
+    }
+
+    #[test]
     fn midnight_time_zones_share_revocation_and_quota_expiration() {
         let l = Locale::new("en");
         let mut sources = [source("one", &[("A", 600)], 91.0), source("two", &[("B", 400)], 23.0)];
@@ -510,15 +553,20 @@ mod tests {
         other.time_zone = "UTC".into();
         other.quotas[0].resets_at = Some(NOW);
         let (data, _) = project(&l, vec![], &sources, 2, NOW);
-        assert_eq!(data.tokens, "600");
-        assert_eq!(data.separate[0].1, "400");
+        assert_eq!(data.tokens, "–");
+        assert!(data.models.is_empty());
+        assert_eq!(data.separate[0].1, "600");
+        assert_eq!(data.separate[1].1, "400");
         assert_eq!(data.quotas[1].used, None);
         let other = sources[1].usage.as_mut().unwrap();
         other.quota_state = "private".into();
         other.quotas.clear();
         other.today_until = NOW;
         let (data, _) = project(&l, vec![], &sources, 2, NOW);
-        assert!(data.separate.is_empty() && !data.note.is_empty());
+        assert_eq!(data.tokens, "–");
+        assert!(!data.note.is_empty());
+        assert_eq!(data.separate[0].1, "600");
+        assert_eq!(data.separate[1].1, "–");
         assert_eq!(data.quotas.len(), 1);
         assert_eq!(data.quota_note, l.get("companion.preview.somePrivate"));
         let first = sources[0].usage.as_mut().unwrap();
@@ -533,6 +581,22 @@ mod tests {
         assert_eq!(data.quota_note, l.get("companion.preview.stale"));
         let (data, _) = project(&l, vec![], &sources, 2, NOW + EXPIRED - STALE);
         assert_eq!(data.quotas[0].used, None);
+    }
+
+    #[test]
+    fn names_require_opt_in_and_are_never_inferred_from_a_prompt_or_loop_goal() {
+        use mighty_core::model::RunSession;
+        let mut pane = RunSession { title: Some("Review my proposed salary".into()), ..Default::default() };
+        assert!(task_name(&pane, None, true).is_none());
+        pane.title_mode = Some(mighty_core::rename::AUTOMATIC.into());
+        assert!(task_name(&pane, None, true).is_none());
+        pane.title_mode = Some(mighty_core::rename::FIXED.into());
+        pane.title = Some("Payroll".into());
+        assert!(task_name(&pane, None, false).is_none());
+        assert!(task_name(&pane, Some("Bot"), false).is_none());
+        assert_eq!(task_name(&pane, None, true).as_deref(), Some("Payroll"));
+        assert_eq!(task_name(&pane, Some("Bot"), true).as_deref(), Some("Bot"));
+        assert!(task_name(&pane, Some("mail@example.org"), true).is_none());
     }
 
     #[test]

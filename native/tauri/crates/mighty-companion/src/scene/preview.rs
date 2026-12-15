@@ -18,7 +18,11 @@ fn count(key: &str, n: usize) -> String {
 }
 
 fn today_label(models: usize) -> String {
-    if models == 1 { label("todayOne") } else { count("today", models) }
+    match models {
+        0 => label("todayOnly"),
+        1 => label("todayOne"),
+        n => count("today", n),
+    }
 }
 
 fn part(area: PetRect, start: f64, width: f64) -> PetRect {

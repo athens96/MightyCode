@@ -2108,6 +2108,7 @@
   "companion.preview.title": "At a glance",
   "companion.preview.today": "Today · {count} models",
   "companion.preview.todayOne": "Today · 1 model",
+  "companion.preview.todayOnly": "Today",
   "companion.preview.tokens": "tokens",
   "companion.preview.unavailable": "Unavailable",
   "companion.preview.unitLarge": "B",

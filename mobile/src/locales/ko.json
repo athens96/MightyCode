@@ -2108,6 +2108,7 @@
   "companion.preview.title": "한눈에",
   "companion.preview.today": "오늘 · 모델 {count}개",
   "companion.preview.todayOne": "오늘 · 모델 1개",
+  "companion.preview.todayOnly": "오늘",
   "companion.preview.tokens": "토큰",
   "companion.preview.unavailable": "미제공",
   "companion.preview.unitLarge": "억",
