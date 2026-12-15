@@ -226,6 +226,7 @@ fn write_manifest(path: &Path, program: &Path) -> Result<(), String> {
 pub type BrowserState = (Browser, bool, bool);
 
 /// Each browser's state on the Mac under `home`: found (its folder is there) and connected (our manifest is there).
+#[cfg(any(not(windows), test))]
 pub fn mac_state(home: &Path, program: &Path) -> Vec<BrowserState> {
     pure::mac_manifest_folders(home)
         .into_iter()
@@ -237,6 +238,7 @@ pub fn mac_state(home: &Path, program: &Path) -> Vec<BrowserState> {
 }
 
 /// The manifests written for every browser found on the Mac under `home`: how many, or the first error.
+#[cfg(any(not(windows), test))]
 pub fn install_mac(home: &Path, program: &Path) -> Result<usize, String> {
     let mut written = 0;
     for (browser, folder) in pure::mac_manifest_folders(home) {
@@ -257,7 +259,7 @@ mod windows_registry {
     pub fn default_value(registry: &CurrentUserRegistry, key: &str) -> Option<String> {
         let values = registry.values(key).ok()?;
         let value = values.into_iter().find(|value| value.name.is_empty())?;
-        let units: Vec<u16> = value.data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        let units: Vec<u16> = value.data.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
         Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
     }
 
