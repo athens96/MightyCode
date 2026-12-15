@@ -103,6 +103,145 @@ it('keeps the named chat and sends only the selected room and existing request o
   expect(toggle().getAttribute('aria-pressed')).toBe('false');
 });
 
+it('keeps web tests local until Playwright is available and rechecks when Components closes', async () => {
+  let close!: () => void;
+  const settings = new Promise<void>(resolve => { close = resolve; });
+  const call = await mount(vi.fn()
+    .mockResolvedValueOnce({ state: 'playwright' })
+    .mockReturnValueOnce(settings)
+    .mockResolvedValueOnce({ state: 'ready', url: 'http://localhost:4100/' })
+    .mockResolvedValue({ paneId: 'p' }));
+  click('composer-computer');
+  expect(testId('computer-test')?.textContent).toBe('웹 테스트');
+  await act(async () => testId('computer-test').click());
+  expect(call).toHaveBeenCalledExactlyOnceWith('webTestStatus', { paneId: 'p' });
+  expect(container.textContent).toContain('playwright-cli');
+  const url = 'http://localhost:4100/search';
+  type(subject() as HTMLInputElement, url);
+  enter();
+  expect(primary().disabled).toBe(true);
+  click('computer-test-settings');
+  expect(call.mock.calls).toEqual([['webTestStatus', { paneId: 'p' }], ['openSettings', { category: 'tools' }]]);
+  await act(async () => close());
+  expect(call.mock.calls[2]).toEqual(['webTestStatus', { paneId: 'p' }]);
+  expect(subject().value).toBe(url);
+  expect(primary().disabled).toBe(false);
+  expect(store.getState().pending.p).toBeUndefined();
+  await act(async () => primary().click());
+  expect(call).toHaveBeenCalledTimes(4);
+  expect(call).toHaveBeenLastCalledWith('computerUseSend', {
+    paneId: 'p', workspaceId: 'w', provider: 'codex', permissionMode: 'onRequest',
+    botHandle: '도우미', resumeId: 'thread', text: session.draft, scenario: 'test', subject: url,
+  });
+  expect(editor().value).toBe('');
+  expect(toggle().getAttribute('aria-pressed')).toBe('false');
+});
+
+it('requires a local development URL and a written test even when Playwright is ready', async () => {
+  const call = await mount(vi.fn().mockResolvedValue({ state: 'ready', url: 'http://localhost:4100/' }));
+  click('composer-computer');
+  await act(async () => testId('computer-test').click());
+  expect(subject().value).toBe('http://localhost:4100/');
+  type(editor(), '');
+  expect(primary().disabled).toBe(true);
+  expect(editor().placeholder).toContain('검색');
+  type(editor(), '검색 결과를 확인해 줘');
+  for (const url of [
+    '', 'https://example.org', 'file:///etc/hosts', 'http://localhost.example.org', 'http://127.0.0.2',
+    'http://127.1', 'http://2130706433', 'http://localhost:0', 'http://localhost:65536',
+    'http://user:pass@localhost:4100', 'http://@localhost:4100', 'http://localhost:4100\\@example.com',
+    'http://localhost:4100/a b', 'http://localhost:4100/?%74oken=hidden', 'http://localhost:4100/#/home?access_TOKEN=x',
+  ]) {
+    type(subject() as HTMLInputElement, url);
+    expect(primary().disabled, url).toBe(true);
+    enter();
+  }
+  for (const url of ['https://localhost', 'http://127.0.0.1:4100/search?q=demo', 'https://[::1]:4100/#/search']) {
+    type(subject() as HTMLInputElement, url);
+    expect(primary().disabled, url).toBe(false);
+  }
+  expect(call).toHaveBeenCalledExactlyOnceWith('webTestStatus', { paneId: 'p' });
+});
+
+it('rechecks missing tools and ignores old readiness after a session change', async () => {
+  let stale!: (result: unknown) => void;
+  const first = new Promise<unknown>(resolve => { stale = resolve; });
+  const call = await mount(vi.fn()
+    .mockReturnValueOnce(first)
+    .mockResolvedValueOnce({ state: 'node' })
+    .mockResolvedValueOnce({ state: 'browser' })
+    .mockRejectedValueOnce(new Error('probe failed'))
+    .mockResolvedValueOnce({ state: 'ready', url: 'https://example.com' }));
+  click('composer-computer');
+  click('computer-test');
+  type(subject() as HTMLInputElement, 'http://127.0.0.1:4100/');
+  expect(primary().disabled).toBe(true);
+  enter();
+  await act(async () => snapshot({ ...session, resumeId: 'new' }));
+  await act(async () => stale({ state: 'ready', url: 'http://localhost:4000/' }));
+  expect(subject().value).toBe('');
+  expect(container.textContent).toContain('Node.js');
+  expect(primary().disabled).toBe(true);
+  await act(async () => testId('computer-test-recheck').click());
+  expect(container.textContent).toContain('agent-browser');
+  expect(container.textContent).toContain('Chrome for Testing');
+  expect(primary().disabled).toBe(true);
+  click('computer-web');
+  expect(subject().value).toBe('');
+  await act(async () => testId('computer-test').click());
+  expect(primary().disabled).toBe(true);
+  await act(async () => testId('computer-test-recheck').click());
+  expect(subject().value).toBe('');
+  expect(primary().disabled).toBe(true);
+  expect(call.mock.calls.map(([method]) => method)).toEqual(Array(5).fill('webTestStatus'));
+});
+
+it('invalidates a ready test while Settings is open and checks again even when opened from the sidebar', async () => {
+  const call = await mount(vi.fn()
+    .mockResolvedValueOnce({ state: 'ready', url: 'http://localhost:41000/' })
+    .mockResolvedValueOnce({ state: 'playwright' }));
+  click('composer-computer');
+  await act(async () => testId('computer-test').click());
+  expect(primary().disabled).toBe(false);
+  act(() => store.dispatch({ kind: 'native', id: 'settings', place: 'surface',
+    view: { kind: 'dialog', title: 'Settings', sections: [] } }));
+  expect(primary().disabled).toBe(true);
+  enter();
+  await act(async () => store.dispatch({ kind: 'native', id: 'settings', view: null }));
+  expect(container.textContent).toContain('playwright-cli');
+  expect(primary().disabled).toBe(true);
+  expect(call.mock.calls.map(([method]) => method)).toEqual(['webTestStatus', 'webTestStatus']);
+});
+
+it('keeps a refused Windows Claude test in this chat without queuing or falling back', async () => {
+  applyHostPush({ kind: 'host', platform: 'windows', surfaces: { terminal: 'web' } });
+  const url = 'http://localhost:41000/';
+  const call = await mount(vi.fn()
+    .mockResolvedValueOnce({ state: 'browser' })
+    .mockResolvedValueOnce({ state: 'ready' })
+    .mockRejectedValueOnce(new Error('포트 확인 필요'))
+    .mockResolvedValue(undefined), {
+    ...session, provider: 'claude', bot: null, settings: { ...session.settings, permissionMode: 'acceptEdits' },
+  });
+  act(() => store.dispatch({ kind: 'composer', state: { ...state, pills: { ...state.pills!, provider: 'claude' } } }));
+  click('composer-computer');
+  await act(async () => testId('computer-test').click());
+  expect(container.textContent).toContain('Edge');
+  type(subject() as HTMLInputElement, url);
+  await act(async () => testId('computer-test-recheck').click());
+  enter({ ctrlKey: true });
+  await act(async () => primary().click());
+  expect(call.mock.calls.map(([method]) => method)).toEqual(['webTestStatus', 'webTestStatus', 'computerUseSend', 'updateDraft']);
+  expect(call).toHaveBeenNthCalledWith(3, 'computerUseSend', expect.objectContaining({
+    provider: 'claude', permissionMode: 'acceptEdits', scenario: 'test', subject: url, text: session.draft,
+  }));
+  expect(call).toHaveBeenLastCalledWith('updateDraft', { paneId: 'p', text: session.draft });
+  expect(container.textContent).toContain('포트 확인 필요');
+  expect(subject().value).toBe(url);
+  expect(editor().value).toBe(session.draft);
+  expect(store.getState().pending.p).toBeUndefined();
+});
+
 it('uses the ordinary send route only after a deliberate close, preserving the request', async () => {
   const call = await mount(vi.fn().mockResolvedValue({ state, outcome: 'started', draft: '' }));
   click('composer-computer');

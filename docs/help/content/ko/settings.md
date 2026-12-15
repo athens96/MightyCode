@@ -307,6 +307,11 @@ triggers:
 | agent-browser (브라우저, 기본) | 브라우저 | 없음 | 없음 | Apache-2.0 |
 | playwright-cli (브라우저, 대안) | 브라우저 | 없음 | 없음 | Apache-2.0 |
 
+[{{ui:computerUse.chat.test}}](layout.md#web-test)를 쓰려면 **{{ui:settings.components.groupTools}}**에서 **{{ui:computerUse.item.playwrightCli.title}}**의 **{{ui:settings.components.installButton}}** 단추를 누르세요. 공식 스킬도 함께 설치되며 테스트는 이 CLI에 포함된 Playwright를 사용합니다. Node.js가 없다는 안내가 나오면 **{{ui:setup.item.node.title}}**도 설치하세요.
+
+- {{platform:mac}} Chrome for Testing이 없으면 **{{ui:computerUse.item.agentBrowser.title}}** 항목을 설치하세요. 이미 설치된 경우 **{{ui:settings.components.filterAll}}**를 선택하고 해당 줄을 펼쳐 **{{ui:setup.button.update}}**를 누르세요.
+- {{platform:windows}} 설치된 Microsoft Edge나 Chrome을 새 프로필로 실행합니다.
+
 - 새로 설치하는 사람에게는 기본 도구가 미리 체크되어 있습니다. 이미 쓰던 사람에게는 업데이트 뒤 한 번 "새 기본 도구" 안내가 나옵니다. 어느 쪽이든 조용히 설치하지 않고, 실행할 명령을 확인 창에 먼저 보여 줍니다.
 - 에이전트가 화면을 조작하려면 Mac에서 손쉬운 사용과 화면 기록 권한이 필요합니다. 없으면 창에 안내와 설정을 여는 단추가 나옵니다. 권한 창은 에이전트가 열지 않고, 사람이 허용합니다.
 - 화면을 조작하는 동안 창 머리에 점과 한 줄이 나옵니다. 읽기 전용·계획 모드와 무인 실행(루프, 봇, 예약)에서는 화면 조작 명령(`cua-driver`, `agent-desktop`)을 거절합니다. 무인 실행에서는 보이는 이름으로 막는 가짜 실행 파일을 PATH 앞에 두므로 전체 접근이어도 같습니다.
