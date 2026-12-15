@@ -235,25 +235,37 @@ impl CompanionPet {
         if decoded.width() != self.width || decoded.height() != self.height {
             return Err(failed());
         }
-        let rgba = decoded.to_rgba8();
-        let mut bgra = Vec::with_capacity(rgba.len());
-        let mut clear = false;
-        for pixel in rgba.pixels() {
-            let [r, g, b, a] = pixel.0;
-            clear |= a < 255;
-            let premultiply = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
-            bgra.extend_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
-        }
-        if !clear {
-            return Err(failed());
-        }
-        Ok(PetBitmap {
-            key: format!("{}@{}", self.id, self.image.len()),
-            width: self.width,
-            height: self.height,
-            bgra: std::sync::Arc::new(bgra),
-        })
+        bitmap(decoded, format!("{}@{}", self.id, self.image.len()), true).ok_or_else(failed)
     }
+}
+
+fn bitmap(decoded: image::DynamicImage, key: String, needs_alpha: bool) -> Option<PetBitmap> {
+    let mut rgba = decoded.into_rgba8();
+    let mut clear = false;
+    for pixel in rgba.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        clear |= a < 255;
+        let premultiply = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
+        pixel.0 = [premultiply(b), premultiply(g), premultiply(r), a];
+    }
+    (!needs_alpha || clear).then(|| PetBitmap {
+        key,
+        width: rgba.width(),
+        height: rgba.height(),
+        bgra: std::sync::Arc::new(rgba.into_raw()),
+    })
+}
+
+/// Only accept a bounded MC-420 thumbnail. Opaque images are valid here, unlike a pet sprite.
+pub fn thumbnail_png(bytes: &[u8]) -> Option<PetBitmap> {
+    use sha2::{Digest, Sha256};
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let (width, height) = reader.into_dimensions().ok()?;
+    if !(1..=480).contains(&width) || !(1..=480).contains(&height) {
+        return None;
+    }
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    bitmap(decoded, format!("preview-{:x}", Sha256::digest(bytes)), false)
 }
 
 /// `CompanionPreview` (WinUI): the atlas's first cell, 192 × 208, as a PNG (the settings' preview).

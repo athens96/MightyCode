@@ -1,9 +1,5 @@
-//! Which agent the pet follows and what its bubble does (C# WinUI\MainWindow.Companion.cs `RefreshCompanion` and the pager's and the
-//! pet's actions in `CompanionAction`; the Mac's CompanionBubbleController.swift:4-38, AgentCompanionViews.swift:130-155): only Claude
-//! panes; the pinned page while its agent is busy, else the most pressing agent (waiting, then working, then failed, then finished; the
-//! latest seen among equals); a new request or another agent opens the bubble; a finished run shows its result for six seconds, the pet
-//! jumping, then puts the bubble away; a click on the pet cancels that. The app reads its panes and requests into [`Agent`]s; this keeps
-//! the choice between refreshes. Times are seconds on the caller's clock. Owner: W8-E.
+//! Which pane the pet follows, and the panel the user chose. A request temporarily covers the panel. It never takes over the
+//! user's place in the pager, the preview's source, or the completion countdown. Times are seconds on the caller's clock.
 
 use mighty_core::model::AgentActivity;
 use sha2::{Digest, Sha256};
@@ -23,6 +19,15 @@ pub struct Agent {
     pub last_observed: Option<i64>,
 }
 
+/// A manual click is independent of the preference for opening progress automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Panel {
+    #[default]
+    Closed,
+    Progress,
+    Preview,
+}
+
 /// What a refresh decided.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Followed {
@@ -37,8 +42,10 @@ pub struct Followed {
     pub count: usize,
     /// The animation row.
     pub row: i32,
-    /// The task bubble is open (a request shows itself regardless).
-    pub bubble: bool,
+    /// Which view is underneath any request.
+    pub panel: Panel,
+    /// A short, automatic result notice may show a finished pane. Manual progress instead shows an empty state when idle.
+    pub celebrating: bool,
 }
 
 /// The choice kept between refreshes (C#'s `companionPinned`, `companionShown`, `companionAutomatic`, `companionIdentity`,
@@ -50,7 +57,11 @@ pub struct Follower {
     automatic: Option<String>,
     identity: Option<(Option<String>, Option<i64>, bool)>,
     hide_at: Option<f64>,
-    bubble: bool,
+    panel: Panel,
+    /// The source at the moment the preview was opened. Nothing else may supply its local results.
+    preview_source: Option<String>,
+    /// Time and selected pane of the first outstanding request, until the last one goes.
+    interrupt: Option<(f64, String)>,
     row: i32,
     animation_start: f64,
 }
@@ -60,13 +71,47 @@ fn busy(status: &str) -> bool {
 }
 
 impl Follower {
-    /// C# `InitializeCompanionAsync`: the bubble starts as the task setting says.
-    pub fn new(shows_task: bool) -> Follower {
-        Follower { bubble: shows_task, ..Follower::default() }
+    /// The opening preference is evaluated when the panes first arrive. An empty desktop starts with just its pet.
+    pub fn panel(&self) -> Panel {
+        self.panel
     }
 
-    /// C# `RefreshCompanion`'s choice, at `now`.
+    pub fn preview_source(&self) -> Option<&str> {
+        self.preview_source.as_deref()
+    }
+
+    /// The request pager overrides even a pinned agent. Its presses never select tasks underneath it.
+    pub fn refresh_with_requests(&mut self, agents: &[Agent], requests: &[String], shows_task: bool, now: f64) -> Followed {
+        if let Some(first) = requests.first() {
+            let (_, selected) = self.interrupt.get_or_insert_with(|| (now, first.clone()));
+            if !requests.contains(selected) {
+                selected.clone_from(first);
+            }
+            let id = selected.clone();
+            let position = carousel::position(Some(&id), requests).filter(|_| requests.len() > 1).unwrap_or_default();
+            self.set_row(animation::row("waiting", None, false), now);
+            return Followed {
+                shown: Some(id),
+                status: "waiting".into(),
+                active: requests.to_vec(),
+                position,
+                count: if position > 0 { requests.len() } else { 0 },
+                row: self.row,
+                panel: self.panel,
+                celebrating: false,
+            };
+        }
+        self.refresh(agents, shows_task, now)
+    }
+
     pub fn refresh(&mut self, agents: &[Agent], shows_task: bool, now: f64) -> Followed {
+        let restoring = self.interrupt.take();
+        if let Some((since, _)) = &restoring {
+            if let Some(deadline) = &mut self.hide_at {
+                *deadline += (now - since).max(0.0);
+            }
+            self.pinned.clone_from(&self.shown);
+        }
         let active: Vec<String> = agents.iter().filter(|a| busy(&a.status)).map(|a| a.id.clone()).collect();
         // OrderByDescending(Priority).ThenByDescending(LastObservedAt).FirstOrDefault(): the first of the greatest.
         let mut automatic: Option<&Agent> = None;
@@ -86,21 +131,32 @@ impl Follower {
         let identity = (current.map(|a| a.id.clone()), current.and_then(|a| a.started), status == "completed");
         if self.identity.as_ref() != Some(&identity) {
             self.identity = Some(identity);
-            self.bubble = current.is_some() && shows_task;
-            self.hide_at = (status == "completed").then_some(now + 6.0);
+            self.hide_at = None;
+            // The first refresh after the last request restores the covered screen. The next genuine run change can open it again.
+            if self.panel != Panel::Preview
+                && restoring.is_none()
+                && shows_task
+                && (busy(&status) || status == "completed" || status == "error")
+            {
+                self.panel = Panel::Progress;
+                self.hide_at = (status == "completed").then_some(now + 6.0);
+            }
         }
-        let row = animation::row(&status, current.and_then(|a| a.activity.as_ref()), self.hide_at.is_some_and(|hide| hide > now));
+        if self.hide_at.is_some_and(|hide| hide <= now) {
+            self.close();
+        }
+        let celebrating = self.hide_at.is_some();
+        self.set_row(animation::row(&status, current.and_then(|a| a.activity.as_ref()), celebrating), now);
+        let position = if active.len() > 1 { carousel::position(self.shown.as_deref(), &active).unwrap_or(0) } else { 0 };
+        let count = if position > 0 { active.len() } else { 0 };
+        Followed { shown: self.shown.clone(), status, active, position, count, row: self.row, panel: self.panel, celebrating }
+    }
+
+    fn set_row(&mut self, row: i32, now: f64) {
         if row != self.row {
             self.row = row;
             self.animation_start = now;
         }
-        if self.hide_at.is_some_and(|hide| hide <= now) {
-            self.bubble = false;
-            self.hide_at = None;
-        }
-        let position = if active.len() > 1 { carousel::position(self.shown.as_deref(), &active).unwrap_or(0) } else { 0 };
-        let count = if position > 0 { active.len() } else { 0 };
-        Followed { shown: self.shown.clone(), status, active, position, count, row: self.row, bubble: self.bubble }
     }
 
     /// Seconds into the current row's loop (for [`crate::pet::frame`]).
@@ -112,18 +168,42 @@ impl Follower {
         self.shown.as_deref()
     }
 
-    /// A click on the pet (`toggle`): with the task setting off it is turned on (the caller saves it: true) and the bubble opens; else
-    /// the bubble opens or closes. Either way a finished run's bubble no longer puts itself away.
-    pub fn toggle(&mut self, shows_task: bool) -> bool {
-        let turn_on = !shows_task;
-        self.bubble = if turn_on { true } else { !self.bubble };
-        self.hide_at = None;
-        turn_on
+    /// Each press/release on the pet advances once, even if there is no agent or automatic notices are disabled.
+    pub fn advance(&mut self) {
+        let source = self.shown.clone();
+        self.advance_from(source.as_deref());
     }
 
-    /// The task setting switched: the bubble follows it.
+    /// When progress is empty the app supplies the currently selected conversation, never a random finished pane.
+    pub fn advance_from(&mut self, source: Option<&str>) {
+        if self.interrupt.is_some() {
+            return;
+        }
+        self.hide_at = None;
+        match self.panel {
+            Panel::Closed => self.panel = Panel::Progress,
+            Panel::Progress => {
+                self.panel = Panel::Preview;
+                self.preview_source = source.map(str::to_string);
+            }
+            Panel::Preview => self.close(),
+        }
+    }
+
+    pub fn close(&mut self) {
+        if self.interrupt.is_none() {
+            self.hide_at = None;
+            self.panel = Panel::Closed;
+            self.preview_source = None;
+        }
+    }
+
+    /// Explicitly switching the preference may dismiss a progress card but leaves a manually opened preview intact.
     pub fn set_bubble(&mut self, open: bool) {
-        self.bubble = open;
+        if self.panel != Panel::Preview && self.interrupt.is_none() {
+            self.hide_at = None;
+            self.panel = if open && self.shown.is_some() { Panel::Progress } else { Panel::Closed };
+        }
     }
 
     /// The pager's raised hand (`pending`): the first other agent with a request becomes the page.
@@ -134,7 +214,11 @@ impl Follower {
     /// `previous` or `next` among `pages` (the busy agents and those with a request): pinned there, unless it is the one the pet would
     /// follow anyway.
     pub fn page(&mut self, pages: &[String], offset: i64) {
-        if let Some(next) = carousel::step(self.shown.as_deref(), pages, offset) {
+        if let Some((_, selected)) = &mut self.interrupt {
+            if let Some(next) = carousel::step(Some(selected), pages, offset) {
+                *selected = next;
+            }
+        } else if let Some(next) = carousel::step(self.shown.as_deref(), pages, offset) {
             self.pinned = if Some(&next) == self.automatic.as_ref() { None } else { Some(next) };
         }
     }

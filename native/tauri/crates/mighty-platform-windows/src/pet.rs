@@ -66,7 +66,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR};
 use windows_numerics::{Matrix3x2, Vector2};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture};
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK};
 
 /// Frames in a row the system refused, and how many of them (three seconds' worth) end the pet (C# `RefusedFrames`).
 const REFUSED_FRAMES: u32 = 36;
@@ -286,6 +290,7 @@ struct Shared {
     commands: Mutex<VecDeque<Command>>,
     events: Mutex<Option<Events>>,
     closed: AtomicBool,
+    locked: AtomicBool,
     capture: Mutex<PetCapture>,
     /// A caller asked for the window's picture (the smoke): from then on each frame is copied for it (review M3).
     capture_wanted: AtomicBool,
@@ -429,6 +434,7 @@ fn run(text: Arc<Text>, ready: std::sync::mpsc::Sender<Result<Arc<Shared>>>) {
                 (sender, Some(receiver))
             })),
             closed: AtomicBool::new(false),
+            locked: AtomicBool::new(false),
             capture: Mutex::default(),
             capture_wanted: AtomicBool::new(false),
             frames: AtomicU64::new(0),
@@ -456,6 +462,8 @@ fn run(text: Arc<Text>, ready: std::sync::mpsc::Sender<Result<Arc<Shared>>>) {
                 pending_show: false,
             })
         });
+        // Keep previews out of the next frame while the user's session is locked.
+        let _ = WTSRegisterSessionNotification(hwnd.0, NOTIFY_FOR_THIS_SESSION);
         let _ = ready.send(Ok(shared.clone()));
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
@@ -708,11 +716,13 @@ impl Window {
                 }
                 Some(LRESULT(1))
             }
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 self.pressed = true;
+                // The double click is the second press. Capture covers a drag or cancellation on it too.
                 // SAFETY: this thread's own window takes the pointer until the button goes up.
                 unsafe { SetCapture(self.hwnd.0) };
-                self.shared.emit(PetEvent::Pressed(self.pointer(lparam)));
+                let pointer = self.pointer(lparam);
+                self.shared.emit(if message == WM_LBUTTONDBLCLK { PetEvent::DoubleClicked(pointer) } else { PetEvent::Pressed(pointer) });
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE => {
@@ -729,12 +739,22 @@ impl Window {
                 self.shared.emit(PetEvent::Released(pointer));
                 Some(LRESULT(0))
             }
-            WM_LBUTTONDBLCLK => {
-                self.shared.emit(PetEvent::DoubleClicked(self.pointer(lparam)));
-                Some(LRESULT(0))
-            }
             WM_RBUTTONUP => {
                 self.shared.emit(PetEvent::RightClicked(self.pointer(lparam)));
+                Some(LRESULT(0))
+            }
+            WM_WTSSESSION_CHANGE => {
+                match wparam.0 as u32 {
+                    WTS_SESSION_LOCK => {
+                        self.shared.locked.store(true, Ordering::SeqCst);
+                        self.pressed = false;
+                        // SAFETY: release only this window thread's capture.
+                        unsafe { ReleaseCapture() };
+                        self.shared.emit(PetEvent::Cancelled);
+                    }
+                    WTS_SESSION_UNLOCK => self.shared.locked.store(false, Ordering::SeqCst),
+                    _ => {}
+                }
                 Some(LRESULT(0))
             }
             WM_CANCELMODE | WM_CAPTURECHANGED => {
@@ -793,6 +813,10 @@ impl Window {
 /// gives the pointer back. A message that arrives while the window is busy drawing (a change of display inside `UpdateLayeredWindow`)
 /// is noted for after the draw, never handled inside it.
 unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_DESTROY {
+        // SAFETY: unregister before destruction even during a nested DestroyWindow callback.
+        unsafe { WTSUnRegisterSessionNotification(hwnd.0) };
+    }
     let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         WINDOW.with(|window| match window.try_borrow_mut() {
             Ok(mut window) => window.as_mut().filter(|w| w.hwnd == hwnd).and_then(|w| w.message(message, wparam, lparam)),
@@ -844,6 +868,7 @@ struct Renderer {
     round: Option<ID2D1StrokeStyle>,
     atlas: Option<String>,
     cells: HashMap<(u32, u32), ID2D1Bitmap>,
+    picture: Option<(String, ID2D1Bitmap)>,
     brushes: HashMap<u32, ID2D1SolidColorBrush>,
 }
 
@@ -860,7 +885,16 @@ impl Renderer {
         // SAFETY: a single-threaded factory used only on this window's thread.
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }.map_err(|e| failed("Direct2D", e))?;
-        Ok(Renderer { factory, target: None, text, round: None, atlas: None, cells: HashMap::new(), brushes: HashMap::new() })
+        Ok(Renderer {
+            factory,
+            target: None,
+            text,
+            round: None,
+            atlas: None,
+            cells: HashMap::new(),
+            picture: None,
+            brushes: HashMap::new(),
+        })
     }
 
     /// The DC render target: the system's renderer, the software one where it cannot make one.
@@ -883,6 +917,7 @@ impl Renderer {
                 Ok(target) => {
                     self.target = Some((target.clone(), kind));
                     self.cells.clear();
+                    self.picture = None;
                     self.brushes.clear();
                     return Ok(target);
                 }
@@ -899,6 +934,9 @@ impl Renderer {
         if self.atlas.as_deref() != scene.atlas.as_ref().map(|a| a.key.as_str()) {
             self.atlas = scene.atlas.as_ref().map(|a| a.key.clone());
             self.cells.clear();
+        }
+        if scene.group("preview-picture").is_none() {
+            self.picture = None;
         }
         // SAFETY: Direct2D calls on this thread's target bound to the window's memory DC, between BeginDraw and EndDraw.
         unsafe {
@@ -918,6 +956,7 @@ impl Renderer {
                     if let Ok(target) = self.factory.CreateDCRenderTarget(&properties) {
                         self.target = Some((target, D2D1_RENDER_TARGET_TYPE_SOFTWARE));
                         self.cells.clear();
+                        self.picture = None;
                         self.brushes.clear();
                         return self.render(dc, width, height, scene);
                     }
@@ -973,6 +1012,16 @@ impl Renderer {
     }
 
     fn cell(&mut self, target: &ID2D1RenderTarget, atlas: &PetBitmap, cell: &PetRect) -> Option<ID2D1Bitmap> {
+        let key = (cell.x as u32, cell.y as u32);
+        if let Some(bitmap) = self.cells.get(&key) {
+            return Some(bitmap.clone());
+        }
+        let bitmap = Self::bitmap(target, atlas, cell)?;
+        self.cells.insert(key, bitmap.clone());
+        Some(bitmap)
+    }
+
+    fn bitmap(target: &ID2D1RenderTarget, atlas: &PetBitmap, cell: &PetRect) -> Option<ID2D1Bitmap> {
         let (x, y, w, h) = (cell.x as u32, cell.y as u32, cell.width as u32, cell.height as u32);
         if w == 0 || h == 0 || x.checked_add(w)? > atlas.width || y.checked_add(h)? > atlas.height {
             return None;
@@ -981,9 +1030,6 @@ impl Renderer {
         let last = (y + h - 1) as usize * stride + (x + w) as usize * 4;
         if atlas.bgra.len() < last || atlas.bgra.len() != stride.checked_mul(atlas.height as usize)? {
             return None;
-        }
-        if let Some(bitmap) = self.cells.get(&(x, y)) {
-            return Some(bitmap.clone());
         }
         let pitch = atlas.width * 4;
         let offset = y as usize * stride + x as usize * 4;
@@ -1003,7 +1049,6 @@ impl Renderer {
             )
         }
         .ok()?;
-        self.cells.insert((x, y), bitmap.clone());
         Some(bitmap)
     }
 
@@ -1094,6 +1139,15 @@ impl Renderer {
                         && let Some(brush) = self.brush(target, *ink)
                     {
                         target.DrawTextLayout(origin, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    }
+                }
+                PetItem::Picture { bitmap, dest } => {
+                    if self.picture.as_ref().is_none_or(|(key, _)| *key != bitmap.key) {
+                        let full = PetRect::new(0.0, 0.0, f64::from(bitmap.width), f64::from(bitmap.height));
+                        self.picture = Self::bitmap(target, bitmap, &full).map(|source| (bitmap.key.clone(), source));
+                    }
+                    if let Some((_, source)) = &self.picture {
+                        target.DrawBitmap(source, Some(&rect_f(dest)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
                     }
                 }
                 PetItem::Sprite { cell, dest, opacity } => {
@@ -1243,6 +1297,9 @@ impl PetWindow for WindowsPet {
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
         }
         Ok((f64::from(x) / 96.0).clamp(1.0, 4.0))
+    }
+    fn visible(&self) -> bool {
+        !self.shared.locked.load(Ordering::SeqCst)
     }
     fn measure(&self) -> Arc<dyn PetMeasure> {
         Arc::new(DirectWriteMeasure(self.shared.text.clone()))

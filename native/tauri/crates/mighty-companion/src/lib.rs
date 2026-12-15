@@ -30,6 +30,7 @@ pub mod layout;
 pub mod pet;
 pub mod plan;
 pub mod prefs;
+pub mod preview;
 pub mod progress;
 pub mod scene;
 
@@ -132,6 +133,10 @@ pub struct Companion {
     /// as last drawn.
     progress_scroll: Option<f64>,
     progress_box: PlanBox,
+    /// A preview has its own scroll viewport. Its wider panel can shift horizontally at a screen edge without moving the pet.
+    preview_box: PlanBox,
+    preview_width: Option<f64>,
+    pet_shift: i32,
     menu_items: Vec<(PetRect, String, String)>,
     menu_area: PetRect,
     menu_open: bool,
@@ -174,6 +179,9 @@ impl Default for Companion {
             plan: PlanBox::default(),
             progress_scroll: None,
             progress_box: PlanBox::default(),
+            preview_box: PlanBox::default(),
+            preview_width: None,
+            pet_shift: 0,
             menu_items: vec![],
             menu_area: PetRect::default(),
             menu_open: false,
@@ -256,6 +264,11 @@ impl Companion {
         if key(self.card.as_ref()) != key(value.as_ref()) || request(self.card.as_ref()) != request(value.as_ref()) {
             self.progress_scroll = None;
         }
+        if let Some(next) = value.as_ref().and_then(|c| c.preview.as_ref())
+            && self.preview().is_none_or(|current| current.page != next.page)
+        {
+            self.preview_box = PlanBox::default();
+        }
         self.card = value;
         self.show_bubble = shown;
         if ticked && shown {
@@ -290,9 +303,13 @@ impl Companion {
         self.ticks += 1;
     }
 
+    fn preview(&self) -> Option<&preview::Preview> {
+        self.card.as_ref().filter(|c| self.show_bubble && c.approval.is_none()).and_then(|card| card.preview.as_deref())
+    }
+
     /// The bubble's fixed height, none while the task bubble is folded to its heading (MC-87): folded, it is only as tall as that.
     fn task_fixed(&self) -> Option<f64> {
-        self.fixed_height.filter(|_| !self.card.as_ref().is_some_and(|c| c.task_collapsed && c.approval.is_none()))
+        self.fixed_height.filter(|_| !self.card.as_ref().is_some_and(|c| c.task_collapsed && c.approval.is_none() && c.preview.is_none()))
     }
 
     fn tall(&self) -> bool {
@@ -301,7 +318,7 @@ impl Companion {
 
     /// The progress card over the task bubble and whether it is folded: none over a request or with the bubble away.
     fn progress(&self) -> Option<(&CompanionProgress, bool)> {
-        let card = self.card.as_ref().filter(|c| self.show_bubble && c.approval.is_none())?;
+        let card = self.card.as_ref().filter(|c| self.show_bubble && c.approval.is_none() && c.preview.is_none())?;
         card.progress.as_ref().map(|p| (p, card.progress_collapsed))
     }
 
@@ -321,7 +338,8 @@ impl Companion {
 
     /// The approval is never narrower than the default.
     fn drawn_width(&self) -> f64 {
-        if self.tall() { layout::approval_width(Some(f64::from(self.width))) } else { f64::from(self.width) }
+        self.preview_width
+            .unwrap_or_else(|| if self.tall() { layout::approval_width(Some(f64::from(self.width))) } else { f64::from(self.width) })
     }
 
     /// The bubble stands on the pet: 2 above its frame, 12 in from each side of the window.
@@ -337,11 +355,21 @@ impl Companion {
     /// The pet's 125 × 135 frame, centred at the bottom above the 8 of padding.
     fn pet_area(&self) -> PetRect {
         PetRect::new(
-            (self.panel_width - layout::PET_WIDTH) / 2.0,
+            (self.panel_width - layout::PET_WIDTH) / 2.0 + f64::from(self.pet_shift) / self.scale,
             self.height - layout::PADDING - layout::PET_HEIGHT,
             layout::PET_WIDTH,
             layout::PET_HEIGHT,
         )
+    }
+
+    /// Project a wider preview back to the origin of the ordinary task window before saving a drag.
+    fn saved_left(&self) -> i32 {
+        if self.preview_width.is_some() {
+            let width = ((f64::from(self.width) + 2.0 * layout::SIDE_PADDING) * self.scale).ceil() as i32;
+            self.left + self.pixel_width / 2 + self.pet_shift - width / 2
+        } else {
+            self.left
+        }
     }
 
     /// The saved top is the one of the window around a bubble that follows its content, so the pet returns where it stood.
@@ -365,13 +393,31 @@ impl Companion {
         }
         self.fit_pending = false;
         let origin = from.unwrap_or((self.left, self.top, self.pixel_width, self.pixel_height));
-        let screen = self.work_area(LogicalPoint { x: f64::from(origin.0 + origin.2 / 2), y: f64::from(origin.1 + origin.3 - 64) });
+        let center = origin.0 + origin.2 / 2 + self.pet_shift;
+        let screen = self.work_area(LogicalPoint { x: f64::from(center), y: f64::from(origin.1 + origin.3 - 64) });
+        let was_preview = self.preview_width.is_some();
+        self.preview_width = self.preview().map(|view| {
+            let wanted = if view.zoomed() {
+                view.width().max(f64::from(self.width))
+            } else if self.width == layout::DEFAULT_WIDTH as i32 {
+                view.width()
+            } else {
+                f64::from(self.width)
+            };
+            wanted.min((f64::from(screen.right - screen.left) / self.scale).max(layout::MINIMUM_WIDTH))
+        });
         let needed = self.measure_bubble();
         // The progress card stands over the bubble, which leaves it its room on the screen.
         let above = self.above();
         self.bubble_height = needed.min((((f64::from(screen.bottom - screen.top)) / self.scale - layout::CHROME - above) as i32).max(1));
         self.bubble_cut = needed - self.bubble_height;
-        let size = layout::panel_size(Some(f64::from(self.width)), self.task_fixed(), self.tall());
+        if let Some(view) = self.preview() {
+            let max = if view.zoomed() { layout::MAXIMUM_HEIGHT } else { self.fixed_height.unwrap_or(420.0) };
+            let room = f64::from(origin.1 + origin.3 - screen.top) / self.scale - layout::CHROME;
+            self.bubble_height = self.bubble_height.min(room.max(layout::MINIMUM_HEIGHT) as i32).min(max as i32);
+            self.bubble_cut = 0;
+        }
+        let size = layout::panel_size(Some(self.drawn_width()), self.task_fixed(), self.tall());
         self.panel_width = size.0;
         self.height = size.1.max(f64::from(self.bubble_height) + layout::CHROME + above);
         let (w, h) = ((self.panel_width * self.scale).ceil() as i32, (self.height * self.scale).ceil() as i32);
@@ -381,6 +427,10 @@ impl Companion {
                 std::cmp::Ordering::Greater => origin.2 - w,
                 std::cmp::Ordering::Equal => (origin.2 - w) / 2,
             };
+        let centered = from.is_none() && (was_preview || self.preview_width.is_some());
+        if centered {
+            self.left = center - w / 2;
+        }
         self.top = origin.1 + origin.3 - h;
         // A menu belongs to the place it opened at; a window of another size puts it away.
         if w != self.pixel_width || h != self.pixel_height {
@@ -390,6 +440,12 @@ impl Companion {
         }
         self.card_dirty = true;
         self.clamp_position();
+        self.pet_shift = if centered && self.preview_width.is_some() {
+            let limit = ((w as f64 - layout::PET_WIDTH * self.scale) * 0.5).max(0.0) as i32;
+            (center - (self.left + w / 2)).clamp(-limit, limit)
+        } else {
+            0
+        };
     }
 
     fn measure_bubble(&mut self) -> i32 {
@@ -401,6 +457,13 @@ impl Companion {
         let mut painter = Painter::new(measure.as_ref(), palette, false, &mut self.plan_measure);
         if let Some(request) = &current.approval {
             return (painter.request_content(&current, request, 0.0, 0.0, inner) + 2.0 * scene::INSET).ceil() as i32;
+        }
+        if self.show_bubble
+            && let Some(view) = &current.preview
+        {
+            let height = painter.preview_height(view, inner);
+            self.preview_box.extent = height - scene::PREVIEW_CHROME;
+            return height.ceil() as i32;
         }
         let natural = painter.task_content(&current, 0.0, 0.0, inner, fixed.map(|h| h - 2.0 * scene::INSET)) + 2.0 * scene::INSET;
         natural.max(fixed.unwrap_or(0.0)).ceil() as i32
@@ -426,10 +489,15 @@ impl Companion {
         let (x, y, w) = (bubble.x + scene::INSET, bubble.y + scene::INSET - f64::from(self.bubble_cut), bubble.width - 2.0 * scene::INSET);
         if let Some(request) = &current.approval {
             painter.request_content(&current, request, x, y, w);
+        } else if let Some(view) = &current.preview {
+            self.preview_box = painter.preview_panel(view, bubble, self.preview_box.scroll, self.preview_box.extent);
         } else {
             painter.task_content(&current, x, y, w, fixed.map(|h| h - 2.0 * scene::INSET));
         }
-        let content = std::mem::take(&mut painter.items);
+        let mut content = std::mem::take(&mut painter.items);
+        if current.preview.is_some() && current.approval.is_none() {
+            content = vec![PetItem::Group { role: "preview".into(), rect: bubble, opacity: 1.0, items: content }];
+        }
         let edge =
             if current.approval.is_none() { scene::paint(palette[Token::Ink], 0.10) } else { scene::paint(palette[Token::Wait], 0.45) };
         let mut items = vec![
@@ -552,6 +620,9 @@ impl Companion {
 
     fn resize_at(&self, at: LogicalPoint) -> Edges {
         let Some(card) = self.card.as_ref().filter(|_| self.show_bubble && !self.menu_open) else { return Edges::NONE };
+        if self.preview().is_some_and(preview::Preview::zoomed) {
+            return Edges::NONE;
+        }
         let bubble = self.bubble_area();
         layout::hit(at.x - bubble.x, at.y - bubble.y, bubble.width, bubble.height, card.approval.is_none())
     }
@@ -580,7 +651,8 @@ impl Companion {
             if !self.resize_at(at).is_none() {
                 return "resize".into();
             }
-            return self.hits.iter().find(|(bounds, _)| bounds.contains(at.x, at.y)).map_or_else(|| "open".into(), |(_, id)| id.clone());
+            let fallback = if self.preview().is_some() { "" } else { "open" };
+            return self.hits.iter().find(|(bounds, _)| bounds.contains(at.x, at.y)).map_or_else(|| fallback.into(), |(_, id)| id.clone());
         }
         if self.pet_area().contains(at.x, at.y) { "toggle".into() } else { String::new() }
     }
@@ -622,7 +694,7 @@ impl Companion {
         self.width = layout::DEFAULT_WIDTH as i32;
         self.fixed_height = None;
         self.fit(0, None);
-        CompanionAction::Resized { width: None, height: None, left: self.left, top: self.saved_top() }
+        CompanionAction::Resized { width: None, height: None, left: self.saved_left(), top: self.saved_top() }
     }
 
     fn cancel_resize(&mut self) {
@@ -672,6 +744,17 @@ impl Companion {
         self.card.as_ref().map(|c| c.key.clone()).unwrap_or_default()
     }
 
+    /// The next press can already be in the native event queue while a taller panel is being drawn.
+    /// In that case the window coordinate still belongs to the old frame. Reconcile only presses on
+    /// the pet, whose screen anchor stays fixed. A stale position must never select a card button.
+    fn pet_pointer(&self, point: &mighty_platform::surface::PetPointer) -> LogicalPoint {
+        let at = LogicalPoint {
+            x: (point.screen.x - f64::from(self.left)) / self.scale,
+            y: (point.screen.y - f64::from(self.top)) / self.scale,
+        };
+        if !self.menu_open && self.pet_area().contains(at.x, at.y) { at } else { point.window }
+    }
+
     /// One event of the pet's window (C# `WndProc`); what the app must do about it, if anything.
     pub fn act(&mut self, event: &PetEvent) -> Option<CompanionAction> {
         let window = self.window.clone()?;
@@ -690,7 +773,7 @@ impl Companion {
                 None
             }
             PetEvent::Pressed(pointer) => {
-                self.begin_press(pointer.window, pointer.screen);
+                self.begin_press(self.pet_pointer(pointer), pointer.screen);
                 None
             }
             PetEvent::Moved(pointer) => {
@@ -747,22 +830,22 @@ impl Companion {
                             CompanionAction::Resized {
                                 width: Some(f64::from(self.width)),
                                 height: self.fixed_height,
-                                left: self.left,
+                                left: self.saved_left(),
                                 top: self.saved_top(),
                             }
                         } else {
-                            CompanionAction::Moved { left: self.left, top: self.saved_top() }
+                            CompanionAction::Moved { left: self.saved_left(), top: self.saved_top() }
                         });
                     }
                 } else if let Some(action) = completed.filter(|a| !a.is_empty())
-                    && action == self.hit(pointer.window)
-                    && key.as_deref() == Some(self.card_key().as_str())
+                    && action == self.hit(self.pet_pointer(pointer))
+                    && (action == "toggle" || key.as_deref() == Some(self.card_key().as_str()))
                 {
                     if self.menu_open {
                         self.menu_open = false;
                     }
                     if action != "menu-close" && action != "resize" {
-                        result = Some(CompanionAction::Act { card: key.unwrap_or_default(), action });
+                        result = Some(CompanionAction::Act { card: self.card_key(), action });
                     }
                 }
                 if self.fit_pending {
@@ -771,14 +854,15 @@ impl Companion {
                 result
             }
             PetEvent::DoubleClicked(pointer) => {
-                // A double click on a resize strip restores automatic sizing. On the pager the second of two quick presses is a press
-                // like the first; anywhere else it is let go.
-                let twice = self.hit(pointer.window);
+                // macOS and Windows replace the second down event with a double click. The pet and pager still wait for
+                // release, preserving cancellation and drag. A request button must never be activated a second time here.
+                let at = self.pet_pointer(pointer);
+                let twice = self.hit(at);
                 if twice == "resize" {
                     return Some(self.reset_size());
                 }
-                if twice == "previous" || twice == "next" {
-                    self.begin_press(pointer.window, pointer.screen);
+                if matches!(twice.as_str(), "previous" | "next" | "toggle") {
+                    self.begin_press(at, pointer.screen);
                 }
                 None
             }
@@ -808,7 +892,7 @@ impl Companion {
                     self.press.down = false;
                     if carried {
                         self.clamp_position();
-                        result = Some(CompanionAction::Moved { left: self.left, top: self.saved_top() });
+                        result = Some(CompanionAction::Moved { left: self.saved_left(), top: self.saved_top() });
                     }
                     if self.fit_pending {
                         self.fit(-1, None);
@@ -834,6 +918,16 @@ impl Companion {
                     let moved = (list.scroll - f64::from(*delta) / 120.0 * scene::PLAN_NOTCH).clamp(0.0, list.extent - list.area.height);
                     if moved != list.scroll {
                         self.progress_scroll = Some(moved);
+                        self.card_dirty = true;
+                    }
+                    return None;
+                }
+                let view = self.preview_box;
+                if self.preview().is_some() && !self.menu_open && view.area.contains(at.x, at.y) {
+                    let range = (view.extent - view.area.height).max(0.0);
+                    let moved = (view.scroll - f64::from(*delta) / 120.0 * scene::PLAN_NOTCH).clamp(0.0, range);
+                    if moved != view.scroll {
+                        self.preview_box.scroll = moved;
                         self.card_dirty = true;
                     }
                     return None;
@@ -867,6 +961,7 @@ impl Companion {
             }
             PetEvent::DisplayChanged => {
                 self.clamp_position();
+                self.fit(0, None);
                 None
             }
             PetEvent::DpiChanged { scale } => {

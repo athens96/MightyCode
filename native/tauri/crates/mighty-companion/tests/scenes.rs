@@ -618,3 +618,187 @@ fn the_task_bubble_folds_to_its_heading() {
         "the folded message points right"
     );
 }
+
+mod preview {
+    use super::*;
+    use mighty_companion::follow::{Follower, Panel};
+    use mighty_companion::preview::{self, Activity, Page, Preview, Quota};
+    use mighty_platform::surface::PetPointer;
+
+    fn panel(page: Page) -> CompanionCard {
+        let data = Preview {
+            page,
+            available: true,
+            connected: "2/2".into(),
+            checked: "12:30".into(),
+            tasks: (0..5)
+                .map(|i| Activity { title: format!("Task {i}"), detail: "Computer · Agent".into(), waiting: i == 0, opens: true })
+                .collect(),
+            tokens: "128K".into(),
+            models: vec![("Model A".into(), "72K".into()), ("Model B".into(), "39K".into()), ("Model C".into(), "17K".into())],
+            quotas: vec![
+                Quota { title: "Model A 5h".into(), detail: "Checked 12:30".into(), used: Some(72) },
+                Quota { title: "Model B 5h".into(), detail: "Checked 12:30".into(), used: Some(86) },
+            ],
+            results: vec!["sample.png".into(), "summary.html".into()],
+            picture: Some(PetBitmap {
+                key: "opaque".into(),
+                width: 2,
+                height: 1,
+                bgra: Arc::new(vec![55, 160, 220, 255, 80, 80, 80, 255]),
+            }),
+            ..Default::default()
+        };
+        CompanionCard { key: "glance".into(), preview: Some(Arc::new(data)), ..Default::default() }
+    }
+
+    fn pointer(pet: &mut Companion) -> PetPointer {
+        let at = pet.target("toggle").unwrap();
+        let scene = pet.scene();
+        let screen = LogicalPoint { x: scene.origin.x + at.x * scene.scale, y: scene.origin.y + at.y * scene.scale };
+        PetPointer { window: at, screen }
+    }
+
+    #[test]
+    fn rapid_and_slow_presses_go_once_each_at_both_screen_edges() {
+        korean();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for left in [0, 2000] {
+                let fake = FakePet::default();
+                fake.set_scale(scale);
+                fake.set_work_area(LogicalRect { x: 0., y: 0., width: 2000., height: 1440. });
+                let prefs = CompanionPreferences { left: Some(left), top: Some(1400), shows_task: false, ..Default::default() };
+                let mut pet = Companion::new(Arc::new(fake), &prefs);
+                let mut state = Follower::default();
+                state.refresh(&[], false, 0.);
+                pet.set_card(Some(task("empty", "idle")), false);
+                let anchor = pointer(&mut pet);
+                for (count, expected) in
+                    [Panel::Progress, Panel::Preview, Panel::Closed, Panel::Progress, Panel::Preview, Panel::Closed].into_iter().enumerate()
+                {
+                    let at = pointer(&mut pet);
+                    assert!(
+                        (at.screen.x - anchor.screen.x).abs() < 1.1 && (at.screen.y - anchor.screen.y).abs() < 1.1,
+                        "{scale} {left} {count} {anchor:?} -> {at:?}"
+                    );
+                    let down = if count == 1 || count == 3 { PetEvent::DoubleClicked(at) } else { PetEvent::Pressed(at) };
+                    assert!(pet.act(&down).is_none());
+                    assert!(matches!(pet.act(&PetEvent::Released(at)), Some(CompanionAction::Act { action,.. }) if action=="toggle"));
+                    assert!(pet.act(&PetEvent::Released(at)).is_none());
+                    state.advance();
+                    assert_eq!(state.panel(), expected);
+                    let card = if expected == Panel::Preview { panel(Page::Summary) } else { task("empty", "idle") };
+                    pet.set_card(Some(card), expected != Panel::Closed);
+                }
+                assert!(!prefs.shows_task);
+            }
+        }
+    }
+
+    #[test]
+    fn the_native_queue_can_deliver_the_next_click_before_the_new_frame_is_drawn() {
+        let fake = FakePet::default();
+        let mut pet = open(&fake);
+        pet.set_card(Some(task("old", "idle")), true);
+        let old = pointer(&mut pet);
+        pet.set_card(Some(panel(Page::Summary)), true);
+        let new = pointer(&mut pet);
+        assert_ne!(old.window, new.window);
+        assert_eq!(old.screen, new.screen);
+        assert!(pet.act(&PetEvent::DoubleClicked(old)).is_none());
+        assert_eq!(pet.act(&PetEvent::Released(old)), Some(act("glance", "toggle")));
+        assert!(pet.act(&PetEvent::Pressed(old)).is_none());
+        pet.set_card(Some(CompanionCard { key: "changed".into(), ..panel(Page::Summary) }), true);
+        assert_eq!(pet.act(&PetEvent::Released(old)), Some(act("changed", "toggle")));
+    }
+
+    #[test]
+    fn the_second_down_is_cancelled_or_carried_without_toggling() {
+        let fake = FakePet::default();
+        let mut pet = open(&fake);
+        pet.set_card(Some(panel(Page::Summary)), true);
+        let at = pointer(&mut pet);
+        assert!(pet.act(&PetEvent::DoubleClicked(at)).is_none());
+        assert!(pet.act(&PetEvent::Cancelled).is_none());
+        assert!(pet.act(&PetEvent::Released(at)).is_none());
+        let mut to = at;
+        to.screen.x -= 4.0 * pet.scale();
+        assert!(pet.act(&PetEvent::DoubleClicked(at)).is_none());
+        assert!(pet.act(&PetEvent::Moved(to)).is_none());
+        assert!(matches!(pet.act(&PetEvent::Released(to)), Some(CompanionAction::Moved { .. })));
+    }
+
+    #[test]
+    fn body_rows_are_clipped_to_the_viewport_and_the_header_stays_put() {
+        korean();
+        let fake = FakePet::default();
+        fake.set_work_area(LogicalRect { x: 0., y: 0., width: 360., height: 400. });
+        let mut events = fake.events().unwrap();
+        let mut pet = open(&fake);
+        pet.set_card(Some(panel(Page::Summary)), true);
+        let scene = pet.scene();
+        let bubble = pet.geometry().bubble;
+        assert!(scene.origin.x + bubble.right() <= 360., "{bubble:?} in {:?}", scene.origin);
+        assert!(scene.group("preview").is_some());
+        assert!(pet.target(preview::RESULTS).is_none());
+        let close = pet.target(preview::CLOSE).unwrap();
+        assert_eq!(click(&mut pet, &fake, &mut events, preview::TASKS).unwrap(), vec![act("glance", preview::TASKS)]);
+        let at = LogicalPoint { x: bubble.x + 35., y: bubble.bottom() - 24. };
+        fake.send(PetInput::Wheel { at, delta: -12000 }).unwrap();
+        assert!(pump(&mut pet, &mut events).is_empty());
+        assert_eq!(pet.target(preview::CLOSE), Some(close));
+        // The second tasks link (the list header) can still be visible. The totals are clipped away.
+        assert!(!pet.scene().texts().iter().any(|t| t.value == "128K"));
+        assert!(pet.scene().group("preview-picture").is_some());
+        assert_eq!(click(&mut pet, &fake, &mut events, preview::RESULTS).unwrap(), vec![act("glance", preview::RESULTS)]);
+        assert_eq!(click(&mut pet, &fake, &mut events, preview::CLOSE).unwrap(), vec![act("glance", preview::CLOSE)]);
+    }
+
+    #[test]
+    fn summary_limits_do_not_truncate_details_and_zoom_is_not_an_extra_pet_step() {
+        korean();
+        let fake = FakePet::default();
+        fake.set_work_area(LogicalRect { x: 0., y: 0., width: 2048., height: 1400. });
+        let mut pet = open(&fake);
+        let mut events = fake.events().unwrap();
+        pet.set_card(Some(panel(Page::Summary)), true);
+        let scene = pet.scene();
+        let labels: Vec<_> = scene.texts().iter().map(|t| t.value.as_str()).collect();
+        assert!(labels.contains(&"5") && labels.contains(&"128K") && labels.contains(&"72%") && labels.contains(&"86%"));
+        assert!(labels.contains(&"Task 2") && !labels.contains(&"Task 3") && !labels.contains(&"17K"));
+        assert!(!serde_json::to_string(&scene).unwrap().contains("55,160,220"));
+        pet.set_card(Some(panel(Page::Tasks)), true);
+        assert_eq!(click(&mut pet, &fake, &mut events, "preview-task-4").unwrap(), vec![act("glance", "preview-task-4")]);
+        pet.set_card(Some(panel(Page::Usage)), true);
+        assert!(pet.scene().texts().iter().any(|t| t.value == "17K"));
+        let result = Page::Summary.next(preview::RESULTS, 2).unwrap();
+        assert_eq!(result.next(preview::PREVIOUS, 2), Some(Page::Results { index: 1, zoom: false }));
+        let big = result.next(preview::ZOOM, 2).unwrap();
+        assert_eq!(big.next(preview::BACK, 2), Some(result));
+        assert_eq!(big.next(preview::NEXT, 2), Some(Page::Results { index: 1, zoom: false }));
+        let before = pointer(&mut pet);
+        pet.set_card(Some(panel(big)), true);
+        assert!(pet.geometry().bubble.width >= preview::ZOOM_WIDTH);
+        let after = pointer(&mut pet);
+        assert_eq!(before.screen, after.screen);
+        for action in [preview::BACK, preview::CLOSE, preview::ZOOM, preview::PREVIOUS, preview::NEXT, preview::OPEN, "toggle"] {
+            assert_eq!(click(&mut pet, &fake, &mut events, action).unwrap(), vec![act("glance", action)]);
+        }
+        pet.set_card(Some(with(task("permission", "waiting"), approval_request(true))), true);
+        assert!(pet.target(preview::CLOSE).is_none());
+        assert!(pet.scene().group("preview-picture").is_none());
+        pet.set_card(Some(task("progress", "running")), true);
+        assert_eq!(click(&mut pet, &fake, &mut events, preview::CLOSE).unwrap(), vec![act("progress", preview::CLOSE)]);
+    }
+
+    #[test]
+    fn the_default_is_masked_and_the_user_can_revoke_the_opt_in() {
+        let mut prefs = CompanionPreferences::from_json(br#"{"showsTask":false}"#).unwrap();
+        assert!(!prefs.preview_details);
+        prefs.preview_details = true;
+        let mut restored = CompanionPreferences::from_json(prefs.to_json().as_bytes()).unwrap();
+        assert!(restored.preview_details && !restored.shows_task);
+        restored.preview_details = false;
+        assert!(!restored.to_json().contains("previewDetails"));
+    }
+}

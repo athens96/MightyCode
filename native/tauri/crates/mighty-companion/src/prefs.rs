@@ -42,6 +42,8 @@ pub struct CompanionPreferences {
     pub progress_collapsed: Option<bool>,
     /// MC-87: the task bubble folded to its heading; None (open) until it is first folded or opened.
     pub task_collapsed: Option<bool>,
+    /// MC-421. Never expose task titles, computer names or local files in a preview before the user opts in.
+    pub preview_details: bool,
 }
 
 impl Default for CompanionPreferences {
@@ -58,6 +60,7 @@ impl Default for CompanionPreferences {
             top: None,
             progress_collapsed: None,
             task_collapsed: None,
+            preview_details: false,
         }
     }
 }
@@ -88,6 +91,9 @@ impl CompanionPreferences {
         out.prop_opt_int("top", self.top.map(i64::from));
         out.prop_opt_bool("progressCollapsed", self.progress_collapsed);
         out.prop_opt_bool("taskCollapsed", self.task_collapsed);
+        if self.preview_details {
+            out.prop_bool("previewDetails", true);
+        }
         out.end_object();
         out.finish()
     }
@@ -118,6 +124,7 @@ impl CompanionPreferences {
             top: json::opt_int32(object.get("top")).ok()?,
             progress_collapsed: json::opt_boolean(object.get("progressCollapsed")).ok()?,
             task_collapsed: json::opt_boolean(object.get("taskCollapsed")).ok()?,
+            preview_details: json::boolean(object.get("previewDetails"), false).ok()?,
         };
         Some(CompanionPreferences {
             bubble_width: read.bubble_width.filter(|w| w.is_finite()).map(|w| layout::width(Some(w))),

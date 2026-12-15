@@ -129,6 +129,16 @@ impl Renderer {
 
     /// [`Renderer::render`], or the image of the same picture drawn lately (MC-328). Pixels wanted (a capture) always draw.
     pub fn render_kept(&mut self, scene: &PetScene, pixels: bool) -> Option<Frame> {
+        // A recent result may be private. Do not keep its drawing or the source pixels in the animation cache when the
+        // user leaves the panel, disables details or changes the selected file.
+        if self
+            .frames
+            .kept
+            .back()
+            .is_some_and(|last| last.0.group("preview").is_some() && last.0.group("preview") != scene.group("preview"))
+        {
+            self.frames.kept.clear();
+        }
         if !pixels && let Some((width, height, image)) = self.frames.find(scene) {
             self.frames.reused += 1;
             return Some(Frame { width, height, bgra: Vec::new(), image });
@@ -319,11 +329,21 @@ impl Renderer {
                     }
                 }
             }
-            PetItem::Sprite { cell, dest, opacity } => {
-                let Some((_, atlas)) = &self.atlas else { return };
-                let Some(cropped) = CGImage::with_image_in_rect(Some(atlas), rect(cell)) else { return };
+            PetItem::Sprite { dest, .. } | PetItem::Picture { dest, .. } => {
+                let (cropped, opacity) = match item {
+                    PetItem::Sprite { cell, opacity, .. } => {
+                        let Some((_, atlas)) = &self.atlas else { return };
+                        let Some(cropped) = CGImage::with_image_in_rect(Some(atlas), rect(cell)) else { return };
+                        (cropped, opacity.clamp(0.0, 1.0))
+                    }
+                    PetItem::Picture { bitmap, .. } => {
+                        let Some(image) = self.atlas_image(bitmap) else { return };
+                        (image, 1.0)
+                    }
+                    _ => unreachable!(),
+                };
                 CGContext::save_g_state(c);
-                CGContext::set_alpha(c, opacity.clamp(0.0, 1.0));
+                CGContext::set_alpha(c, opacity);
                 // An image draws with its first row at the bottom of its rectangle: drawn unflipped about its own place.
                 CGContext::translate_ctm(c, dest.x, dest.y + dest.height);
                 CGContext::scale_ctm(c, 1.0, -1.0);
@@ -588,6 +608,38 @@ mod tests {
     }
 
     /// An atlas of `cells` 192×208 cells in a row, each its own colour, and the idle pet's scene of one of them at Retina scale.
+    #[test]
+    fn a_result_image_is_upright_and_dropped_as_soon_as_the_preview_is_masked() {
+        let mut renderer = Renderer::new(std::sync::Arc::new(Text::default())).unwrap();
+        let mut bgra = vec![0; 60 * 40 * 4];
+        for (i, pixel) in bgra.chunks_exact_mut(4).enumerate() {
+            pixel.copy_from_slice(if i < 60 * 20 { &[12, 36, 84, 255] } else { &[224, 72, 41, 255] });
+        }
+        let bitmap = PetBitmap { key: "slot".into(), width: 60, height: 40, bgra: std::sync::Arc::new(bgra) };
+        let dest = PetRect::new(4., 3., 60., 40.);
+        let mut scene = PetScene {
+            width: 70.,
+            height: 50.,
+            scale: 1.0,
+            items: vec![PetItem::Group {
+                role: "preview".into(),
+                rect: dest,
+                opacity: 1.0,
+                items: vec![PetItem::Picture { bitmap, dest }],
+            }],
+            ..Default::default()
+        };
+        let frame = renderer.render_kept(&scene, true).unwrap();
+        assert_eq!(at(&frame, 8, 10), [12, 36, 84, 255]);
+        assert_eq!(at(&frame, 8, 32), [224, 72, 41, 255]);
+        assert_eq!(at(&frame, 1, 1), [0; 4]);
+        let _ = renderer.render_kept(&scene, false);
+        assert!(renderer.frames.kept.iter().any(|frame| frame.0.group("preview").is_some()));
+        scene.items.clear();
+        let _ = renderer.render_kept(&scene, false);
+        assert!(renderer.frames.kept.iter().all(|frame| frame.0.group("preview").is_none()));
+    }
+
     fn idle_scene(cells: u32, cell: u32, origin: f64) -> PetScene {
         let (width, height) = (192 * cells, 208);
         let mut bgra = vec![0u8; (width * height * 4) as usize];

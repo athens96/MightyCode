@@ -243,6 +243,11 @@ pub enum PetItem {
         dest: PetRect,
         opacity: f64,
     },
+    /// A bounded preview of an explicitly allowed result. Stored separately from the atlas so it never becomes an animation frame.
+    Picture {
+        bitmap: PetBitmap,
+        dest: PetRect,
+    },
     /// Its items drawn clipped to `rect` (the plan box's scroll area, a bubble held to the screen's height).
     Clip {
         rect: PetRect,

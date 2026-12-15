@@ -5,6 +5,8 @@
 //! depend on nothing else. Each part is laid out and measured with the same code that draws it (C#'s null session measures): a
 //! [`Painter`] that does not draw records nothing. Owner: W8-E.
 
+mod preview;
+
 pub use mighty_platform::pet::{
     BODY, ICONS, MONO, PetBitmap, PetColor, PetGlyphSize, PetItem, PetMeasure, PetPoint, PetRect, PetScene, PetSegment, PetText,
     PetTextAlign, PetTextRun, SYMBOLS, WIDE,
@@ -21,6 +23,7 @@ use mighty_graph::flow::steps::ProgressState;
 
 /// The bubble: padding 12 inside a radius of 18.
 pub const INSET: f64 = 12.0;
+pub(crate) const PREVIEW_CHROME: f64 = preview::HEADER + 2.0 * INSET;
 pub const CORNER: f64 = 18.0;
 pub const DISABLED_OPACITY: f64 = 0.45;
 /// A small system button and the gap between two.
@@ -315,9 +318,9 @@ impl<'a> Painter<'a> {
         let trailing_height = state.height + clock.as_ref().map_or(0.0, |c| 2.0 + c.height);
         // MC-87: the fold's chevron stands at the very right; the state and the clock end before it.
         let fold = FOLD_CHEVRON + TASK_CHEVRON_GAP;
-        let right = x + w - fold;
+        let right = x + w - fold - preview::CLOSE;
         // 15 for the mark, then 7 before the names, 7 before the spacer and 7 after it.
-        let leading = (w - fold - 15.0 - 7.0 - 7.0 - 7.0 - trailing).max(1.0);
+        let leading = (right - x - 15.0 - 7.0 - 7.0 - 7.0 - trailing).max(1.0);
         let workspace = (!current.workspace.is_empty()).then(|| self.text(&current.workspace, 9.0, 500, leading, 1, None, false));
         let title = self.text(&current.title, 11.0, 600, leading, 1, None, false);
         let leading_height = workspace.as_ref().map_or(0.0, |s| s.height + 1.0) + title.height;
@@ -346,8 +349,9 @@ impl<'a> Painter<'a> {
                 );
                 self.put(clock, right - clock.width, line, Token::Ink2);
             }
-            self.fold_chevron(x + w, y + head / 2.0, current.task_collapsed);
-            self.hits.push((PetRect::new(x + w - fold, y - 3.0, fold + 3.0, head + 6.0), TASK_FOLD.into()));
+            self.fold_chevron(right + fold, y + head / 2.0, current.task_collapsed);
+            self.hits.push((PetRect::new(right, y - 3.0, fold + 3.0, head + 6.0), TASK_FOLD.into()));
+            self.close_mark(x + w, y + head / 2.0);
         }
         // MC-87: folded, the heading (and the pager) is all the bubble holds.
         if current.task_collapsed {

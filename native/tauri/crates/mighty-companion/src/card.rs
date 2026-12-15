@@ -59,4 +59,6 @@ pub struct CompanionCard {
     pub progress_collapsed: bool,
     /// MC-87: the task bubble folded to its heading (and the pager): the request and the work lines left out.
     pub task_collapsed: bool,
+    /// The read-only second screen, already filtered by the desktop's visibility preferences.
+    pub preview: Option<std::sync::Arc<crate::preview::Preview>>,
 }

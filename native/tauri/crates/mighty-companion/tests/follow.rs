@@ -1,7 +1,7 @@
 //! Which agent the pet follows (C# MainWindow.Companion.cs `RefreshCompanion` and the pager's actions): the most pressing one, a page
 //! the user turned to while its agent is busy, a finished run's six seconds, and the card key's guard.
 
-use mighty_companion::follow::{self, Agent, Follower};
+use mighty_companion::follow::{self, Agent, Follower, Panel};
 
 fn agent(id: &str, status: &str, seen: i64) -> Agent {
     Agent { id: id.into(), status: status.into(), activity: None, started: Some(1), last_observed: Some(seen) }
@@ -9,7 +9,7 @@ fn agent(id: &str, status: &str, seen: i64) -> Agent {
 
 #[test]
 fn the_most_pressing_agent_is_followed_until_one_is_paged_to() {
-    let mut follower = Follower::new(true);
+    let mut follower = Follower::default();
     let agents = [agent("a", "running", 5), agent("b", "waiting", 1), agent("c", "running", 9)];
     let followed = follower.refresh(&agents, true, 0.0);
     assert_eq!(
@@ -17,7 +17,7 @@ fn the_most_pressing_agent_is_followed_until_one_is_paged_to() {
         (Some("b"), 6, 2, 3),
         "a waiting agent comes first"
     );
-    assert!(followed.bubble, "another agent opens the bubble");
+    assert_eq!(followed.panel, Panel::Progress, "another agent opens the bubble");
     let pages: Vec<String> = agents.iter().map(|a| a.id.clone()).collect();
     follower.page(&pages, 1);
     assert_eq!(follower.refresh(&agents, true, 1.0).shown.as_deref(), Some("c"), "the next page is pinned");
@@ -27,17 +27,17 @@ fn the_most_pressing_agent_is_followed_until_one_is_paged_to() {
 
 #[test]
 fn a_finished_run_celebrates_for_six_seconds_then_puts_its_bubble_away() {
-    let mut follower = Follower::new(true);
+    let mut follower = Follower::default();
     let done = [agent("a", "completed", 1)];
     let first = follower.refresh(&done, true, 10.0);
-    assert!(first.bubble && first.row == 4, "{first:?}");
+    assert!(first.panel == Panel::Progress && first.row == 4, "{first:?}");
     let later = follower.refresh(&done, true, 16.5);
-    assert!(!later.bubble && later.row == 0, "{later:?}");
+    assert!(later.panel == Panel::Closed && later.row == 0, "{later:?}");
     // A click on the pet opens it again, and it stays.
-    assert!(!follower.toggle(true));
-    assert!(follower.refresh(&done, true, 30.0).bubble);
-    // With the task setting off, the click turns it on.
-    assert!(follower.toggle(false));
+    follower.advance();
+    assert_eq!(follower.refresh(&done, true, 30.0).panel, Panel::Progress);
+    follower.advance();
+    assert_eq!(follower.refresh(&done, true, 40.0).panel, Panel::Preview);
 }
 
 #[test]
@@ -59,8 +59,69 @@ fn the_raised_hand_turns_to_the_oldest_request() {
     assert_eq!(waiting.panes(), ["a", "c", "b"]);
     assert_eq!(waiting.observe(&[pair("b|2", "b"), pair("c|3", "c")]), ["a|1"]);
     assert_eq!(waiting.panes(), ["c", "b"]);
-    let mut follower = Follower::new(true);
+    let mut follower = Follower::default();
     follower.refresh(&[agent("b", "waiting", 9), agent("c", "waiting", 1)], true, 0.0);
     follower.pin_pending(&waiting.panes());
     assert_eq!(follower.refresh(&[agent("b", "waiting", 9), agent("c", "waiting", 1)], true, 1.0).shown.as_deref(), Some("c"));
+}
+
+#[test]
+fn every_click_advances_even_when_idle_and_the_notice_setting_is_off() {
+    for show in [false, true] {
+        let mut follower = Follower::default();
+        assert_eq!(follower.refresh(&[], show, 0.0).panel, Panel::Closed);
+        for panel in [Panel::Progress, Panel::Preview, Panel::Closed, Panel::Progress] {
+            follower.advance();
+            assert_eq!(follower.refresh(&[], show, 1.0).panel, panel);
+        }
+        follower.close();
+        let current = [agent("a", "running", 5)];
+        let view = follower.refresh(&current, show, 2.0);
+        assert_eq!(view.panel, if show { Panel::Progress } else { Panel::Closed });
+    }
+}
+
+#[test]
+fn preview_keeps_its_source_through_new_work_and_user_requests() {
+    let mut follower = Follower::default();
+    let shown = [agent("a", "running", 1)];
+    follower.refresh(&shown, true, 0.0);
+    follower.advance();
+    let changed = [agent("b", "running", 8)];
+    assert_eq!(follower.refresh(&changed, true, 9.0).panel, Panel::Preview);
+    assert_eq!(follower.preview_source(), Some("a"));
+    let requests = ["c".to_owned(), "d".to_owned()];
+    let request = follower.refresh_with_requests(&changed, &requests, true, 10.0);
+    assert_eq!(request.shown.as_deref(), Some("c"));
+    follower.advance();
+    follower.close();
+    follower.page(&requests, 1);
+    let next = follower.refresh_with_requests(&changed, &requests, true, 13.0);
+    assert_eq!(next.shown.as_deref(), Some("d"));
+    assert_eq!(follower.refresh_with_requests(&changed, &[], true, 16.0).panel, Panel::Preview);
+    assert_eq!(follower.preview_source(), Some("a"));
+    follower.advance();
+    assert_eq!(follower.refresh(&changed, true, 17.0).panel, Panel::Closed);
+    assert_eq!(follower.preview_source(), None);
+}
+
+#[test]
+fn only_the_completion_timer_runs_and_only_while_the_notice_is_visible() {
+    let mut follower = Follower::default();
+    let done = [agent("a", "completed", 0)];
+    follower.refresh(&done, true, 0.0);
+    let requests = ["b".to_owned()];
+    follower.refresh_with_requests(&done, &requests, true, 2.5);
+    follower.advance();
+    follower.refresh_with_requests(&done, &requests, true, 31.0);
+    assert!(follower.refresh_with_requests(&done, &[], true, 32.5).celebrating);
+    assert_eq!(follower.refresh(&done, true, 35.999).panel, Panel::Progress);
+    assert_eq!(follower.refresh(&done, true, 36.0).panel, Panel::Closed);
+    follower.refresh_with_requests(&done, &requests, true, 36.1);
+    follower.advance();
+    assert_eq!(follower.refresh_with_requests(&done, &[], true, 36.2).panel, Panel::Closed);
+    let other = [agent("b", "completed", 1)];
+    assert_eq!(follower.refresh(&other, true, 37.0).panel, Panel::Progress);
+    follower.advance();
+    assert_eq!(follower.refresh(&other, true, 73.0).panel, Panel::Preview);
 }
