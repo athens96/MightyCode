@@ -101,11 +101,11 @@ fn decoder_rejects_latest_unallowlisted_hosts_path_traversal_and_duplicate_defau
     let raw = include_str!("../../../../contracts/fixtures/computer-use-catalog.json");
 
     // 1. Reject @latest
-    let with_latest = raw.replace("agent-browser@0.45.0", "agent-browser@latest");
+    let with_latest = raw.replace("agent-browser@0.45.1", "agent-browser@latest");
     assert!(ComputerUseCatalog::decode(&with_latest).is_err());
 
     // 2. Reject unpinned npm package
-    let unpinned = raw.replace("agent-browser@0.45.0", "agent-browser");
+    let unpinned = raw.replace("agent-browser@0.45.1", "agent-browser");
     assert!(ComputerUseCatalog::decode(&unpinned).is_err());
 
     // 3. Reject duplicate defaultInstall in the same role
@@ -202,8 +202,8 @@ fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_lat
     assert!(mac_step_body(agent_desktop).is_some_and(|b| b.contains("agent-desktop@1.4.0")));
     assert!(windows_step_body(agent_desktop).is_none());
     let playwright = catalog.item("playwright-cli").unwrap();
-    assert!(mac_step_body(playwright).is_some_and(|b| b.contains("@playwright/cli@0.1.25")));
-    assert!(windows_step_body(playwright).is_some_and(|b| b.contains("@playwright/cli@0.1.25")));
+    assert!(mac_step_body(playwright).is_some_and(|b| b.contains("@playwright/cli@0.1.26")));
+    assert!(windows_step_body(playwright).is_some_and(|b| b.contains("@playwright/cli@0.1.26")));
 
     // Probe environment includes official install dirs on macOS (~/.local/bin) and Windows (%LOCALAPPDATA%\Programs\Cua\cua-driver\bin).
     let mac_env = BTreeMap::from([("HOME".into(), "/Users/tester".into()), ("PATH".into(), "/usr/bin:/bin".into())]);
@@ -226,7 +226,7 @@ fn playwright_setup_checks_npm_before_git_can_overwrite_the_exit_code() {
     let playwright = catalog.item("playwright-cli").unwrap();
     let win = windows_step_body(playwright).unwrap();
     let before_git = win.split_once("git init").unwrap().0;
-    assert!(before_git.contains("npm install -g '@playwright/cli@0.1.25'; if ($LASTEXITCODE"), "{before_git}");
+    assert!(before_git.contains("npm install -g '@playwright/cli@0.1.26'; if ($LASTEXITCODE"), "{before_git}");
 }
 
 #[test]

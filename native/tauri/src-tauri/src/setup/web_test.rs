@@ -192,7 +192,7 @@ mod tests {
 
     fn install_cli(root: &Path) -> PathBuf {
         let cli = root.join("node_modules/@playwright/cli");
-        write(&cli.join("package.json"), r#"{"name":"@playwright/cli","version":"0.1.25"}"#);
+        write(&cli.join("package.json"), r#"{"name":"@playwright/cli","version":"0.1.26"}"#);
         write(&cli.join("playwright-cli.js"), "throw Error('must not run')");
         for name in ["playwright", "playwright-core"] {
             let dir = cli.join("node_modules").join(name);
@@ -209,12 +209,12 @@ mod tests {
         write(&shim, "exit /b 1");
         let manifest = install_cli(&home.0).join("package.json");
         let copies = [shim.display().to_string()];
-        for version in ["0.1.24", "0.1.25-beta.1", "0.1", "text 1.1.1", "0.01.25", "1.2.3.4", ""] {
+        for version in ["0.1.25", "0.1.26-beta.1", "0.1", "text 1.1.1", "0.01.26", "1.2.3.4", ""] {
             write(&manifest, &format!(r#"{{"name":"@playwright/cli","version":"{version}"}}"#));
-            let issue = if version == "0.1.24" { SetupProbeState::Outdated } else { SetupProbeState::Unverified };
+            let issue = if version == "0.1.25" { SetupProbeState::Outdated } else { SetupProbeState::Unverified };
             assert_eq!(playwright(&copies, SetupPlatform::Windows).unwrap_err(), issue, "version {version:?}");
         }
-        for version in ["0.1.25", "0.1.100", "0.2.0", "1.0.0"] {
+        for version in ["0.1.26", "0.1.100", "0.2.0", "1.0.0"] {
             write(&manifest, &format!(r#"{{"name":"@playwright/cli","version":"{version}"}}"#));
             assert!(playwright(&copies, SetupPlatform::Windows).is_ok(), "rejected {version:?}");
         }

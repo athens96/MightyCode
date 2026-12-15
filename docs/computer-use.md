@@ -13,7 +13,7 @@
 
 ## 개발 서버에서 웹 테스트 실행하기 (MC-406, MC-407, MC-408, MC-409)
 
-**설정 → 구성 요소 → 도구**에서 **playwright-cli**를 선택해 설치한다. 기존 설치 절차에서 공식 스킬도 복사한다. npm으로 전역 설치한 CLI 0.1.25 이상과 함께 제공되는 Playwright 라이브러리가 있으면 그대로 사용한다. Node.js 20 이상이 필요하다. Mac에서 Chrome for Testing이 없으면 같은 곳에서 **agent-browser**를 설치하거나 업데이트한다. Windows에서는 설치된 Chromium 계열 브라우저를 새 프로필로 실행한다.
+**설정 → 구성 요소 → 도구**에서 **playwright-cli**를 선택해 설치한다. 기존 설치 절차에서 공식 스킬도 복사한다. npm으로 전역 설치한 CLI 0.1.26 이상과 함께 제공되는 Playwright 라이브러리가 있으면 그대로 사용한다. Node.js 20 이상이 필요하다. Mac에서 Chrome for Testing이 없으면 같은 곳에서 **agent-browser**를 설치하거나 업데이트한다. Windows에서는 설치된 Chromium 계열 브라우저를 새 프로필로 실행한다.
 
 워크스페이스의 실행 액션으로 개발 서버를 시작하거나 할당된 포트에서 서버를 띄운다. 로컬 Codex 또는 Claude 채팅에서 **컴퓨터 사용 → 웹 테스트**를 선택한다. 주소를 확인하고 “검색창에 서울을 입력하고 찾기를 눌러 ‘서울역’이 보이는지 확인해 줘”처럼 요청을 보낸다. 도구를 설치한 뒤에는 설정을 닫거나 다시 확인 버튼을 누른다.
 
@@ -144,6 +144,12 @@ mighty-terminal MCP 서버의 도구 가운데 웹이나 화면에 닿는 것이
 
 DevTools 포트: 0.7.2부터(MC-241) 앱이 띄운 브라우저(점검·프리뷰)는 포트를 열지 않고 `--remote-debugging-pipe`로 앱과만 주고받는다. 맥은 자식의 fd 3(읽기)·fd 4(쓰기)로, Windows는 상속 핸들 두 개와 `--remote-debugging-io-pipes=<읽기>,<쓰기>`로 넘긴다. 같은 사용자의 다른 프로그램이나 에이전트의 셸 명령이 붙을 길이 없다. (전에는 루프백 포트에 누구나 붙을 수 있어 도구의 승인과 허용 목록을 셸로 건너뛸 수 있었다.) 로그인 프로필 폴더도 같은 사용자의 셸이 읽을 수 있다. Mac 샌드박스는 앱 데이터 폴더 읽기를 막지만 기본으로 꺼져 있으므로, 로그인 프로필(MC-167)은 샌드박스가 켜진 워크스페이스에서만 쓴다.
 
+agent-browser의 포트(2026-12-15, MC-415, `v0.45.1` 소스 확인): 앱이 아니라 에이전트가 셸로 쓰는 도구라 위 표의 점검 대상은 아니지만 같은 위험이 있다.
+
+- 데몬: 맥·리눅스는 사용자 폴더의 유닉스 소켓을 쓴다. Windows는 `127.0.0.1` TCP 포트(세션 이름 해시로 정한 49152번대, 막히면 임의 포트)에서 줄 단위 JSON 명령을 받고, 포트 번호를 세션 폴더의 `.port` 파일에 쓴다(`cli/src/native/daemon.rs`). **토큰이나 접속한 프로세스를 확인하는 인증이 없다.** `GET `·`POST ` 같은 HTTP 첫 줄은 끊으므로 웹 페이지(fetch·WebSocket)는 붙지 못하지만, 같은 컴퓨터의 다른 프로그램과 다른 사용자는 붙어 명령을 보낼 수 있다. 도메인 허용 목록과 행동 정책은 데몬 안에서 적용되므로 그 범위는 넘지 못한다.
+- 브라우저: 두 운영체제 모두 Chrome을 `--remote-debugging-port=0`(임의의 루프백 DevTools 포트, 인증 없음)으로 띄운다(`cli/src/native/cdp/chrome.rs`). 이 포트에 붙으면 허용 목록과 확인을 건너뛸 수 있다. MC-241이 앱의 브라우저에서 없앤 것과 같은 위험이며, 0.45.0도 같다.
+- 대응: 기본 도구는 그대로 두되 agent-browser에는 로그인한 프로필이나 실제 계정을 쓰지 않는다(지금처럼 새 프로필과 `localhost` 허용 목록만). 여러 사람이 쓰는 Windows에서는 `playwright-cli`(열린 포트 없음)를 고른다. 업스트림이 데몬 인증이나 `--remote-debugging-pipe`를 넣으면 다시 확인한다.
+
 스크린샷 폴더: 0.7.2부터(MC-164) 스크린샷은 `verify-screenshots/<창>`에 창마다 따로 최근 100장이 남고, 도구의 답은 폴더 경로를 주지 않는다(그림과 파일 이름만). 이전 버전이 공용 폴더에 남긴 파일은 다음 점검 때 지운다.
 
 화면 캡처와 입력: 직접 구현하지 않고 드라이버(cua-driver)를 앱에 넣어 우리 도구와 정책 뒤에 두는 쪽으로 정했다. 넣을지의 확정은 MC-169의 답을 보고 한다. 넣게 되면 위 표의 화면 캡처·입력 네 줄은 드라이버를 띄우는 코드를 찾는 줄로 바꾼다(MC-170).
@@ -241,7 +247,7 @@ DevTools 포트: 0.7.2부터(MC-241) 앱이 띄운 브라우저(점검·프리�
 | 역할 | 기본 설치 | 선택 대안 | 고정 버전 (2026-12-05 확인) | 안전 기본값 |
 |---|---|---|---|---|
 | 화면 조작 (`screen`) | `cua-driver` (MIT, macOS·Windows) | `agent-desktop` (Apache-2.0, macOS 전용) | `0.73.1` / `1.4.0` | 원격 측정 끔(`CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, `CUA_TELEMETRY=0`, `DO_NOT_TRACK=1`), `CUA_DRIVER_NO_CONNECT=1`, `CUA_DRIVER_NO_TEST=1`, Windows `-NoAutoStart`, 기본 거절 `bounded` 매니페스트(`0600`), 금지 앱 차단, macOS 권한 미허용 시 `확인 필요` |
-| 브라우저 조작 (`browser`) | `agent-browser` (Apache-2.0, macOS·Windows) | `playwright-cli` (Apache-2.0, macOS·Windows) | `0.45.0` / `0.1.25` | 도메인 허용 목록(`localhost,127.0.0.1,[::1]`), 행동 확인(`AGENT_BROWSER_CONFIRM_ACTIONS=1`), 출력 경계(`AGENT_BROWSER_CONTENT_BOUNDARIES=1`) |
+| 브라우저 조작 (`browser`) | `agent-browser` (Apache-2.0, macOS·Windows) | `playwright-cli` (Apache-2.0, macOS·Windows) | `0.45.1` / `0.1.26` (2026-12-15, MC-414) | 도메인 허용 목록(`localhost,127.0.0.1,[::1]`), 행동 확인(`AGENT_BROWSER_CONFIRM_ACTIONS=1`), 출력 경계(`AGENT_BROWSER_CONTENT_BOUNDARIES=1`) |
 
 - **멀티 에이전트 스킬 배치**: 설치 시 고정 커밋(40자 SHA)에서 `--filter=blob:none` 부분 페치로 해당 스킬 폴더만 내려받아 `SKILL.md` 존재를 확인한 뒤 `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills` 세 곳에 함께 배치한다. Windows에서는 bash 스크립트를 실행하지 않고 PowerShell `git` + 파일 복사로만 설치하며, 설치 직후 앱 재시작 없이도 `~/.local/bin`과 `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin`을 탐색해 상태를 바로 갱신한다.
 - **조용한 설치 금지**: 신규 설치와 기존 사용자 1회 안내 배너 모두 반드시 확인 대화상자와 터미널을 거쳐 사람이 보고 실행한다.

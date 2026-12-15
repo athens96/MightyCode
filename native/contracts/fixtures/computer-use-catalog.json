@@ -64,7 +64,7 @@
       "role": "browser",
       "defaultInstall": true,
       "license": "Apache-2.0",
-      "pinnedVersion": "0.45.0",
+      "pinnedVersion": "0.45.1",
       "titleKey": "computerUse.item.agentBrowser.title",
       "descriptionKey": "computerUse.item.agentBrowser.detail",
       "permissionTargetKey": "computerUse.meta.permissionTargetNone",
@@ -72,20 +72,20 @@
       "boundaryKey": "computerUse.meta.boundaryDisclaimer",
       "skill": {
         "repository": "https://github.com/vercel-labs/agent-browser.git",
-        "commit": "d4dff9dfdb2656785d3e3ede9ae89f28c06b8c7d",
+        "commit": "d0f06133e8e30f699c6ac7d435e4dd04c899beea",
         "subpath": "skills/agent-browser",
         "folder": "agent-browser"
       },
       "platforms": {
         "macos": {
-          "probe": { "kind": "executable", "name": "agent-browser", "minimumVersion": "0.45.0" },
-          "install": { "kind": "npmGlobal", "package": "agent-browser@0.45.0" },
+          "probe": { "kind": "executable", "name": "agent-browser", "minimumVersion": "0.45.1" },
+          "install": { "kind": "npmGlobal", "package": "agent-browser@0.45.1" },
           "prerequisites": ["node", "git"],
           "source": "https://github.com/vercel-labs/agent-browser"
         },
         "windows": {
-          "probe": { "kind": "executable", "name": "agent-browser", "minimumVersion": "0.45.0" },
-          "install": { "kind": "npmGlobal", "package": "agent-browser@0.45.0" },
+          "probe": { "kind": "executable", "name": "agent-browser", "minimumVersion": "0.45.1" },
+          "install": { "kind": "npmGlobal", "package": "agent-browser@0.45.1" },
           "prerequisites": ["node", "git"],
           "source": "https://github.com/vercel-labs/agent-browser"
         }
@@ -96,7 +96,7 @@
       "role": "browser",
       "defaultInstall": false,
       "license": "Apache-2.0",
-      "pinnedVersion": "0.1.25",
+      "pinnedVersion": "0.1.26",
       "titleKey": "computerUse.item.playwrightCli.title",
       "descriptionKey": "computerUse.item.playwrightCli.detail",
       "permissionTargetKey": "computerUse.meta.permissionTargetNone",
@@ -104,20 +104,20 @@
       "boundaryKey": "computerUse.meta.boundaryDisclaimer",
       "skill": {
         "repository": "https://github.com/microsoft/playwright-cli.git",
-        "commit": "bca79d3697a752a0b7fbfaeb09bcff18b9dab0a2",
+        "commit": "9d4d8e9a9070b2cb3438e64477b2f2674f52bce0",
         "subpath": "skills/playwright-cli",
         "folder": "playwright-cli"
       },
       "platforms": {
         "macos": {
-          "probe": { "kind": "executable", "name": "playwright-cli", "minimumVersion": "0.1.25" },
-          "install": { "kind": "npmGlobal", "package": "@playwright/cli@0.1.25" },
+          "probe": { "kind": "executable", "name": "playwright-cli", "minimumVersion": "0.1.26" },
+          "install": { "kind": "npmGlobal", "package": "@playwright/cli@0.1.26" },
           "prerequisites": ["node", "git"],
           "source": "https://github.com/microsoft/playwright-cli"
         },
         "windows": {
-          "probe": { "kind": "executable", "name": "playwright-cli", "minimumVersion": "0.1.25" },
-          "install": { "kind": "npmGlobal", "package": "@playwright/cli@0.1.25" },
+          "probe": { "kind": "executable", "name": "playwright-cli", "minimumVersion": "0.1.26" },
+          "install": { "kind": "npmGlobal", "package": "@playwright/cli@0.1.26" },
           "prerequisites": ["node", "git"],
           "source": "https://github.com/microsoft/playwright-cli"
         }
