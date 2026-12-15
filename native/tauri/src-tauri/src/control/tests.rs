@@ -32,6 +32,8 @@ struct Fake {
     shown: Mutex<bool>,
     stops: Mutex<Vec<bool>>,
     quit: Mutex<Option<Quit>>,
+    /// MC-416: the tabs shared to it (title, address, text's length, cut).
+    shared: Mutex<Vec<(String, String, usize, bool)>>,
 }
 
 impl Fake {
@@ -49,6 +51,7 @@ impl Fake {
             shown: Mutex::new(!headless),
             stops: Mutex::default(),
             quit: Mutex::default(),
+            shared: Mutex::default(),
         })
     }
 
@@ -130,6 +133,11 @@ impl Backend for Fake {
     fn show_window(&self) -> Result<Value, ControlError> {
         let was = std::mem::replace(&mut *self.shown.lock().unwrap(), true);
         Ok(json!({ "window": if was { "shown" } else { "opening" }, "pid": 4242 }))
+    }
+    fn browser_share(&self, title: &str, url: &str, text: &str, truncated: bool) -> Result<Value, ControlError> {
+        let share = mighty_core::browser_tab::TabShare::new(title, url, text, truncated).map_err(ControlError::bad)?;
+        self.shared.lock().unwrap().push((share.title.clone(), share.url.clone(), share.text.len(), share.truncated));
+        Ok(json!({ "id": "tab-1", "origin": share.origin(), "kept": 5 }))
     }
     /// A headless fake pairs; one with its window refuses as an app without the SSH tunnel does.
     fn ssh_pair(&self) -> BoxFuture<'_, Result<Value, ControlError>> {
@@ -475,4 +483,53 @@ fn a_start_hands_over_to_the_running_server() {
     assert_eq!(crate::server::handoff::at_start(&options(&windowed, true)), Some(0), "a server never starts beside it");
     drop((server, app));
     let _ = std::fs::remove_dir_all(&empty);
+}
+
+/// MC-416: the browser extension's host end to end: Chrome's framed message in, one `browser.share` over the profile's private
+/// socket with its token, the extension's answer out; a page too long for one request line is cut and says so; with no app the
+/// extension hears `not_running`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_host_hands_a_shared_tab_to_the_app() {
+    use mighty_core::browser_tab::{allowed_origin, read_message, write_message};
+    let served = serve("tab");
+    let data = served.data.clone();
+    let frame = |value: Value| {
+        let mut out = Vec::new();
+        write_message(&mut out, &value).unwrap();
+        out
+    };
+    let long = "\"".repeat(mighty_core::browser_tab::MAX_TEXT_BYTES);
+    let input = [
+        frame(json!({"type":"share","title":"Docs","url":"https://example.org/a","text":"visible text","truncated":false})),
+        frame(json!({"type":"share","title":"Long","url":"https://example.org/b","text":long,"truncated":false})),
+    ]
+    .concat();
+    let host = |data: PathBuf, input: Vec<u8>| {
+        tokio::task::block_in_place(move || {
+            let handle = tokio::runtime::Handle::current();
+            let connector = crate::platform::control_connector();
+            let mut send = |command| handle.block_on(client::request(&data, connector.as_ref(), command, Duration::from_secs(5)));
+            let mut out = Vec::new();
+            let code = crate::browser_tab::serve(&[allowed_origin()], &mut &input[..], &mut out, &mut send);
+            let mut replies = vec![];
+            let mut read = &out[..];
+            while let Some(reply) = read_message(&mut read, 1 << 20).unwrap() {
+                replies.push(reply);
+            }
+            (code, replies)
+        })
+    };
+    let (code, replies) = host(data.clone(), input);
+    assert_eq!(code, 0);
+    assert_eq!(replies[0], json!({"ok":true,"id":"tab-1","origin":"https://example.org"}));
+    assert_eq!(replies[1]["ok"], true);
+    let shared = served.fake.shared.lock().unwrap().clone();
+    assert_eq!(shared[0], ("Docs".to_string(), "https://example.org/a".to_string(), 12, false));
+    assert!(shared[1].2 < mighty_core::browser_tab::MAX_TEXT_BYTES && shared[1].3, "cut to fit, and marked cut");
+    drop(served);
+
+    let gone = profile("tab-gone");
+    let (_, replies) = host(gone.clone(), frame(json!({"type":"share","title":"t","url":"https://example.org/","text":"x"})));
+    assert_eq!(replies[0]["error"], "not_running", "{}", replies[0]);
+    let _ = std::fs::remove_dir_all(&gone);
 }

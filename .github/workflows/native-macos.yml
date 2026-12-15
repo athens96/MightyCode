@@ -318,7 +318,7 @@ jobs:
           terminal_tools = [
               "run_in_terminal", "read_latest_output", "stop", "open_url", "mighty_browser_check",
               "list_bots", "ask_bot", "bot_answer", "create_bot", "update_bot", "bot_report", "ask_user",
-              "mighty_computer", "mighty_browser_research", "mighty_web_test",
+              "mighty_computer", "mighty_browser_research", "mighty_web_test", "mighty_browser_shared_tab",
           ]
           six = ["delegate", "list_children", "child_status", "merge", "follow_up", "discard"]
           ws_tools = ["list_workspaces", "search_workspace", "read_workspace_file", "recent_workspace_activity", "search_bot_memory", "read_bot_skill"]

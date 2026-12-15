@@ -241,7 +241,7 @@ fn connect_failure(error: &PlatformError, app_elevated: bool, cli_elevated: bool
 }
 
 /// Whether `error` says nobody answers (rather than an app that answered with an error).
-fn is_not_running(error: &ControlError) -> bool {
+pub(crate) fn is_not_running(error: &ControlError) -> bool {
     error.code == ErrorCode::Failed && error.message.starts_with("Mighty Code is not running")
 }
 

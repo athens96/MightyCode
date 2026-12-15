@@ -29,12 +29,19 @@ pub enum Route {
     Cli,
     /// A folder or a request to open: not on Windows yet.
     Open,
+    /// MC-416: Chrome (or Edge, Brave, Chromium) started this program as the Mighty Code extension's Native Messaging host, the
+    /// extension's origin first: the app's `--cli browser-host` with the same arguments, standard input and output Chrome's.
+    BrowserHost,
 }
+
+/// The app CLI's word for the browser extension's host (src-tauri `browser_tab::ARGUMENT`).
+pub const BROWSER_HOST: &str = "browser-host";
 
 /// Where the arguments go: a control word first (or nothing) is the CLI's, anything else would open a folder.
 pub fn route(args: &[OsString]) -> Route {
     match args.first().and_then(|first| first.to_str()) {
         None if args.is_empty() => Route::Cli,
+        Some(first) if first.starts_with("chrome-extension://") => Route::BrowserHost,
         Some(first) if CONTROL_WORDS.contains(&first) || first.starts_with("--profile=") => Route::Cli,
         _ => Route::Open,
     }
@@ -90,6 +97,8 @@ mod tests {
         assert_eq!(route(&words(&[r"C:\code\app", "fix the tests"])), Route::Open);
         assert_eq!(route(&words(&["fix the tests"])), Route::Open);
         assert_eq!(route(&words(&["Status"])), Route::Open, "the words are exact, as the app's CLI reads them");
+        // MC-416: Chrome starts the extension's host with its origin first (and `--parent-window=` on Windows).
+        assert_eq!(route(&words(&["chrome-extension://apfggiejglmjanookdgedpokfebeefcl/", "--parent-window=0"])), Route::BrowserHost);
     }
 
     /// The app is the install folder's exe (the parent of `bin`), or the one `MIGHTY_CODE_APP` names.

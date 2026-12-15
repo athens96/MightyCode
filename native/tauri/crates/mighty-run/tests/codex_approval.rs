@@ -182,6 +182,43 @@ fn web_test_approval_shows_one_exact_plan_in_the_selected_chat() {
     assert!(f.channel.respond(&card.id, true).is_err());
 }
 
+/// MC-416: reading the tab the person shared is asked in an interactive local chat only: never in an unattended run (loop, bot,
+/// schedule, trigger), never in an adopted one, and not in a chat started for one page, app or room.
+#[test]
+fn shared_tab_approval_is_for_an_interactive_chat_only() {
+    use mighty_run::computer_use::ComputerTarget;
+    let frame = |id, spec: Value| {
+        let mut frame = computer_approval(id);
+        frame["params"]["_meta"]["tool_name"] = json!("mighty_browser_shared_tab");
+        frame["params"]["_meta"]["tool_params"]["spec"] = spec;
+        frame
+    };
+    let f = Fixture::with_request(computer_request());
+    f.ready();
+    f.channel.receive(&frame(60, json!({"query":"release"})).to_string());
+    let card = f.last_request();
+    assert!(card.can_allow && card.summary.contains("mighty_browser_shared_tab") && !card.summary.contains("release"));
+    f.channel.respond(&card.id, true).unwrap();
+    assert_eq!(f.last()["result"], json!({"action":"accept","content":{}}));
+    f.channel.receive(&frame(61, json!({"url":"https://example.org/"})).to_string());
+    assert_eq!(f.last()["result"]["action"], "decline", "no address: the tab is the one the person shared");
+
+    let mut selected = computer_request();
+    selected.local_computer_actions.as_mut().unwrap().target = Some(ComputerTarget::Web("https://example.org/".into()));
+    for start in [
+        StartRunRequest { unattended: true, ..computer_request() },
+        StartRunRequest { adopted: true, ..computer_request() },
+        request(None),
+        selected,
+    ] {
+        let f = Fixture::with_request(start);
+        f.ready();
+        f.channel.receive(&frame(62, json!({})).to_string());
+        assert!(f.requests().is_empty());
+        assert_eq!(f.last()["result"]["action"], "decline");
+    }
+}
+
 #[test]
 fn computer_approval_checks_the_selected_room_before_showing_allow() {
     use mighty_run::computer_use::ComputerTarget;

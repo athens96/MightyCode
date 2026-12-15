@@ -1,6 +1,6 @@
 //! MC-375/376/377. A local interactive turn, one confirmed operation, one exact target.
 use super::{Host, TerminalCall, require_active};
-use mighty_delegation::agent_io::tools::{RESEARCH, WEB_TEST};
+use mighty_delegation::agent_io::tools::{RESEARCH, SHARED_TAB, WEB_TEST};
 use mighty_native::surface::DialogResult;
 use mighty_run::computer_use::{ComputerTarget, hidden, unsafe_char};
 use mighty_run::manager::ComputerTurn;
@@ -11,6 +11,7 @@ use tokio::time::timeout;
 
 mod desktop;
 mod driver;
+mod shared_tab;
 mod web_test;
 
 type Outcome<T> = Result<T, &'static str>;
@@ -118,6 +119,8 @@ async fn request(host: &Arc<Host>, call: &TerminalCall) -> Outcome<Value> {
     scope.check()?;
     let answer = if call.tool == WEB_TEST {
         web_test::perform(&scope).await?
+    } else if call.tool == SHARED_TAB {
+        shared_tab::perform(&scope).await?
     } else if call.tool == RESEARCH {
         let page: Page = serde_json::from_str(&call.value).map_err(|_| INVALID)?;
         if !clean(&page.url, 2048) || page.query.as_deref().is_some_and(|s| !clean(s, 120)) {

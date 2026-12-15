@@ -344,12 +344,17 @@ pub fn components_tab(host: &Arc<Host>, ui: &mut Ui) -> El {
         .try_state::<Arc<dyn PrefsStore>>()
         .is_some_and(|prefs| computer_use::should_show_upgrade_offer(prefs.as_ref(), existing_user, screen.platform(), &cu_results));
     let section = ComputerUseSection { catalog: catalog.as_ref(), results: &cu_results, offer_visible, running: screen.running() };
-    components::components_tab_with_computer_use(
+    // MC-416: the browser extension's row, last in 도구.
+    let browser = crate::browser_tab::view(host);
+    let browser_actions: Arc<dyn components::BrowserExtensionActions> = Arc::new(crate::browser_tab::Actions(host.clone()));
+    components::components_tab_with_browser_extension(
         ui,
         &ComponentsModel { screen: &screen, accounts: &accounts, updates: &updates, view: &view },
         &actions,
         &section,
         &cu_actions,
+        &browser,
+        &browser_actions,
     )
 }
 

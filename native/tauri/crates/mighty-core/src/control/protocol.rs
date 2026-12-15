@@ -190,6 +190,14 @@ pub enum Command {
         text: String,
         from: Option<String>,
     },
+    /// MC-416: a browser tab the person shared with the Mighty Code extension (`mighty browser-host` sends it): its title, address and
+    /// visible text, which the app keeps in memory for an agent to read once the person allows it.
+    BrowserShare {
+        title: String,
+        url: String,
+        text: String,
+        truncated: bool,
+    },
 }
 
 impl Command {
@@ -218,6 +226,7 @@ impl Command {
             Command::LoopStatus { .. } => "loop.status",
             Command::LoopStop { .. } => "loop.stop",
             Command::LoopNote { .. } => "loop.note",
+            Command::BrowserShare { .. } => "browser.share",
         }
     }
 
@@ -296,6 +305,12 @@ impl Command {
                 if let Some(from) = from {
                     out.insert("from".into(), json!(from));
                 }
+            }
+            Command::BrowserShare { title, url, text, truncated } => {
+                out.insert("title".into(), json!(title));
+                out.insert("url".into(), json!(url));
+                out.insert("text".into(), json!(text));
+                out.insert("truncated".into(), json!(truncated));
             }
             Command::PaneList { workspace } => {
                 if let Some(w) = workspace {
@@ -550,6 +565,18 @@ pub fn parse_request(line: &[u8]) -> Result<Request, ControlError> {
             }
             Command::LoopNote { id: id_field(object, "loop")?, text, from: optional_text(object, "from") }
         }
+        "browser.share" => {
+            let text = object.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
+            if text.len() > crate::browser_tab::MAX_TEXT_BYTES {
+                return Err(ControlError::new(ErrorCode::TooLarge, "the page text is longer than 192 KB"));
+            }
+            Command::BrowserShare {
+                title: object.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),
+                url: text_field(object, "url")?,
+                text,
+                truncated: object.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+            }
+        }
         other => return Err(ControlError::bad(format!("unknown command '{}'", other.chars().take(40).collect::<String>()))),
     };
     Ok(Request { id, token, command })
@@ -691,6 +718,12 @@ mod tests {
             Command::LoopStatus { id: None },
             Command::LoopStatus { id: Some("loop-1".into()) },
             Command::LoopStop { id: "loop-1".into() },
+            Command::BrowserShare {
+                title: "문서 \"v2\"".into(),
+                url: "https://example.org/a?b=1".into(),
+                text: "첫 줄\n둘째 줄".into(),
+                truncated: true,
+            },
         ];
         for command in commands {
             assert_eq!(round(command.clone()), command);
@@ -727,6 +760,13 @@ mod tests {
         let long_text = "a".repeat(MAX_TEXT_BYTES + 1);
         let line = Request { id: 1, token: TOKEN.into(), command: Command::AgentSend { pane: "p".into(), text: long_text } }.line();
         assert_eq!(parse_request(line.as_bytes()).unwrap_err().code, ErrorCode::TooLarge);
+        // MC-416: a shared tab's text is capped (the host cuts it to fit before it sends).
+        let page = "a".repeat(crate::browser_tab::MAX_TEXT_BYTES + 1);
+        let share = Command::BrowserShare { title: String::new(), url: "https://example.org/".into(), text: page, truncated: false };
+        assert_eq!(
+            parse_request(Request { id: 1, token: TOKEN.into(), command: share }.line().as_bytes()).unwrap_err().code,
+            ErrorCode::TooLarge
+        );
         let huge = vec![b' '; MAX_LINE_BYTES + 1];
         assert_eq!(parse_request(&huge).unwrap_err().code, ErrorCode::TooLarge);
         let pattern = "x".repeat(MAX_REGEX_CHARS + 1);

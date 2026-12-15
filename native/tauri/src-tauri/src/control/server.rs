@@ -76,6 +76,10 @@ pub trait Backend: Send + Sync + 'static {
     fn ssh_pair(&self) -> BoxFuture<'_, Result<Value, ControlError>> {
         Box::pin(async { Err(ControlError::new(ErrorCode::Failed, "this app takes no SSH pairing")) })
     }
+    /// MC-416: a browser tab the person shared (`browser.share`), kept in memory for an agent to read once the person allows it.
+    fn browser_share(&self, _title: &str, _url: &str, _text: &str, _truncated: bool) -> Result<Value, ControlError> {
+        Err(ControlError::new(ErrorCode::Failed, "this app takes no shared tabs"))
+    }
 }
 
 /// The token every request must carry, and its generation (a new token closes what the old one opened).
@@ -266,6 +270,7 @@ async fn answer(connection: &mut Connection, backend: &dyn Backend, auth: &Auth,
             backend.loop_command(command).await
         }
         Command::ServerSshPair => backend.ssh_pair().await,
+        Command::BrowserShare { title, url, text, truncated } => backend.browser_share(&title, &url, &text, truncated),
     };
     let line = match &result {
         Ok(value) => ok_line(id, value.clone()),

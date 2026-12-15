@@ -39,6 +39,7 @@ mod bot_report;
 mod bot_skills;
 mod bot_snapshot;
 mod bot_wizard;
+mod browser_tab;
 mod build_info;
 mod cards;
 mod claude_skills;
@@ -463,6 +464,12 @@ fn exe_mode(args: &[String]) -> Option<i32> {
         [only] if only == modes::AGENT_IO_MCP_ARGUMENT => Some(modes::agent_io_mcp(platform::agent_io_connector())),
         [only] if only == modes::DELEGATION_MCP_ARGUMENT => Some(modes::delegation_mcp(platform::agent_io_connector())),
         [only] if only == modes::WORKSPACE_MCP_ARGUMENT => Some(modes::workspace_mcp(platform::agent_io_connector())),
+        // MC-416: the browser extension's Native Messaging host, which Chrome starts with the extension's origin first (the Mac's
+        // manifest names this exe), or `mighty browser-host …` (Windows' `bin\mighty.exe` passes it on). Standard output is Chrome's.
+        [first, ..] if first.starts_with("chrome-extension://") => Some(browser_tab::run_host(args)),
+        [first, second, rest @ ..] if first == control::client::ARGUMENT && second == browser_tab::ARGUMENT => {
+            Some(browser_tab::run_host(rest))
+        }
         // MC-9: the `mighty` CLI (the installed script runs `<exe> --cli <command> …`): one request to the running app, no window.
         [first, rest @ ..] if first == control::client::ARGUMENT => Some(control::client::run(rest)),
         // MC-3: the background daemon (`<exe> --daemon [--headless] [--profile …]`): owns runs and terminals, no window, no webview.

@@ -14,7 +14,7 @@ fn plain(raw: &str) -> String {
     redact(&clean(raw)).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn excerpt(raw: &str, query: Option<&str>) -> (String, bool, bool) {
+pub(crate) fn excerpt(raw: &str, query: Option<&str>) -> (String, bool, bool) {
     let text = redact(&clean(raw));
     let text = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
     let terms = query.unwrap_or("").split_whitespace().take(10).map(str::to_lowercase).collect::<Vec<_>>();

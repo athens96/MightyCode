@@ -1,6 +1,6 @@
 //! MC-400. A bot name is an address assigned to every pane. Only a request from
 //! the desktop editor can carry this state. It is never persisted or sent over the wire.
-use super::web_test;
+use super::{shared_tab, web_test};
 use crate::strings;
 use mighty_core::model::{RunSession, Workspace};
 use serde_json::Value;
@@ -59,6 +59,11 @@ impl LocalChat {
         {
             return false;
         }
+        // MC-416: the person shared the tab, and the host asks again before each read; a chat started for one page, app or room
+        // does not reach it.
+        if tool == shared_tab::TOOL {
+            return self.permits(&ComputerTarget::Direct);
+        }
         if tool == web_test::TOOL {
             return spec["url"].as_str().and_then(web_test::address).is_some_and(|url| self.permits(&ComputerTarget::WebTest(url.into())));
         }
@@ -112,6 +117,9 @@ impl LocalChat {
 pub fn valid_computer_spec(tool: &str, spec: &Value) -> bool {
     if tool == web_test::TOOL {
         return web_test::Plan::parse(spec).is_some();
+    }
+    if tool == shared_tab::TOOL {
+        return shared_tab::Ask::parse(spec).is_some();
     }
     let Some(top) = spec.as_object() else { return false };
     let (required, optional): (&[&str], &[&str]) = match (tool, spec["action"].as_str()) {

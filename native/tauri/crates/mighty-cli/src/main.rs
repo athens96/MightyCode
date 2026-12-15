@@ -3,11 +3,12 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use mighty_cli::{APP_VARIABLE, OPEN_UNSUPPORTED, Route, app_path, exit_code, route};
+use mighty_cli::{APP_VARIABLE, BROWSER_HOST, OPEN_UNSUPPORTED, Route, app_path, exit_code, route};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if route(&args) == Route::Open {
+    let routed = route(&args);
+    if routed == Route::Open {
         eprintln!("{OPEN_UNSUPPORTED}");
         return ExitCode::FAILURE;
     }
@@ -18,9 +19,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     console::wait_through_ctrl_c();
+    // MC-416: as the browser extension's host, the app's `--cli browser-host` reads Chrome's messages on this standard input.
+    let host = if routed == Route::BrowserHost { Some(BROWSER_HOST) } else { None };
     // One child, started once, with this program's standard handles; nothing else runs here, so no other child can inherit them.
     #[allow(clippy::disallowed_methods, reason = "this program's only child, started before anything else could spawn")]
-    let status = std::process::Command::new(&app).arg("--cli").args(&args).status();
+    let status = std::process::Command::new(&app).arg("--cli").args(host).args(&args).status();
     match status {
         // The app's own exit code, all 32 bits (Windows keeps them; ExitCode takes only a byte).
         Ok(status) => std::process::exit(exit_code(status.code())),

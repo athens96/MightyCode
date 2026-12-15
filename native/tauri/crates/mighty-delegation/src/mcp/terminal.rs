@@ -186,6 +186,19 @@ impl TerminalServer {
                             out.end_object();
                         }
                         out.end_object();
+                    } else if tool.name == tools::SHARED_TAB {
+                        use mighty_run::computer_use::shared_tab::MAX_QUERY;
+                        out.name("spec");
+                        out.value(&serde_json::json!({
+                            "type":"object", "additionalProperties":false,
+                            "properties":{
+                                "tab":{"type":"string","maxLength":64},
+                                "query":{"type":"string","minLength":1,"maxLength":MAX_QUERY}
+                            }
+                        }));
+                        out.end_object();
+                        out.name("required");
+                        out.strings(&["spec".to_string()]);
                     } else if tool.name == tools::WEB_TEST {
                         use mighty_run::computer_use::web_test::{MAX_STEPS, MAX_TEXT, ROLES};
                         out.name("spec");

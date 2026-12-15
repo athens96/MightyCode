@@ -173,9 +173,16 @@ async fn stdio_mcp_contract() {
     }
     assert_eq!(
         listed.len(),
-        15,
+        16,
         "the Mac terminal/web tool set, MC-48's browser check, MC-58's bot tools, MC-65's bot specs and MC-73's report"
     );
+    // MC-416: the shared tab's read: an optional tab and query, nothing else.
+    assert_eq!(listed[15]["name"], "mighty_browser_shared_tab");
+    let shared = &listed[15]["inputSchema"];
+    assert_eq!(shared["required"], json!(["spec"]));
+    assert_eq!(shared["properties"]["spec"]["additionalProperties"], false);
+    assert!(shared["properties"]["spec"]["required"].is_null());
+    assert_eq!(shared["properties"]["spec"]["properties"].as_object().unwrap().keys().collect::<Vec<_>>(), ["tab", "query"]);
     assert_eq!(listed[14]["name"], "mighty_web_test");
     let schema = &listed[14]["inputSchema"];
     assert_eq!(schema["required"], json!(["spec"]));

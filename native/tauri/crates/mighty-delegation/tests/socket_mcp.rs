@@ -91,7 +91,9 @@ impl TerminalHandler for EchoTerminal {
         Box::pin(async move {
             match call.tool.as_str() {
                 "ask_user" => Ok(json!({"status":"pending","requestId":"card-id"})),
-                "mighty_computer" | "mighty_browser_research" | "mighty_web_test" => Ok(json!({"status":"ok","data":"fixture"})),
+                "mighty_computer" | "mighty_browser_research" | "mighty_web_test" | "mighty_browser_shared_tab" => {
+                    Ok(json!({"status":"ok","data":"fixture"}))
+                }
                 "run_in_terminal" => Ok(json!({"handle": "h1", "status": "done", "output": "hi\n", "exitCode": 0})),
                 "read_latest_output" if call.value == "h1" => {
                     Ok(json!({"handle": "h1", "status": "done", "output": "hi\n", "exitCode": 0}))
@@ -113,6 +115,7 @@ async fn local_computer_calls_reach_only_the_bound_chat_and_reject_extra_argumen
         (2, "mighty_browser_research", json!({"url":"https://example.org/"})),
         (3, "mighty_computer", json!({"action":"chat_read","room":"Sample room","bypass":true})),
         (4, "mighty_web_test", json!({"url":"http://localhost:5173/","steps":[{"action":"inspect"}]})),
+        (5, "mighty_browser_shared_tab", json!({"query":"release"})),
     ] {
         mcp.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":{"spec":spec}}}));
         let reply = mcp.next().await;
@@ -127,7 +130,7 @@ async fn local_computer_calls_reach_only_the_bound_chat_and_reject_extra_argumen
         assert_eq!(tool, name);
         assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), spec);
     }
-    assert_eq!(calls.lock().unwrap().len(), 3);
+    assert_eq!(calls.lock().unwrap().len(), 4);
     assert!(mcp.close().await);
     io.close().await;
 }
@@ -186,7 +189,8 @@ async fn mcp_server_over_pipes_runs_echo_through_the_real_socket_server() {
                     "ask_user",
                     "mighty_computer",
                     "mighty_browser_research",
-                    "mighty_web_test"
+                    "mighty_web_test",
+                    "mighty_browser_shared_tab"
                 ],
         "{names:?}"
     );

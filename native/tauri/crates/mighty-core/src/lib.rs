@@ -18,6 +18,7 @@ pub mod bot_risk;
 pub mod bot_skills;
 pub mod bot_snapshot;
 pub mod bot_spec;
+pub mod browser_tab;
 pub mod control;
 pub mod daemon;
 pub mod demo;

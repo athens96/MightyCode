@@ -15,7 +15,7 @@ use url::Url;
 mod render;
 #[cfg(test)]
 mod tests;
-mod text;
+pub(crate) mod text;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const CLOSED: &str = "The research request is no longer active.";

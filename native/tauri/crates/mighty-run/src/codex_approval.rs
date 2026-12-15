@@ -770,7 +770,12 @@ impl CodexApprovalChannel {
             return false;
         }
         let meta = &params["_meta"];
-        let Some(name @ ("mighty_computer" | "mighty_browser_research" | crate::computer_use::web_test::TOOL)) = meta["tool_name"].as_str()
+        let Some(
+            name @ ("mighty_computer"
+            | "mighty_browser_research"
+            | crate::computer_use::web_test::TOOL
+            | crate::computer_use::shared_tab::TOOL),
+        ) = meta["tool_name"].as_str()
         else {
             return false;
         };

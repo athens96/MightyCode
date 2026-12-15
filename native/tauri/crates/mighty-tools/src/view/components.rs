@@ -929,6 +929,30 @@ pub fn components_tab_with_computer_use(
     computer_use: &ComputerUseSection<'_>,
     cu_actions: &Arc<dyn ComputerUseActions>,
 ) -> El {
+    components_tab_with_extras(ui, model, actions, computer_use, cu_actions, None)
+}
+
+/// [`components_tab_with_computer_use`] with MC-416's browser extension row last in the `도구` group.
+pub fn components_tab_with_browser_extension(
+    ui: &mut Ui,
+    model: &ComponentsModel<'_>,
+    actions: &ComponentsActions,
+    computer_use: &ComputerUseSection<'_>,
+    cu_actions: &Arc<dyn ComputerUseActions>,
+    browser: &BrowserExtensionView,
+    browser_actions: &Arc<dyn BrowserExtensionActions>,
+) -> El {
+    components_tab_with_extras(ui, model, actions, computer_use, cu_actions, Some((browser, browser_actions)))
+}
+
+fn components_tab_with_extras(
+    ui: &mut Ui,
+    model: &ComponentsModel<'_>,
+    actions: &ComponentsActions,
+    computer_use: &ComputerUseSection<'_>,
+    cu_actions: &Arc<dyn ComputerUseActions>,
+    browser: Option<(&BrowserExtensionView, &Arc<dyn BrowserExtensionActions>)>,
+) -> El {
     let items = model.screen.items();
     let platform = model.screen.platform();
     let only = model.view.problems_only;
@@ -947,6 +971,9 @@ pub fn components_tab_with_computer_use(
         if group == Group::Tools {
             for cu_item in computer_use.catalog.items_for(platform) {
                 built.push(computer_use_row(ui, model, computer_use, cu_item, actions, cu_actions));
+            }
+            if let Some((view, browser_actions)) = browser {
+                built.push(browser_extension_row(ui, model, view, actions, browser_actions));
             }
         }
         if group == Group::Agents && members.is_empty() {
@@ -1009,4 +1036,130 @@ pub fn components_tab_with_computer_use(
         0.0,
     )));
     El::stack(false, metrics::SPACING_SM, parts).mark("cards")
+}
+
+// ── MC-416: the browser extension in Settings › 구성 요소 ─────────────────────────────────────────────────────────────────────
+
+/// The row's id (`components-row-browser-extension`, its toggle and its buttons' automation ids).
+pub const BROWSER_EXTENSION_ID: &str = "browser-extension";
+
+/// One Chromium browser's line: whether it is on this computer (its profile folder is there) and whether the host's manifest there is
+/// this app's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserLine {
+    pub name: String,
+    pub found: bool,
+    pub connected: bool,
+}
+
+/// One tab the person shared (newest first): its title, its site and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedLine {
+    pub title: String,
+    pub origin: String,
+    pub when: String,
+}
+
+/// What the browser extension's row shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowserExtensionView {
+    pub browsers: Vec<BrowserLine>,
+    pub shared: Vec<SharedLine>,
+    /// What the last install, repair or folder opening said.
+    pub note: Option<String>,
+}
+
+impl BrowserExtensionView {
+    /// The row's pill: connected to at least one browser, no Chromium browser here, or not connected yet.
+    pub fn state(&self) -> (&'static str, bool) {
+        if self.browsers.iter().any(|b| b.connected) {
+            ("browserExtension.status.connected", true)
+        } else if self.browsers.iter().any(|b| b.found) {
+            ("browserExtension.status.notConnected", false)
+        } else {
+            ("browserExtension.status.noBrowser", false)
+        }
+    }
+
+    /// Whether a found browser lacks this app's manifest (the install button is the row's most needed action).
+    pub fn needs_install(&self) -> bool {
+        self.browsers.iter().any(|b| b.found && !b.connected)
+    }
+}
+
+/// What the row's buttons do.
+pub trait BrowserExtensionActions: Send + Sync {
+    /// The host's manifest written for every Chromium browser found (and the extension's folder copied where it stays put).
+    fn install(&self);
+    /// The extension's folder shown, to load it in chrome://extensions (developer mode, Load unpacked).
+    fn open_folder(&self);
+    /// The shared tabs forgotten.
+    fn clear(&self);
+}
+
+/// MC-416's row: the browser extension's connection (the Native Messaging host for each Chromium browser found), the steps to load the
+/// extension, the tabs shared (which the person can clear) and what the extension may and may not read. Optional: never a problem.
+fn browser_extension_row(
+    ui: &Ui,
+    model: &ComponentsModel<'_>,
+    view: &BrowserExtensionView,
+    actions: &ComponentsActions,
+    browser_actions: &Arc<dyn BrowserExtensionActions>,
+) -> (El, bool) {
+    let id = BROWSER_EXTENSION_ID;
+    let (state_key, connected) = view.state();
+    let install_key = if connected { "browserExtension.repair" } else { "browserExtension.install" };
+    let install = |prominent: bool| {
+        let act = browser_actions.clone();
+        push(ui, install_key, format!("components-install-{id}"), prominent, true, move || act.install())
+    };
+    let small = |words: String| text(ui, words, TextStyle::size(11.0).ink(Token::Ink2));
+    let mut lines = vec![small(strings::get("browserExtension.description")), small(strings::get("browserExtension.steps"))];
+    for browser in &view.browsers {
+        let key = match (browser.found, browser.connected) {
+            (_, true) => "browserExtension.browser.connected",
+            (true, false) => "browserExtension.browser.notConnected",
+            (false, false) => "browserExtension.browser.notFound",
+        };
+        lines.push(small(strings::get_with(key, &[("browser", &browser.name)])));
+    }
+    if view.shared.is_empty() {
+        lines.push(small(strings::get("browserExtension.shared.none")));
+    } else {
+        lines.push(text(ui, strings::get("browserExtension.shared.title"), TextStyle::size(11.0).medium()));
+        for tab in &view.shared {
+            lines.push(small(format!("{} · {} · {}", tab.title, tab.origin, tab.when)).aid(format!("components-shared-tab-{id}")));
+        }
+    }
+    if let Some(note) = &view.note {
+        lines.push(text(ui, note.clone(), TextStyle::size(11.0).ink(Token::WaitText)));
+    }
+    lines.push(text(ui, strings::get("browserExtension.boundary"), TextStyle::size(11.0).ink(Token::Ink3)));
+    let folder = browser_actions.clone();
+    let clear = browser_actions.clone();
+    let buttons = vec![
+        install(!connected),
+        push(ui, "browserExtension.openFolder", format!("components-folder-{id}"), false, true, move || folder.open_folder()),
+        push(ui, "browserExtension.clear", format!("components-clear-{id}"), false, !view.shared.is_empty(), move || clear.clear()),
+    ];
+    let parts = RowParts {
+        id: id.to_string(),
+        title: strings::get("browserExtension.title"),
+        aid: format!("{ROW_ID_PREFIX}{id}"),
+        mark: ui.settings_symbol(glyph::TOOL, 13.0, Token::Ink2),
+        name: vec![text(ui, strings::get("browserExtension.title"), TextStyle::size(13.0).medium())],
+        account: None,
+        facts: Facts {
+            words: strings::get(state_key),
+            tone: if connected { Tone::Ok } else { Tone::Neutral },
+            problem: false,
+            turning: false,
+            need: None,
+        },
+        pill_aid: format!("components-status-{id}"),
+        primary: view.needs_install().then(|| install(true)),
+        lines,
+        buttons,
+    };
+    (row(ui, model, parts, actions), false)
 }

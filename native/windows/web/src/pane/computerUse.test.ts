@@ -26,7 +26,7 @@ function makeSession(status: RunSession['status'], logs: LogEntry[] = []): RunSe
 
 describe('computer-use pane detection and permission bar rules (MC-170)', () => {
   it('recognizes local MCP actions without showing message text or private URL details in the header', () => {
-    for (const [tool, role] of [['mighty_computer', 'screen'], ['mighty_browser_research', 'browser'], ['mighty_web_test', 'browser']]) {
+    for (const [tool, role] of [['mighty_computer', 'screen'], ['mighty_browser_research', 'browser'], ['mighty_web_test', 'browser'], ['mighty_browser_shared_tab', 'browser']]) {
       const running = makeSession('running', [{
         id: '1', kind: 'system', text: '', timestamp: '2026-12-14T00:00:00Z',
         activity: { id: 'a1', provider: 'codex', kind: 'tool', state: 'running', toolName: 'mcp__mighty_terminal__' + tool, summary: 'private details' },

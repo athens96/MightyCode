@@ -16,6 +16,7 @@ export const ComputerUseHeaderBadge = memo(function ComputerUseHeaderBadge({ act
   const roleLabel = t(activity.role === 'screen' ? 'computerUse.role.screen' : 'computerUse.role.browser');
   const summary = activity.tool === 'mighty_computer' ? t('jarvis.computer.app')
     : activity.tool === 'mighty_web_test' ? t('computer.webTest.title')
+    : activity.tool === 'mighty_browser_shared_tab' ? t('browserExtension.title')
     : activity.tool === 'mighty_browser_research' ? t('jarvis.computer.web') : activity.summary;
   const liveText = activity.waiting
     ? t('computerUse.pane.waitingLine', { role: roleLabel, summary })

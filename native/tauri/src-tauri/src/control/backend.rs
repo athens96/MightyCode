@@ -59,6 +59,11 @@ impl Backend for HostBackend {
         view.snapshot.bot_pane(pane).map(|p| p.id().to_string()).ok_or_else(|| ControlError::not_found("bot"))
     }
 
+    fn browser_share(&self, title: &str, url: &str, text: &str, truncated: bool) -> Result<Value, ControlError> {
+        let host = self.host()?;
+        crate::browser_tab::receive(&host, title, url, text, truncated)
+    }
+
     fn bot_command(&self, command: Command) -> BoxFuture<'_, Result<Value, ControlError>> {
         Box::pin(async move {
             let host = self.host()?;
