@@ -144,6 +144,13 @@ export function orderedButtons(buttons: readonly NativeButton[], panel: boolean)
   return buttons.filter((button) => !(panel && button.id === 'close')).sort((a, b) => rank(a) - rank(b));
 }
 
+/** MC-412: only one button is filled. The primary is (in err when the dialog is dangerous); a default (accent) button beside a
+ * primary, such as 취소 when Close is the default, only takes the focus, so the dialog does not show two blue buttons. */
+export function buttonTone(button: NativeButton, buttons: readonly NativeButton[], danger?: boolean | null): string {
+  if (button.id === 'primary') return danger ? ' danger' : ' primary';
+  return button.accent && !buttons.some((other) => other.id === 'primary') ? ' primary' : '';
+}
+
 const iconName = (name: string | null | undefined): IconName | null => name && name in lucide ? name as IconName : null;
 
 /** A dialog of the window's flows, the setup screen: an alert, a form sheet or a panel, as its chrome says. */
@@ -170,8 +177,9 @@ function DialogSurface({ open, view, call, top }: { open: NativeOpen; view: Nati
       <DialogFooter status={status}>
         {actionsNode && <NativeNode node={actionsNode} />}
         {buttons.length > 0 && buttons.map((button) => (
-          <button key={button.id} type="button" className={'btn' + (button.id === 'primary' ? chrome.danger ? ' danger' : ' primary' : button.accent ? ' primary' : '')} disabled={button.disabled}
-            data-testid={'native-button-' + button.id} onClick={() => call('nativeButton', { view: open.id, button: button.id })}>{button.label}</button>
+          <button key={button.id} type="button" className={'btn' + buttonTone(button, buttons, chrome.danger)} disabled={button.disabled}
+            data-autofocus={button.accent && button.id !== 'primary' && !button.disabled && buttons.some((other) => other.id === 'primary') ? '' : undefined} data-testid={'native-button-' + button.id}
+            onClick={() => call('nativeButton', { view: open.id, button: button.id })}>{button.label}</button>
         ))}
       </DialogFooter>
     </DialogFrame>

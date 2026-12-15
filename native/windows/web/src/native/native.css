@@ -1,8 +1,37 @@
 /* The host's WinUI views (native/Surfaces.tsx) in the popup standard (dialogs/dialog.css): sizes and colours from the design
    tokens (--dialog-*, --settings-*), the form's own metrics from its nodes only where no standard row or control replaces them. */
 .native-popover-place { position: fixed; right: var(--space-md); bottom: 34px; z-index: 35; }
-.native-popover-body { padding: 0 var(--dialog-padding) var(--dialog-padding); }
+.native-popover-body { padding: 6px 14px 12px; }
 .native-sheet-body > .native-section:only-child { flex: 1; min-height: 0; }
+
+/* MC-412: a host sheet or panel in the settings window's look: the page colour, each section a radius-16 card, a command or
+   script (selectable mono text) on the code editor's surface (over the node's own ink), the subtitle on up to two lines, and the footer's other
+   buttons on the card colour. An alert stays one card. */
+.dialog.native-sheet:not(.kind-alert) { background: var(--page); }
+:root[data-theme="dark"] .dialog.native-sheet:not(.kind-alert) { border-color: color-mix(in srgb, var(--line) 80%, transparent); }
+.dialog.native-sheet:not(.kind-alert) .native-sheet-body { padding-top: var(--space-xs); gap: 14px; }
+.dialog.native-sheet:not(.kind-alert) .native-sheet-body > .native-section { padding: 14px 16px; border-radius: var(--dialog-section-radius); background: var(--card); }
+.dialog.native-sheet:not(.kind-alert) .native-sheet-body > .native-section > .native-section-title { margin: 0 0 2px; color: var(--accent); font-size: 12.5px; }
+.dialog.native-sheet:not(.kind-alert) .dialog-close { background: var(--card); }
+.dialog.native-sheet:not(.kind-alert) .dialog-footer .btn:not(.primary):not(.danger):not(.text) { background: var(--card); }
+.dialog.native-sheet:not(.kind-alert) .dialog-footer .btn:not(.primary):not(.danger):not(.text):hover:not(:disabled) { background: color-mix(in srgb, var(--card) 88%, var(--ink)); }
+.dialog.native-sheet .dialog-subtitle { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
+.dialog.kind-alert .native-sheet-body .native-text { color: var(--ink2); font-size: 13.5px; line-height: 20px; }
+.native-sheet-body .native-text.mono.selectable {
+  display: block; margin-top: 2px; padding: 10px 12px; border-radius: 10px;
+  background: var(--code-editor-surface); color: var(--code-editor-ink) !important; font-size: 12px !important; line-height: 18px;
+}
+
+.native-sheet-body .native-info { padding: 10px 12px; border-radius: 12px; }
+
+/* The setup panel's list (data-aid setup-list): each group a card, its label in the accent, hairlines between the rows. */
+.dialog.native-sheet .native-sheet-body > .native-section:has([data-aid="setup-list"]) { padding: 0; background: none; }
+[data-aid="setup-list"] > .native-stack { gap: 6px !important; }
+[data-aid="setup-list"] > .native-stack > .native-node > .native-stack { gap: 0 !important; padding: 0 16px; border-radius: var(--dialog-section-radius); background: var(--card); }
+[data-aid="setup-list"] > .native-stack > .native-node > .native-stack > .native-n-text:first-child { padding: 14px 0 2px; }
+[data-aid="setup-list"] > .native-stack > .native-node > .native-stack > .native-n-text:first-child .native-text { color: var(--accent) !important; font-size: 12.5px !important; font-weight: 600 !important; }
+[data-aid^="setup-row-"] { padding: 12px 0; }
+[data-aid^="setup-row-"] + [data-aid^="setup-row-"] { border-top: var(--stroke-line) solid var(--line); }
 
 /* Settings (metrics.settings, Surfaces.tsx Settings): the list 260 under its 48-high bar title, the page opening on its large
    title (28 in a 104 hero) that gives way to the bar's (15) as it scrolls, the ✕ at the bar's end; the categories and every

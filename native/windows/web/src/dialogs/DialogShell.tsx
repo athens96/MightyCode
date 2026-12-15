@@ -160,7 +160,8 @@ export function DialogFrame(props: DialogFrameProps) {
 
   const style: CSSProperties = { ...props.style };
   if (kind === 'alert') style.width = metrics.alertWidth;
-  else if (kind === 'sheet') { style.width = formSheetWidth(props.width); if (props.height) style.height = props.height; }
+  // MC-412: a sheet is as tall as its content; the host's height is only its ceiling, so a short sheet has no empty bottom.
+  else if (kind === 'sheet') { style.width = formSheetWidth(props.width); if (props.height) style.maxHeight = `min(${props.height}px, calc(100vh - 40px))`; }
   else if (shown) { style.width = shown.width; style.height = shown.height; }
   return (
     <div className={'dialog-backdrop' + (props.layer === 'surface' ? ' surface' : '')} {...(props.backdrop as HTMLAttributes<HTMLDivElement>)} onKeyDown={key}>

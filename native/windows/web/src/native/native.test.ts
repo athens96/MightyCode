@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { emptyState, reduce } from '../store/store';
 import { textStyleSheet } from '../theme/text';
 import { NativeNode, rowHintText, rowParts } from './NativeNode';
-import { groupCategories, orderedButtons } from './Surfaces';
+import { buttonTone, groupCategories, orderedButtons } from './Surfaces';
 import { applyNative, boxStyle, edges, nodeText, type NativeNode as Node, type NativeView } from './types';
 
 const view = (title: string): NativeView => ({ kind: 'dialog', title, sections: [] });
@@ -99,6 +99,15 @@ describe('settings rows and dialog buttons', () => {
     const buttons = [{ id: 'close', label: 'Cancel', disabled: false, accent: false }, { id: 'primary', label: 'OK', disabled: false, accent: true }, { id: 'secondary', label: 'More', disabled: false, accent: false }] as const;
     expect(orderedButtons(buttons, false).map((b) => b.id)).toEqual(['secondary', 'close', 'primary']);
     expect(orderedButtons(buttons, true).map((b) => b.id)).toEqual(['secondary', 'primary']);
+  });
+
+  it('fills only the primary: a default Close beside it is not a second blue button (MC-412)', () => {
+    const buttons = [{ id: 'close', label: '취소', disabled: false, accent: true }, { id: 'primary', label: '실행', disabled: false, accent: false }] as const;
+    expect(buttonTone(buttons[0], buttons)).toBe('');
+    expect(buttonTone(buttons[1], buttons)).toBe(' primary');
+    expect(buttonTone(buttons[1], buttons, true)).toBe(' danger');
+    const alone = [{ id: 'close', label: 'OK', disabled: false, accent: true }] as const;
+    expect(buttonTone(alone[0], alone)).toBe(' primary');
   });
 });
 
