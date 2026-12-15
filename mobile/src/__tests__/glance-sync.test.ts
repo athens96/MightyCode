@@ -226,6 +226,26 @@ describe('widget links', () => {
     expect(older.bots).not.toHaveBeenCalled();
   });
 
+  it.each(['bot', 'loop'] as const)('rejects changes to the %s or its sharing scope during verification', async (kind) => {
+    const resource = { ...task, kind, id: kind === 'bot' ? 'b' : 'l' };
+    const signal = new AbortController().signal;
+    const revision = kind === 'bot' ? 'botsRevision' : 'loopsRevision';
+    const before = state();
+    for (const changed of [{ [revision]: 2 }, { glanceRevision: 2 }, { workspaces: [] }, { revision: 1 }]) {
+      const source = client({ ...before, revision: 11, ...changed });
+      source.state.mockResolvedValueOnce(before);
+      await expect(currentTask(source, resource, signal)).resolves.toBe(false);
+      expect(source.state).toHaveBeenCalledTimes(2);
+    }
+    const unrelated = client({ ...before, revision: 11 });
+    unrelated.state.mockResolvedValueOnce(before);
+    await expect(currentTask(unrelated, resource, signal)).resolves.toBe(true);
+    const older = { ...before, [revision]: undefined };
+    const legacy = client({ ...older, revision: 11 });
+    legacy.state.mockResolvedValueOnce(older);
+    await expect(currentTask(legacy, resource, signal)).resolves.toBe(false);
+  });
+
   it('checks the pairing again after the read and rejects traversal and removed hosts', async () => {
     const pending = defer<boolean>();
     jest.mocked(withHostClient).mockReturnValueOnce(pending.promise);

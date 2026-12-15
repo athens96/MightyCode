@@ -3,7 +3,7 @@ import { parseBots } from '@/lib/bots';
 import { parseCapabilities } from '@/lib/capabilities';
 import { parseLoops } from '@/lib/loops';
 import { withHostClient } from '@/lib/push/host-lease';
-import { stillPaired } from '@/store/glance';
+import { glanceScope, stillPaired } from '@/store/glance';
 import { hostTasks, taskKey, type GlanceTask } from './model';
 
 export function findWidgetTask(key: string, salt: string | undefined, tasks: GlanceTask[]): GlanceTask | undefined {
@@ -20,9 +20,19 @@ export async function currentTask(
   const { hostId: id, hostName: name, pairedAt, kind } = task;
   const caps = kind === 'session' ? [] : parseCapabilities(await client.info(signal));
   if ((kind === 'bot' && !caps.includes('bots')) || (kind === 'loop' && !caps.includes('loops'))) return false;
+  // Bot and loop answers do not carry their own revision. Bracket that read with source state
+  // so a stopped task or a narrowed workspace cannot survive as an older "working" answer.
+  const before = kind === 'session' ? undefined : await client.state({ signal });
+  if (signal.aborted) return false;
   const bots = kind === 'bot' ? parseBots(await client.bots(signal)) : undefined;
   const loops = kind === 'loop' ? parseLoops(await client.loops(signal)) : undefined;
   const state = await client.state({ signal });
+  if (before) {
+    const revision = kind === 'bot' ? 'botsRevision' : 'loopsRevision';
+    if (glanceScope(before) !== glanceScope(state) || before.revision > state.revision ||
+        before[revision] !== state[revision] ||
+        (before[revision] === undefined && before.revision !== state.revision)) return false;
+  }
   return !signal.aborted && hostTasks({ id, name, pairedAt, checkedAt: Date.now(), state, bots, loops })
     .some((item) => item.id === task.id && item.kind === kind);
 }

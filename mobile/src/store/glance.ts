@@ -42,7 +42,7 @@ export function disconnectGlance(id: string, forget = false): void {
 
 onHostRemoved((id) => disconnectGlance(id, true));
 
-function scopeOf(data: MobileState): string {
+export function glanceScope(data: MobileState): string {
   return JSON.stringify([data.glanceRevision, data.workspaces.map((w) => w.id).sort()]);
 }
 
@@ -61,8 +61,8 @@ export function observeGlance(
 ): void {
   if (!stillPaired(id, pairedAt)) return;
   const state = useLiveStore.getState().states[id];
-  if (!state || state.revision !== data.revision || scopeOf(state) !== scopeOf(data)) return;
-  syncUsage(id, client, { pairedAt, scope: scopeOf(state), checkedAt: Date.now() }, fresh);
+  if (!state || state.revision !== data.revision || glanceScope(state) !== glanceScope(data)) return;
+  syncUsage(id, client, { pairedAt, scope: glanceScope(state), checkedAt: Date.now() }, fresh);
 }
 
 /** /m1/info sometimes arrives after /m1/state. Start the first read promptly without advancing the sync time. */
@@ -70,7 +70,7 @@ export function syncGlanceCapability(id: string, pairedAt: string, client: Pick<
   const reading = useGlanceStore.getState().readings[id];
   const state = useLiveStore.getState().states[id];
   if (!state || !reading || reading.pairedAt !== pairedAt || !stillPaired(id, pairedAt) ||
-      reading.scope !== scopeOf(state) || Date.now() - reading.checkedAt > USAGE_INTERVAL) return;
+      reading.scope !== glanceScope(state) || Date.now() - reading.checkedAt > USAGE_INTERVAL) return;
   syncUsage(id, client, { pairedAt, scope: reading.scope, checkedAt: reading.checkedAt }, false);
 }
 
@@ -106,7 +106,7 @@ function syncUsage(id: string, client: Pick<MobileClient, 'glance'>, next: Readi
     const held = useGlanceStore.getState().readings[id];
     const current = useLiveStore.getState();
     const state = current.states[id];
-    if (!state || scopeOf(state) !== scope || !held || held.scope !== scope || !stillPaired(id, pairedAt) ||
+    if (!state || glanceScope(state) !== scope || !held || held.scope !== scope || !stillPaired(id, pairedAt) ||
         !hasCapability(current.capabilities[id], 'glance')) return;
     record(id, { ...held, usage });
   });
@@ -131,7 +131,7 @@ export function glanceHosts(
     if (!access) return { ...host, revoked: true };
     const reach = paired.status[id]?.reachability;
     if (!same || reach === 'offline' || reach === 'relay-offline' || !state ||
-        now - reading.checkedAt > 15 * 60_000 || reading.scope !== scopeOf(state)) {
+        now - reading.checkedAt > 15 * 60_000 || reading.scope !== glanceScope(state)) {
       return host;
     }
     host.state = state;
