@@ -16,7 +16,10 @@ const labels = ['en', 'ko', 'ja', 'zh'].map(language => {
     'loop.ui.stat.iterations','loop.ui.stat.cost','loop.ui.criteria.label','loop.ui.iterationNumber','loop.ui.timeline.empty',
     'loop.ui.iteration.changedFiles', 'loop.ui.remote.empty',
     'sidebar.workspacesHeader', 'phone.tabs.bots', 'loop.ui.tab', 'common.cancel', 'common.close',
-    'settings.mobileRemote.connectedBadge', 'permission.allow', 'permission.deny', 'phone.pair.connect',
+    'settings.mobileRemote.connectedBadge', 'permission.allowOnce', 'permission.deny','permission.bar.thisRequestOnly',
+    'phone.questionnaire.multiple','phone.questionnaire.single','phone.questionnaire.submit','phone.questionnaire.hintSubmit',
+    'phone.questionnaire.customLabel','phone.questionnaire.cancel','phone.questionnaire.partial',
+    'plan.card.approveConfirm','plan.card.revise','plan.card.hint','plan.card.cancel', 'phone.pair.connect',
     'phone.composer.stop', 'automation.history.retry', 'phone.questionnaire.back',
   ].includes(key)))
 })

@@ -154,6 +154,9 @@ pub(crate) async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope,
             });
         }
         BotAction::Decide { id, run } if scope.respond => {
+            if run && automation::paused() {
+                return Err(MobileError::Changed);
+            }
             let pending = automation::policy::approvals(host).into_iter().find(|a| a.id == id).ok_or(MobileError::Changed)?;
             if !shown.iter().any(|b| b.owns(&pending.key)) {
                 return Err(unknown());

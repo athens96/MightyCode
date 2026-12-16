@@ -23,7 +23,7 @@ export const session = z.object({
   id: z.string(), workspaceId: z.string(), title: z.string(), provider: z.string(),
   status: z.enum(['idle','running','completed','error','stopped']), revision: z.number(),
   pendingPermissions: z.number(), pendingQuestions: z.number(), queued: z.number(), updatedAt: z.string(),
-  waiting:z.object({total:z.number()}).optional(),
+  hostOnly:z.boolean().optional(),waiting:z.object({total:z.number()}).optional(),
   preview: z.object({ kind: z.string(), text: z.string() }).optional(),
 }) satisfies z.ZodType<Pick<MobileSessionSummary, 'id' | 'workspaceId' | 'status' | 'title' | 'revision'>>
 export type Session = z.infer<typeof session>

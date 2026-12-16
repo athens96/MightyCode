@@ -251,8 +251,9 @@ impl WebRouter {
         let valid = match operation {
             "permission" => {
                 check_fields(input, &["requestId", "runId", "allow"])?;
-                pending.as_ref().is_some_and(|p| p.can_allow && !p.can_answer_questions && !p.can_answer_plan)
-                    || inner.desk.pending_antigravity_card(id, request_id, run).is_some_and(|p| p.can_allow())
+                pending.as_ref().is_some_and(|p| {
+                    !p.can_answer_plan && if p.can_answer_questions { input.get("allow") == Some(&Value::Bool(false)) } else { p.can_allow }
+                }) || inner.desk.pending_antigravity_card(id, request_id, run).is_some_and(|p| p.can_allow())
             }
             "answers" => {
                 check_fields(input, &["requestId", "runId", "answers"])?;

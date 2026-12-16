@@ -231,6 +231,10 @@ pub trait PhoneDesk: Send + Sync {
         vec![]
     }
 
+    /// Only the existence of a computer-only prompt, never its contents or possible answers.
+    fn web_host_only(&self, _id: &str) -> bool {
+        false
+    }
     /// Recent edits in this pane, relative to its own local checkout. No file content.
     fn web_changes(&self, _pane: &RunSession) -> Vec<String> {
         Vec::new()

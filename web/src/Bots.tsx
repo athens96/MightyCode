@@ -117,7 +117,7 @@ function BotPanel({screen,bot,data,updating,back}:{screen:Screen;bot:Bot;data:Bo
       </div>
     </section>}
     {task.notice}
-    {requests.map(request=><BotDecision screen={screen} pending={request} key={request.id} disabled={updating||data.paused}/>)}
+    {requests.map(request=><BotDecision screen={screen} pending={request} key={request.id} disabled={updating} paused={data.paused}/>)}
     <h3>{w('reports')} · {reports.length}</h3>
     {reports.map(report=><ReportCard screen={screen} report={report} key={report.id}/>)}
     {!reports.length&&<small>{w('noResults')}</small>}
@@ -147,12 +147,12 @@ export function ReportCard({report,screen}:{report:Report;screen:Screen}){
   </article>
 }
 
-export function BotDecision({screen,pending,disabled}:{screen:Screen;pending:BotApproval;disabled:boolean}){
+export function BotDecision({screen,pending,disabled,paused}:{screen:Screen;pending:BotApproval;disabled:boolean;paused:boolean}){
   const {desk,view}=screen
   const task=useTask()
   const [sent,mark]=useState(false)
   function answer(action:'approve'|'skip'){
-    if(sent)return
+    if(sent||disabled||!view.info.access.respond||(paused&&action==='approve'))return
     void task.run(async():Promise<Word>=>{
       try{
         result.parse(await desk.command(view,'/m1/bot-approvals/'+pathId(pending.id)+'/'+action,{},'respond'))
@@ -172,8 +172,8 @@ export function BotDecision({screen,pending,disabled}:{screen:Screen;pending:Bot
     <div><small>{w('impact')}</small><Text>{pending.what}</Text></div>
     {pending.preview&&<Text>{pending.preview}</Text>}
     {view.info.access.respond?<div className="actions">
-      <button className="primary" disabled={task.busy||sent||disabled} onClick={()=>answer('approve')}>{w('approveRun')}</button>
-      <button disabled={task.busy||sent} onClick={()=>answer('skip')}>{w('skipJob')}</button>
+      <button className="primary" disabled={task.busy||sent||disabled||paused} onClick={()=>answer('approve')}>{w('approveRun')}</button>
+      <button disabled={task.busy||sent||disabled} onClick={()=>answer('skip')}>{w('skipJob')}</button>
     </div>:<small>{w('hostOnly')}</small>}
     {task.notice}
   </article>

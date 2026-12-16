@@ -166,3 +166,5 @@ details[open] > summary { margin-bottom:1rem }
 .turnBody {margin-top:1rem}
 details.panel[open]>summary {margin-bottom:.6rem}
 details.panel>summary {font-weight:600}
+fieldset {border:1px solid var(--line);padding:1rem;border-radius:10px;min-width:0;margin:0}
+legend{font-weight:600;padding:0 .35rem}

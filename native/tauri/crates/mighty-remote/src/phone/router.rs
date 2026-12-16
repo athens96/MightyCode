@@ -780,6 +780,7 @@ impl Inner {
         }
         out.prop_int("queued", queued);
         if self.web.is_some() {
+            out.prop_bool("hostOnly", self.desk.web_host_only(pane.id()));
             out.end_object();
             return out.finish();
         }

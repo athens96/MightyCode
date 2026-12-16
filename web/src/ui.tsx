@@ -9,7 +9,7 @@ export type Route=
   | {section:'workspaces';sessionId?:string;createIn?:string}
   | {section:'bots';id?:string;chat?:boolean}
   | {section:'loops';id?:string;create?:boolean}
-  | {section:'inbox';sessionId?:string;requestId?:string}
+  | {section:'inbox';sessionId?:string;requestId?:string;approvalId?:string;reportId?:string}
 export type Screen = {view:Connected;desk:Desk;route:Route;go:(route:Route)=>void}
 
 type Loaded<T>={key:string;version:string;data?:T;error?:Problem}

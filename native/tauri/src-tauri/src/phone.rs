@@ -1554,6 +1554,9 @@ impl PhoneDesk for Desk {
         }
         paths
     }
+    fn web_host_only(&self, id: &str) -> bool {
+        self.host().ok().and_then(|host| crate::terminal::terminals(&host).ok().and_then(|t| t.prompt(id))).is_some()
+    }
     fn web_agents(&self) -> Vec<String> {
         let Ok(host) = self.host() else { return vec![] };
         wire::PROVIDERS

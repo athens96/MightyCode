@@ -111,7 +111,7 @@
       "state": "pending"
     },
     {
-      "state": "failed",
+      "state": "rejected",
       "status": 409
     },
     {
