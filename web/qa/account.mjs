@@ -30,6 +30,7 @@ export async function startAccounts() {
   await once(auth, 'listening')
   const url = 'http://127.0.0.1:' + auth.address().port
   const passkey = authenticator(origin)
+  let counter = 0
   const jar = new Map()
   const send = globalThis.fetch
   globalThis.indexedDB = new IDBFactory()
@@ -46,7 +47,7 @@ export async function startAccounts() {
       },
       async get({ publicKey: p }) {
         assert.equal(p.userVerification, 'required')
-        return credential(passkey.login({ challenge: encoded(p.challenge) }))
+        return credential(passkey.login({ challenge: encoded(p.challenge) }, ++counter))
       },
     },
   })

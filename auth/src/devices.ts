@@ -102,7 +102,8 @@ export class Devices {
       )
         throw new Refusal(409)
       db.run('DELETE FROM linking WHERE attempt=?', attempt)
-      return { pending: false, account: row.account, issuer: this.issuer }
+      // Relinking must not leave a window in which a revoked certificate can ask for approval.
+      return { pending: false, ...this.trust(id.parse(row.account)) }
     })
   }
   sync(machine: string, secretHash: string, unlink: boolean) {
@@ -116,6 +117,10 @@ export class Devices {
       return { ok: true }
     }
     db.run('UPDATE hosts SET lastSeen=? WHERE serverId=?', db.now() * 1000, machine)
+    return this.trust(account)
+  }
+  private trust(account: string) {
+    const db = this.store
     const since = db.now() - certificateLife
     const devices = db.all('SELECT id FROM devices WHERE account=? AND revoked IS NOT NULL', account).map((d) => d.id)
     const sessions = db

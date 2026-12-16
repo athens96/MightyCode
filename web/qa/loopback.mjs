@@ -108,10 +108,7 @@ try {
   await signOut()
   await signIn()
   let account = await loadAccount()
-  for (const [host, key] of [
-    [a.host, ''],
-    [b.host, '-pc'],
-  ]) {
+  async function link(account, host, key) {
     const first = await command('begin' + key)
     assert.equal((await command('poll' + key)).linked, false)
     const item = await account.inspect(first.code)
@@ -120,6 +117,8 @@ try {
     await account.confirm(first.code, item)
     assert.equal((await command('poll' + key)).linked, true)
   }
+  const keys = ['', '-pc']
+  for (const [index, { host }] of machines.entries()) await link(account, host, keys[index])
   const reloaded = await loadAccount()
   assert.equal(account.device, reloaded.device)
   assert.equal(reloaded.computers.length, 2)
@@ -129,12 +128,13 @@ try {
   try {
     for (const machine of machines) {
       const { host } = machine
+      let browserAccount = account
       const browser = new Desk(async (host, events, signal) =>
         openTunnel({
           host,
           events,
           signal,
-          proof: await account.proof(host),
+          proof: await browserAccount.proof(host),
           open: (url) => new WebSocket(machine.url + url.slice(relay.length)),
         }),
       )
@@ -145,7 +145,7 @@ try {
       await browser.select(host)
       assert.equal(current(browser).data.sessions[0].id, 'same')
       browser.disconnect()
-      account = await loadAccount()
+      browserAccount = await loadAccount()
       await browser.select(host)
       current(browser)
       browser.disconnect()
@@ -160,6 +160,22 @@ try {
     for (let n = 0; n < 100 && sessions.some((c) => c.snapshot().kind !== 'error'); n++) await wait(30)
     for (const client of sessions) assert.equal(client.snapshot().problem, 'revoked')
     for (const key of ['', '-pc']) assert.equal((await command('unlink' + key)).unlinked, true)
+    // A revoked browser can still hold a *signed* but invalid certificate. Relink both hosts with
+    // a fresh login and check the first handshake before the next periodic revocation sync.
+    await signIn()
+    const fresh = await loadAccount()
+    assert.notEqual(fresh.device, account.device)
+    assert.equal(fresh.account, account.account)
+    for (const [index, { host }] of machines.entries()) {
+      const key = keys[index]
+      await link(fresh, host, key)
+      api.outage(true)
+      await sessions[index].select(host)
+      assert.equal(sessions[index].snapshot().problem, 'revoked')
+      api.outage(false)
+      assert.equal((await command('unlink' + key)).unlinked, true)
+    }
+    assert.deepEqual(pending, ['darwin', 'win32'])
     // Neither operation changes invitation-based scopes or actions.
     current(desk)
     current(other)

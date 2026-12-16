@@ -307,17 +307,18 @@ impl AccountClient {
         if result["issuer"] != pairing.issuer {
             return Err(Refusal::KeyChanged);
         }
-        let account = result["account"].as_str().ok_or(Refusal::Invalid)?;
-        if bytes(account)?.len() != 32 || !self.access.enabled() || pairing.server != self.identity.server_id() {
+        // Both the normal poll and a recovered poll must include the current revocations.
+        let sync: Sync = serde_json::from_value(result).map_err(|_| Refusal::Invalid)?;
+        if bytes(&sync.account)?.len() != 32 || !self.access.enabled() || pairing.server != self.identity.server_id() {
             return Err(Refusal::Invalid);
         }
         Ok(Some(Link {
             origin: pairing.origin.clone(),
-            issuer: pairing.issuer.clone(),
-            account: account.into(),
+            issuer: sync.issuer,
+            account: sync.account,
             blocked: false,
-            devices: BTreeSet::new(),
-            sessions: BTreeSet::new(),
+            devices: sync.devices,
+            sessions: sync.sessions,
             cutoff: 0,
             withdrawn: BTreeMap::new(),
         }))
