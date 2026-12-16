@@ -1,12 +1,12 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useGlance } from '@/hooks/use-glance';
 import { glanceSettings } from '@/lib/glance/settings';
-import { updateWidget, widgetSettled, widgetSnapshot } from '@/lib/glance/widget';
+import { updateWidget, widgetShouldWrite, widgetSnapshot, type WidgetScope } from '@/lib/glance/widget';
 import { useHostsStore } from '@/store/hosts';
 
 /**
  * Publish only after the pairing index has loaded and the first observation settled, so a cold start keeps the last
- * snapshot. Removing a host or hiding names also redraws an idle widget.
+ * snapshot. While every computer is asleep the kept snapshot stays (MC-432); removing a host or hiding names redraws it.
  */
 export function GlanceRoot() {
   const loaded = useHostsStore((s) => s.loaded);
@@ -15,8 +15,14 @@ export function GlanceRoot() {
   const status = useHostsStore((s) => s.status);
   const showNames = useSyncExternalStore(glanceSettings.subscribe, glanceSettings.get);
   const summary = useGlance();
+  const written = useRef<WidgetScope | null>(null);
   useEffect(() => {
-    if (!loaded || !widgetSettled(summary, hosts.map((h) => status[h.id]?.reachability))) return;
+    if (!loaded) return;
+    const scope = { hosts: hosts.map((h) => h.id).sort(), showNames };
+    const write = widgetShouldWrite(summary, hosts.map((h) => status[h.id]?.reachability), scope, written.current);
+    // The first settled observation fixes what the kept widget stands for, written or not.
+    if (write || (!written.current && summary.hosts.length)) written.current = scope;
+    if (!write) return;
     void updateWidget(widgetSnapshot(summary, salt ?? '', showNames, Date.now()));
   }, [loaded, salt, showNames, summary, hosts, status]);
   return null;

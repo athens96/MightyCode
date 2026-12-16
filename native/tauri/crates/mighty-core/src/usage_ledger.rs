@@ -36,11 +36,26 @@ pub struct UsageLast {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UsageSeen {
+    #[serde(rename = "costUSD", skip_serializing_if = "Option::is_none", default)]
+    pub cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tokens: Option<i64>,
+    /// The day it was last seen (`yyyy-MM-dd`); entries older than the ledger's records are dropped on save.
+    #[serde(default)]
+    pub day: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct UsageLedger {
     #[serde(default)]
     pub records: Vec<UsageRecord>,
     #[serde(default)]
     pub last: BTreeMap<String, UsageLast>,
+    /// MC-430: the last running total each provider session reported, whichever pane ran it. It outlives the pane (closing it,
+    /// or the retention sweep, drops only `last`), so a session resumed later counts only its growth.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sessions: BTreeMap<String, UsageSeen>,
     #[serde(rename = "dailyBudgetUSD", skip_serializing_if = "Option::is_none", default)]
     pub daily_budget_usd: Option<f64>,
 }
@@ -65,13 +80,22 @@ impl UsageLedger {
         day: &str,
     ) -> Option<UsageRecord> {
         let same = |prev: &UsageLast| prev.provider_session_id.is_some() && prev.provider_session_id == usage.provider_session_id;
-        // MC-430: a session resumed in another pane carries on the same running total, so its baseline is the one the
-        // pane that last ran it kept, not zero.
-        let previous = self
-            .last
-            .get(pane_id)
-            .filter(|prev| same(prev))
-            .or_else(|| self.last.values().filter(|prev| same(prev)).max_by_key(|prev| prev.tokens.unwrap_or(0)));
+        // MC-430: a session resumed in another pane, or after its pane closed, carries on the same running total, so its
+        // baseline is the last total that session reported anywhere, not this pane's own (possibly older) one, and not zero.
+        // A ledger written before `sessions` existed falls back to the pane baselines.
+        let session_id = usage.provider_session_id.as_deref().filter(|id| !id.is_empty());
+        let previous: Option<UsageLast> = match session_id.and_then(|id| self.sessions.get(id)) {
+            Some(seen) => {
+                Some(UsageLast { provider_session_id: usage.provider_session_id.clone(), cost_usd: seen.cost_usd, tokens: seen.tokens })
+            }
+            None => self
+                .last
+                .get(pane_id)
+                .filter(|prev| same(prev))
+                .or_else(|| self.last.values().filter(|prev| same(prev)).max_by_key(|prev| prev.tokens.unwrap_or(0)))
+                .cloned(),
+        };
+        let previous = previous.as_ref();
         let same_session = previous.is_some();
 
         let delta_f64 = |value: Option<f64>, scope: Option<&str>, before: Option<f64>| -> f64 {
@@ -105,6 +129,9 @@ impl UsageLedger {
             pane_id.to_string(),
             UsageLast { provider_session_id: usage.provider_session_id.clone(), cost_usd: usage.cost_usd, tokens: usage.total_tokens },
         );
+        if let Some(id) = session_id {
+            self.sessions.insert(id.to_string(), UsageSeen { cost_usd: usage.cost_usd, tokens: usage.total_tokens, day: day.to_string() });
+        }
 
         if cost <= 0.0 && tokens <= 0 {
             return None;
@@ -230,6 +257,10 @@ impl UsageLedger {
         let kept = UsageLedger {
             records: self.recent(KEEP_DAYS, today),
             last: self.last.clone(),
+            sessions: {
+                let oldest = (today - ChronoDuration::days(KEEP_DAYS - 1)).format("%Y-%m-%d").to_string();
+                self.sessions.iter().filter(|(_, seen)| seen.day >= oldest).map(|(k, v)| (k.clone(), v.clone())).collect()
+            },
             daily_budget_usd: self.daily_budget_usd.filter(|b| b.is_finite() && *b > 0.0),
         };
         let mut json = serde_json::to_vec(&kept).map_err(std::io::Error::other)?;
@@ -285,6 +316,52 @@ mod tests {
         // A session no pane has seen still counts in full.
         let other = sample_usage("s2", "session", Some(1.0), Some(300), "claude-opus-5-5");
         assert_eq!(ledger.record("pane-3", "ws-1", "claude", "default", &other, "2026-12-16").unwrap().tokens, 300);
+    }
+
+    #[test]
+    fn returning_to_the_first_pane_counts_only_what_the_session_grew_since_any_pane_ran_it() {
+        let mut ledger = UsageLedger::default();
+        let day = "2026-12-16";
+        let usage = |cost, tokens| sample_usage("s1", "session", Some(cost), Some(tokens), "claude-opus-5-5");
+        ledger.record("pane-A", "ws", "claude", "m", &usage(4.0, 12_000), day).unwrap();
+        ledger.record("pane-B", "ws", "claude", "m", &usage(4.5, 12_700), day).unwrap();
+        // MC-430: pane A's own baseline (12 000) is older than B's; only the 300 tokens since B count.
+        let again = ledger.record("pane-A", "ws", "claude", "m", &usage(4.8, 13_000), day).unwrap();
+        assert!(again.tokens == 300 && (again.cost_usd - 0.3).abs() < 1e-9, "{again:?}");
+        let total: i64 = ledger.records.iter().map(|r| r.tokens).sum();
+        let cost: f64 = ledger.records.iter().map(|r| r.cost_usd).sum();
+        assert!(total == 13_000 && (cost - 4.8).abs() < 1e-9, "{total} {cost}");
+    }
+
+    #[test]
+    fn a_session_resumed_after_its_pane_closed_counts_only_its_growth() {
+        let day = "2026-12-16";
+        let usage = |cost, tokens| sample_usage("s1", "session", Some(cost), Some(tokens), "claude-opus-5-5");
+        for close in [0, 1] {
+            let mut ledger = UsageLedger::default();
+            ledger.record("pane-A", "ws", "claude", "m", &usage(4.0, 12_000), day).unwrap();
+            // MC-430: closing the pane (the phone's close, or the retention sweep) drops its baseline, not the session's.
+            if close == 0 {
+                ledger.forget("pane-A");
+            } else {
+                ledger.prune_closed_sessions(&std::collections::HashSet::new());
+            }
+            let again = ledger.record("pane-B", "ws", "claude", "m", &usage(4.2, 12_500), day).unwrap();
+            assert!(again.tokens == 500 && (again.cost_usd - 0.2).abs() < 1e-9, "{again:?}");
+        }
+    }
+
+    #[test]
+    fn session_baselines_survive_a_save_and_old_ones_are_dropped() {
+        let dir = std::env::temp_dir().join(format!("mighty-ledger-sessions-{}", uuid::Uuid::new_v4()));
+        let mut ledger = UsageLedger::default();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        ledger.record("pane-A", "ws", "claude", "m", &sample_usage("old", "session", Some(1.0), Some(10), "m"), "2026-01-01");
+        ledger.record("pane-B", "ws", "claude", "m", &sample_usage("new", "session", Some(1.0), Some(10), "m"), "2026-12-16");
+        ledger.save(&dir, today).unwrap();
+        let loaded = UsageLedger::load(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(loaded.sessions.contains_key("new") && !loaded.sessions.contains_key("old"), "{:?}", loaded.sessions);
     }
 
     #[test]

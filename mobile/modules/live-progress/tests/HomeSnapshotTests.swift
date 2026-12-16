@@ -68,7 +68,14 @@ struct HomeSnapshotTests {
     empty["cost"] = NSNull()
     empty["week"] = NSNull()
     let offline = decode(empty)!
-    precondition(!offline.showTasks(at: now) && !offline.showTokens && offline.changes(after: now).isEmpty)
+    precondition(!offline.showTasks(at: now) && !offline.showTokens)
+    // MC-432: with no computer online the header still shows the snapshot's age, so the next age step is scheduled.
+    let next = offline.changes(after: now).first!
+    precondition(next > now && next <= now + 15 * 60_000)
+    empty["updatedAt"] = now - 20 * 60_000
+    let aged = decode(empty)!
+    let step = aged.changes(after: now).first!
+    precondition(step > now && step <= now + 5 * 60_000)
     print("Swift home widget snapshot checks passed.")
   }
 }

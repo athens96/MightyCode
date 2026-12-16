@@ -49,6 +49,27 @@ export function widgetSettled(summary: GlanceSummary, reachability: (string | un
   return summary.connected > 0 || reachability.every((r) => r !== undefined && r !== 'unknown' && r !== 'checking');
 }
 
+/** What the widget was last written for: the paired computers and whether names were shown. */
+export interface WidgetScope { hosts: string[]; showNames: boolean }
+
+/**
+ * MC-432: whether to write now. With every computer asleep a fresh snapshot carries no numbers, and writing it would replace
+ * the kept values (shown with their day and age) with a blank widget, e.g. when a tap on the widget opens the app. Keep the
+ * last snapshot then, unless the pairings or the name setting changed since it was written in this run (a removed computer
+ * or hidden names must not linger).
+ */
+export function widgetShouldWrite(
+  summary: GlanceSummary,
+  reachability: (string | undefined)[],
+  scope: WidgetScope,
+  written: WidgetScope | null,
+): boolean {
+  if (!widgetSettled(summary, reachability)) return false;
+  if (summary.connected > 0 || !summary.hosts.length) return true;
+  return !!written && (written.showNames !== scope.showNames ||
+    written.hosts.length !== scope.hosts.length || written.hosts.some((id, i) => id !== scope.hosts[i]));
+}
+
 export function widgetSnapshot(
   summary: GlanceSummary,
   salt: string,

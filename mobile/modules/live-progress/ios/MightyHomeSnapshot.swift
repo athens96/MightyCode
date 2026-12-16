@@ -131,7 +131,11 @@ struct MightyHomeSnapshot: Codable {
 
   /// The system can render these changes without a background task or another connection.
   func changes(after now: Int64) -> [Int64] {
-    guard connected > 0 else { return [] }
+    // With no computer online the numbers are hidden, but the header still shows the snapshot's age; keep it moving.
+    guard connected > 0 else {
+      let times = [updatedAt + Self.staleAfter, Self.nextDay(Self.startOfDay(now))] + Self.ageSteps(from: updatedAt, after: now)
+      return Set(times.filter { $0 > now }).sorted()
+    }
     var times = [updatedAt + Self.staleAfter, updatedAt + Self.hideAfter] + Self.ageSteps(from: updatedAt, after: now)
     var end = dayEnd
     var midnight = Self.nextDay(Self.startOfDay(now))

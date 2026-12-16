@@ -6,13 +6,14 @@
 //! - [`import_recipe_text`] / [`import_recipe_file`]: parses untrusted `.mightybot.json` input via `mighty_core::bot_recipe::import_recipe`
 //!   and ALWAYS routes through `bot::propose_with_warnings` (`bot_guard.rs` approval sheet) before anything is created.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use mighty_core::automation::spec::CatchUp;
 use mighty_core::bot_recipe::{MAX_RECIPE_BYTES, export_recipe, import_recipe};
 use mighty_core::bot_spec::{BotSchedule, BotSpec, BotTrigger};
-use mighty_core::model::PaneBot;
+use mighty_core::model::{AppSnapshot, PaneBot};
 use serde_json::{Value, json};
 use tauri::Manager as _;
 
@@ -20,12 +21,21 @@ use crate::automation::{Item, Origin};
 use crate::host::{Host, Registry};
 use crate::methods::text as arg;
 
+/// Whether `handle` is a bot on `host` or a name a schedule or trigger still calls (MC-425: its jobs would become the new
+/// bot's).
+pub fn handle_taken(host: &Host, handle: &str) -> bool {
+    taken_in(&host.view().snapshot, &crate::automation::called_bots(), handle)
+}
+
+fn taken_in(snapshot: &AppSnapshot, called: &HashSet<String>, handle: &str) -> bool {
+    snapshot.bot_pane(handle).is_some() || called.contains(&PaneBot::key(handle))
+}
+
 /// Generates a handle not yet taken by any bot on `host`, starting from `base` (e.g. `base-2`, `base-3`).
 pub fn free_handle(host: &Host, base: &str) -> String {
     let view = host.view();
-    // MC-425: a name a schedule or trigger still calls is taken too (its jobs would become the new bot's).
     let called = crate::automation::called_bots();
-    let taken = |cand: &str| view.snapshot.bot_pane(cand).is_some() || called.contains(&PaneBot::key(cand));
+    let taken = |cand: &str| taken_in(&view.snapshot, &called, cand);
     let clean = PaneBot::handle_of(base).unwrap_or_else(|| "bot".into());
     if !taken(&clean) {
         return clean;
@@ -221,7 +231,7 @@ pub fn propose_recipe_text(host: &Arc<Host>, text: &str, filename: Option<&str>)
     let l = host.locale;
     let mut imported = import_recipe(text).map_err(|reason| l.get_with("bot.recipe.invalid", &[("reason", &reason)]))?;
     if let Some(handle) = imported.spec.handle()
-        && host.view().snapshot.bot_pane(&handle).is_some()
+        && handle_taken(host, &handle)
     {
         imported.spec.name = Some(free_handle(host, &handle));
     }
@@ -276,4 +286,20 @@ pub fn register(methods: &mut Registry) {
             Err(error) => json!({ "error": error }),
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MC-425: a recipe or draft named after a closed bot that a schedule still calls is renamed, as one named after a live bot is.
+    #[test]
+    fn a_name_a_schedule_still_calls_is_taken() {
+        let snapshot = AppSnapshot::default();
+        let called: HashSet<String> = [PaneBot::key("Latte")].into();
+        assert!(taken_in(&snapshot, &called, "Latte"));
+        assert!(taken_in(&snapshot, &called, "latte"));
+        assert!(!taken_in(&snapshot, &called, "Mocha"));
+        assert!(!taken_in(&snapshot, &HashSet::new(), "Latte"));
+    }
 }

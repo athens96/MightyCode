@@ -65,7 +65,10 @@ internal data class HomeSnapshot(
   }
 
   fun nextChange(now: Long): Long? {
-    if (connected == 0) return null
+    // With no computer online the numbers are hidden, but the header still shows the snapshot's age; keep it moving.
+    if (connected == 0) {
+      return listOfNotNull(updatedAt + STALE_AFTER, ageStep(updatedAt, now), nextDay(startOfDay(now))).filter { it > now }.minOrNull()
+    }
     val times = mutableListOf(updatedAt + STALE_AFTER, updatedAt + HIDE_AFTER, ageStep(updatedAt, now), nextDay(startOfDay(now)))
     var end = dayEnd
     repeat(WEEK_DAYS + 1) {

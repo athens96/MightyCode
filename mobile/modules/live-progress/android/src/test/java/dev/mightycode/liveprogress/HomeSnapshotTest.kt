@@ -79,6 +79,11 @@ class HomeSnapshotTest {
     val offline = requireNotNull(HomeSnapshot.decode(empty.put("connected", 0).put("tokens", JSONObject.NULL).put("cost", JSONObject.NULL).put("week", JSONObject.NULL).toString()))
     assertFalse(offline.showTasks(now))
     assertFalse(offline.showTokens())
-    assertNull(offline.nextChange(now))
+    // MC-432: with no computer online the header still shows the snapshot's age, so the next age step is scheduled.
+    val next = requireNotNull(offline.nextChange(now))
+    assertTrue(next > now && next <= now + HomeSnapshot.STALE_AFTER)
+    val aged = requireNotNull(HomeSnapshot.decode(JSONObject(offline.encode()).put("updatedAt", now - 20 * 60_000L).toString()))
+    val step = requireNotNull(aged.nextChange(now))
+    assertTrue(step > now && step <= now + 5 * 60_000L)
   }
 }

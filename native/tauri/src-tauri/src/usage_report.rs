@@ -67,11 +67,9 @@ fn with_ledger<T>(host: &Host, run: impl FnOnce(&mut UsageLedger) -> T) -> T {
 }
 
 /// MC-431: the cost of each of the last [`crate::glance::WEEK_DAYS`] days in the visible workspaces, the oldest first and
-/// `today` last. Empty when nothing is visible, so a computer that shares no workspace sends no figure.
+/// `today` last. Zeros when nothing is visible: a computer that shares no workspace adds nothing, and the phone reads a
+/// missing figure as an older host whose cost is unknown, which would hide every other computer's cost.
 pub(crate) fn week_cost(host: &Host, today: chrono::NaiveDate, visible: &HashSet<&str>) -> Vec<f64> {
-    if visible.is_empty() {
-        return Vec::new();
-    }
     with_book(host, |book| week_cost_of(&book.ledger.records, today, visible))
 }
 

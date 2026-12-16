@@ -121,6 +121,8 @@ pub struct SessionUsageTracker {
     last_mod_sequence: i64,
     authoritative_context: bool,
     result_seen: bool,
+    /// The Claude mods reported the session's cost; a later `result` does not override it.
+    mod_cost: bool,
 }
 
 impl SessionUsageTracker {
@@ -132,6 +134,7 @@ impl SessionUsageTracker {
             last_mod_sequence: -1,
             authoritative_context: false,
             result_seen: false,
+            mod_cost: false,
         }
     }
 
@@ -345,6 +348,7 @@ impl SessionUsageTracker {
         if let Some(cost) = incoming.cost_usd {
             self.value.cost_usd = Some(cost);
             self.value.cost_scope = Some("session".into());
+            self.mod_cost = true;
         }
         if incoming.rate_limits.is_some() {
             self.value.rate_limits = incoming.rate_limits.clone();
@@ -441,11 +445,12 @@ impl SessionUsageTracker {
                 }
             }
         }
-        if self.value.cost_scope.as_deref() != Some("session")
+        // MC-430: `total_cost_usd` is the session's running total too, so each later `result` in the same run (a steered
+        // follow-up) replaces it. Only a cost the mods reported is kept.
+        if !self.mod_cost
             && let Some(cost) = cost(meta::number(root, "total_cost_usd"))
         {
             self.value.cost_usd = Some(cost);
-            // MC-430: `total_cost_usd` is the session's running total too.
             self.value.cost_scope = Some("session".into());
         }
         self.publish();
@@ -472,6 +477,7 @@ impl SessionUsageTracker {
             self.value = initial(&self.value.provider);
             self.authoritative_context = false;
             self.result_seen = false;
+            self.mod_cost = false;
             self.last_mod_sequence = -1;
         }
         self.value.provider_session_id = Some(id.to_string());

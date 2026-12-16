@@ -281,7 +281,7 @@ async fn commit(host: &Arc<Host>, args: &Value) -> Value {
     }
     // Avoid handle collisions when the user clicks "Create now" immediately.
     if let Some(handle) = spec.handle()
-        && host.view().snapshot.bot_pane(&handle).is_some()
+        && crate::bot_recipe::handle_taken(host, &handle)
     {
         spec.name = Some(crate::bot_recipe::free_handle(host, &handle));
     }

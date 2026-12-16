@@ -438,7 +438,10 @@ mod tests {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
         let week = crate::usage_report::week_cost_of(&rows, today, &allowed);
         assert_eq!(week, vec![0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 3.73]);
-        assert!(crate::usage_report::week_cost_of(&rows, today, &HashSet::new()).iter().all(|usd| *usd == 0.0));
+        // MC-431: a computer that shares nothing still sends its seven zero days, so the phone does not read it as an older
+        // host and hide every other computer's cost.
+        let none = crate::usage_report::week_cost_of(&rows, today, &HashSet::new());
+        assert!(none.len() == WEEK_DAYS && none.iter().all(|usd| *usd == 0.0));
     }
 
     #[test]

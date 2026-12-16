@@ -212,6 +212,9 @@ export function combinedTokens(hosts: GlanceHost[], now: number) {
       models.set(key, { ...row, tokens: row.tokens + (before?.tokens ?? 0), ...(spent ? { costUsd: spent } : {}) });
     }
   }
+  // Each model's cost is rounded to cents on its host, the day's total once; the headline uses the total so it matches
+  // today's bar in the week.
+  if (cost !== null && week) cost = Math.round((week[week.length - 1] ?? 0) * 100) / 100;
   return {
     tokens, todayUntil, cost, week,
     models: [...models.values()].sort((a, b) => (b.costUsd ?? 0) - (a.costUsd ?? 0) || b.tokens - a.tokens),

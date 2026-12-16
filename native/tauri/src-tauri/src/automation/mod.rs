@@ -931,12 +931,12 @@ pub fn kind_word(locale: &Locale, kind: &str) -> String {
 
 // ── MC-64: a bot's own jobs ──────────────────────────────────────────────────────────────────────────────────────────
 
-/// The jobs sent to the bot `handle` (heartbeats to `@handle`, of any workspace), in the list's order.
 /// MC-425: every bot name a schedule or trigger calls (as [`PaneBot::key`]), the names a new pane's own name keeps off.
 pub fn called_bots() -> HashSet<String> {
     lock(&automation().defs).jobs.iter().filter_map(|j| j.action().bot()).map(|b| PaneBot::key(&b)).collect()
 }
 
+/// The jobs sent to the bot `handle` (heartbeats to `@handle`, of any workspace), in the list's order.
 pub fn jobs_of_bot(handle: &str) -> Vec<Job> {
     let key = PaneBot::key(handle);
     jobs().into_iter().filter(|j| j.action().bot().is_some_and(|b| PaneBot::key(&b) == key)).collect()

@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { parseBots } from '@/lib/bots';
 import { parseLoops } from '@/lib/loops';
 import { hostQuotas, parseGlanceUsage, quotaAge, summarize, taskKey } from '@/lib/glance/model';
-import { widgetSettled, widgetSnapshot, widgetWriter, type WidgetSnapshot } from '@/lib/glance/widget';
+import { widgetSettled, widgetShouldWrite, widgetSnapshot, widgetWriter, type WidgetSnapshot } from '@/lib/glance/widget';
 import { host, now, pane, salt, state, todayUntil, usage } from './glance-fixtures';
 
 jest.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
@@ -217,5 +217,33 @@ describe('widget writes on a cold start', () => {
     expect(widgetSettled(cold, ['offline', 'unauthorized'])).toBe(true);
     expect(widgetSettled(summarize([host()], now), ['checking', undefined])).toBe(true);
     expect(widgetSettled(summarize([], now), [])).toBe(true);
+  });
+});
+
+describe('widget cost after review (MC-431, MC-432)', () => {
+  const week = (today: number) => [0, 0, 0, 0, 0, 0, today];
+  it('counts a computer with no visible spend as zero and matches today\'s bar to the headline', () => {
+    // Each model's cost is rounded on its host and the day's total once: 0.004 + 0.004 is 0.008 but the day says 0.01.
+    const spent = { ...host(), usage: { ...usage(), weekCostUsd: week(0.01), models: [
+      { provider: 'claude', model: 'sonnet', tokens: 1_000, costUsd: 0.004 },
+      { provider: 'claude', model: 'opus', tokens: 1_000, costUsd: 0.004 },
+    ] } };
+    const idle = { ...host('idle'), usage: { ...usage(), weekCostUsd: week(0), models: [] } };
+    const snapshot = widgetSnapshot(summarize([spent, idle], now), salt, false, now);
+    expect(snapshot?.cost).toBe(0.01);
+    expect(snapshot?.week?.[6]).toBe(0.01);
+  });
+
+  it('keeps the kept snapshot while every computer is asleep unless the pairings or the name setting changed', () => {
+    const asleep = summarize([{ ...host(), state: undefined, usage: undefined }], now);
+    const online = summarize([host()], now);
+    const scope = { hosts: ['computer-local'], showNames: false };
+    expect(widgetShouldWrite(online, ['online'], scope, null)).toBe(true);
+    expect(widgetShouldWrite(asleep, ['checking'], scope, null)).toBe(false);
+    expect(widgetShouldWrite(asleep, ['offline'], scope, null)).toBe(false);
+    expect(widgetShouldWrite(asleep, ['offline'], scope, scope)).toBe(false);
+    expect(widgetShouldWrite(asleep, ['offline'], scope, { ...scope, showNames: true })).toBe(true);
+    expect(widgetShouldWrite(asleep, ['offline'], scope, { ...scope, hosts: ['computer-local', 'second'] })).toBe(true);
+    expect(widgetShouldWrite(summarize([], now), [], { hosts: [], showNames: false }, scope)).toBe(true);
   });
 });
