@@ -1527,6 +1527,25 @@ fn image_preview(host: &Host, name: &str, bytes: &[u8]) -> MobileImageResult {
 }
 
 impl PhoneDesk for Desk {
+    fn web_changes(&self, pane: &RunSession) -> Vec<String> {
+        let Ok(host) = self.host() else { return Vec::new() };
+        let Some(files) = host.app.try_state::<Arc<crate::files::Files>>() else { return Vec::new() };
+        let Some(root) = self.run_folder(pane.id()) else { return Vec::new() };
+        let mut paths = Vec::new();
+        // Use the same captured edits as the desktop review. A git status in a shared checkout
+        // could mix in a different pane's edits or untracked files from a sibling folder.
+        for run in files.originals.runs(pane.id()).into_iter().take(10) {
+            for path in files.originals.files(pane.id(), &run, &root) {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+                if paths.len() == 100 {
+                    return paths;
+                }
+            }
+        }
+        paths
+    }
     fn web_agents(&self) -> Vec<String> {
         let Ok(host) = self.host() else { return vec![] };
         wire::PROVIDERS

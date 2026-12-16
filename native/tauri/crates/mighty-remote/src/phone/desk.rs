@@ -231,6 +231,11 @@ pub trait PhoneDesk: Send + Sync {
         vec![]
     }
 
+    /// Recent edits in this pane, relative to its own local checkout. No file content.
+    fn web_changes(&self, _pane: &RunSession) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Only a host that enforces its own draft and command policy can start a browser loop.
     fn web_loop_start_enabled(&self) -> bool {
         false

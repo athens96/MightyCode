@@ -3,6 +3,7 @@ import { Icon } from '../../native/windows/web/src/icons/Icon'
 import logo from '../../native/windows/web/src/assets/app-icon.png'
 import { date, t, w } from './i18n'
 import { label, type Computer } from './protocol'
+import type { Route,Screen } from './ui'
 import type { Connected, Desk } from './desk'
 
 export const sections = {
@@ -16,7 +17,7 @@ interface Props {
   desk: Desk
   computers: Computer[]
   start: ReactNode
-  content(view: Connected, section: Section): ReactNode
+  content(screen:Screen): ReactNode
 }
 
 export function Shell({ desk, computers, start, content }: Props) {
@@ -80,12 +81,13 @@ export function Shell({ desk, computers, start, content }: Props) {
 }
 
 function WorkspaceFrame({view, desk, content}: Pick<Props,'desk'|'content'> & {view: Connected}) {
-  const [section, setSection] = useState<Section>('workspaces')
+  const [route,go]=useState<Route>({section:'workspaces'})
+  const {section}=route
   return <main className="frame">
     <nav aria-label={w('nav')}>
       {Object.entries(sections).map(([key, item]) =>
         <button key={key} aria-current={key === section ? 'page' : undefined} className="plain"
-          onClick={() => { if (key === 'workspaces' || key === 'bots' || key === 'loops' || key === 'inbox') setSection(key) }}>
+          onClick={() => { if (key === 'workspaces' || key === 'bots' || key === 'loops' || key === 'inbox') go({section:key}) }}>
           <Icon name={item.icon} size={18}/>{item.title}
         </button>)}
       <div className="spacer"/>
@@ -93,13 +95,13 @@ function WorkspaceFrame({view, desk, content}: Pick<Props,'desk'|'content'> & {v
       <button className="plain" onClick={() => void desk.refresh()} aria-label={w('refresh')}><Icon name="rotate-ccw"/>{w('refresh')}</button>
     </nav>
     <div className="page">
-      <ReceiptList view={view} desk={desk}/>
-      <section key={section}>{content(view, section)}</section>
+      <ReceiptList view={view} desk={desk} go={go}/>
+      <section key={section} className="screen">{content({view,desk,route,go})}</section>
     </div>
   </main>
 }
 
-function ReceiptList({desk,view}:{desk:Desk;view:Connected}){
+function ReceiptList({desk,view,go}:Pick<Screen,'view'|'desk'|'go'>){
   useEffect(()=>{
     if(!view.receipts.some(item=>item.state==='pending'))return
     const timer=setTimeout(()=>void desk.reconcile(),3000)
@@ -114,6 +116,8 @@ function ReceiptList({desk,view}:{desk:Desk;view:Connected}){
         {item.state==='accepted'&&<code>{item.runId??item.sessionId??item.id}</code>}
       </div>
       <div className="actions">
+        {item.state==='accepted'&&item.sessionId&&view.data.sessions.some(p=>p.id===item.sessionId)&&
+          <button onClick={()=>go({section:'workspaces',sessionId:item.sessionId})}>{w('openWindow')}</button>}
         {item.state==='unknown'&&<button onClick={()=>void desk.reconcile()}>{w('checkAgain')}</button>}
         <button onClick={()=>desk.dismiss(view,item.actionId)}>{w('dismiss')}</button>
       </div>

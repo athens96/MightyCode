@@ -44,14 +44,14 @@ export async function pin(account:string,host:Pick<Computer,'publicKey'|'serverI
   })
 }
 
+export function identity(account:string,registered:string|null,activeDevices:string[]){
+  return exclusive(account,async()=>{
+    const id='device-'+account
 const keys=z.object({
   publicKey:z.instanceof(CryptoKey),
   privateKey:z.instanceof(CryptoKey).refine(k=>k.type==='private' && !k.extractable && k.algorithm.name==='ECDSA'),
 })
 
-export function identity(account:string,registered:string|null,activeDevices:string[]){
-  return exclusive(account,async()=>{
-    const id='device-'+account
     const cached=await record(id)
     let pair=cached?keys.parse(cached):undefined
     if(registered && !pair)throw new Failure('signInAgain')

@@ -1,0 +1,81 @@
+import { useEffect,useRef,useState,type ReactNode } from 'react'
+import type {z} from 'zod'
+import { Icon,type IconName } from '../../native/windows/web/src/icons/Icon'
+import { t,w,type Word } from './i18n'
+import type { Desk,Connected } from './desk'
+import { reason,type Problem,type Session } from './protocol'
+
+export type Route=
+  | {section:'workspaces';sessionId?:string;createIn?:string}
+  | {section:'bots';id?:string;chat?:boolean}
+  | {section:'loops';id?:string;create?:boolean}
+  | {section:'inbox';sessionId?:string;requestId?:string}
+export type Screen = {view:Connected;desk:Desk;route:Route;go:(route:Route)=>void}
+
+type Loaded<T>={key:string;version:string;data?:T;error?:Problem}
+// Reads are scoped to the selected computer, the requested resource, and its revision.
+// A different path loses the old data synchronously, before React runs the next effect.
+export function useRead<T>({desk,view}:Pick<Screen,'desk'|'view'>,path:string|undefined,rev:number|undefined,schema:z.ZodType<T>){
+  const [loaded,setLoaded]=useState<Loaded<T>>()
+  const [attempt,retry]=useState(0)
+  const key=[view.epoch,path].join('/')
+  const version=[rev,view.refresh,attempt].join('/')
+  useEffect(()=>{
+    if(!path)return
+    let live=true
+    void desk.read(view,path,schema).then(data=>{if(live)setLoaded({data,key,version})},error=>{
+      if(live)setLoaded({error:reason(error),key,version})
+    })
+    return ()=>{live=false}
+  },[desk,key,version,schema])
+  const match=path && loaded?.key===key?loaded:undefined
+  return {data:match?.data,error:match?.error,updating:match?.version!==version,retry:()=>retry(v=>v+1)}
+}
+
+export function useTask(){
+  const [busy,setBusy]=useState(false)
+  const [message,setMessage]=useState<{error:boolean;key:Word}>()
+  const lock=useRef(false)
+  const mounted=useRef(true)
+  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
+  const run=async(work:()=>Promise<Word|void>)=>{
+    if(lock.current || !mounted.current)return
+    lock.current=true
+    setBusy(true)
+    setMessage(undefined)
+    try{
+      const success=await work()
+      if(success && mounted.current)setMessage({error:false,key:success})
+    }catch(error){
+      if(mounted.current)setMessage({error:true,key:reason(error)})
+    }finally{
+      lock.current=false
+      if(mounted.current)setBusy(false)
+    }
+  }
+  const notice=message && <small role={message.error?'alert':'status'}>{w(message.key)}</small>
+  return {busy,run,notice,live:()=>mounted.current,clear:()=>setMessage(undefined)}
+}
+
+export function Loading({error,retry}:{error?:Problem;retry?:()=>void}){
+  return <div className="empty">
+    <Icon name={error?'triangle-alert':'loader-circle'} size={24}/>
+    <p role={error?'alert':'status'}>{w(error??'loading')}</p>
+    {error&&retry&&<button onClick={retry}>{t('automation.history.retry')}</button>}
+  </div>
+}
+export function Empty({icon,title,children}:{icon:IconName;title:string;children?:ReactNode}){
+  return <div className="empty"><Icon name={icon} size={28}/><h2>{title}</h2>{children}</div>
+}
+export function Back({onClick}:{onClick:()=>void}){
+  return <button className="plain iconBtn" aria-label={w('goBack')} onClick={onClick}><Icon name="chevron-left" size={20}/></button>
+}
+export function Status({session}:{session:Session}){
+  const pending=session.pendingPermissions+session.pendingQuestions
+  const name=pending?'waiting':session.status
+  return <span className={'badge '+name}>{w(name)}{pending>0?' · '+pending:''}</span>
+}
+export function Text({children}:{children:string}){
+  return <div className="prose" dir="auto">{children}</div>
+}
+export function bytes(text:string){return new TextEncoder().encode(text).length}

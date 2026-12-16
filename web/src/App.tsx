@@ -1,8 +1,9 @@
 import { useState, useRef } from 'react'
 import { useAccount } from './AccountPanel'
 import type { Account } from './account'
+import { content } from './Dashboard'
 import { Desk } from './desk'
-import { Shell, sections } from './Shell'
+import { Shell } from './Shell'
 import { Failure, type Computer } from './protocol'
 import { openTunnel, parseInvitation, type Proof } from './relay'
 import { t, w } from './i18n'
@@ -51,9 +52,5 @@ export function App() {
       setHosts(old=>[host,...old.filter(c=>c.serverId !== host.serverId)])
       void desk.select(host)
     }}/>}
-  </>} content={(view,section)=><section className="empty">
-    <h2>{sections[section].title}</h2>
-    {view.data.workspaces.map(ws=><p key={ws.id}>{ws.name}</p>)}
-    {!view.data.workspaces.length && <><p>{w('empty')}</p><small>{w('scope')}</small></>}
-  </section>}/>
+  </>} content={content}/>
 }

@@ -269,21 +269,15 @@ impl WebRouter {
 
 fn project_detail(data: &mut Value) {
     let Some(fields) = data.as_object_mut() else { return };
-    let mut changes = vec![];
-    for run in fields.get("mighty").and_then(|m| m.get("runs")).and_then(Value::as_array).into_iter().flatten() {
-        for file in run.get("files").and_then(Value::as_array).into_iter().flatten() {
-            if let Some(path) = file.get("path").and_then(Value::as_str) {
-                changes.push(json!({"path":path,"added":file["added"],"removed":file["removed"]}));
-            }
-        }
-    }
     fields.retain(|k, _| {
-        matches!(k.as_str(), "protocol" | "revision" | "session" | "entries" | "hasOlder" | "hasMore" | "permissions" | "queued")
+        matches!(
+            k.as_str(),
+            "protocol" | "revision" | "session" | "entries" | "hasOlder" | "hasMore" | "permissions" | "queued" | "changes" | "hostOnly"
+        )
     });
     for entry in fields.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(value) = entry.as_object_mut() {
             value.retain(|k, _| matches!(k.as_str(), "id" | "kind" | "text" | "timestamp"));
         }
     }
-    fields.insert("changes".into(), Value::Array(changes));
 }

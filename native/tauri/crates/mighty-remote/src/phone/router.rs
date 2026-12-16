@@ -974,6 +974,26 @@ impl Inner {
         permissions.write(&mut out);
         out.name("queued");
         write_queued(&mut out, &detail.queued);
+        if self.web.is_some() {
+            out.prop_bool("hostOnly", detail.terminal_prompt.is_some());
+            out.name("changes");
+            let paths: Vec<_> = self
+                .desk
+                .web_changes(pane)
+                .into_iter()
+                .filter(|path| {
+                    !path.is_empty()
+                        && path.len() <= 1024
+                        && !path.contains([':', '\\'])
+                        && !path.chars().any(char::is_control)
+                        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                })
+                .take(100)
+                .collect();
+            out.strings(&paths);
+            out.end_object();
+            return out.finish();
+        }
         if let Some(usage) = usage {
             out.name("usage");
             out.begin_object();

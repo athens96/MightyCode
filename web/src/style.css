@@ -90,3 +90,69 @@ details[open] > summary { margin-bottom:1rem }
 .secret { padding:1rem; background:var(--bg); border-radius:9px; user-select:all }
 
 .receipts { padding:1rem; background:var(--hover); max-height:32vh; overflow:auto }
+
+.muted {color:var(--muted)}
+.grow { flex:1; min-width:0 }
+.pad {padding:clamp(1rem,2.4vw,1.6rem)}
+.page {display:flex; flex-direction:column}
+.screen {flex:1;min-height:0;overflow:auto}
+.split {display:grid; grid-template-columns:clamp(248px,24vw,340px) minmax(0,1fr);height:100%}
+.listing {overflow:auto; align-content:start; padding:1.3rem 1rem; gap:1rem; border-right:1px solid var(--line);background:var(--surface)}
+.listing > * {min-width:0}
+.listing h2 {padding-inline:.35rem}
+.listing h3 {min-width:0}
+.listing input {background:var(--bg); font-size:.9rem}
+.detail {min-width:0; min-height:0; overflow:auto}
+.group {display:grid; gap:.2rem}
+.groupTitle {padding:.1rem .35rem;line-height:1.3}
+.groupTitle button {font-size:.85rem;min-height:32px;padding:.35rem;color:var(--accent)}
+.group > small {padding-inline:.45rem}
+.window {padding:.75rem; font-weight:400}
+.item .itemLabel {display:grid;gap:.36rem}
+.itemLabel > strong, .itemLabel > small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.itemLabel > strong {font-weight:600;font-size:.96rem}
+.itemLabel > .row {gap:.4rem;font-size:.9rem}
+.badge {display:inline-flex;align-items:center;flex:none!important;gap:.37rem;font-size:.82rem;font-weight:550;color:var(--muted)}
+.badge::before {content:"";background:currentColor;width:7px;height:7px;border-radius:50%}
+.running {color:var(--accent)}
+.completed,.success {color:var(--ok)}
+.error {color:var(--danger)}
+.waiting {color:light-dark(#915308,#ffcc71)}
+.attention {padding:.8rem 1.4rem;background:light-dark(#fff4db,#322b21)}
+.editor {display:grid;gap:1.2rem;padding:clamp(1rem,3vw,2rem);margin:auto;max-width:46rem}
+.editor select {display:block;width:100%}
+.strip {padding:.85rem clamp(1rem,2.5vw,2rem);border-bottom:1px solid var(--line);background:var(--surface)}
+.strip h2 {font-size:1.1rem}
+.conversation {display:flex;flex-direction:column;height:100%;background:var(--surface)}
+.transcript {flex:1;overflow:auto;min-height:100px;padding:1rem clamp(1rem,4vw,4rem);overflow-anchor:none}
+.transcript > * {max-width:54rem;margin:0 auto 1.3rem}
+.center {display:grid;justify-items:center;gap:.5rem}
+.turn {padding:.75rem 1rem;border-radius:12px}
+.turn.mine {background:var(--hover)}
+.turn header {margin-bottom:.6rem;font-size:.9rem}
+.prose {white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;line-height:1.65}
+.files {padding:1rem;background:var(--bg);border-radius:10px}
+.files code {padding-top:.4rem}
+.composer {gap:.65rem;padding:1rem clamp(1rem,2.5vw,2rem);border-top:1px solid var(--line)}
+.composer textarea {min-height:4.5rem;max-height:32vh;background:var(--bg)}
+@media (max-width:1000px) {
+ .split {display:block}
+ .split:not(.active) .detail, .split.active .listing {display:none}
+ .listing,.detail {height:100%;border:0}
+ .listing .item {border-color:var(--line)}
+ .listing {padding:1rem}
+ .group {gap:.5rem}
+}
+@media (max-width:840px){
+ #root {height:100dvh;display:flex;flex-direction:column}
+ .frame {flex:1;min-height:0}
+ .frame nav {flex:none}
+ .page {flex:1}
+ .turn {padding:.75rem}
+ .composer {padding:.75rem}
+ .composer .actions {margin-left:auto}
+ .strip {padding:.65rem}
+ .strip h2 {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .attention {padding:.75rem 1rem}
+ .account input, .listing input,textarea {font-size:16px}
+}
