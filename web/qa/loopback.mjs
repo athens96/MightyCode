@@ -1,33 +1,15 @@
 // A real web client talking to the Rust host. Fake OS adapters, temporary profiles and loopback sockets only.
 import { startAccounts } from './account.mjs'
 import { createServer } from 'vite'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { createInterface } from 'node:readline'
+import { hosts } from './hosts.mjs'
 import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 
 const root = resolve(import.meta.dirname, '..')
 const vite = await createServer({ root, server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
-const rust = spawn('cargo', ['run', '-q', '-p', 'mighty-remote', '--example', 'web_qa'], {
-  cwd: resolve(root, '../native/tauri'),
-  stdio: ['pipe', 'pipe', 'inherit'],
-})
-const exit = once(rust, 'exit')
-const lines = createInterface({ input: rust.stdout })[Symbol.asyncIterator]()
 let api
-async function command(name) {
-  rust.stdin.write(name + '\n')
-  for (;;) {
-    const message = await lines.next()
-    assert.ok(!message.done, 'Fixture exited')
-    const reply = JSON.parse(message.value)
-    if (!reply.route) return reply
-    rust.stdin.write((await api.host(reply)) + '\n')
-  }
-}
-const deadline = setTimeout(() => rust.kill(), 300_000)
+const { command, close } = hosts((message) => api.host(message))
 let desk, other
 try {
   const { Desk } = await vite.ssrLoadModule('/src/desk.ts')
@@ -198,9 +180,5 @@ try {
   api?.close()
   desk?.disconnect()
   other?.disconnect()
-  rust.stdin.end('done\n')
-  await vite.close()
-  const [exitCode] = await exit
-  clearTimeout(deadline)
-  assert.equal(exitCode, 0)
+  await Promise.all([close(), vite.close()])
 }

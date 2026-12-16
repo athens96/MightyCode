@@ -28,11 +28,12 @@
 (cd web && npm ci && npm run build && npm test)
 node web/qa/bundle.mjs
 node web/qa/loopback.mjs
+node web/qa/journey.mjs
 (cd native/tauri && cargo test)
 python3 -B -m unittest discover -s auth/deploy/oracle/tests
 ```
 
-[번들 검사기](../web/qa/bundle.mjs)는 빌드한 진입점을 네 언어로 실행한다. 로그인 화면과 인증 장애 안내, 잘못된 연결 정보 제출 후 입력란, 주소, 방문 기록과 저장소를 검사한다. 이 검사는 브라우저 실기 판정에 포함하지 않았다.
+[번들 검사기](../web/qa/bundle.mjs)는 빌드한 진입점을 네 언어로 실행한다. 로그인 화면과 인증 장애 안내, 잘못된 연결 정보 제출 후 입력란, 주소, 방문 기록과 저장소를 검사한다. [화면 연결 검사](../web/qa/journey.mjs)는 한국어 배포 화면에서 패스키 등록, 로그아웃과 로그인, 두 컴퓨터의 지문 확인, 전환, 작업 전송, 권한 승인, 재접속과 해제까지 확인한다. 이 검사는 브라우저 실기 판정에 포함하지 않았다.
 
 [연결 검사기](../web/qa/loopback.mjs)는 웹 클라이언트와 [Rust 호스트](../native/tauri/crates/mighty-remote/examples/web_qa.rs)를 로컬 소켓으로 연결한다. 소프트웨어 패스키, 임시 SQLite, 가상 브라우저 저장소를 쓴다. [동시 연결 검사](../native/tauri/crates/mighty-remote/tests/web_coexistence.rs)는 폰과 컴퓨터의 실제 프로토콜을 쓴다. HTTPS 검사와 두 빌드 복원은 [운영 절차](web-oracle.md#로컬-검증)를 따른다.
 
