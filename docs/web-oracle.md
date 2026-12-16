@@ -45,8 +45,11 @@ node auth/deploy/oracle/verify.mjs "https://$WEB_HOST" "$RELEASE"
 (cd web && npm ci && npm run build && npm test)
 (cd auth && npm ci && npm run typecheck && npm test)
 python3 -B -m unittest discover -s auth/deploy/oracle/tests
+node auth/deploy/oracle/runtime-check.mjs
 CADDY=/absolute/path/to/caddy node auth/deploy/oracle/local-check.mjs
 ```
+
+`runtime-check.mjs`는 임시 DB와 소프트웨어 패스키를 사용해 로그인, 실행 중 백업, 정상 종료와 재시작, 세션 갱신과 복원 후 재로그인을 확인한다. 배포용 인증 서버를 별도로 준비했다면 `CANDIDATE_AUTH`에 그 경로를 지정한다. 두 로컬 검사기는 같은 포트(`PORT`, 기본 4256)를 쓰므로 차례로 실행한다.
 
 이전 릴리스의 빌드 결과가 있으면 `PREVIOUS_WEB=/absolute/previous/dist`를 마지막 명령에 함께 지정한다. 검사기는 같은 인증 서버와 DB를 유지하면서 현재 → 이전 → 현재 순으로 로컬 사이트를 교체한다. 매번 빌드 헤더와 보안 정책을 검사하고, 돌아온 정적 파일 목록이 최초와 일치하는지 확인한다. 공용 라이브러리와 화면 코드는 해시가 붙은 별도 파일로 배포한다. `/licenses.txt`와 `/icons-license.txt`에 사용된 라이브러리와 아이콘의 고지 내용을 제공한다.
 

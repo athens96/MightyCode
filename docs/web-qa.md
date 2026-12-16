@@ -6,7 +6,10 @@
 
 ## 로컬에서 확인한 결과
 
-개발 환경은 macOS 27.3 (26C62), Node 26.13.0, Cargo 1.100.0이다. 앱은 0.8.4 소스에 웹 계약 1을 추가한 개발 빌드다. 웹은 0.9.0이다. 시험 빌드 `1d0f5c2ea755`에서 실제 Rust 호스트에 모의 OS와 임시 폴더를 연결했다. 후속 빌드 `56d97f41e4af`에서 두 호스트 연결과 HTTPS 복구를 다시 검사했다. 화면 테스트는 jsdom에서 실행했다.
+웹 0.9.0의 확인 빌드는 `12912126a100`이다. 앱은 0.8.4 소스에 웹 계약 1을 추가한 개발 빌드다. macOS 27.3 (26C62)에서 Cargo 1.100.0, Node 24.15.0과 26.13.0으로 검사했다. 실제 Rust 호스트에 모의 OS와 임시 폴더를 연결하고 화면은 jsdom에서 실행했다.
+
+- 웹 45건, 인증 7건과 OCI 구성 2건이 통과했다. 배포에 필요한 파일만 복사해 의존성을 새로 설치했다. 같은 빌드 번호로 만든 정적 파일은 일반 빌드와 모두 일치했다. Docker 컨테이너와 OCI 실서버에서는 아직 실행하지 않았다.
+- 배포용 인증 서버를 정상 종료한 뒤 다시 시작하면 기존 세션을 갱신할 수 있었다. 같은 DB의 백업을 복원하면 백업 시점의 접근·갱신 쿠키가 모두 거절됐다. 패스키로 다시 로그인해 같은 계정임을 확인했다.
 
 | 시나리오 | 판정과 근거 |
 |---|---|
@@ -29,6 +32,7 @@
 node web/qa/bundle.mjs
 node web/qa/loopback.mjs
 node web/qa/journey.mjs
+node auth/deploy/oracle/runtime-check.mjs
 (cd native/tauri && cargo test)
 python3 -B -m unittest discover -s auth/deploy/oracle/tests
 ```
@@ -37,7 +41,7 @@ python3 -B -m unittest discover -s auth/deploy/oracle/tests
 
 [연결 검사기](../web/qa/loopback.mjs)는 웹 클라이언트와 [Rust 호스트](../native/tauri/crates/mighty-remote/examples/web_qa.rs)를 로컬 소켓으로 연결한다. 소프트웨어 패스키, 임시 SQLite, 가상 브라우저 저장소를 쓴다. [동시 연결 검사](../native/tauri/crates/mighty-remote/tests/web_coexistence.rs)는 폰과 컴퓨터의 실제 프로토콜을 쓴다. HTTPS 검사와 두 빌드 복원은 [운영 절차](web-oracle.md#로컬-검증)를 따른다.
 
-기존 회귀 검사는 `mobile`, `phone-updates`, `relay`, `relay/cloudflare`, `mods/mighty-bridge/tests`에서 각각 `npm test`를 실행해 통과했다. `native/windows/web`의 `npm run typecheck`와 `npm test`도 통과했다. Rust 전체 검사에서 원래 수동으로 지정된 벤치마크와 브라우저 검사 10건은 기본 실행 대상에서 제외돼 있다.
+기존 회귀 검사로 각 디렉터리에서 `npm test`를 실행했다. `mobile` 2,127건, `phone-updates` 50건, `relay` 112건, `relay/cloudflare` 49건, `mods/mighty-bridge/tests` 14건이 통과했다. 모바일 타입 검사와 `native/windows/web`의 타입 검사 및 테스트 1,359건도 통과했다. Rust는 4,204건이 통과했고 실패와 필터링은 0건이었다. 기존 수동 벤치마크와 브라우저 검사 10건은 기본 실행 대상에서 제외돼 있다. 포맷과 Clippy 검사도 통과했다.
 
 ## 실기 판정표
 
