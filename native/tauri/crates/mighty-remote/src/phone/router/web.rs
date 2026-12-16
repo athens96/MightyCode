@@ -99,7 +99,11 @@ impl WebRouter {
                         .and_then(|items| items.iter().find(|a| a["id"] == route[2]))
                         .and_then(|a| a["paneId"].as_str())
                 };
-                Target::Pane(pane.ok_or(404u16)?.into())
+                let pane = pane.ok_or(404u16)?;
+                if Some(pane) != text(input, "paneId") {
+                    return Err(409);
+                }
+                Target::Pane(pane.into())
             }
             _ => return Err(404),
         };
@@ -221,11 +225,18 @@ impl WebRouter {
                 if route[2] == "_all" {
                     return Err(not_found());
                 }
-                if matches!(route[3], "run" | "enable" | "disable") {
-                    check_fields(&input, &["job"])?;
-                    required(&input, "job")?;
-                } else {
-                    check_fields(&input, &[])?;
+                session(required(&input, "paneId")?)?;
+                match route[3] {
+                    "run" => {
+                        check_fields(&input, &["job", "paneId", "jobKey"])?;
+                        required(&input, "jobKey")?;
+                        required(&input, "job")?;
+                    }
+                    "enable" | "disable" => {
+                        check_fields(&input, &["job", "paneId"])?;
+                        required(&input, "job")?;
+                    }
+                    _ => check_fields(&input, &["paneId"])?,
                 }
                 let request = MobileBotRequest {
                     route: parts[1..].to_vec(),

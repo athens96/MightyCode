@@ -32,6 +32,41 @@ pub(crate) struct Intent {
 struct Command {
     action_id: String,
     input: Map<String, Value>,
+    bot: Option<BotTarget>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BotTarget {
+    pane_id: String,
+    job_key: Option<String>,
+}
+
+impl Command {
+    // Keep the target in the action digest. Changing a selected bot or schedule
+    // must conflict even when the user-visible names and operation are identical.
+    fn bind(mut self, path: &str) -> Option<(String, Map<String, Value>)> {
+        if self.input.contains_key("paneId") || self.input.contains_key("jobKey") {
+            return None;
+        }
+        let for_bot = path.starts_with("/m1/bots/") || path.starts_with("/m1/bot-approvals/");
+        if for_bot != self.bot.is_some() {
+            return None;
+        }
+        if let Some(target) = self.bot {
+            if target.pane_id.is_empty() || target.pane_id.len() > 128 {
+                return None;
+            }
+            self.input.insert("paneId".into(), Value::String(target.pane_id));
+            if let Some(id) = target.job_key {
+                if id.is_empty() || id.len() > 1024 {
+                    return None;
+                }
+                self.input.insert("jobKey".into(), Value::String(id));
+            }
+        }
+        Some((self.action_id, self.input))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -221,7 +256,8 @@ impl Access {
             }
             ("POST", Some(body)) => {
                 let Ok(command) = serde_json::from_value::<Command>(body) else { return error(400) };
-                (command.action_id, Some(command.input))
+                let Some((id, input)) = command.bind(path) else { return error(400) };
+                (id, Some(input))
             }
             _ => return error(400),
         };
@@ -322,5 +358,31 @@ impl Access {
         })
         .await
         .unwrap_or_else(|_| error(503))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bot_targets_are_bound_to_a_receipt_and_cannot_be_supplied_in_the_action() {
+        let run = "/m1/bots/reviewer/run";
+        let bind = |path: &str, input: Value, bot: Value| {
+            let command: Command =
+                serde_json::from_value(json!({"actionId":uuid::Uuid::new_v4().to_string(),"input":input,"bot":bot})).unwrap();
+            command.bind(path).map(|(_, v)| v)
+        };
+        let first = json!({"paneId":"pane1","jobKey":"one"});
+        let next = json!({"paneId":"pane2","jobKey":"two"});
+        let input = json!({"job":"Review"});
+        let target = bind(run, input.clone(), first.clone()).unwrap();
+        assert_eq!(target["paneId"], "pane1");
+        assert_eq!(target["jobKey"], "one");
+        assert_ne!(target, bind(run, input.clone(), next.clone()).unwrap());
+        assert!(bind(run, input.clone(), Value::Null).is_none());
+        assert!(bind(run, json!({"paneId":"other"}), first.clone()).is_none());
+        assert!(bind(run, json!({"jobKey":"other"}), first).is_none());
+        assert!(bind("/m1/sessions/s/submit", input, next).is_none());
     }
 }

@@ -145,7 +145,7 @@ export class Desk {
     if(!parsed.success)throw new Failure('protocol')
     return parsed.data
   }
-  command=async(view:Connected,path:string,input:unknown,permission:'execute'|'respond'='execute')=>{
+  command=async(view:Connected,path:string,input:unknown,permission:'execute'|'respond'='execute',bot?:{paneId:string;jobKey?:string})=>{
     const latest=this.active(view.epoch)
     if(!latest||!this.pipe)throw new Failure('offline')
     if(!latest.info.access[permission])throw new Failure('denied')
@@ -153,7 +153,7 @@ export class Desk {
     const actionId=this.receipts.start(key)
     let value:unknown
     try{
-      value=await this.pipe.request('POST',path,{actionId,input})
+      value=await this.pipe.request('POST',path,{actionId,input,...(bot?{bot}:{})})
     }catch(error){
       if(error instanceof Failure && error.status && error.status<500){
         this.receipts.forget(key,actionId)

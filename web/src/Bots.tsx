@@ -71,7 +71,7 @@ function BotPanel({screen,bot,data,updating,back}:{screen:Screen;bot:Bot;data:Bo
     const input=op==='run'?{job:job?.name}:scheduleAction?{job:job?.key}:{}
     ask(undefined)
     void task.run(async()=>{
-      const reply=result.parse(await desk.command(view,'/m1/bots/'+pathId(bot.handle)+'/'+op,input))
+      const reply=result.parse(await desk.command(view,'/m1/bots/'+pathId(bot.handle)+'/'+op,input,'execute',{paneId:bot.id,...(op==='run' && job?{jobKey:job.key}:{})}))
       if(reply.outcome==='failed')throw new Failure('failed')
       if(reply.outcome==='skipped')return 'noFire'
       return op==='run'?'received':'applied'
@@ -155,7 +155,7 @@ export function BotDecision({screen,pending,disabled,paused}:{screen:Screen;pend
     if(sent||disabled||!view.info.access.respond||(paused&&action==='approve'))return
     void task.run(async():Promise<Word>=>{
       try{
-        result.parse(await desk.command(view,'/m1/bot-approvals/'+pathId(pending.id)+'/'+action,{},'respond'))
+        result.parse(await desk.command(view,'/m1/bot-approvals/'+pathId(pending.id)+'/'+action,{},'respond',{paneId:pending.paneId}))
         mark(true)
         return 'applied'
       }catch(error){

@@ -21,7 +21,7 @@ MC-378 · MC-379 · 검토 기준 0.8.4 (9dc06521). 웹은 기기에 연결하�
 
 ## m1 허용표
 
-모든 경로 앞에 `/m1/`이 붙는다. 각 행에 표시한 권한과 현재 공개 범위가 모두 필요하다. POST의 입력은 `{actionId, input}`에 넣는다. actionId는 웹에서 사용자 동작마다 발급한 UUID이며 프레임의 id와 구분한다. 응답 예시는 일부 필드다.
+모든 경로 앞에 `/m1/`이 붙는다. 각 행에 표시한 권한과 현재 공개 범위가 모두 필요하다. POST의 입력은 `{actionId, input}`에 넣는다. 봇 변경과 승인에는 별도의 `bot.paneId`도 보낸다. 지금 실행할 때는 `bot.jobKey`까지 보내서 앱에서 이름과 ID가 모두 같은지 확인한다. actionId는 웹에서 사용자 동작마다 발급한 UUID이며 프레임의 id와 구분한다. 응답 예시는 일부 필드다.
 
 | 화면 | 메서드와 경로 | 권한과 입력 | 응답 예시 | 실패 |
 |---|---|---|---|---|
@@ -30,7 +30,7 @@ MC-378 · MC-379 · 검토 기준 0.8.4 (9dc06521). 웹은 기기에 연결하�
 | 대화 | GET sessions/{id}, sessions/{id}/entries?before=…&limit=50 | 조회 · 1~100건 | `{entries:[],hasMore:false}` | 404 사라짐, 413 크기 |
 | 대화 | POST sessions/{id}/submit, stop | 실행 · text 또는 빈 객체 | `{accepted:"queued"}`, `{stopped:true}` | 409 대기열·상태 |
 | 봇 | GET bots | 조회 | `{bots:[],reports:[],approvals:[]}` | 404 미지원 |
-| 봇 | POST bots/{handle}/run, sleep, wake, enable, disable | 실행 · run은 예약명, enable·disable은 예약 키, 나머지는 빈 객체. 대화는 해당 창 submit | `{ok:true}` | 404 대상, 409 예약 |
+| 봇 | POST bots/{handle}/run, sleep, wake, enable, disable | 실행 · run은 예약명과 대상 키, enable·disable은 예약 키, 나머지는 빈 객체. 대화는 해당 창 submit | `{ok:true}` | 404 대상, 409 예약 |
 | 봇 보고 | GET sessions/{id}/runs/{runId} | 조회 · 공개된 창의 실행 ID만 | `{id,sessionId,input,status,result}` | 404 이력 없음 |
 | 봇 승인 | POST bot-approvals/{id}/approve, skip | 응답 · 빈 객체 | `{ok:true}` | 404/409 처리됨 |
 | 루프 | GET loops, loops/{id}/rounds | 조회 · loops | `{enabled:true,loops:[]}` | 404 미지원 |

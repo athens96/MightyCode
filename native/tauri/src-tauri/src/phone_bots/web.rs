@@ -125,9 +125,12 @@ pub(crate) fn read(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope) -> V
 }
 
 pub(crate) async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope, request: MobileBotRequest) -> Result<Value, MobileError> {
-    let action = parse(&request.route, &request.body)?;
+    let mut body = request.body;
+    let Some(Value::String(pane)) = body.remove("paneId") else { return Err(unknown()) };
+    let job_key = body.remove("jobKey");
+    let action = parse(&request.route, &body)?;
     let shown = visible(snapshot, scope, &automation::jobs());
-    let bot = |handle: &str| shown.iter().find(|b| b.bot.handle == handle).ok_or_else(unknown);
+    let bot = |handle: &str| shown.iter().find(|b| b.bot.handle == handle && b.bot.id == pane).ok_or_else(unknown);
     let changed = |_why: String| MobileError::Changed;
     let mut result = json!({"ok":true});
     match action {
@@ -143,7 +146,15 @@ pub(crate) async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope,
         }
         BotAction::Run { handle, job: Some(name) } if scope.execute => {
             let row = bot(&handle)?;
-            let job = row.unique(&name).filter(|j| j.runnable() && !row.bot.asleep && !automation::paused()).ok_or(MobileError::Changed)?;
+            let job = row
+                .unique(&name)
+                .filter(|j| {
+                    job_key.as_ref().and_then(Value::as_str) == Some(j.key.as_str())
+                        && j.runnable()
+                        && !row.bot.asleep
+                        && !automation::paused()
+                })
+                .ok_or(MobileError::Changed)?;
             // The host's manual path supplies no scheduled_for and leaves the scheduler's clock alone.
             let outcome = automation::run_now_outcome(host, &job.key).await.map_err(changed)?;
             result["outcome"] = json!(match outcome {
@@ -158,7 +169,7 @@ pub(crate) async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope,
                 return Err(MobileError::Changed);
             }
             let pending = automation::policy::approvals(host).into_iter().find(|a| a.id == id).ok_or(MobileError::Changed)?;
-            if !shown.iter().any(|b| b.owns(&pending.key)) {
+            if !shown.iter().any(|b| b.bot.id == pane && b.owns(&pending.key)) {
                 return Err(unknown());
             }
             automation::policy::decide(host, &id, run).map_err(changed)?;

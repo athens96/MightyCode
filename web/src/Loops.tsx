@@ -92,12 +92,14 @@ function Review({screen,preview,agent,workspace,back}:Editor&{preview:Draft;agen
   const [chosen,choose]=useState(preview.criteria.filter(c=>c.level!=='L1').map(c=>c.id))
   const [count,iterations]=useState(String(preview.limits.maxIterations))
   const [time,minutes]=useState(String(preview.limits.maxMinutes))
+  const [cost,setCost]=useState(String(preview.limits.maxCostUsd))
   const [consumed,consume]=useState(false)
   const task=useTask()
-  const limits={...preview.limits,maxIterations:Number(count),maxMinutes:Number(time)}
+  const limits={maxIterations:Number(count),maxMinutes:Number(time),maxCostUsd:Number(cost)}
   const inside=(value:number,max:number)=>Number.isInteger(value)&&value>=1&&value<=max
   const valid=inside(limits.maxIterations,preview.limits.maxIterations)&&inside(limits.maxMinutes,preview.limits.maxMinutes)
-  const enabled=valid && chosen.length>0 && !consumed && !task.busy
+  const validCost=Number.isFinite(limits.maxCostUsd) && limits.maxCostUsd>=0.1 && limits.maxCostUsd<=preview.limits.maxCostUsd
+  const enabled=valid && validCost && chosen.length>0 && !consumed && !task.busy
   const start=()=>{
     if(!enabled)return
     consume(true)
@@ -135,6 +137,11 @@ function Review({screen,preview,agent,workspace,back}:Editor&{preview:Draft;agen
       </label>
     </div>
     <small>{t('loop.ui.create.maxMinutesHelp')}</small>
+    <label>{w('maxCost')}
+      <input aria-label={w('maxCost')} type="number" min="0.1" max={preview.limits.maxCostUsd} step="any" value={cost} disabled={consumed} onChange={e=>setCost(e.target.value)}/>
+      <small>0.10 – {preview.limits.maxCostUsd} USD</small>
+    </label>
+    {!validCost&&<small role="alert">{w('costRange')}</small>}
     {!valid&&<small role="alert">{w('loopLimitError')}</small>}
     {task.notice}
     {consumed&&!task.busy&&<small>{w('loopDraftAgain')}</small>}

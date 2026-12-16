@@ -165,4 +165,6 @@ export const words = {
   questionSize: ["Use at most 8,192 bytes per answer.", "답변마다 8,192바이트 이내로 입력하세요.", "各回答は8,192バイト以内にしてください。", "每个回答不得超过 8,192 字节。"],
   diagnostic: ["Diagnostic code", "진단 코드", "診断コード", "诊断代码"],
   forgetTemporary: ["Forget one-time access in this tab", "이 탭의 일회용 연결 지우기", "このタブの一時接続を解除", "清除此标签页的临时连接"],
+  maxCost: ["Cost limit (USD)", "비용 상한 (미국 달러)", "費用の上限（米ドル）", "费用上限（美元）"],
+  costRange: ["Choose an amount within the cost range.", "표시된 범위 안에서 비용을 정하세요.", "表示された範囲内で費用を設定してください。", "请在所示范围内设置费用。"],
 } satisfies Record<string, [string, string, string, string]>
