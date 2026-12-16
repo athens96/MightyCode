@@ -42,8 +42,10 @@ node auth/deploy/oracle/verify.mjs "https://$WEB_HOST" "$RELEASE"
 ## 로컬 검증
 
 ```sh
-(cd web && npm ci && npm run build && npm test)
-(cd auth && npm ci && npm run typecheck && npm test)
+node scripts/install-web.mjs web
+node scripts/install-web.mjs auth
+(cd web && node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build && node_modules/.bin/vitest run)
+(cd auth && node_modules/.bin/tsc --noEmit && node --test test/*.test.ts)
 python3 -B -m unittest discover -s auth/deploy/oracle/tests
 node auth/deploy/oracle/runtime-check.mjs
 CADDY=/absolute/path/to/caddy node auth/deploy/oracle/local-check.mjs

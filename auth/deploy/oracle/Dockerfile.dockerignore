@@ -1,11 +1,12 @@
 **
 !auth/src/**
-!auth/package*.json
+!auth/package-lock.json
 !auth/deploy/oracle/Caddyfile
+!scripts/install-web.mjs
 !web/src/**
-!web/package*.json
+!web/package-lock.json
 !web/tsconfig.json
-!web/vite.config.ts
+!web/vite.config.mts
 !web/index.html
 !locales/*.json
 !native/windows/web/package.json

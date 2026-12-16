@@ -5,7 +5,8 @@
       "ES2024",
       "DOM"
     ],
-    "module": "NodeNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
     "types": [
       "node"
     ],

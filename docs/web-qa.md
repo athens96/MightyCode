@@ -8,7 +8,8 @@
 
 웹 0.9.0의 확인 빌드는 `12912126a100`이다. 앱은 0.8.4 소스에 웹 계약 1을 추가한 개발 빌드다. macOS 27.3 (26C62)에서 Cargo 1.100.0, Node 24.15.0과 26.13.0으로 검사했다. 실제 Rust 호스트에 모의 OS와 임시 폴더를 연결하고 화면은 jsdom에서 실행했다.
 
-- 웹 45건, 인증 7건과 OCI 구성 2건이 통과했다. 배포에 필요한 파일만 복사해 의존성을 새로 설치했다. 같은 빌드 번호로 만든 정적 파일은 일반 빌드와 모두 일치했다. Docker 컨테이너와 OCI 실서버에서는 아직 실행하지 않았다.
+- 웹 45건, 인증 7건, 설치 2건과 OCI 구성 2건이 통과했다. 빈 폴더에서 웹과 인증의 의존성을 각각 설치해 버전을 대조했다. 두 소스 폴더에 `package.json`이 생기지 않았고 잠금 파일은 그대로였다. 배포용 인증 서버에서는 개발 도구가 제외됐다.
+- 배포에 필요한 파일만 복사해 다시 빌드했다. 빌드 번호를 `12912126a100`으로 맞추면 Node 24와 26에서 만든 정적 파일이 기존 빌드와 바이트 단위로 일치했다. Docker 컨테이너와 OCI 실서버에서는 아직 실행하지 않았다.
 - 배포용 인증 서버를 정상 종료한 뒤 다시 시작하면 기존 세션을 갱신할 수 있었다. 같은 DB의 백업을 복원하면 백업 시점의 접근·갱신 쿠키가 모두 거절됐다. 패스키로 다시 로그인해 같은 계정임을 확인했다.
 
 | 시나리오 | 판정과 근거 |
@@ -27,8 +28,11 @@
 저장소 루트에서 실행한다. 화면 검사를 위해 Node 24.15 이상인 24.x 또는 Node 26 이상을 사용한다. npm과 저장소의 Rust 도구 체인도 필요하다. 처음에는 의존성을 설치한다.
 
 ```sh
-(cd auth && npm ci && npm run typecheck && npm test)
-(cd web && npm ci && npm run build && npm test)
+node scripts/install-web.mjs web
+node scripts/install-web.mjs auth
+node --test scripts/tests/install-web.test.mjs
+(cd web && node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build && node_modules/.bin/vitest run)
+(cd auth && node_modules/.bin/tsc --noEmit && node --test test/*.test.ts)
 node web/qa/bundle.mjs
 node web/qa/loopback.mjs
 node web/qa/journey.mjs
