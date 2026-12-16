@@ -138,3 +138,24 @@ fn an_automatic_completion_notice_closes_even_if_its_pane_goes_away() {
     follower.advance();
     assert_eq!(follower.refresh(&[], true, 60.0).panel, Panel::Progress);
 }
+
+#[test]
+fn a_press_plays_a_wave_or_a_jump_then_the_status_row_returns() {
+    use mighty_companion::animation::{JUMP, WAVE, reaction_seconds};
+    let mut follower = Follower::default();
+    let busy = [agent("a", "running", 1)];
+    let row = follower.refresh(&busy, true, 0.0).row;
+    assert_eq!(follower.pose(1.0), (row, 1.0), "no press, the status row");
+    follower.react(2.0);
+    assert_eq!(follower.pose(2.5), (WAVE, 0.5), "the first press waves");
+    // A refresh while it plays does not cut it short.
+    follower.refresh(&busy, true, 3.0);
+    assert_eq!(follower.pose(3.0).0, WAVE);
+    let wave = reaction_seconds(WAVE);
+    assert!((1.2..2.0).contains(&wave), "whole loops of at least 1.2 s: {wave}");
+    assert_eq!(follower.pose(2.0 + wave).0, row, "then the agent's row again");
+    follower.react(10.0);
+    assert_eq!(follower.pose(10.1).0, JUMP, "the next press jumps");
+    follower.react(11.0);
+    assert_eq!(follower.pose(11.1).0, WAVE, "a press during a reaction starts the next one");
+}

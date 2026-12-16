@@ -64,6 +64,10 @@ pub struct Follower {
     interrupt: Option<(f64, String)>,
     row: i32,
     animation_start: f64,
+    /// MC-437: the row a press plays and when it started, until its loops are done.
+    reaction: Option<(i32, f64)>,
+    /// Presses so far, which take turns between a wave and a jump.
+    reactions: u32,
 }
 
 fn busy(status: &str) -> bool {
@@ -165,6 +169,21 @@ impl Follower {
     /// Seconds into the current row's loop (for [`crate::pet::frame`]).
     pub fn animation_elapsed(&self, now: f64) -> f64 {
         now - self.animation_start
+    }
+
+    /// MC-437: a press on the pet plays a wave or a jump, taking turns, then the pet goes back to what its agent is doing.
+    pub fn react(&mut self, now: f64) {
+        let row = if self.reactions.is_multiple_of(2) { animation::WAVE } else { animation::JUMP };
+        self.reactions = self.reactions.wrapping_add(1);
+        self.reaction = Some((row, now));
+    }
+
+    /// The row to draw and the seconds into its loop: a press's reaction while it plays, else the status row.
+    pub fn pose(&self, now: f64) -> (i32, f64) {
+        match self.reaction {
+            Some((row, start)) if now >= start && now - start < animation::reaction_seconds(row) => (row, now - start),
+            _ => (self.row, self.animation_elapsed(now)),
+        }
     }
 
     pub fn shown(&self) -> Option<&str> {

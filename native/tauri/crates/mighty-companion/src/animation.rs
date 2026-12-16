@@ -5,6 +5,18 @@
 
 use mighty_core::model::AgentActivity;
 
+/// The atlas rows a press plays (MC-437): a wave, and the jump a finished run celebrates with.
+pub const WAVE: i32 = 3;
+pub const JUMP: i32 = 4;
+/// A press's reaction plays whole loops of its row for at least this long.
+const REACTION_SECONDS: f64 = 1.2;
+
+/// How long a press's reaction plays: whole loops of `row`, at least [`REACTION_SECONDS`].
+pub fn reaction_seconds(row: i32) -> f64 {
+    let lap = crate::pet::loop_seconds(row);
+    if lap <= 0.0 { 0.0 } else { (REACTION_SECONDS / lap).ceil() * lap }
+}
+
 /// `CompanionAnimation.Priority(status)`: which agent the pet follows when nobody picked one (the highest, then the latest seen).
 pub fn priority(status: &str) -> i32 {
     match status {

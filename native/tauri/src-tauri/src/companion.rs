@@ -100,7 +100,6 @@ pub struct State {
     /// The busy Claude panes the status bar counts.
     busy: usize,
     theme: String,
-    row: i32,
 }
 
 impl State {
@@ -518,11 +517,10 @@ fn present(overlay: &mut Overlay) {
 /// One frame of the pet as it now stands (C# `DrawCompanion`).
 fn draw(host: &Host) {
     let Some(companion) = app(host) else { return };
-    let (row, still) = {
+    let ((row, elapsed), still) = {
         let state = lock(&companion.state);
-        (state.row, state.prefs.reduced_motion || !state.system_motion)
+        (state.follower.pose(companion.now()), state.prefs.reduced_motion || !state.system_motion)
     };
-    let elapsed = lock(&companion.state).follower.animation_elapsed(companion.now());
     let mut overlay = lock(&companion.overlay);
     let Some(standing) = overlay.as_mut() else { return };
     standing.companion.set_frame(row, mighty_companion::pet::frame(row, elapsed, still), still);
@@ -645,7 +643,6 @@ pub fn refresh(host: &Host) {
         let requesting = state.waiting.panes();
         let followed = state.follower.refresh_with_requests(&followed_agents, &requesting, shows_task, now);
         let interrupted = !requesting.is_empty();
-        state.row = followed.row;
         let active = busy(&followed.status) || followed.celebrating || followed.status == "error" || interrupted;
         let current = followed.shown.as_deref().filter(|_| active).and_then(|id| snapshot.session(id)).cloned();
         let shown = current.as_ref().map(|c| c.id().to_string());
@@ -1028,6 +1025,10 @@ async fn press(host: &Arc<Host>, companion: &Arc<CompanionApp>, key: &str, actio
                 if action == "toggle" {
                     let source = state.shown.clone().or(active);
                     state.follower.advance_from(source.as_deref());
+                    // MC-437: the pet answers a press with a wave or a jump, unless motion is reduced.
+                    if !state.prefs.reduced_motion && state.system_motion {
+                        state.follower.react(companion.now());
+                    }
                 } else {
                     state.follower.close();
                 }

@@ -792,13 +792,14 @@ mod preview {
     }
 
     #[test]
-    fn the_default_is_masked_and_the_user_can_revoke_the_opt_in() {
+    fn details_show_by_default_and_turning_them_off_is_kept() {
+        // MC-437: a file without the key (every earlier one) shows the names; a user who turns them off keeps them hidden.
         let mut prefs = CompanionPreferences::from_json(br#"{"showsTask":false}"#).unwrap();
-        assert!(!prefs.preview_details);
-        prefs.preview_details = true;
+        assert!(prefs.preview_details && CompanionPreferences::default().preview_details);
+        prefs.preview_details = false;
         let mut restored = CompanionPreferences::from_json(prefs.to_json().as_bytes()).unwrap();
-        assert!(restored.preview_details && !restored.shows_task);
-        restored.preview_details = false;
-        assert!(!restored.to_json().contains("previewDetails"));
+        assert!(!restored.preview_details && !restored.shows_task);
+        restored.preview_details = true;
+        assert!(CompanionPreferences::from_json(restored.to_json().as_bytes()).unwrap().preview_details);
     }
 }

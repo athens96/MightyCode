@@ -39,6 +39,11 @@ const DURATIONS: [&[f64]; 9] = [
     &[0.15, 0.15, 0.15, 0.15, 0.15, 0.28],
 ];
 
+/// Seconds one loop of `row` takes.
+pub fn loop_seconds(row: i32) -> f64 {
+    DURATIONS[row.clamp(0, 8) as usize].iter().sum()
+}
+
 /// `CompanionPet.Frame(row, elapsed, reducedMotion)`: the frame of `row` `elapsed` seconds into its loop; 0 under reduced motion.
 pub fn frame(row: i32, elapsed: f64, reduced_motion: bool) -> u32 {
     if reduced_motion || !elapsed.is_finite() {

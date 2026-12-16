@@ -42,7 +42,8 @@ pub struct CompanionPreferences {
     pub progress_collapsed: Option<bool>,
     /// MC-87: the task bubble folded to its heading; None (open) until it is first folded or opened.
     pub task_collapsed: Option<bool>,
-    /// MC-421. Never expose task titles, computer names or local files in a preview before the user opts in.
+    /// MC-421: task titles, computer names and local files in a preview. MC-437: on unless the user turned it off, since without
+    /// them every agent pane (each has a bot handle) read only "Bot".
     pub preview_details: bool,
 }
 
@@ -60,7 +61,7 @@ impl Default for CompanionPreferences {
             top: None,
             progress_collapsed: None,
             task_collapsed: None,
-            preview_details: false,
+            preview_details: true,
         }
     }
 }
@@ -91,9 +92,7 @@ impl CompanionPreferences {
         out.prop_opt_int("top", self.top.map(i64::from));
         out.prop_opt_bool("progressCollapsed", self.progress_collapsed);
         out.prop_opt_bool("taskCollapsed", self.task_collapsed);
-        if self.preview_details {
-            out.prop_bool("previewDetails", true);
-        }
+        out.prop_bool("previewDetails", self.preview_details);
         out.end_object();
         out.finish()
     }
@@ -124,7 +123,7 @@ impl CompanionPreferences {
             top: json::opt_int32(object.get("top")).ok()?,
             progress_collapsed: json::opt_boolean(object.get("progressCollapsed")).ok()?,
             task_collapsed: json::opt_boolean(object.get("taskCollapsed")).ok()?,
-            preview_details: json::boolean(object.get("previewDetails"), false).ok()?,
+            preview_details: json::boolean(object.get("previewDetails"), defaults.preview_details).ok()?,
         };
         Some(CompanionPreferences {
             bubble_width: read.bubble_width.filter(|w| w.is_finite()).map(|w| layout::width(Some(w))),
@@ -197,7 +196,7 @@ mod tests {
     fn the_file_is_written_as_the_csharp_app_writes_it() {
         assert_eq!(
             CompanionPreferences::default().to_json(),
-            r#"{"enabled":true,"showsTask":true,"notifications":true,"reducedMotion":false,"selectedPet":"mighty-raccoon"}"#
+            r#"{"enabled":true,"showsTask":true,"notifications":true,"reducedMotion":false,"selectedPet":"mighty-raccoon","previewDetails":true}"#
         );
         let moved = CompanionPreferences {
             reduced_motion: true,
@@ -210,12 +209,16 @@ mod tests {
         };
         assert_eq!(
             moved.to_json(),
-            r#"{"enabled":true,"showsTask":true,"notifications":true,"reducedMotion":true,"selectedPet":"local:\uD3AB\u003C\u0022x\u0022\u003E","bubbleWidth":318,"bubbleHeight":260.5,"left":-100,"top":200}"#
+            r#"{"enabled":true,"showsTask":true,"notifications":true,"reducedMotion":true,"selectedPet":"local:\uD3AB\u003C\u0022x\u0022\u003E","bubbleWidth":318,"bubbleHeight":260.5,"left":-100,"top":200,"previewDetails":true}"#
         );
         assert_eq!(CompanionPreferences::from_json(moved.to_json().as_bytes()), Some(moved));
         // The progress card's fold, the Mac app's key, kept once it was first set.
         let folded = CompanionPreferences { progress_collapsed: Some(true), task_collapsed: Some(true), ..CompanionPreferences::default() };
-        assert!(folded.to_json().ends_with(r#""selectedPet":"mighty-raccoon","progressCollapsed":true,"taskCollapsed":true}"#));
+        assert!(
+            folded
+                .to_json()
+                .ends_with(r#""selectedPet":"mighty-raccoon","progressCollapsed":true,"taskCollapsed":true,"previewDetails":true}"#)
+        );
         let read = CompanionPreferences::from_json(folded.to_json().as_bytes()).unwrap();
         assert!(read.progress_folded() && !CompanionPreferences::default().progress_folded());
         assert!(read.task_folded() && !CompanionPreferences::default().task_folded());
