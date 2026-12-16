@@ -7,7 +7,14 @@ const here = (file: string) => resolve(import.meta.dirname, file)
 // Keep the native and phone dictionaries out of the browser bundle.
 const labels = ['en', 'ko', 'ja', 'zh'].map(language => {
   const locale = JSON.parse(readFileSync(here('../locales/' + language + '.json'), 'utf8'))
-  return Object.fromEntries(Object.entries(locale).filter(([key]) => key.startsWith('phone.relay.') || [
+  return Object.fromEntries(Object.entries(locale).filter(([key]) => key.startsWith('phone.relay.') ||
+    /^loop\.ui\.(state|stop|phase|outcome|action|round|notes|pause|progress\.state)\./.test(key) || [
+    'phone.loops.disabled', 'phone.loops.stopConfirmTitle', 'phone.loops.stopConfirmBody',
+    'loop.ui.startButton', 'loop.ui.noWorkspaceToStart','loop.ui.create.workspace','loop.ui.create.goal',
+    'loop.ui.create.goalPlaceholder', 'loop.ui.create.goalRequired','loop.ui.create.commandRequired',
+    'loop.ui.create.limits','loop.ui.create.maxIterations','loop.ui.create.maxMinutes','loop.ui.create.maxMinutesHelp',
+    'loop.ui.stat.iterations','loop.ui.stat.cost','loop.ui.criteria.label','loop.ui.iterationNumber','loop.ui.timeline.empty',
+    'loop.ui.iteration.changedFiles', 'loop.ui.remote.empty',
     'sidebar.workspacesHeader', 'phone.tabs.bots', 'loop.ui.tab', 'common.cancel', 'common.close',
     'settings.mobileRemote.connectedBadge', 'permission.allow', 'permission.deny', 'phone.pair.connect',
     'phone.composer.stop', 'automation.history.retry', 'phone.questionnaire.back',

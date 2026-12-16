@@ -157,3 +157,12 @@ details[open] > summary { margin-bottom:1rem }
  .account input, .listing input,textarea {font-size:16px}
 }
 .inset {padding:1rem;border-radius:10px;background:var(--bg)}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:1rem}
+.check{display:flex;gap:.8rem;align-items:center;cursor:pointer;padding:.55rem;border-radius:.6rem}
+.check:has(:checked){background:var(--hover)}
+.check input{width:1.15rem;height:1.15rem;flex:none;accent-color:var(--accent);margin:0}
+.badge.passed{color:var(--ok)}
+.badge.failed{color:var(--danger)}
+.turnBody {margin-top:1rem}
+details.panel[open]>summary {margin-bottom:.6rem}
+details.panel>summary {font-weight:600}

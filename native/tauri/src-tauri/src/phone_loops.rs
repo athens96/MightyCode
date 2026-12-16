@@ -587,6 +587,15 @@ fn who(device: &str) -> &'static str {
 
 /// [`mighty_remote::phone::desk::PhoneDesk::loop_action`]: pause, resume, stop, note, forget, draft, or start a loop.
 pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRequest) -> Result<Value, MobileError> {
+    act_from(host, snapshot, request, false).await
+}
+
+pub(crate) async fn act_from(
+    host: &Arc<Host>,
+    snapshot: &AppSnapshot,
+    request: MobileLoopRequest,
+    web: bool,
+) -> Result<Value, MobileError> {
     let l = host.locale;
     let action = admit(&request, snapshot, crate::loops::enabled(host), |id| crate::loops::workspace_of(host, id), &l)?;
     let busy = |words: String| refusal(409, words);
@@ -597,7 +606,7 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
         }
         LoopAction::Resume(id) => {
             host.log.line(&format!("{}: loop {id} resume", who(&request.device)));
-            crate::loops::resume(host, &id).await.map_err(busy)?
+            crate::loops::resume_from(host, &id, web).await.map_err(busy)?
         }
         LoopAction::Stop(id) => {
             host.log.line(&format!("{}: loop {id} stop", who(&request.device)));
@@ -632,7 +641,7 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileLoopRe
         LoopAction::Start(args) => {
             let (criteria, limits, after) = validate_start_args(&args, &l)?;
             host.log.line(&format!("phone: loop start in {}", args.workspace_id));
-            crate::loops::start_in_workspace(host, &args.workspace_id, (&args.agent, args.model), &args.goal, criteria, limits, after)
+            crate::loops::start_from(host, &args.workspace_id, (&args.agent, args.model, web), &args.goal, criteria, limits, after)
                 .await
                 .map_err(busy)?
         }

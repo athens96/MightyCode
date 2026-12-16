@@ -607,8 +607,16 @@ pub(crate) async fn loop_create(
     provider: &str,
     model: Option<String>,
     title: String,
+    web: bool,
 ) -> Result<(String, tauri::async_runtime::JoinHandle<()>), (u16, String)> {
-    let created = automation_pane(&host, &workspace_id, provider, model, Some(title));
+    let mut created = automation_pane(&host, &workspace_id, provider, model, Some(title));
+    if web {
+        if !host.view().snapshot.workspace(&workspace_id).is_some_and(|w| w.is_local() && !w.is_bot_home()) {
+            return Err((404, host.locale.get("loop.host.error.workspace")));
+        }
+        created.settings.get_or_insert_with(Default::default).permission_mode = "manual".into();
+        created.ask_target = None;
+    }
     let making = tauri::async_runtime::spawn(crate::pane_worktree::create_in_worktree(host, workspace_id, created));
     making.await.map_err(|error| (500, error.to_string()))?
 }
@@ -1898,6 +1906,18 @@ impl PhoneDesk for Desk {
     fn loop_rounds(&self, id: &str, allowed: Option<&[String]>) -> Option<Result<Value, MobileError>> {
         let host = self.host().ok()?;
         Some(crate::phone_loops::rounds(&host, &Desk::snapshot_of(&host), id, allowed))
+    }
+    fn web_loop_action(&self, request: mighty_remote::phone::desk::MobileLoopRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
+        Box::pin(async move {
+            let host = self.host()?;
+            if host.closing() {
+                return Err(cancelled());
+            }
+            let snapshot = Desk::snapshot_of(&host);
+            tauri::async_runtime::spawn(async move { crate::phone_loops::act_from(&host, &snapshot, request, true).await })
+                .await
+                .map_err(|_| MobileError::Failed("the loop action stopped".into()))?
+        })
     }
     fn loop_action(&self, request: mighty_remote::phone::desk::MobileLoopRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
         Box::pin(async move {

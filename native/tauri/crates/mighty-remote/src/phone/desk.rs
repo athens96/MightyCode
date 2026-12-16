@@ -237,8 +237,8 @@ pub trait PhoneDesk: Send + Sync {
     }
 
     /// Only a host that enforces its own draft and command policy can start a browser loop.
-    fn web_loop_start_enabled(&self) -> bool {
-        false
+    fn web_loop_action(&self, _request: MobileLoopRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
+        Box::pin(async { Err(MobileError::Unavailable) })
     }
 
     /// A bot home may hold many independent bots. A workspace grant alone cannot authorize it.

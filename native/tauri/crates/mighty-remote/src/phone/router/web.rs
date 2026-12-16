@@ -4,10 +4,14 @@ use super::*;
 use crate::identity::hash;
 use crate::web::{Intent, Scope, Target};
 
+mod loops;
+pub(super) use loops::loop_list;
+
 #[derive(Clone)]
 pub struct WebRouter {
     router: Router,
     scope: Scope,
+    draft: Arc<Mutex<Option<loops::Draft>>>,
 }
 
 fn denied() -> MobileError {
@@ -39,7 +43,7 @@ impl WebRouter {
     pub fn new(source: &Router, scope: Scope) -> Self {
         let inner = &source.inner;
         let options = RouterOptions::new(inner.options.uploads.clone(), inner.options.platform);
-        Self { router: Router::build(inner.desk.clone(), options, Some(scope.clone())), scope }
+        Self { router: Router::build(inner.desk.clone(), options, Some(scope.clone())), scope, draft: Default::default() }
     }
 
     pub(crate) fn has_scope(&self, scope: &Scope) -> bool {
@@ -55,8 +59,7 @@ impl WebRouter {
         match &intent.target {
             Target::Workspace(id) => snapshot.workspace(id).is_some_and(|w| self.scope.allows_workspace(w)),
             Target::Pane(id) => snapshot.session(id).is_some_and(|p| self.scope.allows_pane(&snapshot, p) && !desk.is_remote_session(id)),
-            Target::Loop(id) => desk
-                .loops(Some(&self.scope.workspace_ids(&snapshot)))
+            Target::Loop(id) => loop_list(desk.as_ref(), &self.scope, &snapshot)
                 .is_some_and(|data| data["loops"].as_array().is_some_and(|items| items.iter().any(|item| item["id"] == *id))),
         }
     }
@@ -225,24 +228,8 @@ impl WebRouter {
                 self.router.changed();
                 return Ok(value_reply(200, &value));
             }
-            ("GET", ["m1", "loops"] | ["m1", "loops", _, "rounds"]) if has("loops") => {}
-            ("POST", ["m1", "loops", verb @ ("start" | "draft")]) if has("loops") && has("loopControl") => {
-                workspace(required(&input, "workspaceId")?)?;
-                if *verb == "draft" {
-                    check_fields(&input, &["workspaceId", "goal"])?;
-                }
-                if *verb == "start" {
-                    if !desk.web_loop_start_enabled() {
-                        return Err(denied());
-                    }
-                    check_fields(&input, &["workspaceId", "goal", "agent", "criteria", "limits"])?;
-                    if !desk.web_agents().iter().any(|a| Some(a.as_str()) == text(&input, "agent")) {
-                        return Err(MobileError::Invalid);
-                    }
-                }
-            }
-            ("POST", ["m1", "loops", _, op @ ("pause" | "resume" | "stop" | "note")]) if has("loops") && has("loopControl") => {
-                check_fields(&input, if *op == "note" { &["text"] } else { &[] })?;
+            (_, ["m1", "loops", ..]) if has("loops") && (method == "GET" || has("loopControl")) => {
+                return self.loop_request(device, method, &route[2..], input).await;
             }
             _ => return Err(not_found()),
         }
