@@ -31,7 +31,8 @@
     <string name="mighty_glance_kind_session">Chat</string>
     <string name="mighty_glance_kind_bot">Bot</string>
     <string name="mighty_glance_kind_loop">Loop</string>
-    <string name="mighty_glance_share_hint">To see limits, turn on “Share account limits with phones” in the computer’s settings</string>
+    <string name="mighty_glance_off">Off</string>
+    <string name="mighty_glance_share_hint">Turn on limits: computer Settings › Remote Connection › Phone</string>
     <string name="mighty_glance_cost">Today’s cost</string>
     <string name="mighty_glance_cost_short">Cost</string>
     <string name="mighty_glance_week_cost">Last 7 days</string>

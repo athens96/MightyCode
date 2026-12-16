@@ -123,9 +123,19 @@ class HomeWidgetViewsTest {
   @Test fun unsharedLimitsSayWhereToTurnThemOn() {
     val json = JSONObject(widgetFixture()).put("quotaState", "private").put("quotas", org.json.JSONArray()).toString()
     val data = requireNotNull(HomeSnapshot.decode(json))
-    val line = render(316, data = data).findViewById<TextView>(R.id.glance_quota_status)
+    val view = render(316, data = data)
+    val line = view.findViewById<TextView>(R.id.glance_limit_hint)
     assertEquals(View.VISIBLE, line.visibility)
     assertEquals(app.getString(R.string.mighty_glance_share_hint), line.text.toString())
+    // MC-436 (C2): the rings keep their place, empty, with the period and "Off" instead of a paragraph.
+    val rings = view.findViewById<ViewGroup>(R.id.glance_quotas)
+    assertEquals(View.VISIBLE, rings.visibility)
+    assertTrue(rings.childCount >= 1)
+    val first = rings.getChildAt(0)
+    assertEquals("–", first.findViewById<TextView>(R.id.glance_percent).text.toString())
+    assertEquals(app.getString(R.string.mighty_glance_off), first.findViewById<TextView>(R.id.glance_reset).text.toString())
+    // A short widget has no room for the line; the ring still says "Off".
+    assertEquals(View.GONE, render(110, data = data).findViewById<View>(R.id.glance_limit_hint).visibility)
   }
 
   @Test @Config(qualifiers = "ko-rKR-mdpi")
@@ -227,6 +237,26 @@ class HomeWidgetViewsTest {
           }
           val percent = view.findViewById<ViewGroup>(R.id.glance_quotas).getChildAt(0).findViewById<TextView>(R.id.glance_percent)
           assertEquals("$case ${percent.text}", 0, percent.layout.getEllipsisCount(0))
+        }
+      }
+    }
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun unsharedLimitsKeepTheShapeAtEveryHeight() {
+    // MC-436 (C2): empty rings and the one-line path fit wherever the shared rings did.
+    val json = JSONObject(widgetFixture()).put("quotaState", "private").put("quotas", org.json.JSONArray()).toString()
+    val data = requireNotNull(HomeSnapshot.decode(json))
+    for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) for (density in listOf("mdpi", "xxhdpi")) {
+      RuntimeEnvironment.setQualifiers("$locale-$density")
+      for (scale in listOf(1f, 1.3f, 2f)) {
+        RuntimeEnvironment.setFontScale(scale)
+        for (height in listOf(100, 110, 128, 150, 160, 180, 250, 288, 316, 440)) for (width in listOf(230, 320)) {
+          val case = "$locale $density ${scale}x ${height}dp ${width}dp"
+          val view = render(height, width = width, data = data)
+          assertFitsVertically(view, case)
+          val percent = view.findViewById<ViewGroup>(R.id.glance_quotas).getChildAt(0).findViewById<TextView>(R.id.glance_percent)
+          assertEquals(case, "–", percent.text.toString())
         }
       }
     }

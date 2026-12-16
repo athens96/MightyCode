@@ -78,6 +78,14 @@ private struct HomeView: View {
             limits(snapshot)
           }
           if large {
+            if snapshot.quotas.isEmpty, snapshot.quotaState == .private, !simplified {
+              // MC-436 (C2): one line that says where to turn shared limits on, under the empty rings.
+              Link(destination: usage) {
+                Text(words("share_hint")).foregroundStyle(.secondary)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+              .padding(.top, 4)
+            }
             if let line = limitAlert(snapshot) {
               Link(destination: usage) {
                 Text(line).fontWeight(.semibold).foregroundStyle(amber)
@@ -124,8 +132,11 @@ private struct HomeView: View {
       if let snapshot = entry.snapshot, snapshot.totalHosts > 0 {
         let isStale = snapshot.updatedAt > 0 && snapshot.stale(at: entry.now)
         let range = "\(snapshot.connected)/\(snapshot.totalHosts)"
+        // MC-436: the connection count is a small outlined chip, as in the C mockup.
         Text(isStale ? range : range + " " + words("connected"))
           .foregroundStyle(snapshot.connected < snapshot.totalHosts ? amber : .secondary)
+          .padding(.horizontal, 6).padding(.vertical, 1)
+          .overlay(Capsule().stroke(Color.secondary.opacity(0.3), lineWidth: 1))
           .accessibilityLabel(words("scope") + " " + range + " " + words("connected"))
         if snapshot.updatedAt > 0 {
           let checked = words("checked") + " " + snapshot.date.formatted(date: .abbreviated, time: .shortened)
@@ -269,11 +280,14 @@ private struct HomeView: View {
     return Link(destination: usage) {
       Group {
         if rows.isEmpty {
-          // MC-430: limits the computer does not share say where to turn them on, not just "not shared".
-          Text(value.quotaState == .private
-            ? words("share_hint")
-            : words("used") + " · " + words(value.quotaState == .unavailable ? "missing" : "expired"))
-            .foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: 130, alignment: .leading)
+          // MC-436 (C2): with no limits the rings keep their place, empty and dashed, with the reason under each.
+          let state = words(value.quotaState == .private ? "off" : value.quotaState == .unavailable ? "missing" : "expired")
+          HStack(alignment: .top, spacing: 8) {
+            ForEach(["5h", "7d"], id: \.self) { key in emptyRing(key, state: state) }
+          }
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(
+            value.quotaState == .private ? words("share_hint") : words("used") + " · " + state)
         } else {
           HStack(alignment: .top, spacing: 8) {
             ForEach(rows.prefix(2).indices, id: \.self) { index in
@@ -329,6 +343,20 @@ private struct HomeView: View {
         : old
           ? "\(name) \(words("used")) \(percent)% \(fill("as_of", note ?? "")). \(words("timestamp")) \(measured.formatted())"
           : "\(name) \(words("used")) \(percent)% \(words("usedshort")). \(note ?? ""). \(words("timestamp")) \(measured.formatted())")
+  }
+
+  /// MC-436: a ring with nothing to show: a dashed track, "–", the period and why it is empty.
+  private func emptyRing(_ key: String, state: String) -> some View {
+    let size: CGFloat = large ? 60 : 46
+    return VStack(spacing: 2) {
+      ZStack {
+        Circle().stroke(Color.secondary.opacity(0.35), style: StrokeStyle(lineWidth: size / 14, dash: [3, 3]))
+        Text(verbatim: "–").font(.system(size: size * 0.24, weight: .bold)).foregroundStyle(.secondary)
+      }
+      .frame(width: size, height: size)
+      Text(words(key == "5h" ? "hours" : "week")).fontWeight(.semibold).frame(maxWidth: 84)
+      if !simplified { Text(state).foregroundStyle(.secondary).frame(maxWidth: 84) }
+    }
   }
 
   /// A fresh limit at 80% or more gets its own line on the large widget.
@@ -391,17 +419,8 @@ private struct HomeView: View {
     let available = value.showTasks(at: entry.now)
     // MC-431: the alert line and the week chart take a row, so the large widget lists three.
     let rows = available ? Array(value.tasks.prefix(simplified ? 2 : 3)) : []
+    // MC-436: the rows come first, straight under the divider; "+N more" follows the last row.
     return VStack(spacing: 0) {
-      Link(destination: all) {
-        HStack {
-          Label(words("list"), systemImage: "list.bullet").fontWeight(.semibold)
-          Spacer()
-          if available, value.active > rows.count {
-            Text(String(format: words("more"), String(value.active - rows.count))).foregroundStyle(blue)
-          }
-        }.contentShape(Rectangle())
-      }
-      .padding(.vertical, 6)
       if rows.isEmpty {
         empty(words(available && value.active == 0 ? "idle" : "refresh"), icon: "tray")
       } else {
@@ -426,8 +445,17 @@ private struct HomeView: View {
             .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 52).contentShape(Rectangle())
           }
         }
+        if value.active > rows.count {
+          Link(destination: all) {
+            Text(String(format: words("more"), String(value.active - rows.count))).fontWeight(.bold).foregroundStyle(blue)
+              .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+          }
+          .padding(.top, 4)
+        }
       }
-    }.frame(maxHeight: .infinity, alignment: .top)
+    }
+    .padding(.top, 4)
+    .frame(maxHeight: .infinity, alignment: .top)
   }
 
   // MC-430: a hidden title reads "Chat 1", "Bot 1" or "Loop 1", numbered within its kind, instead of "Task 1".

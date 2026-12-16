@@ -93,6 +93,8 @@ internal class HomeWidgetViews(
     val bigRing = tall && !expanded
     val ringLabel = height >= 110 && !largeText
     val ringReset = height >= 128 && !expanded
+    // MC-436: room for the one line under the summary that says where to turn shared limits on.
+    val hint = height >= 150 && !largeText
     // Large text stacks the amount and the activity line; below 160dp the label above them no longer fits.
     val todayLabel = !(largeText && height < 160)
     val models = when {
@@ -111,7 +113,7 @@ internal class HomeWidgetViews(
     }
 
     /** As many task rows as the height left under the header, the summary, the alert, the chart and the list title holds. */
-    fun rows(height: Int, alert: Boolean, week: Boolean) = when {
+    fun rows(height: Int, alert: Boolean, week: Boolean, hint: Boolean = false) = when {
       !tall -> 0
       largeText -> if (height >= 300) 2 else 1
       // Enlarged text makes every row taller than ROW, so it keeps the fixed counts that fit at that size.
@@ -119,7 +121,7 @@ internal class HomeWidgetViews(
       // Text a little above 1x still grows each text block, so the fixed heights grow with it.
       else -> {
         val grow = scale.coerceAtLeast(1f)
-        val used = (SUMMARY + (if (alert) ALERT else 0) + (if (week) WEEK else 0) + LIST_TITLE) * grow
+        val used = (SUMMARY + (if (alert) ALERT else 0) + (if (hint) HINT else 0) + (if (week) WEEK else 0) + LIST_TITLE) * grow
         ((height - 2 * padding - HEADER - used) / (ROW * grow)).toInt().coerceIn(1, HomeSnapshot.MAX_TASKS)
       }
     }
@@ -130,6 +132,7 @@ internal class HomeWidgetViews(
     private const val HEADER = 22
     private const val SUMMARY = 96
     private const val ALERT = 17
+    private const val HINT = 15
     private const val WEEK = 48
     private const val LIST_TITLE = 31
     private const val ROW = 40
@@ -155,6 +158,7 @@ internal class HomeWidgetViews(
     show(R.id.glance_tasks, false)
     show(R.id.glance_week, false)
     show(R.id.glance_limit_alert, false)
+    show(R.id.glance_limit_hint, false)
     // A launcher may reapply these actions to the previous layout. Remove old rows even when the
     // new state hides the section, especially after a sharing change or widget resize.
     removeAllViews(R.id.glance_models)
@@ -197,10 +201,10 @@ internal class HomeWidgetViews(
     today(data, layout)
     activity(data, layout)
     val quotas = data.quotas
-    rings(data, quotas, layout)
+    val hint = rings(data, quotas, layout)
     val alert = layout.extras && limitAlert(quotas)
     val week = layout.extras && week(data)
-    val rows = layout.rows(height, alert, week)
+    val rows = layout.rows(height, alert, week, hint)
     if (rows > 0) taskRows(data, rows, largeText)
   }
 
@@ -289,21 +293,46 @@ internal class HomeWidgetViews(
     link(R.id.glance_activity, all, spoken)
   }
 
-  // Each limit keeps its own source and age. Limits are never combined across login profiles or computers.
-  private fun RemoteViews.rings(value: HomeSnapshot, quotas: List<HomeSnapshot.Quota>, layout: Layout) {
+  /**
+   * Each limit keeps its own source and age. Limits are never combined across login profiles or computers. MC-436 (C2):
+   * limits the computer does not send keep their place as empty rings (a dash, the period, "Off"), so the widget keeps
+   * its shape; one line under the summary says where to turn sharing on. Returns whether that line is shown.
+   */
+  private fun RemoteViews.rings(value: HomeSnapshot, quotas: List<HomeSnapshot.Quota>, layout: Layout): Boolean {
     val spoken = mutableListOf<String>()
     val shown = quotas.take(layout.rings)
-    show(R.id.glance_quotas, shown.isNotEmpty())
-    show(R.id.glance_quota_status, shown.isEmpty())
+    show(R.id.glance_quotas, true)
     val used = text(R.string.mighty_glance_used)
+    var hint = false
     if (shown.isEmpty()) {
-      // MC-430: limits the computer does not share say where to turn them on, not just "not shared".
-      val line = when (value.quotaState) {
-        "private" -> text(R.string.mighty_glance_share_hint)
-        "unavailable" -> "$used · ${text(R.string.mighty_glance_missing)}"
-        else -> "$used · ${text(R.string.mighty_glance_expired)}"
+      val unshared = value.quotaState == "private"
+      val state = text(when (value.quotaState) {
+        "private" -> R.string.mighty_glance_off
+        "unavailable" -> R.string.mighty_glance_missing
+        else -> R.string.mighty_glance_expired
+      })
+      for (name in listOf(text(R.string.mighty_glance_hours), text(R.string.mighty_glance_week)).take(layout.rings)) {
+        val cell = RemoteViews(context.packageName, if (layout.bigRing) R.layout.mighty_glance_ring_large else R.layout.mighty_glance_ring)
+        for (id in listOf(R.id.glance_ring, R.id.glance_ring_warn, R.id.glance_ring_old)) cell.show(id, id == R.id.glance_ring_old)
+        cell.setProgressBar(R.id.glance_ring_old, 100, 0, false)
+        cell.setTextViewText(R.id.glance_percent, "–")
+        cell.setTextColor(R.id.glance_percent, secondary)
+        if (layout.largeText) cell.size(R.id.glance_percent, 9)
+        cell.setTextViewText(R.id.glance_label, name)
+        cell.show(R.id.glance_label, layout.ringLabel)
+        cell.setTextViewText(R.id.glance_reset, state)
+        cell.setTextColor(R.id.glance_reset, secondary)
+        cell.show(R.id.glance_reset, layout.ringReset)
+        addView(R.id.glance_quotas, cell)
       }
-      setTextViewText(R.id.glance_quota_status, line)
+      // MC-430: limits the computer does not share say where to turn them on, not just "not shared".
+      val line = if (unshared) text(R.string.mighty_glance_share_hint) else "$used · $state"
+      if (unshared && layout.hint) {
+        setTextViewText(R.id.glance_limit_hint, line)
+        show(R.id.glance_limit_hint, true)
+        link(R.id.glance_limit_hint, usage, line)
+        hint = true
+      }
       spoken += line
     }
     for (quota in shown) {
@@ -344,6 +373,7 @@ internal class HomeWidgetViews(
       }
     }
     link(R.id.glance_usage, usage, spoken.joinToString(". "))
+    return hint
   }
 
   /** A fresh limit at 80% or more gets a line of its own on a tall widget. */
@@ -400,6 +430,7 @@ internal class HomeWidgetViews(
     }
     show(R.id.glance_tasks, true)
     setTextViewText(R.id.glance_more_count, more)
+    show(R.id.glance_more, more.isNotEmpty())
     link(R.id.glance_more, all, "${text(R.string.mighty_glance_list)}. $more")
     val seen = mutableMapOf<String?, Int>()
     tasks.forEach { item ->

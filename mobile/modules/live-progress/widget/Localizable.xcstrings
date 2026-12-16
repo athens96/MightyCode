@@ -211,10 +211,10 @@
     "glance.share_hint" : {
       "extractionState" : "manual",
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "To see limits, turn on “Share account limits with phones” in the computer’s settings" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "上限を表示するには、コンピューターの設定で「スマートフォンにアカウントの利用上限を共有」をオンにしてください" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "한도를 보려면 컴퓨터 설정에서 ‘휴대폰에 계정 한도 공유’를 켜세요" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "要查看限额，请在电脑设置中开启“向手机共享账户限额”" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Turn on limits: computer Settings › Remote Connection › Phone" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "上限の表示: コンピューターの設定 › リモート接続 › スマートフォン" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "한도 켜기: 컴퓨터 설정 › 원격 연결 › 휴대폰" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "开启限额：电脑设置 › 远程连接 › 手机" } }
       }
     },
     "glance.missing" : {
@@ -233,6 +233,15 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "更新待ち" } },
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "갱신 대기" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "等待更新" } }
+      }
+    },
+    "glance.off" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Off" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "オフ" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "꺼짐" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已关闭" } }
       }
     },
     "glance.hours" : {
