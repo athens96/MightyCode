@@ -158,6 +158,8 @@ pub struct SubmitReceipt {
     pub outcome: String,
     pub entry_id: Option<String>,
     pub run_id: Option<String>,
+    /// MC-440: the queue item a `queued` request became (the host's own; never in the phone's answer).
+    pub queue_item: Option<String>,
 }
 
 /// C# `MobileSubmitReply` (PendingDisplay.cs:166).
@@ -192,11 +194,21 @@ pub struct ComposerSendAnswer<S: Serialize> {
 
 impl SubmitReceipt {
     pub fn new(outcome: &str) -> Self {
-        SubmitReceipt { outcome: outcome.into(), entry_id: None, run_id: None }
+        SubmitReceipt { outcome: outcome.into(), entry_id: None, run_id: None, queue_item: None }
+    }
+
+    /// MC-440: `queued`, as the queue item `item`.
+    pub fn queued(item: &str) -> Self {
+        SubmitReceipt { queue_item: Some(item.to_string()), ..SubmitReceipt::new("queued") }
     }
 
     pub fn with_ids(outcome: &str, entry_id: Option<&str>, run_id: Option<&str>) -> Self {
-        SubmitReceipt { outcome: outcome.into(), entry_id: entry_id.map(str::to_string), run_id: run_id.map(str::to_string) }
+        SubmitReceipt {
+            outcome: outcome.into(),
+            entry_id: entry_id.map(str::to_string),
+            run_id: run_id.map(str::to_string),
+            queue_item: None,
+        }
     }
 
     /// C# `SubmitReceipt.Accepted`.

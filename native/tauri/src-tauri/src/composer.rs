@@ -619,10 +619,16 @@ fn drain_selected(host: Arc<Host>, id: String, selected: Option<String>) {
                 Ok(text) => {
                     let is_human = crate::usage_limit::take_queued_is_human(&next.id);
                     crate::usage_limit::note_run_origin(&id, &text, is_human);
+                    // MC-440: the item that starts, so its run is the record's whose item it is (a person's of the same words is not).
+                    crate::automation::fire::queue_item_starting(&id, Some(&next.id));
                     start_run(&host, &id, &text, next.attachments.clone(), next.permission_mode_override.clone(), true, continuation).await
                 }
                 Err(error) => Err(error),
             };
+            if !matches!(outcome, Ok(Some(_))) {
+                // MC-440: nothing started, so no later start is this item's.
+                crate::automation::fire::queue_item_starting(&id, None);
+            }
             let failed_card = {
                 let mut view = host.view();
                 let mut failed_card = None;
@@ -1224,7 +1230,7 @@ pub fn register(methods: &mut Registry) {
         }
         drop(view);
         if let Some(words) = words {
-            crate::automation::fire::unqueued(&host, &id, Some(&words));
+            crate::automation::fire::unqueued(&host, &id, Some((item.as_str(), words.as_str())));
         }
         Ok(Value::Null)
     });

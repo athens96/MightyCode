@@ -365,15 +365,54 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     Fired { id, outcome }
 }
 
+/// MC-144: a request queued behind another run: its words and (MC-440) the queue item it became, so taking it out, moving it or
+/// starting it is that item's alone, never a person's request of the same words.
+#[derive(Debug, Clone, PartialEq)]
+struct Queued {
+    prompt: String,
+    item: Option<String>,
+}
+
 /// MC-144: the requests queued behind another run, by record id, until their run starts.
-static QUEUED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+static QUEUED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Queued>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// MC-440: the queue item each pane's queue starts now (the drain's and the phone's start say which), read once by its run's start.
+static STARTING_ITEM: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// MC-440: the queue item `item` of `pane` starts now (None: what starts is no queue item).
+pub(crate) fn queue_item_starting(pane: &str, item: Option<&str>) {
+    let mut starting = super::lock(&STARTING_ITEM);
+    match item {
+        Some(item) => starting.insert(pane.to_string(), item.to_string()),
+        None => starting.remove(pane),
+    };
+}
+
+/// MC-440: the record whose queued request is the item `item` (none when it is a person's, or another app's).
+fn owner_of(queued: &std::collections::HashMap<String, Queued>, item: &str) -> Option<String> {
+    queued.iter().find(|(_, q)| q.item.as_deref() == Some(item)).map(|(id, _)| id.clone())
+}
+
+/// MC-440: whether a person took the record queued as `q` out of the queue: `removed` is the item they took (its id and words), None
+/// when the whole queue went; `left` is the queue after it (ids and words). With its item known only that item is it; an older record
+/// without one goes by its words, and only once no request of the same words is left.
+fn taken_out(q: &Queued, removed: Option<(&str, &str)>, left: &[(String, String)]) -> bool {
+    let words_left = || left.iter().any(|(_, words)| words.trim() == q.prompt.trim());
+    match (q.item.as_deref(), removed) {
+        (Some(item), Some((id, _))) => item == id,
+        (Some(item), None) => !left.iter().any(|(id, _)| id == item),
+        (None, Some((_, words))) => words.trim() == q.prompt.trim() && !words_left(),
+        (None, None) => !words_left(),
+    }
+}
+
 /// MC-144: the request of record `id`, which waits in `pane`'s queue, taken out of it and its record stopped (what waited for it may
-/// go on). One that is no longer in the queue is left as it is.
+/// go on). One that is no longer in the queue is left as it is. MC-440: its own item, never a person's request of the same words.
 pub(crate) fn drop_queued(host: &Arc<Host>, id: &str, pane: &str) {
-    let Some(prompt) = super::lock(&QUEUED).get(id).cloned() else { return };
-    if !crate::phone::automation_unqueue(host, pane, &prompt) {
+    let Some(queued) = super::lock(&QUEUED).get(id).cloned() else { return };
+    if !crate::phone::automation_unqueue(host, pane, &queued.prompt, queued.item.as_deref()) {
         return;
     }
     super::lock(&QUEUED).remove(id);
@@ -387,9 +426,9 @@ pub(crate) fn drop_queued(host: &Arc<Host>, id: &str, pane: &str) {
 
 /// The prompt sent through the composer's own path; a busy pane queues it (its next run is the record's).
 async fn send(host: &Arc<Host>, id: &str, pane: &str, prompt: &str) -> FireOutcome {
-    match crate::phone::control_send(host, pane, prompt).await {
-        Ok(outcome) if outcome == "queued" => {
-            super::lock(&QUEUED).insert(id.to_string(), prompt.to_string());
+    match crate::phone::control_send_item(host, pane, prompt).await {
+        Ok((outcome, item)) if outcome == "queued" => {
+            super::lock(&QUEUED).insert(id.to_string(), Queued { prompt: prompt.to_string(), item });
             awaiting_start().insert(id.to_string());
             FireOutcome::Started
         }
@@ -578,23 +617,34 @@ pub(crate) fn open_record_of(host: &Host, pane: &str) -> Option<RunRecord> {
 /// The queued record whose run starts in `pane` now: the oldest one waiting; none while another of this app's goes on there (it was sent
 /// to an idle pane, so this start is its own).
 fn starting(pane: &str) -> Option<String> {
+    let item = super::lock(&STARTING_ITEM).remove(pane);
     let going = oldest_active(pane).is_some_and(|id| !super::lock(&super::automation().left).contains(&id));
-    if going { None } else { oldest_awaiting(pane) }
+    if going {
+        return None;
+    }
+    // MC-440: the queue said which item starts: the record whose item it is, or none when it is a person's (moved ahead, or of the
+    // same words). Without a word from the queue, the oldest waiting, as before.
+    match item {
+        Some(item) => {
+            let owner = owner_of(&super::lock(&QUEUED), &item);
+            owner.filter(|id| awaiting_start().contains(id))
+        }
+        None => oldest_awaiting(pane),
+    }
 }
 
-/// MC-154: a person took requests out of `pane`'s queue (`text`, or all of them): the records they were stop, so no later run is theirs.
-pub(crate) fn unqueued(host: &Arc<Host>, pane: &str, text: Option<&str>) {
-    let queued: Vec<(String, String)> = super::lock(&QUEUED).iter().map(|(id, prompt)| (id.clone(), prompt.clone())).collect();
-    for (id, prompt) in queued {
+/// MC-154: a person took requests out of `pane`'s queue (`removed`: the item's id and words, or None for all of them): the records they
+/// were stop, so no later run is theirs. MC-440: the one taken alone; a record of the same words that still waits stays.
+pub(crate) fn unqueued(host: &Arc<Host>, pane: &str, removed: Option<(&str, &str)>) {
+    let queued: Vec<(String, Queued)> = super::lock(&QUEUED).iter().map(|(id, q)| (id.clone(), q.clone())).collect();
+    let left: Vec<(String, String)> =
+        host.view().panes.get(pane).map(|ui| ui.queue.items().iter().map(|i| (i.id.clone(), i.text.clone())).collect()).unwrap_or_default();
+    for (id, q) in queued {
         let here = {
             let history = super::lock(&super::automation().history);
             history.records.iter().any(|r| r.id == id && !r.state.finished() && r.pane.as_deref() == Some(pane))
         };
-        if !here || text.is_some_and(|t| t.trim() != prompt.trim()) {
-            continue;
-        }
-        let waits = host.view().panes.get(pane).is_some_and(|ui| ui.queue.items().iter().any(|i| i.text.trim() == prompt.trim()));
-        if waits {
+        if !here || !taken_out(&q, removed, &left) {
             continue;
         }
         super::lock(&QUEUED).remove(&id);
@@ -646,6 +696,57 @@ mod tests {
             "firedAt": "2026-11-30T00:00:00Z", "pane": pane, "state": "running",
         }))
         .unwrap()
+    }
+
+    fn queued(prompt: &str, item: Option<&str>) -> Queued {
+        Queued { prompt: prompt.into(), item: item.map(Into::into) }
+    }
+
+    /// MC-440: a person's request and a schedule's of the same words wait in one queue: taking out one takes out that one alone.
+    #[test]
+    fn taking_out_one_of_two_same_requests_is_that_one_alone() {
+        let summary = "오늘 받은 메일을 세 줄로 요약해 줘";
+        let schedule = queued(summary, Some("item-schedule"));
+        let person = ("item-person".to_string(), summary.to_string());
+        let after = |left: &[(String, String)]| left.to_vec();
+        // The person's own request taken out: the schedule's record keeps waiting.
+        let left = after(&[("item-schedule".into(), summary.into())]);
+        assert!(!taken_out(&schedule, Some(("item-person", summary)), &left));
+        // The schedule's taken out (moved first or not): it stops, the person's request is left.
+        assert!(taken_out(&schedule, Some(("item-schedule", summary)), std::slice::from_ref(&person)));
+        // The whole queue went: it stops; a stop that kept the queue leaves it waiting.
+        assert!(taken_out(&schedule, None, &[]));
+        assert!(!taken_out(&schedule, None, &after(&[person.clone(), ("item-schedule".into(), summary.into())])));
+        // A record queued before items were known goes by its words, and only once none of them is left.
+        let old = queued(summary, None);
+        assert!(!taken_out(&old, Some(("item-person", summary)), &after(&[("item-schedule".into(), summary.into())])));
+        assert!(taken_out(&old, Some(("item-x", summary)), &[]));
+        assert!(!taken_out(&old, Some(("item-x", "다른 요청")), &[]));
+    }
+
+    /// MC-440: when the queue starts a person's request ahead of the schedule's (moved up, or of the same words), the run is not the
+    /// schedule's record; when it starts the schedule's item, it is.
+    #[test]
+    fn a_queue_start_is_the_record_whose_item_it_is() {
+        let pane = "fire-test-pane-items";
+        super::super::lock(&super::super::automation().history).records.push(record("fire-test-item-record", pane));
+        awaiting_start().insert("fire-test-item-record".into());
+        lock_queued().insert("fire-test-item-record".into(), queued("요약", Some("item-schedule")));
+        queue_item_starting(pane, Some("item-person"));
+        assert_eq!(starting(pane), None, "a person's item starting is nobody's record");
+        queue_item_starting(pane, Some("item-schedule"));
+        assert_eq!(starting(pane).as_deref(), Some("fire-test-item-record"));
+        // No word from the queue: the oldest waiting, as before.
+        assert_eq!(starting(pane).as_deref(), Some("fire-test-item-record"));
+        assert_eq!(owner_of(&lock_queued(), "item-schedule").as_deref(), Some("fire-test-item-record"));
+        lock_queued().remove("fire-test-item-record");
+        awaiting_start().remove("fire-test-item-record");
+        let mut history = super::super::lock(&super::super::automation().history);
+        engine::finish_record(&mut history, "fire-test-item-record", "completed", None, "", Utc::now());
+    }
+
+    fn lock_queued() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Queued>> {
+        super::super::lock(&QUEUED)
     }
 
     #[test]

@@ -513,17 +513,22 @@ fn hash_of(write: impl FnOnce(&mut DefaultHasher)) -> i32 {
 /// choice apply, an idle pane starts through delegation's send — for a local agent pane. Its outcome (`started`, `queued`) or the
 /// refusal's status and words.
 pub(crate) async fn control_send(host: &Arc<Host>, id: &str, text: &str) -> Result<String, (u16, String)> {
-    send_control(host, id, text, Origin::Control).await
+    send_control(host, id, text, Origin::Control).await.map(|receipt| receipt.outcome)
+}
+
+/// MC-440: [`control_send`], with the queue item a `queued` request became, so what took it can take out that one alone.
+pub(crate) async fn control_send_item(host: &Arc<Host>, id: &str, text: &str) -> Result<(String, Option<String>), (u16, String)> {
+    send_control(host, id, text, Origin::Control).await.map(|receipt| (receipt.outcome, receipt.queue_item))
 }
 
 /// A thread or messenger watches the exact task it started. Never let a queued task
 /// run later without that watcher, or wrap it for a different recipient.
 pub(crate) async fn directed_send(host: &Arc<Host>, id: &str, text: &str) -> Result<String, (u16, String)> {
-    send_control(host, id, text, Origin::Directed).await
+    send_control(host, id, text, Origin::Directed).await.map(|receipt| receipt.outcome)
 }
 
 pub(crate) async fn fresh_loop_send(host: &Arc<Host>, id: &str, text: &str, submission: u64) -> Result<String, (u16, String)> {
-    send_control(host, id, text, Origin::FreshLoop(submission)).await
+    send_control(host, id, text, Origin::FreshLoop(submission)).await.map(|receipt| receipt.outcome)
 }
 
 #[derive(Clone, Copy)]
@@ -534,7 +539,7 @@ enum Origin {
     FreshLoop(u64),
 }
 
-async fn send_control(host: &Arc<Host>, id: &str, text: &str, origin: Origin) -> Result<String, (u16, String)> {
+async fn send_control(host: &Arc<Host>, id: &str, text: &str, origin: Origin) -> Result<SubmitReceipt, (u16, String)> {
     let refusal = |error: MobileError| match error {
         MobileError::Request { status, message, .. } => (status, message),
         MobileError::Invalid => (400, "Invalid request.".into()),
@@ -543,7 +548,7 @@ async fn send_control(host: &Arc<Host>, id: &str, text: &str, origin: Origin) ->
         MobileError::Failed(message) => (500, message),
     };
     mobile_pane(host, id).map_err(refusal)?;
-    submit_with_origin(host, id, text, vec![], false, None, origin).await.map(|receipt| receipt.outcome).map_err(refusal)
+    submit_with_origin(host, id, text, vec![], false, None, origin).await.map_err(refusal)
 }
 
 /// MC-9: `mighty agent new`: a new agent pane of `provider` in the local workspace `workspace_id`, as the phone's `create` makes one
@@ -679,7 +684,7 @@ async fn submit_with_origin(
     probe.attachments = (!files.is_empty()).then(|| files.clone());
     probe.validate().map_err(|_| MobileError::Invalid)?;
     enum Decision {
-        Queued,
+        Queued(String),
         Start(u64),
     }
     let decision = {
@@ -713,7 +718,7 @@ async fn submit_with_origin(
                 crate::usage_limit::mark_control_queued(&added.id);
             }
             ui.dirty = true;
-            Decision::Queued
+            Decision::Queued(added.id.clone())
         } else {
             let ui = panes::ui(&mut view, id).map_err(|_| not_found_session())?;
             ui.submission += 1;
@@ -723,11 +728,11 @@ async fn submit_with_origin(
         }
     };
     let submission = match decision {
-        Decision::Queued => {
+        Decision::Queued(item) => {
             if !busy(host, id) {
                 crate::composer::drain_queue(host.clone(), id.to_string());
             }
-            return Ok(SubmitReceipt::new("queued"));
+            return Ok(SubmitReceipt::queued(&item));
         }
         Decision::Start(submission) => submission,
     };
@@ -783,6 +788,8 @@ async fn start(
         }
     };
     let card = continuation.as_ref().map(|(_, card)| card.clone());
+    // MC-440: the queue's item that starts, so the run is the record's whose item it is and nobody else's.
+    crate::automation::fire::queue_item_starting(id, queue_id);
     let started = start_request(host, id, text, files, override_mode, queue_id.is_some(), continuation).await;
     let (answer, revoke) = answer_start(started, card.is_some(), &l);
     // A continuation that could not start leaves the queue with its rules, as the desktop's drain drops it (S-L3).
@@ -1103,10 +1110,15 @@ fn queue_change(
 
 /// `MobileStopQueue`: the queue cancelled, unless the turn was over and only background work ran.
 /// MC-144: the first request in the pane `id`'s queue that says `prompt` taken out of it; whether one did.
-pub(crate) fn automation_unqueue(host: &Arc<Host>, id: &str, prompt: &str) -> bool {
+pub(crate) fn automation_unqueue(host: &Arc<Host>, id: &str, prompt: &str, item: Option<&str>) -> bool {
     let mut view = host.view();
     let Some(ui) = view.panes.get_mut(id) else { return false };
-    let Some(item) = ui.queue.items().iter().find(|i| i.text.trim() == prompt.trim()).map(|i| i.id.clone()) else { return false };
+    // MC-440: the record's own item when it is known (a person's request of the same words stays), else the first of its words.
+    let found = match item {
+        Some(item) => ui.queue.items().iter().find(|i| i.id == item),
+        None => ui.queue.items().iter().find(|i| i.text.trim() == prompt.trim()),
+    };
+    let Some(item) = found.map(|i| i.id.clone()) else { return false };
     ui.queue.remove(&item);
     ui.forget_unqueued();
     ui.dirty = true;
@@ -1357,7 +1369,7 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
             ui.forget_unqueued();
             ui.dirty = true;
             drop(view);
-            crate::automation::fire::unqueued(&host, &id, words.as_deref());
+            crate::automation::fire::unqueued(&host, &id, words.as_deref().map(|w| (item.as_str(), w)));
             ActionAnswer::Value(Value::Null)
         }
         // MC-49: a queued request's words or place, by the queue's own rules (the page's 고치기 and ↑/↓ do the same).
