@@ -268,6 +268,8 @@ export interface MobileSessionSummary {
   compareId?: string;
   /** MC-34: the pane's agent runs in the desktop's OS sandbox. */
   sandboxed?: boolean;
+  /** MC-428: the pane runs in a folder other than its workspace root (no worktree bar), so its result links are its own. */
+  ownFolder?: boolean;
 }
 
 /** MC-26: the desktop's mark on a pane waiting for you. `kind` is an open string (`notify`, `bell`, `approval`, `question`, `setupFailed`). */

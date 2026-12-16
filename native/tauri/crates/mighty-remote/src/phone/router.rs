@@ -835,6 +835,17 @@ impl Inner {
         if self.desk.sandboxed(pane, snapshot) {
             out.prop_bool("sandboxed", true);
         }
+        // MC-428: a pane that runs outside its workspace's root without a worktree bar (a usage-limit continuation in the
+        // original worktree, an independent bot's own folder). Its result files come from that folder, so the phone must not
+        // cut a link to the workspace's copy down to a name that matches the run's copy.
+        let workspace = snapshot.workspace(pane.workspace_id());
+        if pane
+            .working_folder
+            .as_deref()
+            .is_some_and(|f| workspace.is_some_and(|w| std::path::Path::new(f) != std::path::Path::new(w.path())))
+        {
+            out.prop_bool("ownFolder", true);
+        }
         // A Mighty Orchestration child: its sidebar row's parent and state, waiting while it asks for a human's answer
         // (`DelegationSidebar.shownState`, the sidebar's own test). A pane the delegation file does not list carries neither.
         if let Some(row) = children.iter().find(|row| row.id == pane.id()) {

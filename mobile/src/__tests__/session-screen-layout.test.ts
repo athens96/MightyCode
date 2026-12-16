@@ -354,6 +354,28 @@ describe('mobile agent session screen layout and tight composer', () => {
     }));
   });
 
+  it('never cuts a workspace link down to a pane that runs in its own folder without a worktree bar', async () => {
+    // MC-428: a usage-limit continuation in the original worktree, or an independent bot in its own folder.
+    mockFileCapabilities = ['files', 'fileChanges'];
+    const detail = makeDetail();
+    detail.session.ownFolder = true;
+    const result = '[원본](/project/out/view.html) [작업본](out/view.html)';
+    detail.mighty!.runs = [{
+      id: 'run-1', input: '시안', status: 'completed', result,
+      blocks: [{ id: 'main', kind: 'main', title: '시안', status: 'completed' }],
+      resultFiles: [{ path: 'out/view.html' }],
+    }];
+    useLiveStore.getState().applyState(HOST_ID, {
+      protocol: 1, revision: 1, hostName: 'Mac', sessions: [detail.session],
+      workspaces: [{ id: 'ws-1', name: 'Project', path: '/project' }],
+    }, true);
+    useLiveStore.getState().applyDetail(HOST_ID, SESSION_ID, detail, true);
+    const view = await mountScreen();
+    const links = () => view.root.findAllByType(Text).filter((node) => node.props.accessibilityRole === 'link' && node.props.onPress);
+    expect(links()).toHaveLength(1);
+    expect(links()[0]!.props.children).toContain('작업본');
+  });
+
   it('hides the top background work and session log strips, keeping progress, workflow, and input only', async () => {
     const view = await mountScreen(false);
     const texts = allTexts(view);

@@ -1832,6 +1832,26 @@ async fn the_summary_carries_a_childs_parent_and_state() {
 /// their address) and a sandboxed pane `sandboxed`; other panes carry neither. The bar's route goes to the window with the phone's
 /// `confirmed`, and a merge that still warns comes back as `confirm` with the warnings' codes.
 #[tokio::test]
+async fn a_pane_running_outside_its_workspace_root_tells_the_phone_its_links_are_its_own() {
+    // MC-428: a usage-limit continuation in the original worktree, or an independent bot in its own folder, has a working
+    // folder but no worktree bar. The phone must not cut a link to the workspace's copy down to the run's copy.
+    let world = World::new("mobile-own-folder");
+    let elsewhere = world.temp.path().join("worktree").to_string_lossy().into_owned();
+    let root = world.folder().to_string_lossy().into_owned();
+    world.desk.set_sessions(vec![
+        RunSession { working_folder: Some(elsewhere), ..pane("away", "w") },
+        RunSession { working_folder: Some(root), ..pane("home", "w") },
+        pane("plain", "w"),
+    ]);
+    let (_, state) = world.route("GET", "/m1/state", None).await;
+    let sessions = state["sessions"].as_array().unwrap();
+    let flag = |id: &str| sessions.iter().find(|s| s["id"] == id).unwrap().get("ownFolder").cloned();
+    assert_eq!(flag("away"), Some(json!(true)));
+    assert_eq!(flag("home"), None, "the workspace root itself is not a folder of its own");
+    assert_eq!(flag("plain"), None);
+}
+
+#[tokio::test]
 async fn the_phone_sees_a_worktree_panes_bar_and_its_sandbox() {
     use mighty_remote::phone::desk::{MobilePaneWorktree, MobileRunAction};
     let world = World::new("mobile-worktree");

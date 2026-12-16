@@ -1279,7 +1279,7 @@ export default function SessionScreen() {
   }, [mighty, blockHeld]);
   // A worktree or delegated pane can have a different, private root. Only a session-scoped
   // preview can open its files, and the parent workspace path cannot verify an absolute link.
-  const paneFolder = Boolean(session?.worktree || session?.parentSessionId);
+  const paneFolder = Boolean(session?.worktree || session?.parentSessionId || session?.ownFolder);
   const canPreview = hasCapability(capabilities, 'files') && (!paneFolder || hasCapability(capabilities, 'fileChanges'));
   const resultFilesWorkspace = canPreview ? session?.workspaceId : undefined;
   const workspacePath = paneFolder ? undefined : hostState?.workspaces.find((workspace) => workspace.id === resultFilesWorkspace)?.path;
