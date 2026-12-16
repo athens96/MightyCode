@@ -4,7 +4,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { startAccounts } from './account.mjs'
 import { productionPage } from './dom.mjs'
 import { hosts } from './hosts.mjs'
-import { words } from '../src/words.ts'
+import { browserLabels } from '../../native/windows/web/src/i18n/browser.ts'
 import korean from '../../locales/ko.json' with { type: 'json' }
 
 const { window, document, preload, load } = productionPage('ko-KR')
@@ -12,7 +12,8 @@ const { default: events } = await import('@testing-library/user-event')
 const user = events.setup({ document, delay: null })
 const auth = await startAccounts()
 const { command, close } = hosts(auth.host)
-const label = (name) => words[name][1]
+const labels = browserLabels(korean)
+const label = (name) => labels[name]
 const text = () => document.body.textContent
 const find = (selector) => document.querySelector(selector)
 async function until(step, check) {

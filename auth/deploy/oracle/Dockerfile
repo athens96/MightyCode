@@ -5,6 +5,7 @@ COPY web/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web/ ./
 COPY locales/ ../locales/
+COPY native/windows/web/src/i18n/browser.ts ../native/windows/web/src/i18n/browser.ts
 COPY native/windows/web/src/icons/ ../native/windows/web/src/icons/
 COPY native/windows/web/src/assets/app-icon.png ../native/windows/web/src/assets/app-icon.png
 COPY native/licenses/lucide-LICENSE ../native/licenses/lucide-LICENSE

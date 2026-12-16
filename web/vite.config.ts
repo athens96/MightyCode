@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
+import { browserLabels } from '../native/windows/web/src/i18n/browser.ts'
 import metadata from './package.json' with { type: 'json' }
 const { version } = metadata
 
@@ -11,7 +12,7 @@ const here = (file: string) => resolve(import.meta.dirname, file)
 // Keep the native and phone dictionaries out of the browser bundle.
 const labels = ['en', 'ko', 'ja', 'zh'].map((language) => {
   const locale = JSON.parse(readFileSync(here('../locales/' + language + '.json'), 'utf8'))
-  return Object.fromEntries(
+  const shared = Object.fromEntries(
     Object.entries(locale).filter(
       ([key]) =>
         key.startsWith('phone.relay.') ||
@@ -65,6 +66,7 @@ const labels = ['en', 'ko', 'ja', 'zh'].map((language) => {
         ].includes(key),
     ),
   )
+  return { ...shared, ...browserLabels(locale) }
 })
 
 export default defineConfig({

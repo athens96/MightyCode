@@ -1,13 +1,22 @@
-import { words } from './words'
+import type { BrowserWord } from '../../native/windows/web/src/i18n/browser'
 
 declare const __APP_LABELS__: readonly Record<string, string>[]
 const languages = ['en', 'ko', 'ja', 'zh']
-export const language = typeof navigator === 'undefined' ? 'en' : (navigator.language.split('-')[0] ?? 'en')
-const column = Math.max(0, languages.indexOf(language))
+export function selectLanguage(preferences: readonly string[]) {
+  for (const preference of preferences) {
+    const code = preference.toLowerCase().split('-')[0]
+    if (code && languages.includes(code)) return code
+  }
+  return 'en'
+}
+export const language = selectLanguage(
+  typeof navigator === 'undefined' ? [] : [navigator.language, ...(navigator.languages ?? [])],
+)
+const column = languages.indexOf(language)
 
-export type Word = keyof typeof words
+export type Word = BrowserWord
 export function w(key: Word) {
-  return words[key][column] ?? words[key][0]
+  return t(key)
 }
 export function t(key: string, values?: Record<string, string>) {
   const label = __APP_LABELS__[column]?.[key] ?? __APP_LABELS__[0]?.[key] ?? key
