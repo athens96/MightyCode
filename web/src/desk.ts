@@ -1,73 +1,218 @@
+import type {z} from 'zod'
 import { Failure, info, reason, state, type Computer, type Connect, type Info, type Notice, type Pipe, type Problem, type State } from './protocol'
+import { receipt, Receipts, type Result } from './receipts'
 
-export type Connected = { kind: 'online'; host: Computer; info: Info; data: State; epoch: number; refresh: number }
-export type View = { kind: 'start' } | { kind: 'loading' | 'pending'; host: Computer }
-  | { kind: 'error'; host: Computer; problem: Problem } | Connected
+export type Connected = {
+  kind:'online'; host:Computer;info:Info;data:State;epoch:number;refresh:number;receipts:Result[]
+}
+export type View = { kind:'start' } | { kind:'loading'|'pending';host:Computer }
+  | {kind:'error';host:Computer;problem:Problem;unconfirmed:boolean;reconnect:boolean} | Connected
 
 // A unique lifetime per selection, including A → B → A. All callbacks carry that lifetime.
 export class Desk {
-  private view: View = { kind: 'start' }
-  private current?: AbortController
-  private pipe?: Pipe
-  private epoch = 0
-  private listeners = new Set<() => void>()
-  constructor(private connect: Connect) {}
+  private view:View={kind:'start'}
+  private current?:AbortController
+  private pipe?:Pipe
+  private epoch=0
+  private listeners=new Set<()=>void>()
+  private receipts=new Receipts()
+  private updating?:Promise<void>
+  private queued:'full'|'changes'|undefined
+  private checking?:Promise<void>
+  private early?:Notice
+  constructor(private connect:Connect) {}
 
-  snapshot = () => this.view
-  subscribe = (listener: () => void) => {
+  snapshot=()=>this.view
+  subscribe=(listener:()=>void)=>{
     this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
+    return ()=>{this.listeners.delete(listener)}
   }
-  private show(view: View) {
-    this.view = view
-    this.listeners.forEach(listener => listener())
+  private show(view:View) {
+    this.view=view
+    this.listeners.forEach(listener=>listener())
   }
-  disconnect = () => {
+  disconnect=()=>{
     ++this.epoch
     this.current?.abort()
     this.pipe?.close()
-    this.pipe = undefined
-    this.show({ kind: 'start' })
+    this.pipe=undefined
+    this.updating=undefined
+    this.checking=undefined
+    this.queued=undefined
+    this.early=undefined
+    this.show({kind:'start'})
   }
-  private fail(host: Computer, error: unknown) {
+  private fail(host:Computer,error:unknown) {
+    const problem=reason(error)
+    const connected=this.view.kind==='online'
+    const last=this.view.kind==='online'?this.view.host:host
+    const reconnect=connected && problem==='offline'
+    const unconfirmed=!!this.pipe && this.receipts.entries(this.receipts.key(host,this.pipe)).length>0
     this.disconnect()
-    this.show({ kind: 'error', host, problem: reason(error) })
+    this.show({kind:'error',host:last,problem,unconfirmed,reconnect})
   }
-  select = async (host: Computer) => {
+  select=async(host:Computer)=>{
     this.disconnect()
-    const epoch = this.epoch
-    const controller = this.current = new AbortController()
-    const live = () => !controller.signal.aborted
-    this.show({ kind: 'loading', host })
-    try {
-      const pipe = await this.connect(host, {
-        pending: () => { if (live()) this.show({ kind: 'pending', host }) },
-        closed: error => { if (live()) this.fail(host, error) },
-        notify: notice => { if (live()) this.notify(notice) },
-      }, controller.signal)
-      if (!live()) return pipe.close()
-      this.pipe = pipe
-      const header = info.safeParse(await pipe.request('GET', '/m1/info'))
-      if (!header.success) throw new Failure('unsupported')
-      if (!live()) return
-      const data = state.parse(await pipe.request('GET', '/m1/state'))
-      if (live()) this.show({ kind: 'online', host: { ...host, lastSeen: Date.now() }, info: header.data, data, epoch, refresh: 0 })
-    } catch (error) {
-      if (live()) this.fail(host, error)
+    const epoch=this.epoch
+    const controller=this.current=new AbortController()
+    const live=()=>!controller.signal.aborted
+    this.show({kind:'loading',host})
+    try{
+      const pipe=await this.connect(host,{
+        pending:()=>{if(live())this.show({kind:'pending',host})},
+        closed:error=>{if(live())this.fail(host,error)},
+        notify:notice=>{if(live())this.notify(notice)},
+      },controller.signal)
+      if(!live())return pipe.close()
+      this.pipe=pipe
+      const header=await this.header(pipe)
+      if(!live())return
+      const data=state.parse(await pipe.request('GET','/m1/state'))
+      if(!live())return
+      const receipts=this.receipts.entries(this.receipts.key(host,pipe)).map(({actionId}):Result=>({actionId,state:'pending'}))
+      this.show({kind:'online',host:{...host,lastSeen:Date.now()},info:header,data,epoch,refresh:0,receipts})
+      if(this.early)this.notify(this.early)
+      await this.reconcile()
+    }catch(error){
+      if(live())this.fail(host,error)
     }
   }
-  private notify({ scope, revision }: Notice) {
-    if (this.view.kind !== 'online') return
-    if (scope === 'state' && revision !== this.view.data.revision) void this.refresh(revision < this.view.data.revision)
+  private async header(pipe:Pipe){
+    const header=info.safeParse(await pipe.request('GET','/m1/info'))
+    if(!header.success)throw new Failure('unsupported')
+    return header.data
   }
-  refresh = async (full = true) => {
-    const view = this.view
-    if (view.kind !== 'online' || !this.pipe) return
-    try {
-      const data = state.parse(await this.pipe.request('GET', '/m1/state'))
-      if (view === this.view) this.show({ ...view, data, refresh: view.refresh + Number(full || data.revision < view.data.revision) })
-    } catch (error) {
-      if (view === this.view) this.fail(view.host, error)
+  private active(epoch:number) {
+    return this.view.kind==='online' && epoch===this.epoch ? this.view : undefined
+  }
+  private notify(notice:Notice) {
+    if(notice.scope!=='state')return
+    if(this.view.kind!=='online'){this.early=notice;return}
+    if(notice.revision!==this.view.data.revision)void this.refresh(notice.revision<this.view.data.revision)
+  }
+  refresh=(full=true):Promise<void>=>{
+    if(this.view.kind!=='online'|| !this.pipe)return Promise.resolve()
+    this.queued=full||this.queued==='full'?'full':'changes'
+    if(!this.updating){
+      const epoch=this.epoch
+      this.updating=this.update(epoch,this.pipe).finally(()=>{
+        if(this.active(epoch)){
+          this.updating=undefined
+          if(this.queued)void this.refresh(this.queued==='full')
+        }
+      })
+    }
+    return this.updating
+  }
+  private async update(epoch:number,pipe:Pipe){
+    try{
+      while(this.queued && this.active(epoch)){
+        const full=this.queued==='full'
+        this.queued=undefined
+        let header=full?await this.header(pipe):undefined
+        if(!this.active(epoch))return
+        const data=state.parse(await pipe.request('GET','/m1/state'))
+        const old=this.active(epoch)
+        if(!old)return
+        const backwards=data.revision<old.data.revision
+        if(backwards && !header)header=await this.header(pipe)
+        const view=this.active(epoch)
+        if(!view)return
+        this.show({...view,host:{...view.host,lastSeen:Date.now()},info:header??view.info,
+          data,refresh:view.refresh+Number(full||backwards)})
+        if(full)await this.reconcile()
+      }
+    }catch(error){
+      const view=this.active(epoch)
+      if(view)this.fail(view.host,error)
+    }
+  }
+  read=async<T>(view:Connected,path:string,schema:z.ZodType<T>)=>{
+    if(!this.active(view.epoch)||!this.pipe)throw new Failure('gone')
+    const result=await this.pipe.request('GET',path)
+    if(!this.active(view.epoch))throw new Failure('gone')
+    const parsed=schema.safeParse(result)
+    if(!parsed.success)throw new Failure('protocol')
+    return parsed.data
+  }
+  command=async(view:Connected,path:string,input:unknown,permission:'execute'|'respond'='execute')=>{
+    const latest=this.active(view.epoch)
+    if(!latest||!this.pipe)throw new Failure('offline')
+    if(!latest.info.access[permission])throw new Failure('denied')
+    const key=this.receipts.key(view.host,this.pipe)
+    const actionId=this.receipts.start(key)
+    let value:unknown
+    try{
+      value=await this.pipe.request('POST',path,{actionId,input})
+    }catch(error){
+      if(error instanceof Failure && error.status && error.status<500){
+        this.receipts.forget(key,actionId)
+        if(this.active(view.epoch))void this.refresh(true)
+        throw error
+      }
+      const active=this.active(view.epoch)
+      if(active){
+        this.show({...active,receipts:[...active.receipts,{actionId,state:'unknown'}]})
+        void this.reconcile()
+      }
+      throw new Failure('unknown')
+    }
+    if(!this.active(view.epoch))throw new Failure('unknown')
+    this.receipts.forget(key,actionId)
+    void this.refresh(false)
+    return value
+  }
+  reconcile=():Promise<void>=>{
+    if(this.checking)return this.checking
+    const view=this.view
+    if(view.kind!=='online'||!this.pipe)return Promise.resolve()
+    const key=this.receipts.key(view.host,this.pipe)
+    const unresolved=view.receipts.filter(item=>item.state==='unknown'||item.state==='pending')
+    this.checking=(async()=>{
+      for(const {actionId} of unresolved){
+        if(!this.active(view.epoch))return
+        let result:Result
+        try{
+          const checked=await this.read(view,'/m1/requests/'+actionId,receipt)
+          result={actionId,...checked}
+        }catch{result={actionId,state:'unknown'}}
+        const active=this.active(view.epoch)
+        if(!active)return
+        if(result.state==='accepted'||result.state==='rejected'){
+          this.receipts.forget(key,actionId)
+          void this.refresh(false)
+        }
+        this.show({...active,receipts:active.receipts.map(old=>old.actionId===actionId?result:old)})
+      }
+    })().finally(()=>{if(this.active(view.epoch))this.checking=undefined})
+    return this.checking
+  }
+  dismiss=(view:Connected,id:string)=>{
+    const active=this.active(view.epoch)
+    if(!active||!this.pipe)return
+    this.receipts.forget(this.receipts.key(view.host,this.pipe),id)
+    this.show({...active,receipts:active.receipts.filter(old=>old.actionId!==id)})
+  }
+  // Resume reads for this computer only. A pending or declined pairing is never retried.
+  watch=()=>{
+    const resume=()=>{
+      if(document.visibilityState==='hidden')return
+      const view=this.view
+      if(view.kind==='online')void this.refresh()
+      if(view.kind==='error'&&view.reconnect&&navigator.onLine)void this.select(view.host)
+    }
+    const offline=()=>{
+      if(this.view.kind==='online')this.fail(this.view.host,new Failure('offline'))
+    }
+    document.addEventListener('visibilitychange',resume)
+    window.addEventListener('pageshow',resume)
+    window.addEventListener('online',resume)
+    window.addEventListener('offline',offline)
+    return ()=>{
+      document.removeEventListener('visibilitychange',resume)
+      window.removeEventListener('pageshow',resume)
+      window.removeEventListener('online',resume)
+      window.removeEventListener('offline',offline)
     }
   }
 }

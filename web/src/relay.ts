@@ -60,6 +60,7 @@ interface Arguments {
 
 function problem(status:number):Problem {
   switch (status) {
+    case 400: return 'badRequest'
     case 403: return 'denied'
     case 404: case 409: return 'gone'
     case 413: return 'large'
@@ -82,6 +83,7 @@ export function openTunnel({host,proof,events,signal,open=url=>new WebSocket(url
     const ws = open(`${relay}/ws?${params}`)
     ws.binaryType = 'arraybuffer'
     let cipher: RelayCipher | undefined
+    let device:string|undefined
     let online = false
     let ended = false
     let awaitingProof = false
@@ -114,6 +116,7 @@ export function openTunnel({host,proof,events,signal,open=url=>new WebSocket(url
       ws.send(new Uint8Array(frame))
     }
     const pipe:Pipe = {
+      get device(){return device},
       close:abort,
       request(method,path,body) {
         return new Promise((resolve,reject) => {
@@ -170,6 +173,7 @@ export function openTunnel({host,proof,events,signal,open=url=>new WebSocket(url
         const auth = accepted.parse(value)
         if (auth.expires*1000 <= last) throw new Failure('revoked')
         proof.remember(auth)
+        device=auth.id
         clearTimeout(deadline)
         deadline = setTimeout(() => finish('revoked'),Math.min(43_200_000,auth.expires*1000-last))
         online = true

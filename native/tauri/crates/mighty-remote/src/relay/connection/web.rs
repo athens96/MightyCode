@@ -22,10 +22,10 @@ impl Peer {
             if body.as_ref().is_some_and(|b| b.get().len() > MAXIMUM_BODY) {
                 return MobileReply::error(413, "Request too large.", None);
             }
-            if method != "GET" || body.is_some() {
+            let Ok(body) = body.map(|raw| serde_json::from_str::<Value>(raw.get())).transpose() else {
                 return MobileReply::error(400, "Invalid browser request.", None);
-            }
-            self.router.request(&self.lease.id, &method, &path, serde_json::Map::new()).await
+            };
+            self.access.request(&self.lease, &self.router, &method, &path, body).await
         })
     }
 }

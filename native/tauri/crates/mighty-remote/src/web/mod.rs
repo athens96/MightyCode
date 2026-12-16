@@ -16,7 +16,9 @@ use crate::identity::{hash, random_token};
 use crate::phone::router::Router;
 
 mod account;
+mod receipts;
 pub use account::AccountClient;
+pub(crate) use receipts::{Intent, Target};
 
 pub const CODE_SECONDS: i64 = 300;
 pub const LEASE_SECONDS: i64 = 12 * 3600;
@@ -172,6 +174,7 @@ impl Browser {
 pub struct Access {
     state: Mutex<State>,
     path: PathBuf,
+    journal: receipts::Journal,
 }
 
 #[derive(Deserialize)]
@@ -189,7 +192,11 @@ impl Access {
             Err(e) => return Err(e),
         };
         let saved = if saved.server == server { saved } else { Saved { server: server.into(), ..Saved::default() } };
-        Ok(Self { state: Mutex::new(State { saved, ..State::default() }), path })
+        Ok(Self {
+            state: Mutex::new(State { saved, ..State::default() }),
+            journal: receipts::Journal::new(path.with_extension("requests")),
+            path,
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

@@ -32,7 +32,7 @@ export const state = z.object({
 })
 export type State = z.infer<typeof state>
 export type Problem = 'invalid' | 'unsupported' | 'timeout' | 'keyChanged' | 'offline' | 'revoked' | 'denied'
-  | 'busy' | 'protocol' | 'failed' | 'gone' | 'unknown' | 'large' | 'disabled' | 'storage' | 'authOffline' | 'signInAgain' | 'passkeyError'
+  | 'busy' | 'protocol' | 'failed' | 'gone' | 'unknown' | 'large' | 'disabled' | 'storage' | 'authOffline' | 'signInAgain' | 'passkeyError' | 'badRequest'
 export class Failure extends Error {
   constructor(readonly reason: Problem, readonly status?: number) { super(reason) }
 }
@@ -41,6 +41,7 @@ export function reason(error: unknown): Problem {
 }
 export type Notice = { scope: string; revision: number }
 export interface Pipe {
+  readonly device?:string
   request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown>
   close(): void
 }

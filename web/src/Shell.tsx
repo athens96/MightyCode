@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import logo from '../../native/windows/web/src/assets/app-icon.png'
 import { date, t, w } from './i18n'
@@ -20,6 +20,7 @@ interface Props {
 }
 
 export function Shell({ desk, computers, start, content }: Props) {
+  useEffect(desk.watch,[desk])
   const view = useSyncExternalStore(desk.subscribe, desk.snapshot)
   const host = view.kind === 'start' ? undefined : view.host
   const list = host && !computers.some(c => c.serverId === host.serverId) ? [...computers, host] : computers
@@ -68,8 +69,9 @@ export function Shell({ desk, computers, start, content }: Props) {
         <h2>{label(view.host)}</h2>
         <p role="status">{view.kind === 'error' ? w(view.problem) : w(view.kind)}</p>
         <small>{w('lastSeen')} · {date(view.host.lastSeen)}</small>
+        {view.kind==='error' && view.unconfirmed && <p role="alert">{w('unknown')}</p>}
         <div className="actions">
-          {view.kind === 'error' && ['offline','busy','timeout'].includes(view.problem) &&
+          {view.kind === 'error' && ['offline','busy','timeout','authOffline'].includes(view.problem) &&
             <button className="primary" onClick={() => void desk.select(view.host)}>{t('automation.history.retry')}</button>}
           <button onClick={desk.disconnect}>{t('phone.questionnaire.back')}</button>
         </div>
@@ -90,6 +92,31 @@ function WorkspaceFrame({view, desk, content}: Pick<Props,'desk'|'content'> & {v
       {!view.info.access.execute && !view.info.access.respond && <small>{w('viewOnly')}</small>}
       <button className="plain" onClick={() => void desk.refresh()} aria-label={w('refresh')}><Icon name="rotate-ccw"/>{w('refresh')}</button>
     </nav>
-    <section key={section} className="page">{content(view, section)}</section>
+    <div className="page">
+      <ReceiptList view={view} desk={desk}/>
+      <section key={section}>{content(view, section)}</section>
+    </div>
   </main>
+}
+
+function ReceiptList({desk,view}:{desk:Desk;view:Connected}){
+  useEffect(()=>{
+    if(!view.receipts.some(item=>item.state==='pending'))return
+    const timer=setTimeout(()=>void desk.reconcile(),3000)
+    return ()=>clearTimeout(timer)
+  },[desk,view.receipts])
+  if(!view.receipts.length)return null
+  return <section className="stack receipts" aria-label={w('receipt')}>
+    {view.receipts.map(item=><div key={item.actionId} className="row spread">
+      <div role="status">
+        <strong>{w('receipt')} · {item.actionId.slice(0,8)}</strong>
+        <small>{w(item.state==='pending'?'checking':item.state==='accepted'?'received':item.state)}</small>
+        {item.state==='accepted'&&<code>{item.runId??item.sessionId??item.id}</code>}
+      </div>
+      <div className="actions">
+        {item.state==='unknown'&&<button onClick={()=>void desk.reconcile()}>{w('checkAgain')}</button>}
+        <button onClick={()=>desk.dismiss(view,item.actionId)}>{w('dismiss')}</button>
+      </div>
+    </div>)}
+  </section>
 }

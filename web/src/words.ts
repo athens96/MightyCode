@@ -67,4 +67,11 @@ export const words = {
   removeHelp: ["Active connections close the next time the computer checks access.", "컴퓨터가 다음에 권한을 확인할 때 열린 연결도 종료됩니다.", "次の権限確認時に現在の接続も終了します。", "电脑下次检查权限时会关闭当前连接。"],
   cancel: ["Cancel", "취소", "キャンセル", "取消"],
   confirm: ["Confirm", "확인", "確認", "确认"],
+  badRequest: ["Check the request fields and try again.", "입력한 내용을 확인하세요.", "入力内容を確認してください。", "请检查输入内容。"],
+  receipt: ["Receipt", "접수 확인", "受付確認", "接收确认"],
+  received: ["Accepted by the computer. Check the run for its outcome.", "컴퓨터가 요청을 받았습니다. 결과는 실행 내역에서 확인하세요.", "受け付けました。結果は実行履歴で確認してください。", "电脑已接收，请查看运行记录了解结果。"],
+  rejected: ["The computer did not accept this request.", "컴퓨터가 요청을 수락하지 않았습니다.", "リクエストは受け付けられませんでした。", "电脑未接受此请求。"],
+  checking: ["Checking whether the computer received this request…", "컴퓨터가 요청을 받았는지 확인 중입니다.", "コンピューターの受付状況を確認中です。", "正在检查电脑是否已接收请求。"],
+  dismiss: ["Dismiss", "닫기", "閉じる", "关闭"],
+  checkAgain: ["Check receipt", "접수 결과 다시 확인", "受付状況を再確認", "再次查询"],
 } satisfies Record<string, [string, string, string, string]>

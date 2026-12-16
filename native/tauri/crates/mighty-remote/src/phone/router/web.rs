@@ -1,7 +1,8 @@
 //! Browser requests go through a positive route list over a separate projection of the desk.
 //! A browser cannot acquire a phone device or call a route added for the phone in future.
 use super::*;
-use crate::web::Scope;
+use crate::identity::hash;
+use crate::web::{Intent, Scope, Target};
 
 #[derive(Clone)]
 pub struct WebRouter {
@@ -39,6 +40,67 @@ impl WebRouter {
         let inner = &source.inner;
         let options = RouterOptions::new(inner.options.uploads.clone(), inner.options.platform);
         Self { router: Router::build(inner.desk.clone(), options, Some(scope.clone())), scope }
+    }
+
+    pub(crate) fn has_scope(&self, scope: &Scope) -> bool {
+        self.scope == *scope
+    }
+
+    pub(crate) fn visible(&self, intent: &Intent) -> bool {
+        if !self.scope.read || !(if intent.decision.is_some() { self.scope.respond } else { self.scope.execute }) {
+            return false;
+        }
+        let desk = &self.router.inner.desk;
+        let snapshot = desk.snapshot();
+        match &intent.target {
+            Target::Workspace(id) => snapshot.workspace(id).is_some_and(|w| self.scope.allows_workspace(w)),
+            Target::Pane(id) => snapshot.session(id).is_some_and(|p| self.scope.allows_pane(&snapshot, p) && !desk.is_remote_session(id)),
+            Target::Loop(id) => desk
+                .loops(Some(&self.scope.workspace_ids(&snapshot)))
+                .is_some_and(|data| data["loops"].as_array().is_some_and(|items| items.iter().any(|item| item["id"] == *id))),
+        }
+    }
+
+    /// Resolve names and approval IDs to a scoped target before claiming an action.
+    pub(crate) fn intent(&self, path: &str, input: &Map<String, Value>) -> Result<Intent, u16> {
+        let route = parts(path).map_err(|_| 404u16)?;
+        let route: Vec<_> = route.iter().map(String::as_str).collect();
+        let desk = &self.router.inner.desk;
+        let mut decision = None;
+        let target = match route.as_slice() {
+            ["m1", "workspaces", id, "sessions"] => Target::Workspace((*id).into()),
+            ["m1", "sessions", id, "submit" | "stop"] => Target::Pane((*id).into()),
+            ["m1", "sessions", id, "permission" | "answers" | "plan"] => {
+                let request = required(input, "requestId").map_err(|_| 400u16)?;
+                let run = required(input, "runId").map_err(|_| 400u16)?;
+                decision = Some(hash(&json!(["session", id, run, request]).to_string()));
+                Target::Pane((*id).into())
+            }
+            ["m1", "loops", "draft" | "start"] => Target::Workspace(required(input, "workspaceId").map_err(|_| 400u16)?.into()),
+            ["m1", "loops", id, "note" | "stop" | "pause" | "resume"] => Target::Loop((*id).into()),
+            ["m1", "bots", _, "run" | "sleep" | "wake" | "enable" | "disable"] | ["m1", "bot-approvals", _, "approve" | "skip"] => {
+                let data = desk.web_bots(&self.scope).ok_or(404u16)?;
+                let pane = if route[1] == "bots" {
+                    data["bots"].as_array().and_then(|items| items.iter().find(|b| b["handle"] == route[2])).and_then(|b| b["id"].as_str())
+                } else {
+                    decision = Some(hash(&json!(["bot", route[2]]).to_string()));
+                    data["approvals"]
+                        .as_array()
+                        .and_then(|items| items.iter().find(|a| a["id"] == route[2]))
+                        .and_then(|a| a["paneId"].as_str())
+                };
+                Target::Pane(pane.ok_or(404u16)?.into())
+            }
+            _ => return Err(404),
+        };
+        let intent = Intent { target, decision };
+        if !(if intent.decision.is_some() { self.scope.respond } else { self.scope.execute }) {
+            return Err(403);
+        }
+        if !self.visible(&intent) {
+            return Err(404);
+        }
+        Ok(intent)
     }
 
     /// A scoped state revision, never another device's session id or revision.
@@ -131,8 +193,11 @@ impl WebRouter {
                 if route[2] == "_all" {
                     return Err(not_found());
                 }
-                if route[3] == "run" {
+                if matches!(route[3], "run" | "enable" | "disable") {
+                    check_fields(&input, &["job"])?;
                     required(&input, "job")?;
+                } else {
+                    check_fields(&input, &[])?;
                 }
                 let request = MobileBotRequest {
                     route: parts[1..].to_vec(),
@@ -147,14 +212,22 @@ impl WebRouter {
             ("GET", ["m1", "loops"] | ["m1", "loops", _, "rounds"]) if has("loops") => {}
             ("POST", ["m1", "loops", verb @ ("start" | "draft")]) if has("loops") && has("loopControl") => {
                 workspace(required(&input, "workspaceId")?)?;
+                if *verb == "draft" {
+                    check_fields(&input, &["workspaceId", "goal"])?;
+                }
                 if *verb == "start" {
+                    if !desk.web_loop_start_enabled() {
+                        return Err(denied());
+                    }
                     check_fields(&input, &["workspaceId", "goal", "agent", "criteria", "limits"])?;
                     if !desk.web_agents().iter().any(|a| Some(a.as_str()) == text(&input, "agent")) {
                         return Err(MobileError::Invalid);
                     }
                 }
             }
-            ("POST", ["m1", "loops", _, "pause" | "resume" | "stop" | "note"]) if has("loops") && has("loopControl") => {}
+            ("POST", ["m1", "loops", _, op @ ("pause" | "resume" | "stop" | "note")]) if has("loops") && has("loopControl") => {
+                check_fields(&input, if *op == "note" { &["text"] } else { &[] })?;
+            }
             _ => return Err(not_found()),
         }
         let body = (method == "POST").then(|| serde_json::value::to_raw_value(&input)).transpose().map_err(|_| MobileError::Invalid)?;
@@ -184,6 +257,9 @@ impl WebRouter {
             }
             _ => {
                 check_fields(input, &["requestId", "runId", "decision", "feedback"])?;
+                if !matches!(text(input, "decision"), Some("approveConfirmEach" | "revise" | "cancel")) {
+                    return Err(denied());
+                }
                 pending.as_ref().is_some_and(|p| p.can_answer_plan)
             }
         };

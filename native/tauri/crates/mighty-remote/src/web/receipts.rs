@@ -1,0 +1,313 @@
+//! A command is claimed before dispatch, even if its socket goes away during the call.
+//! A crash between claim and completion leaves an unknown outcome, never permission to replay.
+use super::*;
+use crate::phone::router::WebRouter;
+use crate::relay::connection::MobileReply;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::Path;
+use tokio::sync::Semaphore;
+
+const RETENTION: i64 = 30 * 86400;
+const LIMIT: usize = 32_768;
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Target {
+    Workspace(String),
+    Pane(String),
+    Loop(String),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Intent {
+    pub target: Target,
+    // A hash of the original request, independent of the browser and action ID.
+    pub decision: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Command {
+    action_id: String,
+    input: Map<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    created: i64,
+    grant: String,
+    digest: String,
+    intent: Intent,
+    completed: Option<Outcome>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Outcome {
+    status: u16,
+    fields: Map<String, Value>,
+}
+
+impl Outcome {
+    fn from_reply(reply: &MobileReply) -> Self {
+        let mut fields = Map::new();
+        // No command, answer text, question, prompt, report, credentials, path or error body on disk.
+        if (200..300).contains(&reply.status)
+            && let Ok(Value::Object(data)) = serde_json::from_str(&reply.body)
+        {
+            for key in ["sessionId", "runId", "entryId", "id", "accepted", "outcome", "ok", "stopped"] {
+                if let Some(value) = data.get(key)
+                    && (value.is_boolean() || value.as_str().is_some_and(|s| s.len() <= 128))
+                {
+                    fields.insert(key.into(), value.clone());
+                }
+            }
+        }
+        Self { status: reply.status, fields }
+    }
+}
+
+fn error(status: u16) -> MobileReply {
+    MobileReply::error(status, "Browser request unavailable.", None)
+}
+
+fn id(text: &str) -> bool {
+    uuid::Uuid::parse_str(text)
+        .is_ok_and(|u| u.get_version_num() == 4 && u.get_variant() == uuid::Variant::RFC4122 && u.to_string() == text)
+}
+
+#[derive(Default)]
+struct Index {
+    scanned: i64,
+    count: usize,
+    running: BTreeSet<String>,
+    decisions: BTreeMap<String, i64>,
+}
+
+pub(super) struct Journal {
+    directory: PathBuf,
+    index: Mutex<Index>,
+    slots: Semaphore,
+}
+
+struct Operation {
+    key: String,
+    grant: String,
+    digest: Option<String>,
+}
+
+enum Claim {
+    New(Receipt),
+    Existing(Receipt, bool),
+    Missing,
+    Conflict,
+    Busy,
+}
+
+fn persist(path: &Path, receipt: &Receipt) -> io::Result<()> {
+    atomic_write(path, &serde_json::to_vec(receipt)?, None, portable_replace)
+}
+
+impl Journal {
+    pub(super) fn new(directory: PathBuf) -> Self {
+        Self { directory, index: Mutex::new(Index::default()), slots: Semaphore::new(32) }
+    }
+
+    fn sweep(&self, index: &mut Index) -> io::Result<()> {
+        let time = now();
+        if index.scanned > time - 3600 {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.directory)?;
+        let mut count = 0;
+        for file in fs::read_dir(&self.directory)? {
+            let file = file?;
+            let name = file.file_name();
+            let Some(key) = name.to_str().and_then(|s| s.strip_suffix(".json")) else { continue };
+            if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if !index.running.contains(key) && file.metadata()?.modified()?.elapsed().is_ok_and(|a| a.as_secs() >= RETENTION as u64) {
+                fs::remove_file(file.path())?;
+            } else {
+                count += 1;
+            }
+        }
+        index.count = count;
+        index.scanned = time;
+        index.decisions.retain(|_, at| *at > time - RETENTION);
+        Ok(())
+    }
+
+    fn claim(&self, op: &Operation, intent: Option<Intent>) -> io::Result<Claim> {
+        let mut index = self.index.lock().unwrap_or_else(|p| p.into_inner());
+        self.sweep(&mut index)?;
+        let path = self.directory.join(format!("{}.json", op.key));
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let saved: Receipt = serde_json::from_slice(&bytes)?;
+                if saved.grant != op.grant {
+                    return Ok(Claim::Missing);
+                }
+                if op.digest.as_ref().is_some_and(|d| *d != saved.digest) {
+                    return Ok(Claim::Conflict);
+                }
+                return Ok(Claim::Existing(saved, index.running.contains(&op.key)));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let (Some(intent), Some(digest)) = (intent, op.digest.clone()) else { return Ok(Claim::Missing) };
+        if index.count >= LIMIT {
+            return Ok(Claim::Busy);
+        }
+        if intent.decision.as_ref().is_some_and(|id| index.decisions.contains_key(id)) {
+            return Ok(Claim::Conflict);
+        }
+        let receipt = Receipt { created: now(), grant: op.grant.clone(), digest, intent, completed: None };
+        // Exclusive creation makes a second process fail closed, too.
+        drop(fs::File::create_new(&path)?);
+        persist(&path, &receipt)?;
+        index.count += 1;
+        index.running.insert(op.key.clone());
+        if let Some(decision) = &receipt.intent.decision {
+            index.decisions.insert(decision.clone(), receipt.created);
+        }
+        Ok(Claim::New(receipt))
+    }
+
+    fn finish(&self, key: &str, mut receipt: Receipt, outcome: Outcome) -> io::Result<()> {
+        let mut index = self.index.lock().unwrap_or_else(|p| p.into_inner());
+        index.running.remove(key);
+        if (400..500).contains(&outcome.status)
+            && let Some(decision) = &receipt.intent.decision
+        {
+            index.decisions.remove(decision);
+        }
+        receipt.completed = Some(outcome);
+        persist(&self.directory.join(format!("{key}.json")), &receipt)
+    }
+}
+
+impl Access {
+    /// Entry point for the encrypted web role only. GET never causes an execution.
+    pub async fn request(
+        self: &Arc<Self>,
+        lease: &Lease,
+        router: &WebRouter,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> MobileReply {
+        if !self.valid(lease) || !router.has_scope(&lease.scope) {
+            return error(403);
+        }
+        let (action, input) = match (method, body) {
+            ("GET", None) => {
+                if let Some(action) = path.strip_prefix("/m1/requests/") {
+                    (action.to_owned(), None)
+                } else {
+                    return router.request(&lease.id, method, path, Map::new()).await;
+                }
+            }
+            ("POST", Some(body)) => {
+                let Ok(command) = serde_json::from_value::<Command>(body) else { return error(400) };
+                (command.action_id, Some(command.input))
+            }
+            _ => return error(400),
+        };
+        if !id(&action) {
+            return error(400);
+        }
+        let server = self.lock().saved.server.clone();
+        let op = Operation {
+            key: hash(&format!("{server}\n{}\n{action}", lease.id)),
+            grant: hash(&lease.generation),
+            digest: input.as_ref().map(|v| hash(&json!([path, v]).to_string())),
+        };
+        let (access, lease, router, path) = (self.clone(), lease.clone(), router.clone(), path.to_string());
+        // Keep accepted work and the completion write alive when Connection drops its response task.
+        tokio::spawn(async move {
+            let Ok(_permit) = access.journal.slots.try_acquire() else { return error(429) };
+            let this = access.clone();
+            let target = router.clone();
+            let check = lease.clone();
+            let claimed = tokio::task::spawn_blocking(move || {
+                if !this.valid(&check) {
+                    return Err(403);
+                }
+                let first = this.journal.claim(&op, None).map_err(|_| 503u16)?;
+                let result = if matches!(first, Claim::Missing)
+                    && let Some(data) = &input
+                {
+                    let intent = target.intent(&path, data)?;
+                    this.journal.claim(&op, Some(intent)).map_err(|_| 503u16)?
+                } else {
+                    first
+                };
+                if let Claim::Existing(saved, _) = &result
+                    && !target.visible(&saved.intent)
+                {
+                    return Err(404);
+                }
+                Ok((op.key, result, path, input))
+            })
+            .await;
+            let (key, result, path, input) = match claimed {
+                Ok(Ok(v)) => v,
+                Ok(Err(status)) => return error(status),
+                Err(_) => return error(503),
+            };
+            if !access.valid(&lease) {
+                return error(403);
+            }
+            match result {
+                Claim::Missing => error(404),
+                Claim::Conflict => error(409),
+                Claim::Busy => error(429),
+                Claim::Existing(saved, running) => {
+                    let mut data = Map::new();
+                    let state = if let Some(outcome) = saved.completed {
+                        data = outcome.fields;
+                        data.insert("status".into(), json!(outcome.status));
+                        match outcome.status {
+                            200..=299 => "accepted",
+                            400..=499 => "rejected",
+                            _ => "unknown",
+                        }
+                    } else if running {
+                        "pending"
+                    } else {
+                        "unknown"
+                    };
+                    if state == "accepted"
+                        && let Target::Pane(id) = saved.intent.target
+                    {
+                        data.insert("sessionId".into(), Value::String(id));
+                    }
+                    if input.is_some() && state != "accepted" {
+                        return if state == "rejected" { error(data["status"].as_u64().unwrap_or(409) as u16) } else { error(503) };
+                    }
+                    data.insert("state".into(), json!(state));
+                    MobileReply::new(200, Value::Object(data).to_string())
+                }
+                Claim::New(receipt) => {
+                    let Some(input) = input else { return error(400) };
+                    let reply = router.request(&lease.id, "POST", &path, input).await;
+                    let result = Outcome::from_reply(&reply);
+                    let writer = access.clone();
+                    if !matches!(tokio::task::spawn_blocking(move || writer.journal.finish(&key, receipt, result)).await, Ok(Ok(()))) {
+                        return error(503);
+                    }
+                    if !access.valid(&lease) {
+                        return error(403);
+                    }
+                    reply
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| error(503))
+    }
+}

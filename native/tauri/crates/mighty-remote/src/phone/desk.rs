@@ -231,6 +231,11 @@ pub trait PhoneDesk: Send + Sync {
         vec![]
     }
 
+    /// Only a host that enforces its own draft and command policy can start a browser loop.
+    fn web_loop_start_enabled(&self) -> bool {
+        false
+    }
+
     /// A bot home may hold many independent bots. A workspace grant alone cannot authorize it.
     fn web_bots(&self, _scope: &crate::web::Scope) -> Option<Value> {
         None

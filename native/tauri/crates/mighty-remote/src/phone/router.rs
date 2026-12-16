@@ -632,7 +632,7 @@ impl Inner {
                 update.push('\u{2}');
                 update.push_str(loops);
             }
-            let glance = self.desk.extra_capabilities().iter().any(|c| c == "glance").then(|| {
+            let glance = (self.web.is_none() && self.desk.extra_capabilities().iter().any(|c| c == "glance")).then(|| {
                 let settings = snapshot.mobile_remote.as_ref();
                 let mut ids: Vec<_> = local_workspaces(&snapshot, allowed.as_deref()).iter().map(|w| w.id()).collect();
                 ids.sort_unstable();
