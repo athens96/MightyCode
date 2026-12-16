@@ -6573,5 +6573,6 @@
   "settings.web.unlink": "Unlink this computer",
   "settings.web.linked": "Linked account",
   "settings.web.issuer": "The account or signing key changed. Connections are blocked. Verify the service before linking again.",
-  "settings.web.offline": "Account service unavailable. Existing certificates work until expiry."
+  "settings.web.offline": "Account service unavailable. Existing certificates work until expiry.",
+  "settings.web.expired": "The link code expired. Request a new code on this computer."
 }

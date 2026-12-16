@@ -628,7 +628,8 @@ impl Inner {
             }
             // MC-158: loops move the list's revision too, so a phone's state poll wakes and reads the new `loopsRevision`.
             let loops = match &self.web {
-                Some(scope) => web::loop_list(self.desk.as_ref(), scope, &snapshot).map(|v| crate::identity::hash(&v.to_string())),
+                Some(scope) => web::loop_list(self.desk.as_ref(), scope, &snapshot, self.options.platform)
+                    .map(|v| crate::identity::hash(&v.to_string())),
                 None => self.desk.loops_digest(allowed.as_deref()),
             };
             if let Some(loops) = &loops {
@@ -704,7 +705,7 @@ impl Inner {
             Some(scope) => snapshot
                 .sessions()
                 .iter()
-                .filter(|pane| scope.allows_pane(snapshot, pane) && !self.desk.is_remote_session(pane.id()))
+                .filter(|pane| scope.allows_pane(snapshot, pane, self.options.platform) && !self.desk.is_remote_session(pane.id()))
                 .cloned()
                 .collect(),
         }

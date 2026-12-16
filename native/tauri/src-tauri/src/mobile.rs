@@ -234,7 +234,7 @@ async fn watch_account(weak: std::sync::Weak<Host>, relay: std::sync::Weak<Relay
                 return;
             }
             if relay.web().is_some_and(|s| s.access.enabled()) {
-                if client.code().is_some() {
+                if client.awaiting_answer() {
                     let connected = client.poll().await;
                     if !matches!(connected, Ok(false)) {
                         touch(&host);

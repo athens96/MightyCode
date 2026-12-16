@@ -6573,5 +6573,6 @@
   "settings.web.unlink": "取消关联这台电脑",
   "settings.web.linked": "已关联账号",
   "settings.web.issuer": "账号或签名密钥已更改，已阻止连接。请核对服务后重新关联。",
-  "settings.web.offline": "认证服务无响应。已有证书可使用至到期。"
+  "settings.web.offline": "认证服务无响应。已有证书可使用至到期。",
+  "settings.web.expired": "连接码已过期。请在此电脑上获取新码。"
 }

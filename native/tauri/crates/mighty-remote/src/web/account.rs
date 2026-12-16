@@ -135,7 +135,7 @@ impl Access {
 }
 
 #[derive(Clone)]
-struct Pairing {
+pub(super) struct Pairing {
     origin: String,
     issuer: String,
     attempt: String,
@@ -148,7 +148,6 @@ pub struct AccountClient {
     identity: Arc<Identity>,
     access: Arc<Access>,
     https: Arc<dyn HttpsSend>,
-    pending: Mutex<Option<Pairing>>,
     busy: tokio::sync::Mutex<()>,
 }
 
@@ -174,7 +173,7 @@ struct Sync {
 
 impl AccountClient {
     pub fn new(identity: Arc<Identity>, access: Arc<Access>, https: Arc<dyn HttpsSend>) -> Self {
-        Self { identity, access, https, pending: Mutex::new(None), busy: tokio::sync::Mutex::new(()) }
+        Self { identity, access, https, busy: tokio::sync::Mutex::new(()) }
     }
 
     pub fn linked(&self) -> Option<(String, bool)> {
@@ -182,12 +181,15 @@ impl AccountClient {
     }
 
     pub fn code(&self) -> Option<(String, String)> {
-        self.pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .filter(|p| p.expires > now())
-            .map(|p| (p.origin.clone(), p.code.clone()))
+        self.access.lock().pairing.as_ref().filter(|p| p.expires > now()).map(|p| (p.origin.clone(), p.code.clone()))
+    }
+
+    pub fn awaiting_answer(&self) -> bool {
+        self.access.lock().pairing.is_some()
+    }
+
+    pub fn link_error(&self) -> Option<Refusal> {
+        self.access.lock().pairing_error
     }
 
     pub fn fingerprint(&self) -> String {
@@ -220,9 +222,13 @@ impl AccountClient {
     pub async fn begin(&self, address: &str, name: &str, platform: &str) -> Result<(), Refusal> {
         let _guard = self.busy.lock().await;
         let origin = validate_origin(address)?;
-        if !self.access.enabled() || self.access.link().is_some() {
-            return Err(Refusal::Disabled);
-        }
+        let revision = {
+            let state = self.access.lock();
+            if !state.saved.enabled || state.saved.link.is_some() {
+                return Err(Refusal::Disabled);
+            }
+            state.revision
+        };
         let server = self.identity.server_id();
         let result = self
             .post(
@@ -243,14 +249,49 @@ impl AccountClient {
         if bytes(&attempt)?.len() != 32 {
             return Err(Refusal::Invalid);
         }
-        *self.pending.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some(Pairing { origin, issuer, server, attempt, code, expires: now() + CODE_SECONDS });
+        let mut state = self.access.lock();
+        if revision != state.revision {
+            return Err(Refusal::Revoked);
+        }
+        state.pairing_error = None;
+        state.pairing = Some(Pairing { origin, issuer, server, attempt, code, expires: now() + CODE_SECONDS });
         Ok(())
     }
 
     pub async fn poll(&self) -> Result<bool, Refusal> {
         let _guard = self.busy.lock().await;
-        let pairing = self.pending.lock().unwrap_or_else(|p| p.into_inner()).clone().ok_or(Refusal::Invalid)?;
+        let pairing = self.access.lock().pairing.clone().ok_or(Refusal::Revoked)?;
+        let response = self.poll_pairing(&pairing).await;
+        // Switching off invalidates the code, even across off → on while the server replies.
+        let mut state = self.access.lock();
+        if !state.saved.enabled || state.pairing.as_ref().is_none_or(|p| p.attempt != pairing.attempt) {
+            return Err(Refusal::Revoked);
+        }
+        if pairing.expires <= now() {
+            state.pairing = None;
+            state.pairing_error = Some(Refusal::Timeout);
+            return Err(Refusal::Timeout);
+        }
+        match response {
+            Ok(Some(link)) => {
+                let mut next = state.saved.clone();
+                next.link = Some(link);
+                self.access.save(&mut state, next)?;
+                state.pairing = None;
+                state.pairing_error = None;
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(e @ (Refusal::Busy | Refusal::Timeout | Refusal::Unsaved)) => Err(e),
+            Err(e) => {
+                state.pairing = None;
+                state.pairing_error = Some(e);
+                Err(e)
+            }
+        }
+    }
+
+    async fn poll_pairing(&self, pairing: &Pairing) -> Result<Option<Link>, Refusal> {
         if pairing.expires <= now() || pairing.server != self.identity.server_id() || !self.access.enabled() {
             return Err(Refusal::Revoked);
         }
@@ -261,7 +302,7 @@ impl AccountClient {
             other => other?,
         };
         if result["pending"] == true {
-            return Ok(false);
+            return Ok(None);
         }
         if result["issuer"] != pairing.issuer {
             return Err(Refusal::KeyChanged);
@@ -270,19 +311,16 @@ impl AccountClient {
         if bytes(account)?.len() != 32 || !self.access.enabled() || pairing.server != self.identity.server_id() {
             return Err(Refusal::Invalid);
         }
-        let link = Link {
-            origin: pairing.origin,
-            issuer: pairing.issuer,
+        Ok(Some(Link {
+            origin: pairing.origin.clone(),
+            issuer: pairing.issuer.clone(),
             account: account.into(),
             blocked: false,
             devices: BTreeSet::new(),
             sessions: BTreeSet::new(),
             cutoff: 0,
             withdrawn: BTreeMap::new(),
-        };
-        self.access.update_link(None, Some(link))?;
-        self.pending.lock().unwrap_or_else(|p| p.into_inner()).take();
-        Ok(true)
+        }))
     }
 
     pub async fn sync(&self) -> Result<(), Refusal> {

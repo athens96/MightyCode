@@ -6573,5 +6573,6 @@
   "settings.web.unlink": "このコンピューターを解除",
   "settings.web.linked": "接続したアカウント",
   "settings.web.issuer": "アカウントまたは署名鍵が変わり接続を遮断しました。サービスを確認し再接続してください。",
-  "settings.web.offline": "認証サービスに接続できません。既存の証明書は期限まで有効です。"
+  "settings.web.offline": "認証サービスに接続できません。既存の証明書は期限まで有効です。",
+  "settings.web.expired": "接続コードの有効期限が切れました。このコンピューターで新しいコードを取得してください。"
 }

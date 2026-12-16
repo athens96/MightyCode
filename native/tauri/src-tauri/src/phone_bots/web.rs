@@ -31,7 +31,7 @@ fn visible(snapshot: &AppSnapshot, scope: &Scope, jobs: &[Job]) -> Vec<Visible> 
         .into_iter()
         .filter_map(|bot| {
             let pane = snapshot.bot_pane(&bot.handle)?;
-            if pane.id() != bot.id || !scope.allows_pane(snapshot, pane) {
+            if pane.id() != bot.id || !scope.allows_pane(snapshot, pane, crate::platform::profile().m1_platform) {
                 return None;
             }
             let workspace = pane.workspace_id().to_owned();

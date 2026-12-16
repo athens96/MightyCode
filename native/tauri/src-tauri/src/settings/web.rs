@@ -55,7 +55,10 @@ fn choices(host: &Host, snapshot: &AppSnapshot) -> Vec<(Choice, String)> {
         choices.push((Choice::Workspace(workspace.id().into()), format!("{} · {}", workspace.name(), workspace.path())));
     }
     for pane in snapshot.bots().filter(|p| snapshot.workspace(p.workspace_id()).is_some_and(|w| w.is_local() && w.is_bot_home())) {
-        if let Some(bot) = &pane.bot {
+        if let Some(bot) = &pane.bot
+            && Scope::allows_agent(pane.provider(), crate::platform::profile().m1_platform)
+            && !pane.settings.as_ref().is_some_and(|s| s.permission_mode == "fullAccess")
+        {
             choices.push((Choice::Bot(pane.id().into()), format!("@{}", bot.handle)));
         }
     }
@@ -219,6 +222,14 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
         rows.add(caption(ui, format!("{} · {}", crate::mobile::machine_name(), client.fingerprint())));
         rows.add(caption(ui, l.get("settings.web.accountHint")));
     } else {
+        if let Some(error) = client.link_error() {
+            let key = match error {
+                mighty_remote::web::Refusal::KeyChanged => "settings.web.issuer",
+                mighty_remote::web::Refusal::Timeout => "settings.web.expired",
+                _ => "settings.web.saveFailed",
+            };
+            rows.add(caption(ui, l.get(key)));
+        }
         let entry = ui.local("web-origin", || option_env!("MIGHTY_WEB_ORIGIN").unwrap_or_default().to_owned());
         let writing = entry.clone();
         rows.add(

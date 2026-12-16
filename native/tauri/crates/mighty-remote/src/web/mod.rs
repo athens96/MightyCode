@@ -51,9 +51,15 @@ impl Scope {
         snapshot.workspaces().iter().filter(|w| self.allows_workspace(w)).map(|w| w.id().to_owned()).collect()
     }
 
-    pub fn allows_pane(&self, snapshot: &AppSnapshot, pane: &RunSession) -> bool {
+    // Web grants have no equivalent of the desktop's full-access switch.
+    pub fn allows_agent(provider: &str, platform: &str) -> bool {
+        matches!(platform, "darwin" | "win32") && crate::remote::host::RemoteHost::confined_agent(provider, platform == "win32")
+    }
+
+    pub fn allows_pane(&self, snapshot: &AppSnapshot, pane: &RunSession, platform: &str) -> bool {
         if !self.read
             || pane.kind() != "claude"
+            || !Self::allows_agent(pane.provider(), platform)
             || pane.mirror.is_some()
             || pane.ask_target.is_some()
             || pane.settings.as_ref().is_some_and(|s| s.permission_mode == "fullAccess")
@@ -97,6 +103,8 @@ impl Default for Saved {
 struct State {
     saved: Saved,
     code: Option<(String, i64)>,
+    pairing: Option<account::Pairing>,
+    pairing_error: Option<Refusal>,
     revision: u64,
 }
 
@@ -227,6 +235,8 @@ impl Access {
     pub fn reset(&self) -> Result<(), Refusal> {
         let mut state = self.lock();
         state.code = None;
+        state.pairing = None;
+        state.pairing_error = None;
         if self.path.try_exists().map_err(|_| Refusal::Unsaved)? {
             self.save(&mut state, Saved::default())?;
         } else {
@@ -250,6 +260,8 @@ impl Access {
         next.enabled = on;
         state.code = None;
         if !on {
+            state.pairing = None;
+            state.pairing_error = None;
             next.browsers.clear();
             if let Some(link) = &mut next.link {
                 link.cutoff = now();

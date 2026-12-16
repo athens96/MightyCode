@@ -1292,7 +1292,9 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
             };
             let mut created = mighty_core::add_pane::inherit(template, view.snapshot.sessions());
             if request_.action == "web-create" {
-                if !view.snapshot.workspace(&id).is_some_and(|w| w.is_local() && !w.is_bot_home()) {
+                if !mighty_remote::web::Scope::allows_agent(&provider, m1_platform())
+                    || !view.snapshot.workspace(&id).is_some_and(|w| w.is_local() && !w.is_bot_home())
+                {
                     return Err(not_found_session());
                 }
                 created.settings.get_or_insert_with(Default::default).permission_mode = "manual".into();
@@ -1312,7 +1314,8 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
     }
     let pane = mobile_pane(&host, &id)?;
     if request_.action == "web-submit"
-        && (pane.settings.as_ref().is_some_and(|s| s.permission_mode == "fullAccess")
+        && (!mighty_remote::web::Scope::allows_agent(pane.provider(), m1_platform())
+            || pane.settings.as_ref().is_some_and(|s| s.permission_mode == "fullAccess")
             || pane.mirror.is_some()
             || pane.ask_target.is_some()
             || !host.view().snapshot.workspace(pane.workspace_id()).is_some_and(|w| w.is_local()))

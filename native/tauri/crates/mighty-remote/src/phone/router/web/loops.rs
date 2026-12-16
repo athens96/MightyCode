@@ -49,7 +49,7 @@ impl Draft {
     }
 }
 
-fn visible(record: &Value, desk: &dyn PhoneDesk, scope: &Scope, snapshot: &AppSnapshot) -> bool {
+fn visible(record: &Value, desk: &dyn PhoneDesk, scope: &Scope, snapshot: &AppSnapshot, platform: &str) -> bool {
     let (Some(workspace), Some(id)) = (record["workspaceId"].as_str(), record["paneId"].as_str()) else { return false };
     if record["readOnly"] == true
         || !record["computer"].is_null()
@@ -59,7 +59,7 @@ fn visible(record: &Value, desk: &dyn PhoneDesk, scope: &Scope, snapshot: &AppSn
         return false;
     }
     match snapshot.session(id) {
-        Some(pane) => pane.workspace_id() == workspace && scope.allows_pane(snapshot, pane),
+        Some(pane) => pane.workspace_id() == workspace && scope.allows_pane(snapshot, pane, platform),
         None => matches!(record["state"].as_str(), Some("passed" | "failed" | "stopped")),
     }
 }
@@ -102,11 +102,11 @@ fn project(record: &mut Value) {
     }
 }
 
-pub(in crate::phone::router) fn loop_list(desk: &dyn PhoneDesk, scope: &Scope, snapshot: &AppSnapshot) -> Option<Value> {
+pub(in crate::phone::router) fn loop_list(desk: &dyn PhoneDesk, scope: &Scope, snapshot: &AppSnapshot, platform: &str) -> Option<Value> {
     let mut data = desk.loops(Some(&scope.workspace_ids(snapshot)))?;
     let enabled = data["enabled"].as_bool()?;
     let list = data["loops"].as_array_mut()?;
-    list.retain(|row| enabled && visible(row, desk, scope, snapshot));
+    list.retain(|row| enabled && visible(row, desk, scope, snapshot, platform));
     list.iter_mut().for_each(project);
     Some(data)
 }
@@ -118,13 +118,14 @@ fn can_control(state: &str, verb: &str) -> bool {
 impl WebRouter {
     pub(super) async fn loop_request(&self, device: &str, method: &str, route: &[&str], mut input: Map<String, Value>) -> Routed {
         let desk = self.router.inner.desk.clone();
+        let platform = self.router.inner.options.platform;
         let scope = self.scope.clone();
         let snapshot = desk.snapshot();
         let allowed = scope.workspace_ids(&snapshot);
         let (id, verb) = match (method, route) {
             ("GET", []) => {
                 return blocking(move || {
-                    loop_list(desk.as_ref(), &scope, &snapshot).map(|value| value_reply(200, &value)).ok_or_else(not_found)
+                    loop_list(desk.as_ref(), &scope, &snapshot, platform).map(|value| value_reply(200, &value)).ok_or_else(not_found)
                 })
                 .await;
             }
@@ -140,7 +141,7 @@ impl WebRouter {
                     check_fields(&input, &["workspaceId", "goal"])?;
                 } else {
                     check_fields(&input, &["workspaceId", "goal", "draftId", "agent", "criteria", "limits"])?;
-                    if !desk.web_agents().iter().any(|id| Some(id.as_str()) == text(&input, "agent")) {
+                    if !self.agents().iter().any(|id| Some(id.as_str()) == text(&input, "agent")) {
                         return Err(MobileError::Invalid);
                     }
                     let mut preview = self.draft.lock().unwrap_or_else(|e| e.into_inner());
@@ -150,7 +151,7 @@ impl WebRouter {
                 ("", *verb)
             }
             ("GET", [id, "rounds"]) | ("POST", [id, "note" | "pause" | "resume" | "stop"]) => {
-                let data = loop_list(desk.as_ref(), &scope, &snapshot).ok_or_else(not_found)?;
+                let data = loop_list(desk.as_ref(), &scope, &snapshot, platform).ok_or_else(not_found)?;
                 let row = data["loops"].as_array().and_then(|rows| rows.iter().find(|item| item["id"] == *id)).ok_or_else(not_found)?;
                 let verb = route[1];
                 if verb == "rounds" {

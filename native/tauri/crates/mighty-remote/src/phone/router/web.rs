@@ -46,6 +46,11 @@ impl WebRouter {
         Self { router: Router::build(inner.desk.clone(), options, Some(scope.clone())), scope, draft: Default::default() }
     }
 
+    fn agents(&self) -> Vec<String> {
+        let inner = &self.router.inner;
+        inner.desk.web_agents().into_iter().filter(|agent| Scope::allows_agent(agent, inner.options.platform)).collect()
+    }
+
     pub(crate) fn has_scope(&self, scope: &Scope) -> bool {
         self.scope == *scope
     }
@@ -58,8 +63,10 @@ impl WebRouter {
         let snapshot = desk.snapshot();
         match &intent.target {
             Target::Workspace(id) => snapshot.workspace(id).is_some_and(|w| self.scope.allows_workspace(w)),
-            Target::Pane(id) => snapshot.session(id).is_some_and(|p| self.scope.allows_pane(&snapshot, p) && !desk.is_remote_session(id)),
-            Target::Loop(id) => loop_list(desk.as_ref(), &self.scope, &snapshot)
+            Target::Pane(id) => snapshot
+                .session(id)
+                .is_some_and(|p| self.scope.allows_pane(&snapshot, p, self.router.inner.options.platform) && !desk.is_remote_session(id)),
+            Target::Loop(id) => loop_list(desk.as_ref(), &self.scope, &snapshot, self.router.inner.options.platform)
                 .is_some_and(|data| data["loops"].as_array().is_some_and(|items| items.iter().any(|item| item["id"] == *id))),
         }
     }
@@ -135,7 +142,10 @@ impl WebRouter {
         let has = |name: &str| capabilities.iter().any(|c| c == name);
         let snapshot = desk.snapshot();
         let session = |id: &str| {
-            snapshot.session(id).filter(|pane| self.scope.allows_pane(&snapshot, pane) && !desk.is_remote_session(id)).ok_or_else(not_found)
+            snapshot
+                .session(id)
+                .filter(|pane| self.scope.allows_pane(&snapshot, pane, inner.options.platform) && !desk.is_remote_session(id))
+                .ok_or_else(not_found)
         };
         let workspace = |id: &str| snapshot.workspace(id).filter(|w| self.scope.allows_workspace(w)).ok_or_else(not_found);
         if method == "POST" {
@@ -158,7 +168,7 @@ impl WebRouter {
                     &json!({
                         "protocol":1, "web":1, "hostId":desk.host_id(), "hostName":desk.host_name(),
                         "platform":inner.options.platform, "appVersion":desk.app_version(),
-                        "capabilities":capabilities, "agents":desk.web_agents(),
+                        "capabilities":capabilities, "agents":self.agents(),
                         "access":{"read":true, "execute":self.scope.execute, "respond":self.scope.respond}
                     }),
                 ));
@@ -186,8 +196,7 @@ impl WebRouter {
             ("POST", ["m1", "workspaces", id, "sessions"]) => {
                 workspace(id)?;
                 check_fields(&input, &["kind", "provider"])?;
-                if required(&input, "kind")? != "claude" || !desk.web_agents().iter().any(|a| Some(a.as_str()) == text(&input, "provider"))
-                {
+                if required(&input, "kind")? != "claude" || !self.agents().iter().any(|a| Some(a.as_str()) == text(&input, "provider")) {
                     return Err(MobileError::Invalid);
                 }
             }
