@@ -719,6 +719,11 @@ pub fn recent(workspace: Option<&str>, n: usize) -> Vec<RunRecord> {
     lock(&automation().history).recent(workspace, n).into_iter().cloned().collect()
 }
 
+/// The record `id`, if it is kept.
+pub fn record(id: &str) -> Option<RunRecord> {
+    lock(&automation().history).get(id).cloned()
+}
+
 pub fn last_of(job: &Job) -> Option<RunRecord> {
     lock(&automation().history).last_of(&job.workspace, job.origin.name(), job.name()).cloned()
 }
@@ -754,8 +759,17 @@ pub async fn retry(host: &Arc<Host>, record_id: &str) -> Result<(), String> {
         retry_of: Some(record.id.clone()),
         asked: true,
     };
-    fire::fire(host, request).await;
-    Ok(())
+    started(fire::fire(host, request).await.outcome)
+}
+
+/// MC-442: whether a run the person asked for started (or ran to its end): a skip for the budget, a sleeping bot, 모두 멈춤 or a pane
+/// that could not take it is no success, and its words say why.
+pub fn started(outcome: fire::FireOutcome) -> Result<(), String> {
+    use fire::FireOutcome::*;
+    match outcome {
+        Started | Emitted(_) | Completed(_) => Ok(()),
+        Asleep(words) | OverBudget(words) | Quiet(words) | Failed(words) => Err(words),
+    }
 }
 
 /// MC-144: why `job` does not run on its own now, in words; None when it does.
@@ -1202,5 +1216,32 @@ mod held_tests {
             assert_eq!(words(job(true, false, None), true), Some(l.get("automation.jobs.needsApproval")));
             assert!(words(job(true, true, Some("bad cron")), true).is_some_and(|w| w.contains("bad cron")));
         }
+    }
+}
+
+#[cfg(test)]
+mod started_tests {
+    use super::fire::FireOutcome;
+    use super::started;
+
+    /// MC-442: 다시 실행 says it started only when it did; a skip for the budget, a sleeping bot, 모두 멈춤 or a pane that could not
+    /// take it comes back with its words.
+    #[test]
+    fn a_run_asked_for_is_a_success_only_when_it_started() {
+        assert_eq!(started(FireOutcome::Started), Ok(()));
+        assert_eq!(started(FireOutcome::Completed("2 of 2 steps".into())), Ok(()));
+        assert_eq!(started(FireOutcome::Emitted("sent".into())), Ok(()));
+        for outcome in [
+            FireOutcome::OverBudget("over the budget".into()),
+            FireOutcome::Asleep("asleep".into()),
+            FireOutcome::Quiet("paused".into()),
+            FireOutcome::Failed("no pane".into()),
+        ] {
+            assert!(started(outcome).is_err());
+        }
+        assert_eq!(
+            started(FireOutcome::OverBudget("오늘 정한 사용 한도에 도달했어요.".into())),
+            Err("오늘 정한 사용 한도에 도달했어요.".into())
+        );
     }
 }

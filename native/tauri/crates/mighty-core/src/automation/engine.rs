@@ -235,7 +235,8 @@ pub fn retry_target<'a>(history: &History, id: &str, runnable: &'a [JobRef]) -> 
     let record = history.get(id).cloned().ok_or(RetryError::NoRecord)?;
     let job = runnable
         .iter()
-        .find(|j| j.workspace == record.workspace && j.origin == record.origin && j.name == record.name)
+        // MC-441: of the same kind too, so a trigger named like the schedule that ran is never the one fired again.
+        .find(|j| j.workspace == record.workspace && j.origin == record.origin && j.name == record.name && j.kind == record.kind)
         .ok_or(RetryError::NoJob)?;
     Ok((job, record))
 }
@@ -304,5 +305,16 @@ mod tests {
         assert_eq!((found.key.as_str(), record.id.as_str()), ("w1:app:s:deps", "r1"));
         assert_eq!(retry_target(&history, "nope", &jobs).unwrap_err(), RetryError::NoRecord);
         assert_eq!(retry_target(&history, "r1", &[]).unwrap_err(), RetryError::NoJob);
+    }
+
+    #[test]
+    fn a_retry_never_fires_another_kind_of_job_with_the_same_name() {
+        let mut history = History::default();
+        let now = utc(2026, 12, 16, 9, 0);
+        begin(&mut history, &job(), Begin::default(), "r1".into(), now);
+        let trigger = JobRef { key: "w1:app:t:deps".into(), kind: "trigger".into(), ..job() };
+        assert_eq!(retry_target(&history, "r1", std::slice::from_ref(&trigger)).unwrap_err(), RetryError::NoJob);
+        let both = vec![trigger, job()];
+        assert_eq!(retry_target(&history, "r1", &both).unwrap().0.key, "w1:app:s:deps");
     }
 }

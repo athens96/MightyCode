@@ -195,11 +195,22 @@ pub fn from_answer(answer: &str) -> (&'static str, String, Vec<ReportItem>) {
     ("report", cut(sentence, SUMMARY_CHARS), items)
 }
 
-/// Whether `next` says what `last` said (same bot, status and summary): it is counted on `last`.
+/// MC-439: whether two reports are the same run's (its record, or with none the same job and diagram run): only those are
+/// counted as one. Two runs that say the same stay apart, each with its own job, record and rerun; the box folds them when shown.
+fn same_run(last: &Report, next: &Report) -> bool {
+    match (&last.record, &next.record) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => last.job == next.job && last.run == next.run,
+        _ => false,
+    }
+}
+
+/// Whether `next` is `last` filed again (same bot and run, saying the same): it is counted on `last`.
 /// Reports carrying a non-Git folder snapshot stay separate so each run's revert action stays accessible.
 fn repeats(last: &Report, next: &Report) -> bool {
     last.snapshot.is_none()
         && next.snapshot.is_none()
+        && same_run(last, next)
         && last.handle == next.handle
         && last.status == next.status
         && last.summary == next.summary
@@ -216,7 +227,6 @@ pub fn keep(host: &Arc<Host>, report: Report) -> Report {
             last.repeat += 1;
             last.at = report.at.clone();
             last.read = last.read && report.status == "ok";
-            last.record = report.record.clone().or(last.record.take());
             last.cost_usd = report.cost_usd.or(last.cost_usd);
             last.seconds = report.seconds.or(last.seconds);
             last.run = report.run.clone().or(last.run.take());
@@ -590,9 +600,21 @@ pub fn mark_read(host: &Arc<Host>, id: Option<&str>) {
 
 /// 다시 실행: the run the report `id` came from, fired again (its words when it cannot be).
 pub async fn rerun(host: &Arc<Host>, id: &str) -> Result<(), String> {
-    let record = find(host, id).and_then(|r| r.record);
-    let Some(record) = record else { return Err(host.locale.get("automation.retry.gone")) };
+    let Some(report) = find(host, id) else { return Err(host.locale.get("automation.retry.gone")) };
+    let kept = report.record.as_deref().and_then(crate::automation::record);
+    let record = rerun_record(&report, kept.as_ref()).map_err(|key| host.locale.get(key))?;
     crate::automation::retry(host, &record).await
+}
+
+/// MC-439: the record a report's 다시 실행 fires, or the words key saying why it does not: it has none, or the record kept is another
+/// job's than the one the card names (an older box counted two jobs' same words on one card and kept the later one's run), and running
+/// it would start what the person did not pick.
+fn rerun_record(report: &Report, kept: Option<&RunRecord>) -> Result<String, &'static str> {
+    let id = report.record.clone().ok_or("automation.retry.gone")?;
+    match (kept, report.job.as_deref()) {
+        (Some(record), Some(job)) if record.name != job => Err("bot.report.rerunMismatch"),
+        _ => Ok(id),
+    }
 }
 
 fn due(time: &str, last: Option<DateTime<Utc>>, now: DateTime<Local>) -> bool {
@@ -887,5 +909,63 @@ mod tests {
         assert!(!repeats(&report("nothing"), &report("something")));
         assert_eq!((status_of("needs"), status_of("ok"), status_of("whatever")), ("needs", "ok", "report"));
         assert_eq!(cut(&"가".repeat(10), 5), "가가가가…");
+    }
+
+    fn of_job(job: &str, record: Option<&str>, status: &str) -> Report {
+        Report {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            handle: "콩이".into(),
+            pane: Some("p1".into()),
+            status: status.into(),
+            summary: "새 소식이 없었어요.".into(),
+            items: vec![],
+            at: Utc::now().to_rfc3339(),
+            record: record.map(Into::into),
+            job: Some(job.into()),
+            reason: None,
+            cost_usd: None,
+            seconds: None,
+            event_url: None,
+            read: false,
+            thumb: None,
+            thumb_reason: None,
+            repeat: 1,
+            run: Some("g1".into()),
+            snapshot: None,
+        }
+    }
+
+    #[test]
+    fn two_jobs_saying_the_same_stay_two_reports_each_with_its_own_rerun() {
+        let library = of_job("도서관 공지 확인", Some("r-library"), "report");
+        let pool = of_job("수영장 공지 확인", Some("r-pool"), "report");
+        assert!(!repeats(&library, &pool), "another job's run is never counted on this card");
+        // Two runs of the same job that both need the person stay two (each notifies, reading one leaves the other).
+        assert!(!repeats(&of_job("수영장 공지 확인", Some("r1"), "needs"), &of_job("수영장 공지 확인", Some("r2"), "needs")));
+        // The same run filing it twice is counted once.
+        assert!(repeats(&pool, &of_job("수영장 공지 확인", Some("r-pool"), "report")));
+        // Without a record, the same job's same diagram run only.
+        assert!(repeats(&of_job("x", None, "report"), &of_job("x", None, "report")));
+        assert!(!repeats(&of_job("x", None, "report"), &Report { run: Some("g2".into()), ..of_job("x", None, "report") }));
+        assert!(!repeats(&of_job("x", None, "needs"), &Report { run: None, ..of_job("x", None, "needs") }));
+    }
+
+    #[test]
+    fn a_rerun_fires_the_card_s_own_job_or_says_why_it_cannot() {
+        let record = |name: &str| -> RunRecord {
+            serde_json::from_value(json!({
+                "id": "r-pool", "workspace": "w", "name": name, "origin": "app", "kind": "schedule",
+                "firedAt": "2026-12-16T00:10:00Z", "state": "done"
+            }))
+            .unwrap()
+        };
+        let pool = of_job("수영장 공지 확인", Some("r-pool"), "report");
+        assert_eq!(rerun_record(&pool, Some(&record("수영장 공지 확인"))), Ok("r-pool".into()));
+        // An older box paired the library card with the pool's run: it does not start the pool's.
+        let mixed = of_job("도서관 공지 확인", Some("r-pool"), "report");
+        assert_eq!(rerun_record(&mixed, Some(&record("수영장 공지 확인"))), Err("bot.report.rerunMismatch"));
+        assert_eq!(rerun_record(&of_job("x", None, "report"), None), Err("automation.retry.gone"));
+        // A record no longer kept is the retry's own "cannot run" answer.
+        assert_eq!(rerun_record(&pool, None), Ok("r-pool".into()));
     }
 }

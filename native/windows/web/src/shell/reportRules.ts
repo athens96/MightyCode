@@ -143,3 +143,47 @@ export function noticeCounts(notices: readonly Notice[]): Record<NoticeStatus, n
 export function openingTab(noticesUnread: number, reportsUnread: number): NoticeTab {
   return noticesUnread === 0 && reportsUnread > 0 ? 'bots' : 'general';
 }
+
+/** MC-439: a day's reports that say the same (the same bot, job, status, summary and items), shown under one line. Each keeps its
+ *  own card (its run, result, rating, 다시 실행 and revert); the line itself runs nothing. */
+export interface SameResults {
+  key: string;
+  job: string;
+  /** The first of them as listed (the newest). */
+  first: BotReport;
+  reports: BotReport[];
+}
+
+function sameKey(r: BotReport): string {
+  return JSON.stringify([r.handle, r.job ?? '', r.status, r.summary, r.items.map((i) => [i.text, i.url ?? ''])]);
+}
+
+/** The reports in their order, the 📝 ones saying the same as another folded where the first of them stands. What needs the person
+ *  and what failed stay one card each, so each is seen and answered on its own. */
+export function foldSameResults(reports: readonly BotReport[]): (BotReport | SameResults)[] {
+  const groups = new Map<string, BotReport[]>();
+  for (const r of reports) {
+    if (r.status !== 'report') continue;
+    const key = sameKey(r);
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  const out: (BotReport | SameResults)[] = [];
+  const placed = new Set<string>();
+  for (const r of reports) {
+    const list = r.status === 'report' ? groups.get(sameKey(r)) ?? [] : [];
+    const [first] = list;
+    if (!first || list.length < 2) {
+      out.push(r);
+      continue;
+    }
+    const key = 'same:' + first.id;
+    if (placed.has(key)) continue;
+    placed.add(key);
+    out.push({ key, job: r.job ?? '', first, reports: list });
+  }
+  return out;
+}
+
+export function isSameResults(entry: BotReport | SameResults): entry is SameResults {
+  return 'reports' in entry;
+}

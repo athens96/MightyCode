@@ -22,8 +22,8 @@ import {
   approvalsInOrder, eventDays, eventDots, eventTone, eventToneKeys, outcomeWords, replayable, shownFields, triggerRows, type Approval, type EventRecord,
 } from './eventRules';
 import {
-  clockOf, filterReports, groupByDay, lengthWords, noticeCounts, noticeDays, noticeMarks, openingTab, statusCounts, statusMarks,
-  type BotReport, type Notice, type NoticeFilter, type NoticeStatus, type NoticeTab, type ReportFilter, type ReportStatus,
+  clockOf, filterReports, foldSameResults, groupByDay, isSameResults, lengthWords, noticeCounts, noticeDays, noticeMarks, openingTab, statusCounts, statusMarks,
+  type BotReport, type Notice, type NoticeFilter, type NoticeStatus, type NoticeTab, type ReportFilter, type ReportStatus, type SameResults,
 } from './reportRules';
 import {
   blocked, findingKey, proposalTitleKey, proposalWhyKey, proposalsFor, reasonLine, reasonMax, type BotProposal,
@@ -175,6 +175,27 @@ export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, on
       {!asking && r.thumbReason && typeof r.thumb === 'boolean' && (
         <p className="report-reason" data-testid="report-reason-saved">{r.thumb ? '👍' : '👎'} {r.thumbReason}</p>
       )}
+    </article>
+  );
+}
+
+/** MC-439: the line a day's same results fold under: the bot, its job, how many and the words they said. It runs nothing; unfolded,
+ *  each run below it is its own card with its own result, rating and 다시 실행. */
+export function SameResultsLine({ group, open, onToggle }: { group: SameResults; open: boolean; onToggle: () => void }) {
+  const { t } = useServices();
+  const newest = group.first;
+  const unread = group.reports.some((r) => !r.read);
+  return (
+    <article className="report-card same-results" data-testid="report-same-results">
+      <button type="button" className="report-card-head" aria-expanded={open} onClick={onToggle}>
+        {unread && <span className="report-card-unread" title={t('bot.report.unread')} aria-label={t('bot.report.unread')} />}
+        <b>@{newest.handle}</b>
+        <span className="report-card-job">{t('bot.report.sameGroup', { count: group.reports.length, job: group.job || clockOf(newest.at) })}</span>
+        <span className="spacer" />
+        <span className={'report-status status-' + newest.status}>{statusMarks[newest.status]} {t(statusKeys[newest.status])}</span>
+      </button>
+      <p className="report-summary">{newest.summary}</p>
+      {open && <p className="bot-wizard-muted">{t('bot.report.sameGroupHint')}</p>}
     </article>
   );
 }
@@ -332,12 +353,14 @@ export type ReportFeedItem =
   | { kind: 'notice'; key: string; notice: Notice }
   | { kind: 'report'; key: string; report: BotReport }
   | { kind: 'fold'; key: string; dayKey: string; count: number; bots: string }
+  | { kind: 'same'; key: string; group: SameResults }
   | { kind: 'event'; key: string; record: EventRecord };
 
 function estimateFeedItemHeight(item: ReportFeedItem): number {
   switch (item.kind) {
     case 'day': return 34;
     case 'fold': return 38;
+    case 'same': return 84;
     case 'event': return 92;
     case 'notice': return item.notice.request ? 124 : 102;
     case 'report': return 126 + Math.min(6, item.report.items.length) * 20;
@@ -623,6 +646,17 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
       />
     );
   };
+  const sameLine = (group: SameResults) => {
+    const shown = unfolded.includes(group.key);
+    return <SameResultsLine key={group.key} group={group} open={shown}
+      onToggle={() => setUnfolded((prev) => (shown ? prev.filter((k) => k !== group.key) : [...prev, group.key]))} />;
+  };
+  const dayCards = (list: readonly BotReport[]) => foldSameResults(list).map((entry) => (!isSameResults(entry) ? card(entry) : (
+    <section key={entry.key} className="report-same-group">
+      {sameLine(entry)}
+      {unfolded.includes(entry.key) && entry.reports.map(card)}
+    </section>
+  )));
   const noticeCard = (n: Notice) => (
     <NoticeCard key={n.id} notice={shownRead(n)} onRead={() => { if (!n.read) readNotice(n.id); }} onGo={() => { readNotice(n.id); go(n.pane, n.run); }} onClear={() => clearNotice(n.id)} />
   );
@@ -644,7 +678,14 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
     }
     for (const day of days) {
       out.push({ kind: 'day', key: 'day:bots:' + day.key, title: dayTitle(day.key) });
-      for (const report of day.shown) out.push({ kind: 'report', key: 'report:' + report.id, report });
+      for (const entry of foldSameResults(day.shown)) {
+        if (!isSameResults(entry)) {
+          out.push({ kind: 'report', key: 'report:' + entry.id, report: entry });
+          continue;
+        }
+        out.push({ kind: 'same', key: entry.key, group: entry });
+        if (unfolded.includes(entry.key)) for (const report of entry.reports) out.push({ kind: 'report', key: 'report:' + report.id, report });
+      }
       if (day.quiet.length > 0) {
         if (unfolded.includes(day.key)) {
           for (const report of day.quiet) out.push({ kind: 'report', key: 'report:' + report.id, report });
@@ -675,6 +716,8 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
             ✅ {t('bot.report.quiet', { count: item.count, bots: item.bots })}
           </button>
         );
+      case 'same':
+        return sameLine(item.group);
       case 'event':
         return (
           <EventCard
@@ -784,7 +827,7 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
           ) : days.map((day) => (
             <section key={day.key}>
               <h4 className="report-day">{dayTitle(day.key)}</h4>
-              {day.shown.map(card)}
+              {dayCards(day.shown)}
               {day.quiet.length > 0 && (unfolded.includes(day.key) ? day.quiet.map(card) : (
                 <button type="button" className="report-fold" onClick={() => setUnfolded([...unfolded, day.key])}>
                   ✅ {t('bot.report.quiet', { count: day.quiet.length, bots: [...new Set(day.quiet.map((r) => '@' + r.handle))].join(' ') })}
