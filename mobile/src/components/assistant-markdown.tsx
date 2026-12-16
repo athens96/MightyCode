@@ -1,19 +1,30 @@
 import { Component, useMemo, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import Markdown, { MarkdownIt, type RenderRules } from 'react-native-markdown-display';
+import Markdown, { MarkdownIt, renderRules, type ASTNode, type RenderRules } from 'react-native-markdown-display';
+import type { MobileResultFile } from '@/api/types';
 import { fenceLanguage, MAX_FENCE_HIGHLIGHT } from '@/lib/code-fence';
 import { highlight, splitLines, type TokenKind } from '@/lib/highlight';
 import { t } from '@/lib/i18n';
 import { isOpenableLink, prepareMarkdown } from '@/lib/markdown';
+import { resultReference } from '@/lib/result-files';
 import { headingFontFamily, monoFontFamily, radius, spacing, usePalette, useStyles, type Palette } from '@/theme';
 
 /**
- * One parser for every result on the phone: bare URLs become links, a single
- * newline stays a line break (CLI answers are written for a terminal, not for a
- * paragraph-joining renderer), and raw HTML is shown as text rather than parsed.
+ * Bare URLs become links, newlines stay line breaks, and raw HTML stays text.
  */
 const parser = MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false });
+// Only answers can resolve file: destinations against the host's verified file list.
+const answerParser = MarkdownIt(parser.options);
+answerParser.validateLink = (url: string) => /^file:\/\/\/(?!\/)/i.test(url) || parser.validateLink(url);
+// Linkify would turn README.md into http://README.md and split that name off the
+// end of a Windows path. Keep file tokens whole without disabling bare domains.
+const matchLinks = answerParser.linkify.match.bind(answerParser.linkify);
+const sourceName = /^[^/?#]+\.(?:md|rs|sh|py|js|ts|rb|go|kt|cs|cc|pl|mm)(?::\d+)?(?:[?#].*)?$/i;
+answerParser.linkify.match = (text: string) =>
+  matchLinks(text)?.filter(({ schema, index, raw }: { schema: string; index: number; raw: string }) =>
+    schema || (text[index - 1] !== '\\' && !sourceName.test(raw)),
+  );
 
 /** A table cell's fixed width, so the columns line up across rows inside the sideways scroller. */
 const CELL_WIDTH = 140;
@@ -245,13 +256,92 @@ const breakRule: NonNullable<RenderRules[string]> = (node) => <Text key={node.ke
  * `https://<src>`, so a result or a workspace file could make the phone call out.
  */
 export const imageRule: NonNullable<RenderRules[string]> = (node, _children, _parent, styles) => {
-  const alt = typeof node.attributes?.alt === 'string' ? node.attributes.alt.trim() : '';
+  const alt = referenceLabel(node);
   return alt ? (
     <Text key={node.key} style={styles.image_alt}>
       {alt}
     </Text>
   ) : null;
 };
+
+function referenceLabel(node: ASTNode): string {
+  if (node.type === 'image') {
+    const alt = node.attributes?.alt;
+    if (typeof alt === 'string' && alt.trim()) return alt.trim();
+  }
+  return node.children.length ? node.children.map(referenceLabel).join('') : node.content;
+}
+
+/** A remote image is a link labelled with its host. It is never loaded in the reply. */
+function remoteImageHost(url: string): string | undefined {
+  if (!/^https?:\/\//i.test(url)) return undefined;
+  try {
+    const target = new URL(url);
+    return target.username || target.password ? undefined : target.host;
+  } catch {
+    return undefined;
+  }
+}
+
+interface ResultLinks {
+  resultFiles?: readonly MobileResultFile[];
+  workspacePath?: string;
+  onOpenFile?: (file: MobileResultFile) => void;
+}
+
+function referenceRules({ resultFiles, workspacePath, onOpenFile }: ResultLinks): RenderRules {
+  const lookup = (target: string) => resultReference(target, resultFiles, workspacePath);
+  const insideLink = (parents: ASTNode[]) => parents.some((node) => node.type === 'link' || node.type === 'blocklink');
+  const open = (file?: MobileResultFile) => file && onOpenFile ? () => onOpenFile(file) : undefined;
+  const external = (url: string) => () => void Linking.openURL(url).catch(() => undefined);
+
+  const reference: NonNullable<RenderRules[string]> = (node, children, parents, styles) => {
+    const image = node.type === 'image';
+    if (image && insideLink(parents)) return imageRule(node, children, parents, styles);
+    const url: string = image ? node.attributes.src : node.attributes.href;
+    const host = image ? remoteImageHost(url) : undefined;
+    const label = referenceLabel(node).trim() || (host ? t('images.remote') : '');
+    // An exact file wins over an inferred domain. An explicit link always uses its destination.
+    const inferred = node.markup === 'linkify' && resultFiles?.length ? lookup(label) : undefined;
+    const local = inferred?.file ? inferred : lookup(url);
+    if (image && !local && !host) return imageRule(node, children, parents, styles);
+    const web = image ? !!host : !local && isOpenableLink(url);
+    const onPress = web ? external(url) : open(local?.file);
+    const path = local?.path ?? host;
+    const title = web && label && node.type === 'link' ? children : label || path || (web ? url : '');
+    return (
+      <Text
+        key={node.key}
+        accessibilityRole={onPress ? 'link' : undefined}
+        onPress={onPress}
+        style={[styles.body, onPress && styles.link]}
+      >
+        {title}
+        {label && path && path !== label ? ' (' + path + ')' : null}
+      </Text>
+    );
+  };
+
+  // An entire inline-code span or plain text token can name a file. Do not scan
+  // prose, code fences, or link labels for things to open.
+  const inline: NonNullable<RenderRules[string]> = (node, children, parents, styles, inherited) => {
+    const text = node.content;
+    if (!insideLink(parents)) {
+      const file = resultFiles?.length && onOpenFile ? lookup(text)?.file : undefined;
+      const web = node.type === 'code_inline' && /^(https?:\/\/|mailto:)\S+$/i.test(text);
+      const onPress = web ? external(text) : open(file);
+      if (onPress) {
+        return (
+          <Text key={node.key} accessibilityRole="link" onPress={onPress} style={[inherited, styles[node.type], styles.link]}>
+            {text}
+          </Text>
+        );
+      }
+    }
+    return renderRules[node.type]!(node, children, parents, styles, inherited);
+  };
+  return { link: reference, blocklink: reference, image: reference, code_inline: inline, text: inline };
+}
 
 /** A table wider than the phone scrolls sideways instead of squeezing every column. */
 export const rules: RenderRules = {
@@ -314,18 +404,28 @@ export function AssistantMarkdown({
   text,
   compact = false,
   selectable = false,
-}: {
+  answer = false,
+  resultFiles,
+  workspacePath,
+  onOpenFile,
+}: ResultLinks & {
   text: string;
   compact?: boolean;
   selectable?: boolean;
+  /** A reply can offer remote images as links and open files verified for this run. */
+  answer?: boolean;
 }) {
   const markdownStyles = useStyles(compact ? compactStyles : regularStyles);
   const prepared = useMemo(() => prepareMarkdown(text), [text]);
+  const displayRules = useMemo(() => {
+    const base = selectable ? selectableRules : rules;
+    return answer ? { ...base, ...referenceRules({ resultFiles, workspacePath, onOpenFile }) } : base;
+  }, [answer, selectable, resultFiles, workspacePath, onOpenFile]);
   return (
     <MarkdownBoundary text={text} fallbackStyle={markdownStyles.body} selectable={selectable}>
       <Markdown
-        markdownit={parser}
-        rules={selectable ? selectableRules : rules}
+        markdownit={answer ? answerParser : parser}
+        rules={displayRules}
         style={markdownStyles}
         onLinkPress={isOpenableLink}
       >

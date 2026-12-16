@@ -371,7 +371,12 @@ function BlockDetails({
  * result so far — and the status word as its meta. A long answer shows its head until
  * asked for the rest.
  */
-function ResultCard({ run, text }: { run: MobileMightyRun; text: string }) {
+function ResultCard({ run, text, workspacePath, onOpenFile }: {
+  run: MobileMightyRun;
+  text: string;
+  workspacePath?: string;
+  onOpenFile?: (file: MobileResultFile) => void;
+}) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const [full, setFull] = useState(false);
@@ -403,7 +408,14 @@ function ResultCard({ run, text }: { run: MobileMightyRun; text: string }) {
         ) : null}
       </View>
       <View style={styles.resultBody}>
-        <AssistantMarkdown selectable text={full ? text : preview} />
+        <AssistantMarkdown
+          answer
+          selectable
+          text={full ? text : preview}
+          resultFiles={run.resultFiles}
+          workspacePath={workspacePath}
+          onOpenFile={onOpenFile}
+        />
         {folded ? (
           <Pressable
             accessibilityRole="button"
@@ -433,12 +445,13 @@ function ResultCard({ run, text }: { run: MobileMightyRun; text: string }) {
   );
 }
 
-function RunGroup({ run, ordinal, newest, onOpenFile, focus, copies }: {
+function RunGroup({ run, ordinal, newest, workspacePath, onOpenFile, focus, copies }: {
   run: MobileMightyRun;
   /** The request's number; a notice run (Claude's reply to finished background work) has none to show. */
   ordinal: number;
   /** The newest request starts open while it runs; see `runFold`. */
   newest: boolean;
+  workspacePath?: string;
   /** Opens a file the result names, with the run it belongs to; absent when the host serves no files. */
   onOpenFile?: (file: MobileResultFile, runId: string) => void;
   /** The block of this run the list brought the reader to from a compact row: the run and its steps open. */
@@ -461,6 +474,10 @@ function RunGroup({ run, ordinal, newest, onOpenFile, focus, copies }: {
   const stepsOpen = stepsChoice ?? fold.stepsOpen;
   const preview = runPreview(run.input);
   const result = runResult(run);
+  const openFile = useMemo(
+    () => onOpenFile ? (file: MobileResultFile) => onOpenFile(file, run.id) : undefined,
+    [onOpenFile, run.id],
+  );
   const tally = runTally(run);
   const nodes = run.blocks.map(timelineNode);
   // Folded steps keep a running compact row in view: background work goes on after the turn's answer.
@@ -557,8 +574,8 @@ function RunGroup({ run, ordinal, newest, onOpenFile, focus, copies }: {
             />
           ))}
           {run.advisor ? <AdvisorCard advisor={run.advisor} /> : null}
-          {result ? <ResultCard run={run} text={result} /> : null}
-          {result && run.resultFiles ? <ResultFiles files={run.resultFiles} onOpen={onOpenFile ? (file) => onOpenFile(file, run.id) : undefined} /> : null}
+          {result ? <ResultCard run={run} text={result} workspacePath={workspacePath} onOpenFile={openFile} /> : null}
+          {result && run.resultFiles ? <ResultFiles files={run.resultFiles} onOpen={openFile} /> : null}
         </View>
       ) : null}
     </View>
@@ -579,6 +596,7 @@ export function MightyRunList({
   headerStyle,
   listRef,
   follow,
+  workspacePath,
   onOpenFile,
 }: {
   runs: MobileMightyRun[];
@@ -589,6 +607,7 @@ export function MightyRunList({
   headerStyle?: StyleProp<ViewStyle>;
   listRef?: (list: EndScrollable | null) => void;
   follow?: FollowBottomProps;
+  workspacePath?: string;
   /** Opens a file a result names in the workspace file preview, with its run; absent when the host serves no files. */
   onOpenFile?: (file: MobileResultFile, runId: string) => void;
 }) {
@@ -730,6 +749,7 @@ export function MightyRunList({
             run={item}
             ordinal={ordinals[index] ?? index + 1}
             newest={index === followed}
+            workspacePath={workspacePath}
             onOpenFile={onOpenFile}
             copies={copies}
             {...(focus?.runId === item.id ? { focus: { blockId: focus.blockId, at: focus.at } } : {})}
