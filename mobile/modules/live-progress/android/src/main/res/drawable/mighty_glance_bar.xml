@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-431: one day of the last seven days' cost. The image level (0..10000) sets the bar's height from the bottom. -->
+<clip xmlns:android="http://schemas.android.com/apk/res/android" android:clipOrientation="vertical" android:gravity="bottom">
+    <shape>
+        <corners android:radius="2dp" />
+        <solid android:color="@color/mighty_glance_secondary" />
+    </shape>
+</clip>

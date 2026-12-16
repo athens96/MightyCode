@@ -21,6 +21,12 @@ struct HomeSnapshotTests {
     let encoded = String(decoding: written, as: UTF8.self)
     precondition(!encoded.contains("unshared-extra") && !encoded.contains("not-for-the-widget"))
     precondition(Snapshot.decode(written)?.tokens == snapshot.tokens)
+    // MC-431: cost first, per model, and the last seven days.
+    precondition(snapshot.cost == 25.68 && snapshot.week?.count == 7 && snapshot.week?.last == 25.68)
+    precondition(snapshot.models[0].cost == 23.5 && Snapshot.decode(written)?.week == snapshot.week)
+    precondition(snapshot.showCost(at: now + 7_199_999) && !snapshot.showCost(at: now + 7_200_000))
+    let older = decode(["cost": NSNull(), "week": NSNull()])!
+    precondition(older.cost == nil && older.week == nil && older.tokens == 128_000)
 
     // The account measurement predates the last task update. One limit resets before the hour.
     let expected: [Int64] = [600_000, 900_000, 1_800_000, 3_600_000, 7_200_000]
@@ -36,6 +42,7 @@ struct HomeSnapshotTests {
     let invalid: [[String: Any]] = [
       ["version": 2], ["active": -1], ["active": 0], ["needsAttention": 6], ["tokens": -1],
       ["connected": 3], ["connected": 0], ["quotaState": "private"],
+      ["cost": -1], ["cost": "1"], ["week": [1, 2]], ["week": "x"],
       ["models": Array(repeating: ["label": "Model", "tokens": 1], count: 3)],
       ["quotas": [["label": "App", "period": "7d", "usedPercent": 101, "measuredAt": now]]],
       ["tasks": [["key": "../../private", "waiting": false]]],
@@ -51,6 +58,8 @@ struct HomeSnapshotTests {
     precondition(idle.showTasks(at: now) && idle.active == 0 && idle.tokens == 0 && idle.quotaState == .private)
     empty["connected"] = 0
     empty["tokens"] = NSNull()
+    empty["cost"] = NSNull()
+    empty["week"] = NSNull()
     let offline = decode(empty)!
     precondition(!offline.showTasks(at: now) && !offline.showTokens(at: now) && offline.changes(after: now).isEmpty)
     print("Swift home widget snapshot checks passed.")

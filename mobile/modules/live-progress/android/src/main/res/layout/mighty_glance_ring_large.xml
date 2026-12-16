@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-431 (option C): one account limit. The ring is blue, or amber from 80% or when the measurement is old. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:paddingStart="8dp"
+    android:gravity="center_horizontal"
+    android:orientation="vertical">
+
+    <FrameLayout
+        android:layout_width="64dp"
+        android:layout_height="64dp">
+        <ProgressBar
+            android:id="@+id/glance_ring"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:indeterminate="false"
+            android:max="100"
+            android:progressDrawable="@drawable/mighty_glance_ring_blue"
+            android:importantForAccessibility="no" />
+        <ProgressBar
+            android:id="@+id/glance_ring_warn"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:indeterminate="false"
+            android:max="100"
+            android:progressDrawable="@drawable/mighty_glance_ring_amber"
+            android:visibility="gone"
+            android:importantForAccessibility="no" />
+        <TextView
+            android:id="@+id/glance_percent"
+            style="@style/MightyGlanceLabel"
+            android:layout_gravity="center"
+            android:textSize="15sp" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/glance_label"
+        style="@style/MightyGlanceCaption"
+        android:layout_marginTop="2dp"
+        android:maxWidth="84dp"
+        android:textSize="10sp" />
+    <TextView
+        android:id="@+id/glance_reset"
+        style="@style/MightyGlanceCaption"
+        android:maxWidth="84dp"
+        android:textSize="10sp" />
+</LinearLayout>

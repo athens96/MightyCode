@@ -25,6 +25,18 @@
         <item name="android:layout_marginEnd">5dp</item>
     </style>
 
+    <!-- MC-431: one day in the last seven days' cost chart. -->
+    <style name="MightyGlanceBar">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_marginStart">2dp</item>
+        <item name="android:layout_marginEnd">2dp</item>
+        <item name="android:scaleType">fitXY</item>
+        <item name="android:src">@drawable/mighty_glance_bar</item>
+        <item name="android:importantForAccessibility">no</item>
+    </style>
+
     <style name="MightyGlanceDivider">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">1dp</item>

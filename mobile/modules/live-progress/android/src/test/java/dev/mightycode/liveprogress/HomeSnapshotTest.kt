@@ -66,7 +66,7 @@ class HomeSnapshotTest {
     assertEquals(0, idle.active)
     assertEquals(0L, idle.tokens)
     assertEquals("private", idle.quotaState)
-    val offline = requireNotNull(HomeSnapshot.decode(empty.put("connected", 0).put("tokens", JSONObject.NULL).toString()))
+    val offline = requireNotNull(HomeSnapshot.decode(empty.put("connected", 0).put("tokens", JSONObject.NULL).put("cost", JSONObject.NULL).put("week", JSONObject.NULL).toString()))
     assertFalse(offline.showTasks(now))
     assertFalse(offline.showTokens(now))
     assertNull(offline.nextChange(now))

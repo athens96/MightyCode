@@ -351,6 +351,78 @@
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "확인" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待办" } }
       }
+    },
+    "glance.cost" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Today’s cost" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "今日のコスト" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "오늘 비용" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "今日费用" } }
+      }
+    },
+    "glance.cost_short" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Cost" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コスト" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "비용" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "费用" } }
+      }
+    },
+    "glance.week_cost" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Last 7 days" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "過去7日間" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "지난 7일" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "过去 7 天" } }
+      }
+    },
+    "glance.resets" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Resets %@" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%@にリセット" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@ 초기화" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 重置" } }
+      }
+    },
+    "glance.limit_alert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%1$s %2$s %3$s%% used · resets %4$s" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%1$s %2$s %3$s%% 使用 · %4$sにリセット" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%1$s %2$s %3$s%% 사용 · %4$s 초기화" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%1$s %2$s 已用 %3$s%% · %4$s 重置" } }
+      }
+    },
+    "glance.today_bar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "today" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "今日" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "오늘" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "今天" } }
+      }
+    },
+    "glance.tasks_tiny" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Tasks" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "作業" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "작업" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "任务" } }
+      }
+    },
+    "glance.waiting_tiny" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ waiting" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "確認 %@" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "확인 %@" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待确认 %@" } }
+      }
     }
   },
   "version" : "1.0"

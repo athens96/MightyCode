@@ -32,4 +32,12 @@
     <string name="mighty_glance_kind_bot">Bot</string>
     <string name="mighty_glance_kind_loop">Loop</string>
     <string name="mighty_glance_share_hint">To see limits, turn on “Share account limits with phones” in the computer’s settings</string>
+    <string name="mighty_glance_cost">Today’s cost</string>
+    <string name="mighty_glance_cost_short">Cost</string>
+    <string name="mighty_glance_week_cost">Last 7 days</string>
+    <string name="mighty_glance_resets">Resets %1$s</string>
+    <string name="mighty_glance_limit_alert">%1$s %2$s %3$s%% used · resets %4$s</string>
+    <string name="mighty_glance_today_bar">today</string>
+    <string name="mighty_glance_tasks_tiny">Tasks</string>
+    <string name="mighty_glance_waiting_tiny">%1$s waiting</string>
 </resources>

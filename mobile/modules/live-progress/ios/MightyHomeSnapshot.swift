@@ -11,6 +11,8 @@ struct MightyHomeSnapshot: Codable {
   struct Model: Codable {
     let label: String
     let tokens: Int64
+    /// MC-431: today's cost in USD. Absent when any computer does not send costs.
+    let cost: Double?
   }
 
   struct Quota: Codable {
@@ -44,6 +46,9 @@ struct MightyHomeSnapshot: Codable {
   let active: Int
   let needsAttention: Int
   let tokens: Int64?
+  /// MC-431: today's cost and the last seven days' cost in USD, oldest first. Both null when a computer has no costs.
+  let cost: Double?
+  let week: [Double]?
   let todayUntil: Int64?
   let modelCount: Int
   let models: [Model]
@@ -56,6 +61,10 @@ struct MightyHomeSnapshot: Codable {
       && text.range(of: #"[/\\@:=\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]"#, options: .regularExpression) == nil
   }
 
+  private static func usd(_ value: Double?) -> Bool {
+    value.map { $0.isFinite && $0 >= 0 && $0 < 1e9 } ?? true
+  }
+
   /// Only decode, validate and re-encode this allowlist. Never persist the original JS dictionary.
   static func decode(_ data: Data) -> Self? {
     guard data.count <= maximumBytes, let value = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
@@ -66,7 +75,8 @@ struct MightyHomeSnapshot: Codable {
       (0...1_000_000).contains(value.modelCount), (value.tokens ?? 0) >= 0,
       timestamp.contains(value.todayUntil ?? 0),
       value.models.count <= 2, value.quotas.count <= 2, value.tasks.count <= min(5, value.active),
-      value.models.allSatisfy({ label($0.label) && $0.tokens >= 0 }),
+      value.models.allSatisfy({ label($0.label) && $0.tokens >= 0 && usd($0.cost) }),
+      usd(value.cost), value.week.map({ $0.count == 7 && $0.allSatisfy { usd($0) } }) ?? true,
       value.quotas.isEmpty || value.quotaState == .shared,
       value.quotas.allSatisfy({
         label($0.label) && label($0.period, limit: 24) && (0...100).contains($0.usedPercent)
@@ -77,7 +87,7 @@ struct MightyHomeSnapshot: Codable {
           && ($0.title.map { label($0) } ?? true) && ($0.host.map { label($0) } ?? true)
           && ($0.kind.map { ["session", "bot", "loop"].contains($0) } ?? true)
       }),
-      value.connected > 0 || (value.models.isEmpty && value.quotas.isEmpty && value.tasks.isEmpty && value.tokens == nil)
+      value.connected > 0 || (value.models.isEmpty && value.quotas.isEmpty && value.tasks.isEmpty && value.tokens == nil && value.cost == nil)
     else { return nil }
     return value
   }
@@ -93,7 +103,7 @@ struct MightyHomeSnapshot: Codable {
   func changes(after now: Int64) -> [Int64] {
     guard connected > 0 else { return [] }
     var times = [updatedAt + Self.staleAfter, updatedAt + Self.hideAfter]
-    if tokens != nil { times.append(dayEnd) }
+    if tokens != nil || cost != nil { times.append(dayEnd) }
     for quota in quotas {
       if quota.staleAt < quota.expiry { times.append(quota.staleAt) }
       times.append(quota.expiry)
@@ -106,6 +116,7 @@ struct MightyHomeSnapshot: Codable {
     connected > 0 && updatedAt > 0 && now + 60_000 >= updatedAt && now < updatedAt + Self.hideAfter
   }
   func showTokens(at now: Int64) -> Bool { connected > 0 && now < dayEnd && tokens != nil }
+  func showCost(at now: Int64) -> Bool { connected > 0 && now < dayEnd && cost != nil }
   func visibleQuotas(at now: Int64) -> [Quota] { quotas.filter { $0.expiry > now } }
 }
 

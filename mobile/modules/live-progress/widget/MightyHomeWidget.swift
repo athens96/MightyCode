@@ -71,20 +71,26 @@ private struct HomeView: View {
       header
       if let snapshot = entry.snapshot, snapshot.totalHosts > 0 {
         if snapshot.connected > 0 {
-          Spacer(minLength: 3)
-          HStack(spacing: 10) {
-            activity(snapshot)
-            Divider().frame(height: 32)
-            today(snapshot)
+          Spacer(minLength: 4)
+          // MC-431 (option C): today's cost and activity on the left, the account limits as rings on the right.
+          HStack(alignment: .top, spacing: 10) {
+            summary(snapshot)
+            limits(snapshot)
           }
-          Spacer(minLength: 3)
-          Divider()
-          Spacer(minLength: 3)
-          usageRows(snapshot)
           if large {
-            Spacer(minLength: 5)
+            if let line = limitAlert(snapshot) {
+              Link(destination: usage) {
+                Text(line).fontWeight(.semibold).foregroundStyle(amber)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+              .padding(.top, 6)
+            }
+            week(snapshot)
+            Spacer(minLength: 4)
             Divider()
             taskList(snapshot)
+          } else {
+            Spacer(minLength: 0)
           }
         } else {
           empty(words("unavailable"), icon: "wifi.slash")
@@ -137,139 +143,200 @@ private struct HomeView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
-  private func activity(_ value: MightyHomeSnapshot) -> some View {
-    Link(destination: all) {
-      VStack(alignment: .leading, spacing: 1) {
-        Text(words(simplified ? "active_short" : "active")).foregroundStyle(.secondary)
-          .accessibilityLabel(words("active"))
-        if value.showTasks(at: entry.now) {
-          HStack(spacing: 7) {
-            Text(String(value.active)).font(.title2.bold()).layoutPriority(1)
-            VStack(alignment: .leading, spacing: 0) {
-              Text("\(words("running")) \(value.active - value.needsAttention)").foregroundStyle(.secondary)
-              Text("\(words("waiting")) \(value.needsAttention)")
-                .foregroundStyle(value.needsAttention > 0 ? amber : .secondary).fontWeight(.semibold)
-            }
-          }
-        } else {
-          Text(words("unavailable")).font(.subheadline.bold())
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
-    }
+  /// "$" and two decimals in every language, the same as the Android widget; whole dollars from $1,000.
+  private func money(_ usd: Double) -> String {
+    "$" + usd.formatted(.number.precision(.fractionLength(usd >= 1_000 ? 0 : 2)))
   }
 
   private func compact(_ number: Int64) -> String {
     number.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))
   }
 
-  private func today(_ value: MightyHomeSnapshot) -> some View {
-    Link(destination: usage) {
-      VStack(alignment: .leading, spacing: 1) {
-        let hasToday = value.showTokens(at: entry.now)
-        let label = words("today") + (hasToday ? " · \(words("models")) \(value.modelCount)" : "")
-        let short = words("today_short") + (hasToday ? " · " + words("tokens") : "")
-        Text(simplified ? short : label)
-          .foregroundStyle(.secondary)
-          .accessibilityLabel(label)
-        if let amount = value.tokens, hasToday {
-          HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(compact(amount)).font(.title2.bold()).layoutPriority(1)
-            if !simplified { Text(words("tokens")).foregroundStyle(.secondary) }
-          }
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel("\(amount.formatted()) \(words("tokens"))")
-        } else {
-          Text(words(value.tokens == nil ? "unavailable" : "expired")).font(.subheadline.bold())
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
-    }
+  /// Fills Android-style "%1$s" placeholders, so both platforms share one catalog string.
+  private func fill(_ key: String, _ values: String...) -> String {
+    var text = words(key)
+    for (index, value) in values.enumerated() { text = text.replacingOccurrences(of: "%\(index + 1)$s", with: value) }
+    return text.replacingOccurrences(of: "%@", with: values.first ?? "").replacingOccurrences(of: "%%", with: "%")
   }
 
-  // Quotas have their own labels. A token row never implies a matching account or provider.
-  private func usageRows(_ value: MightyHomeSnapshot) -> some View {
-    Link(destination: usage) {
-      VStack(alignment: .leading, spacing: 3) {
-        if value.showTokens(at: entry.now) && !value.models.isEmpty && (!simplified || large) {
-          HStack(spacing: 12) {
+  private func summary(_ value: MightyHomeSnapshot) -> some View {
+    let cost = value.showCost(at: entry.now) ? value.cost : nil
+    let tokens = value.showTokens(at: entry.now) ? value.tokens : nil
+    return VStack(alignment: .leading, spacing: 2) {
+      Link(destination: usage) {
+        VStack(alignment: .leading, spacing: 0) {
+          let label = words(cost != nil ? "cost" : "today")
+          Text(simplified ? words(cost != nil ? "cost_short" : "today_short") : label)
+            .foregroundStyle(.secondary).accessibilityLabel(label)
+          if let cost {
+            Text(money(cost)).font(.title2.bold())
+              .accessibilityLabel("\(words("cost")) \(money(cost))")
+          } else if let tokens {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+              Text(compact(tokens)).font(.title2.bold()).layoutPriority(1)
+              if !simplified { Text(words("tokens")).foregroundStyle(.secondary) }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(tokens.formatted()) \(words("tokens"))")
+          } else {
+            Text(words(value.tokens == nil && value.cost == nil ? "unavailable" : "expired")).font(.subheadline.bold())
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      activity(value)
+      if (cost != nil || tokens != nil) && !(simplified && !large) {
+        Link(destination: usage) {
+          VStack(alignment: .leading, spacing: 1) {
             ForEach(value.models.indices, id: \.self) { index in
               let model = value.models[index]
-              HStack(spacing: 3) {
+              let amount = cost != nil ? model.cost.map(money) : nil
+              HStack(spacing: 4) {
+                Circle().fill(blue).frame(width: 5, height: 5).accessibilityHidden(true)
                 Text(model.label).fontWeight(.semibold)
-                Spacer(minLength: 0)
-                Text(compact(model.tokens)).foregroundStyle(.secondary).layoutPriority(1)
+                Spacer(minLength: 2)
+                Text(amount ?? compact(model.tokens)).foregroundStyle(.secondary).layoutPriority(1)
               }
-              .frame(maxWidth: .infinity)
               .accessibilityElement(children: .ignore)
-              .accessibilityLabel("\(model.label) \(model.tokens.formatted()) \(words("tokens"))")
+              .accessibilityLabel("\(model.label) \(amount ?? "\(model.tokens.formatted()) \(words("tokens"))")")
             }
           }
+          .contentShape(Rectangle())
         }
-        let rows = value.visibleQuotas(at: entry.now)
-        if rows.isEmpty {
-          // MC-430: limits the computer does not share say where to turn them on, not just "not shared".
-          if value.quotaState == .private {
-            Text(words("share_hint")).foregroundStyle(.secondary).lineLimit(2)
-          } else {
-            Text(words("used") + " · " + words(value.quotaState == .unavailable ? "missing" : "expired"))
-              .foregroundStyle(.secondary)
-          }
-        } else {
-          HStack(spacing: 12) {
-            ForEach(rows.indices, id: \.self) { index in
-              quota(rows[index])
-            }
-          }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func activity(_ value: MightyHomeSnapshot) -> some View {
+    let show = value.showTasks(at: entry.now)
+    let running = value.active - value.needsAttention
+    return Link(destination: all) {
+      HStack(spacing: 4) {
+        Text(words("tasks_tiny")).foregroundStyle(.secondary)
+        Text(show ? String(value.active) : words("unavailable")).fontWeight(.bold)
+        if show, value.needsAttention > 0 {
+          Text(simplified ? String(value.needsAttention) : fill("waiting_tiny", String(value.needsAttention)))
+            .fontWeight(.semibold).foregroundStyle(amber)
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(
+        words("active") + " " + (show
+          ? "\(value.active). \(words("running")) \(running). \(words("waiting")) \(value.needsAttention)"
+          : words("unavailable")))
     }
   }
 
-  private func quota(_ row: MightyHomeSnapshot.Quota) -> some View {
-    let period = row.period == "5h" ? words("hours") : row.period == "7d" ? words("week") : row.period
+  // Each limit keeps its own source and age. Limits are never combined across login profiles or computers.
+  private func limits(_ value: MightyHomeSnapshot) -> some View {
+    let rows = value.visibleQuotas(at: entry.now)
+    return Link(destination: usage) {
+      Group {
+        if rows.isEmpty {
+          // MC-430: limits the computer does not share say where to turn them on, not just "not shared".
+          Text(value.quotaState == .private
+            ? words("share_hint")
+            : words("used") + " · " + words(value.quotaState == .unavailable ? "missing" : "expired"))
+            .foregroundStyle(.secondary).lineLimit(3).frame(maxWidth: 130, alignment: .leading)
+        } else {
+          HStack(alignment: .top, spacing: 8) {
+            ForEach(rows.prefix(2).indices, id: \.self) { index in
+              ring(rows[index])
+            }
+          }
+        }
+      }
+      .contentShape(Rectangle())
+    }
+  }
+
+  private func period(_ row: MightyHomeSnapshot.Quota) -> String {
+    row.period == "5h" ? words("hours") : row.period == "7d" ? words("week") : row.period
+  }
+
+  /// A clock time when the limit resets within a day, otherwise the date.
+  private func resetText(_ at: Int64) -> String {
+    let date = Date(timeIntervalSince1970: Double(at) / 1_000)
+    return at - entry.now < 20 * 3_600_000
+      ? date.formatted(date: .omitted, time: .shortened)
+      : date.formatted(.dateTime.month(.abbreviated).day())
+  }
+
+  private func ring(_ row: MightyHomeSnapshot.Quota) -> some View {
+    let size: CGFloat = large ? 60 : 46
     let percent = Int(row.usedPercent.rounded())
     let stale = entry.now >= row.staleAt
     let color = percent >= 80 || stale ? amber : blue
     let marker = words(stale ? "stale" : "usedshort")
     let measured = Date(timeIntervalSince1970: Double(row.measuredAt) / 1_000)
-    return VStack(alignment: .leading, spacing: 3) {
-      // Keep the provider and the period visible when a large clock or stale label takes more room.
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 3) {
-          Text(row.label).fontWeight(.semibold)
-          Text(period).foregroundStyle(.secondary)
-          Spacer(minLength: 0)
-          Text("\(percent)% \(marker)").fontWeight(.bold).foregroundStyle(color)
-        }
-        HStack(spacing: 3) {
-          Text(row.label).fontWeight(.semibold)
-          Text(row.period).foregroundStyle(.secondary).layoutPriority(1)
-          Spacer(minLength: 0)
-          if stale { Image(systemName: "clock").foregroundStyle(color) }
-          Text("\(percent)%").fontWeight(.bold).foregroundStyle(color).layoutPriority(2)
-        }
+    let reset = row.resetsAt.map { fill("resets", resetText($0)) }
+    return VStack(spacing: 2) {
+      ZStack {
+        Circle().stroke(Color.secondary.opacity(0.18), lineWidth: size / 10)
+        Circle().trim(from: 0, to: min(1, max(0, row.usedPercent / 100)))
+          .stroke(color, style: StrokeStyle(lineWidth: size / 10, lineCap: .round))
+          .rotationEffect(.degrees(-90))
+        Text("\(percent)%").font(.system(size: size * 0.24, weight: .bold)).foregroundStyle(color)
       }
-      GeometryReader { geo in
-        Capsule().fill(Color.secondary.opacity(0.18))
-          .overlay(alignment: .leading) {
-            Capsule().fill(color).frame(width: geo.size.width * row.usedPercent / 100)
-          }
-      }.frame(height: 4)
+      .frame(width: size, height: size)
+      Text("\(row.label) \(period(row))").fontWeight(.semibold).frame(maxWidth: 84)
+      if let reset, !simplified {
+        Text(reset).foregroundStyle(stale ? amber : .secondary).frame(maxWidth: 84)
+      }
     }
-    .frame(maxWidth: .infinity)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel("\(row.label) \(period) \(words("used")) \(percent)% \(marker), \(words("timestamp")) \(measured.formatted())")
+    .accessibilityLabel(
+      "\(row.label) \(period(row)) \(words("used")) \(percent)% \(marker). \(reset ?? ""). \(words("timestamp")) \(measured.formatted())")
+  }
+
+  /// A fresh limit at 80% or more gets its own line on the large widget.
+  private func limitAlert(_ value: MightyHomeSnapshot) -> String? {
+    guard let row = value.visibleQuotas(at: entry.now)
+      .filter({ entry.now < $0.staleAt && $0.usedPercent >= 80 })
+      .max(by: { $0.usedPercent < $1.usedPercent })
+    else { return nil }
+    let percent = String(Int(row.usedPercent.rounded()))
+    guard let at = row.resetsAt else { return "\(row.label) \(period(row)) \(percent)%" }
+    return fill("limit_alert", row.label, period(row), percent, resetText(at))
+  }
+
+  /// The last seven days' cost, today highlighted. Bar heights are relative to the week's largest day.
+  @ViewBuilder
+  private func week(_ value: MightyHomeSnapshot) -> some View {
+    if let days = value.week, value.showCost(at: entry.now) {
+      let top = max(days.max() ?? 0, 0.01)
+      Link(destination: usage) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(words("week_cost")).foregroundStyle(.secondary)
+          HStack(alignment: .bottom, spacing: 4) {
+            ForEach(days.indices, id: \.self) { index in
+              RoundedRectangle(cornerRadius: 2)
+                .fill(index == days.count - 1 ? blue : Color.secondary.opacity(0.35))
+                .frame(height: max(2, 24 * days[index] / top))
+                .frame(maxWidth: .infinity)
+            }
+          }
+          .frame(height: 24, alignment: .bottom)
+        }
+        .padding(.top, 6)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+          words("week_cost") + ". "
+            + days.indices.map { $0 == days.count - 1 ? "\(words("today_bar")) \(money(days[$0]))" : money(days[$0]) }
+              .joined(separator: ", "))
+      }
+    }
   }
 
   private func taskList(_ value: MightyHomeSnapshot) -> some View {
     let available = value.showTasks(at: entry.now)
-    // MC-430: the large widget lists four rows (five no longer fit beside two-line limits), so it leaves no empty half.
-    let rows = available ? Array(value.tasks.prefix(simplified ? 2 : 4)) : []
+    // MC-431: the alert line and the week chart take a row, so the large widget lists three.
+    let rows = available ? Array(value.tasks.prefix(simplified ? 2 : 3)) : []
     return VStack(spacing: 0) {
       Link(destination: all) {
         HStack {

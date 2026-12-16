@@ -45,15 +45,66 @@ class HomeWidgetViewsTest {
     return view
   }
 
-  @Test fun mediumShowsBothModelsLargeAddsRowsAndAllCountsMatch() {
-    for ((height, rows) in listOf(110 to 0, 128 to 0, 250 to 2, 288 to 3, 316 to 3)) {
+  // MC-431 (option C): cost first, both limits as rings on a wide widget, the task list from 250dp.
+  @Test fun everySizeShowsTheCostLimitsAndCountsAndTallerOnesAddRows() {
+    for ((height, models, rows) in listOf(Triple(110, 1, 0), Triple(128, 2, 0), Triple(250, 2, 2), Triple(288, 2, 3), Triple(316, 2, 2))) {
       val view = render(height)
       assertEquals("5", view.findViewById<TextView>(R.id.glance_count).text.toString())
-      assertEquals(2, view.findViewById<ViewGroup>(R.id.glance_models).childCount)
-      assertEquals(2, view.findViewById<ViewGroup>(R.id.glance_quotas).childCount)
+      assertEquals("$25.68", view.findViewById<TextView>(R.id.glance_tokens).text.toString())
+      assertEquals(models, view.findViewById<ViewGroup>(R.id.glance_models).childCount)
+      val quotas = view.findViewById<ViewGroup>(R.id.glance_quotas)
+      assertEquals(2, quotas.childCount)
+      assertEquals(listOf("72%", "86%"), (0..1).map { quotas.getChildAt(it).findViewById<TextView>(R.id.glance_percent).text.toString() })
       assertEquals(rows, view.findViewById<ViewGroup>(R.id.glance_rows).childCount)
-      val last = view.findViewById<View>(if (rows > 0) R.id.glance_tasks else R.id.glance_usage)
+      val last = view.findViewById<View>(if (rows > 0) R.id.glance_tasks else R.id.glance_summary)
       assertTrue("content exceeds ${height}dp: ${last.bottom}", last.bottom <= height)
+    }
+    val models = render(128).findViewById<ViewGroup>(R.id.glance_models)
+    assertEquals(listOf("Sonnet" to "$23.50", "GPT-6.3" to "$1.32"), (0..1).map {
+      val row = models.getChildAt(it)
+      row.findViewById<TextView>(R.id.glance_label).text.toString() to row.findViewById<TextView>(R.id.glance_amount).text.toString()
+    })
+  }
+
+  @Test fun theTallestWidgetAddsTheLimitAlertAndTheLastSevenDays() {
+    val view = render(316)
+    val alert = view.findViewById<TextView>(R.id.glance_limit_alert)
+    assertEquals(View.VISIBLE, alert.visibility)
+    assertTrue(alert.text.toString(), alert.text.startsWith("Claude Weekly 86% used"))
+    val week = view.findViewById<View>(R.id.glance_week)
+    assertEquals(View.VISIBLE, week.visibility)
+    assertTrue(week.contentDescription.toString(), week.contentDescription.endsWith("today $25.68"))
+    assertEquals(View.GONE, render(288).findViewById<View>(R.id.glance_week).visibility)
+    // The 72% Codex ring stays blue; the 86% Claude ring turns amber.
+    val quotas = view.findViewById<ViewGroup>(R.id.glance_quotas)
+    assertEquals(View.VISIBLE, quotas.getChildAt(0).findViewById<View>(R.id.glance_ring).visibility)
+    assertEquals(View.VISIBLE, quotas.getChildAt(1).findViewById<View>(R.id.glance_ring_warn).visibility)
+    assertEquals(View.GONE, quotas.getChildAt(1).findViewById<View>(R.id.glance_ring).visibility)
+  }
+
+  @Test fun aComputerWithoutCostsShowsTokensInstead() {
+    val json = JSONObject(widgetFixture()).apply { remove("cost"); remove("week") }.toString()
+    val data = requireNotNull(HomeSnapshot.decode(json))
+    val view = render(316, data = data)
+    assertEquals("128K", view.findViewById<TextView>(R.id.glance_tokens).text.toString())
+    assertEquals(app.getString(R.string.mighty_glance_today), view.findViewById<TextView>(R.id.glance_today_label).text.toString())
+    assertEquals(View.VISIBLE, view.findViewById<View>(R.id.glance_unit).visibility)
+    assertEquals(View.GONE, view.findViewById<View>(R.id.glance_week).visibility)
+    val first = view.findViewById<ViewGroup>(R.id.glance_models).getChildAt(0)
+    assertEquals("39K", first.findViewById<TextView>(R.id.glance_amount).text.toString())
+  }
+
+  @Test fun theSnapshotKeepsCostsAndRejectsBadOnes() {
+    assertEquals(25.68, snapshot.cost!!, 0.0)
+    assertEquals(7, snapshot.week!!.size)
+    val again = requireNotNull(HomeSnapshot.decode(snapshot.encode()))
+    assertEquals(snapshot.week, again.week)
+    assertEquals(23.5, again.models[0].cost!!, 0.0)
+    for (bad in listOf<JSONObject.() -> Unit>(
+      { put("cost", -1) }, { put("cost", "1") }, { put("week", org.json.JSONArray(listOf(1, 2))) },
+      { put("week", "x") }, { put("week", org.json.JSONArray(listOf(1, 2, 3, 4, 5, 6, Double.NaN.toString()))) },
+    )) {
+      assertNull(HomeSnapshot.decode(JSONObject(widgetFixture()).apply(bad).toString()))
     }
   }
 
@@ -80,7 +131,9 @@ class HomeWidgetViewsTest {
   @Test @Config(qualifiers = "ko-rKR-mdpi")
   fun largerTextRetainsTheCountAttentionAndTimestamp() {
     val amount = render(128).findViewById<TextView>(R.id.glance_tokens)
-    assertEquals("12.8만", amount.text.toString())
+    assertEquals("$25.68", amount.text.toString())
+    val older = requireNotNull(HomeSnapshot.decode(JSONObject(widgetFixture()).apply { remove("cost") }.toString()))
+    assertEquals("12.8만", render(128, data = older).findViewById<TextView>(R.id.glance_tokens).text.toString())
     for (scale in listOf(1f, 1.5f, 2f)) {
       RuntimeEnvironment.setFontScale(scale)
       for (height in listOf(110, 128, 250, 288, 316)) {
@@ -162,38 +215,40 @@ class HomeWidgetViewsTest {
           val case = "$locale $density ${scale}x ${height}dp"
           val view = render(height, width = 230)
           assertFitsVertically(view, case)
-          for (id in listOf(R.id.glance_count, R.id.glance_tokens, R.id.glance_waiting,
-              R.id.glance_active_label, R.id.glance_today_label)) {
+          for (id in listOf(R.id.glance_count, R.id.glance_tokens, R.id.glance_waiting, R.id.glance_active_label)) {
             val label = view.findViewById<TextView>(id)
             assertTrue(case, label.visibility == View.VISIBLE && label.width > 0)
             assertEquals("$case ${label.text}", 0, label.layout.getEllipsisCount(0))
           }
+          val percent = view.findViewById<ViewGroup>(R.id.glance_quotas).getChildAt(0).findViewById<TextView>(R.id.glance_percent)
+          assertEquals("$case ${percent.text}", 0, percent.layout.getEllipsisCount(0))
         }
       }
     }
   }
 
   @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "ko-rKR-xxhdpi")
-  fun narrowQuotaPeriodsFitAndLargeTextKeepsTheFullSpokenMeaning() {
+  fun aNarrowWidgetShowsOneRingAndLargeTextKeepsTheFullSpokenMeaning() {
     val view = render(height = 128, width = 230)
     val quotas = view.findViewById<ViewGroup>(R.id.glance_quotas)
-    listOf("Codex 5h" to "72%", "Claude 7d" to "86%").forEachIndexed { i, (name, amount) ->
-      val row = quotas.getChildAt(i)
-      for ((id, expected) in listOf(R.id.glance_label to name, R.id.glance_amount to amount)) {
-        val label = row.findViewById<TextView>(id)
-        assertEquals(expected, label.text.toString())
-        assertEquals(0, label.layout.getEllipsisCount(0))
-      }
+    assertEquals(1, quotas.childCount)
+    for ((id, expected) in listOf(R.id.glance_label to "Codex 5시간", R.id.glance_percent to "72%")) {
+      val label = quotas.getChildAt(0).findViewById<TextView>(id)
+      assertEquals(expected, label.text.toString())
+      assertEquals(0, label.layout.getEllipsisCount(0))
     }
+    assertTrue(quotas.getChildAt(0).findViewById<TextView>(R.id.glance_reset).text.endsWith("초기화"))
+    assertEquals("확인 1", view.findViewById<TextView>(R.id.glance_waiting).text.toString())
     assertTrue(view.findViewById<View>(R.id.glance_usage).contentDescription.contains("5시간"))
     RuntimeEnvironment.setFontScale(2f)
     val large = render(height = 128, width = 230)
-    assertEquals(View.VISIBLE, large.findViewById<View>(R.id.glance_alert).visibility)
+    assertEquals(View.GONE, large.findViewById<View>(R.id.glance_today_label).visibility)
+    assertEquals("비용", render(height = 250, width = 230).findViewById<TextView>(R.id.glance_today_label).text.toString())
     assertEquals("1", large.findViewById<TextView>(R.id.glance_waiting).text.toString())
-    assertEquals("오늘", large.findViewById<TextView>(R.id.glance_today_label).text.toString())
     assertEquals(View.GONE, large.findViewById<View>(R.id.glance_unit).visibility)
     assertTrue(large.findViewById<View>(R.id.glance_activity).contentDescription.contains("확인 필요 1"))
-    assertTrue(large.findViewById<View>(R.id.glance_today).contentDescription.contains("128000 토큰"))
+    assertTrue(large.findViewById<View>(R.id.glance_today).contentDescription.contains("오늘 비용 $25.68"))
+    assertTrue(large.findViewById<View>(R.id.glance_today).contentDescription.contains("Sonnet $23.50").not())
   }
 
   @Test fun anAppWidgetRemainsUsableWhenLiveNotificationPermissionIsRevoked() {
@@ -247,7 +302,10 @@ class HomeWidgetViewsTest {
     val view = render(316)
     val links = mapOf(
       R.id.glance_more to "mightycode://glance",
+      R.id.glance_activity to "mightycode://glance",
       R.id.glance_usage to "mightycode://glance?view=usage",
+      R.id.glance_today to "mightycode://glance?view=usage",
+      R.id.glance_week to "mightycode://glance?view=usage",
       R.id.glance_task to "mightycode://glance?task=AB_123456789",
     )
     for ((id, expected) in links) {
@@ -261,7 +319,7 @@ class HomeWidgetViewsTest {
   @Test fun launcherReapplicationDropsStaleAndRevokedInformation() {
     val view = render(316)
     val rows = view.findViewById<ViewGroup>(R.id.glance_rows)
-    assertEquals(3, rows.childCount)
+    assertEquals(2, rows.childCount)
     HomeWidgetViews(app, snapshot, now + 3_600_000).render(316, 1f).reapply(app, view)
     assertEquals(0, rows.childCount)
     assertEquals(0, view.findViewById<ViewGroup>(R.id.glance_quotas).childCount)

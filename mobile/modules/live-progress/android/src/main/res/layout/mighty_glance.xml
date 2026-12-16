@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- MC-431 (option C, usage and limits): today's cost and models on the left, account limits as rings on the right,
+     the last seven days and the task list below on a tall widget. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@android:id/background"
     android:layout_width="match_parent"
@@ -50,79 +52,38 @@
         android:maxLines="3"
         android:text="@string/mighty_glance_setup" />
 
+    <TextView
+        android:id="@+id/glance_limit_alert"
+        style="@style/MightyGlanceCaption"
+        android:layout_width="match_parent"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/mighty_glance_amber"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/glance_summary"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
+        android:layout_marginTop="3dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:baselineAligned="false"
         android:visibility="gone">
 
         <LinearLayout
-            android:id="@+id/glance_activity"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:gravity="center_vertical">
-            <TextView
-                android:id="@+id/glance_active_label"
-                style="@style/MightyGlanceCaption"
-                android:text="@string/mighty_glance_active" />
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-                <TextView
-                    android:id="@+id/glance_count"
-                    style="@style/MightyGlanceNumber" />
-                <ImageView
-                    android:id="@+id/glance_alert"
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:layout_marginEnd="3dp"
-                    android:src="@drawable/mighty_glance_waiting"
-                    android:importantForAccessibility="no"
-                    android:visibility="gone" />
-                <LinearLayout
-                    android:id="@+id/glance_breakdown"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical">
-                    <TextView
-                        android:id="@+id/glance_running"
-                        style="@style/MightyGlanceCaption" />
-                    <TextView
-                        android:id="@+id/glance_waiting"
-                        style="@style/MightyGlanceCaption" />
-                </LinearLayout>
-            </LinearLayout>
-        </LinearLayout>
-
-        <ImageView
-            android:layout_width="1dp"
-            android:layout_height="match_parent"
-            android:layout_marginStart="5dp"
-            android:layout_marginEnd="9dp"
-            android:background="@color/mighty_glance_line"
-            android:importantForAccessibility="no" />
-
-        <LinearLayout
             android:id="@+id/glance_today"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:orientation="vertical"
-            android:gravity="center_vertical">
+            android:orientation="vertical">
             <TextView
                 android:id="@+id/glance_today_label"
                 style="@style/MightyGlanceCaption" />
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:gravity="bottom"
                 android:orientation="horizontal">
                 <TextView
                     android:id="@+id/glance_tokens"
@@ -130,33 +91,81 @@
                 <TextView
                     android:id="@+id/glance_unit"
                     style="@style/MightyGlanceCaption"
+                    android:layout_marginBottom="2dp"
                     android:text="@string/mighty_glance_tokens" />
             </LinearLayout>
+            <LinearLayout
+                android:id="@+id/glance_activity"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/glance_active_label"
+                    style="@style/MightyGlanceCaption"
+                    android:text="@string/mighty_glance_active" />
+                <TextView
+                    android:id="@+id/glance_count"
+                    style="@style/MightyGlanceLabel"
+                    android:layout_marginStart="3dp" />
+                <TextView
+                    android:id="@+id/glance_waiting"
+                    style="@style/MightyGlanceCaption"
+                    android:layout_marginStart="6dp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout
+                android:id="@+id/glance_models"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/glance_usage"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <LinearLayout
+                android:id="@+id/glance_quotas"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+            <TextView
+                android:id="@+id/glance_quota_status"
+                style="@style/MightyGlanceCaption"
+                android:layout_marginStart="8dp"
+                android:maxWidth="132dp"
+                android:maxLines="4"
+                android:textSize="10sp" />
         </LinearLayout>
     </LinearLayout>
 
     <LinearLayout
-        android:id="@+id/glance_usage"
+        android:id="@+id/glance_week"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:visibility="gone"
         android:orientation="vertical">
         <ImageView style="@style/MightyGlanceDivider" android:contentDescription="@null" />
-        <LinearLayout
-            android:id="@+id/glance_models"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="1dp"
-            android:orientation="horizontal" />
-        <LinearLayout
-            android:id="@+id/glance_quotas"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal" />
         <TextView
-            android:id="@+id/glance_quota_status"
+            android:id="@+id/glance_week_label"
             style="@style/MightyGlanceCaption"
-            android:maxLines="2" />
+            android:text="@string/mighty_glance_week_cost" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="26dp"
+            android:layout_marginTop="3dp"
+            android:orientation="horizontal">
+            <ImageView android:id="@+id/glance_bar_0" style="@style/MightyGlanceBar" />
+            <ImageView android:id="@+id/glance_bar_1" style="@style/MightyGlanceBar" />
+            <ImageView android:id="@+id/glance_bar_2" style="@style/MightyGlanceBar" />
+            <ImageView android:id="@+id/glance_bar_3" style="@style/MightyGlanceBar" />
+            <ImageView android:id="@+id/glance_bar_4" style="@style/MightyGlanceBar" />
+            <ImageView android:id="@+id/glance_bar_5" style="@style/MightyGlanceBar" />
+            <ImageView android:id="@+id/glance_bar_6" style="@style/MightyGlanceBar" />
+        </LinearLayout>
     </LinearLayout>
 
     <LinearLayout

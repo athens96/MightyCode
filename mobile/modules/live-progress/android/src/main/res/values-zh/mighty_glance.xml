@@ -32,4 +32,12 @@
     <string name="mighty_glance_kind_bot">机器人</string>
     <string name="mighty_glance_kind_loop">循环</string>
     <string name="mighty_glance_share_hint">要查看限额，请在电脑设置中开启“向手机共享账户限额”</string>
+    <string name="mighty_glance_cost">今日费用</string>
+    <string name="mighty_glance_cost_short">费用</string>
+    <string name="mighty_glance_week_cost">过去 7 天</string>
+    <string name="mighty_glance_resets">%1$s 重置</string>
+    <string name="mighty_glance_limit_alert">%1$s %2$s 已用 %3$s%% · %4$s 重置</string>
+    <string name="mighty_glance_today_bar">今天</string>
+    <string name="mighty_glance_tasks_tiny">任务</string>
+    <string name="mighty_glance_waiting_tiny">待确认 %1$s</string>
 </resources>

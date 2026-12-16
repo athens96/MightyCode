@@ -32,4 +32,12 @@
     <string name="mighty_glance_kind_bot">봇</string>
     <string name="mighty_glance_kind_loop">루프</string>
     <string name="mighty_glance_share_hint">한도를 보려면 컴퓨터 설정에서 ‘휴대폰에 계정 한도 공유’를 켜세요</string>
+    <string name="mighty_glance_cost">오늘 비용</string>
+    <string name="mighty_glance_cost_short">비용</string>
+    <string name="mighty_glance_week_cost">지난 7일</string>
+    <string name="mighty_glance_resets">%1$s 초기화</string>
+    <string name="mighty_glance_limit_alert">%1$s %2$s %3$s%% 사용 · %4$s 초기화</string>
+    <string name="mighty_glance_today_bar">오늘</string>
+    <string name="mighty_glance_tasks_tiny">작업</string>
+    <string name="mighty_glance_waiting_tiny">확인 %1$s</string>
 </resources>

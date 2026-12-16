@@ -9,20 +9,30 @@ import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.net.toUri
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
 import java.util.Date
 import kotlin.math.roundToInt
 
-/** Medium and large use the same counts. The number of visible task rows never changes the total. */
+/**
+ * MC-431 (option C, usage and limits). Today's cost and its models on the left, the account limits as rings on the right;
+ * a tall widget adds a limit alert, the last seven days' cost and the task list. Cost comes first; a computer that sends
+ * no cost (an older version) shows tokens instead. Every size shows the same counts.
+ */
 internal class HomeWidgetViews(
   private val context: Context,
   private val snapshot: HomeSnapshot?,
   private val now: Long,
 ) {
-  private val compact = CompactDecimalFormat.getInstance(
-    context.resources.configuration.locales[0], CompactDecimalFormat.CompactStyle.SHORT,
-  ).apply { maximumFractionDigits = 1 }
+  private val locale = context.resources.configuration.locales[0]
+  private val compact = CompactDecimalFormat.getInstance(locale, CompactDecimalFormat.CompactStyle.SHORT)
+    .apply { maximumFractionDigits = 1 }
+  private val symbols = DecimalFormatSymbols.getInstance(locale)
+  private val cents = DecimalFormat("#,##0.00", symbols)
+  private val dollars = DecimalFormat("#,##0", symbols)
   private val time = DateFormat.getTimeFormat(context)
   private val date = DateFormat.getMediumDateFormat(context)
+  private val day = java.text.SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "MMMd"), locale)
   private val all = "mightycode://glance"
   private val usage = "$all?view=usage"
   private val amber = context.getColor(R.color.mighty_glance_amber)
@@ -44,37 +54,63 @@ internal class HomeWidgetViews(
     ))
   }
 
-  private class Layout(width: Int, height: Int, scale: Float) {
+  /** US dollars as the agents report them: cents below $1,000, whole dollars above. */
+  private fun money(usd: Double) = "$" + (if (usd >= 1000) dollars else cents).format(usd)
+
+  private class Layout(width: Int, height: Int, private val scale: Float) {
     val expanded = scale > 1.05f
     val largeText = scale >= 1.35f
     val tight = height < 128 || expanded
-    val compactColumns = width < WIDE || expanded
-    val showUsage = height >= 220 || !expanded || (height >= 128 && !largeText)
-    val showModels = height >= 316 || (height >= 288 && !largeText) || (height >= 110 && !expanded)
+    val wide = width >= WIDE
+    val tall = height >= 250
+    val rings = if (wide && !largeText) 2 else 1
+    val bigRing = tall && !expanded
+    val ringLabel = height >= 110 && !largeText
+    val ringReset = height >= 128 && !expanded
+    // Large text stacks the amount and the activity line; below 160dp the label above them no longer fits.
+    val todayLabel = !(largeText && height < 160)
+    val models = when {
+      expanded -> 0
+      tall -> 2
+      height >= 128 -> if (wide) 2 else 1
+      height >= 110 && wide -> 1
+      else -> 0
+    }
+    // The alert line and the week chart take two task rows, so only the tallest sizes show them.
+    val extras = height >= 316 && !expanded
     val padding = when {
       height < 128 -> 1
       tight || height < 220 -> 3
       else -> 8
     }
-    // MC-430: as many rows as the height left under the header, the counts, the usage block and the list title holds,
-    // so a tall widget lists more work instead of centering three rows in empty space.
-    val rows = when {
-      height < 250 -> 0
+
+    /** As many task rows as the height left under the header, the summary, the alert, the chart and the list title holds. */
+    fun rows(height: Int, alert: Boolean, week: Boolean) = when {
+      !tall -> 0
       largeText -> if (height >= 300) 2 else 1
       // Enlarged text makes every row taller than ROW, so it keeps the fixed counts that fit at that size.
       expanded -> if (height >= 316) 3 else 2
-      else -> ((height - 2 * padding - HEADER - SUMMARY - (if (showUsage) USAGE else 0) - LIST_TITLE) / ROW)
-        .coerceIn(if (height >= 288) 3 else 2, HomeSnapshot.MAX_TASKS)
+      // Text a little above 1x still grows each text block, so the fixed heights grow with it.
+      else -> {
+        val grow = scale.coerceAtLeast(1f)
+        val used = (SUMMARY + (if (alert) ALERT else 0) + (if (week) WEEK else 0) + LIST_TITLE) * grow
+        ((height - 2 * padding - HEADER - used) / (ROW * grow)).toInt().coerceIn(1, HomeSnapshot.MAX_TASKS)
+      }
     }
   }
 
   companion object {
     const val WIDE = 290
     private const val HEADER = 22
-    private const val SUMMARY = 50
-    private const val USAGE = 46
+    private const val SUMMARY = 96
+    private const val ALERT = 17
+    private const val WEEK = 48
     private const val LIST_TITLE = 31
     private const val ROW = 40
+    private val BARS = intArrayOf(
+      R.id.glance_bar_0, R.id.glance_bar_1, R.id.glance_bar_2, R.id.glance_bar_3,
+      R.id.glance_bar_4, R.id.glance_bar_5, R.id.glance_bar_6,
+    )
   }
 
   fun render(height: Int, scale: Float, width: Int = 230) = RemoteViews(context.packageName, R.layout.mighty_glance).apply {
@@ -91,7 +127,8 @@ internal class HomeWidgetViews(
     show(R.id.glance_empty, !available)
     show(R.id.glance_summary, available)
     show(R.id.glance_tasks, false)
-    show(R.id.glance_usage, available && layout.showUsage)
+    show(R.id.glance_week, false)
+    show(R.id.glance_limit_alert, false)
     // A launcher may reapply these actions to the previous layout. Remove old rows even when the
     // new state hides the section, especially after a sharing change or widget resize.
     removeAllViews(R.id.glance_models)
@@ -110,7 +147,7 @@ internal class HomeWidgetViews(
       // Prioritize the clock on a launcher's minimum width. TalkBack retains the full context.
       val stamp = "$last $stale".trim()
       val shortHeader = largeText && height < 110
-      setTextViewText(R.id.glance_connected, if (largeText || stale.isNotEmpty()) count else range)
+      setTextViewText(R.id.glance_connected, if (largeText || stale.isNotEmpty() || !layout.wide) count else range)
       size(R.id.glance_connected, if (shortHeader) 9 else 11)
       setTextColor(R.id.glance_connected, if (data.connected < data.totalHosts) amber else secondary)
       setTextViewText(R.id.glance_time, stamp)
@@ -127,71 +164,97 @@ internal class HomeWidgetViews(
       link(R.id.glance_empty, all, message)
       return@apply
     }
-    summary(data, layout)
-    if (layout.showUsage) usageRows(data, layout)
-    if (layout.rows > 0) taskRows(data, layout.rows, layout.expanded)
+    today(data, layout)
+    activity(data, layout)
+    val quotas = data.visibleQuotas(now)
+    rings(data, quotas, layout)
+    val alert = layout.extras && limitAlert(quotas)
+    val week = layout.extras && week(data)
+    val rows = layout.rows(height, alert, week)
+    if (rows > 0) taskRows(data, rows, largeText)
   }
 
-  private fun RemoteViews.summary(value: HomeSnapshot, layout: Layout) {
-    val expanded = layout.expanded
-    val largeText = layout.largeText
-    val show = value.showTasks(now)
-    val count = if (show) value.active.toString() else text(R.string.mighty_glance_unavailable)
-    val running = "${text(R.string.mighty_glance_running)} ${value.active - value.needsAttention}"
-    val waiting = "${text(R.string.mighty_glance_waiting)} ${value.needsAttention}"
-    val label = text(if (expanded) R.string.mighty_glance_active_short else R.string.mighty_glance_active)
-    setTextViewText(R.id.glance_active_label, label)
-    setTextViewText(R.id.glance_count, count)
-    setTextViewText(R.id.glance_running, running)
-    setTextViewText(R.id.glance_waiting, if (expanded) value.needsAttention.toString() else waiting)
-    setTextColor(R.id.glance_waiting, if (value.needsAttention > 0) amber else secondary)
-    show(R.id.glance_alert, show && expanded && value.needsAttention > 0)
-    show(R.id.glance_breakdown, show)
-    show(R.id.glance_running, !layout.tight)
-    show(R.id.glance_waiting, !expanded || value.needsAttention > 0)
-    size(R.id.glance_active_label, if (largeText) 10 else 11)
-    val numberSize = if (largeText) 14 else if (layout.tight) 15 else 22
-    size(R.id.glance_count, if (!show) 13 else if (count.length > 3) minOf(16, numberSize) else numberSize)
-    val description = text(R.string.mighty_glance_active) + " " + if (show) "$count. $running. $waiting" else count
-    link(R.id.glance_activity, all, description)
+  /** The reset moment as a clock time today or a short date, never a countdown that goes stale between updates. */
+  private fun resetText(at: Long): String =
+    if (at - now < 20 * 60 * 60_000L) time.format(Date(at)) else day.format(Date(at))
 
-    val hasTokens = value.showTokens(now)
-    val today = text(R.string.mighty_glance_today)
-    val models = "${text(R.string.mighty_glance_models)} ${value.modelCount}"
-    val units = text(R.string.mighty_glance_tokens)
-    val amount = if (hasTokens) compact.format(value.tokens) else
-      text(if (value.tokens == null) R.string.mighty_glance_unavailable else R.string.mighty_glance_expired)
-    val todayLabel = when {
-      expanded -> text(R.string.mighty_glance_today_short)
-      hasTokens && !layout.tight -> "${if (layout.compactColumns) text(R.string.mighty_glance_today_short) else today} · $models"
-      else -> today
+  private fun period(quota: HomeSnapshot.Quota) = when (quota.period) {
+    "5h" -> text(R.string.mighty_glance_hours)
+    "7d" -> text(R.string.mighty_glance_week)
+    else -> quota.period
+  }
+
+  private fun RemoteViews.today(value: HomeSnapshot, layout: Layout) {
+    val showCost = value.showCost(now)
+    val showTokens = !showCost && value.showTokens(now)
+    val known = showCost || showTokens
+    val label = when {
+      showCost -> text(if (layout.wide && !layout.expanded) R.string.mighty_glance_cost else R.string.mighty_glance_cost_short)
+      layout.expanded -> text(R.string.mighty_glance_today_short)
+      else -> text(R.string.mighty_glance_today)
     }
-    setTextViewText(R.id.glance_today_label, todayLabel)
-    size(R.id.glance_today_label, if (largeText) 10 else 11)
+    val amount = when {
+      showCost -> money(requireNotNull(value.cost))
+      showTokens -> compact.format(value.tokens)
+      else -> text(if (value.tokens == null && value.cost == null) R.string.mighty_glance_unavailable else R.string.mighty_glance_expired)
+    }
+    setTextViewText(R.id.glance_today_label, label)
+    show(R.id.glance_today_label, layout.todayLabel)
+    size(R.id.glance_today_label, if (layout.largeText) 10 else 11)
     setTextViewText(R.id.glance_tokens, amount)
-    size(R.id.glance_tokens, if (!hasTokens) 13 else if (amount.length > 6) minOf(16, numberSize) else numberSize)
-    show(R.id.glance_unit, hasTokens && !layout.compactColumns)
-    link(R.id.glance_today, usage, if (hasTokens) "$today. $models. ${value.tokens} $units" else "$today. $amount")
+    val numberSize = if (layout.largeText) 14 else if (layout.tight) 18 else if (layout.bigRing) 26 else 22
+    size(R.id.glance_tokens, if (!known) 13 else if (amount.length > 7) minOf(16, numberSize) else numberSize)
+    show(R.id.glance_unit, showTokens && layout.wide && !layout.expanded)
+    val units = text(R.string.mighty_glance_tokens)
+    val spoken = mutableListOf(
+      when {
+        showCost -> "${text(R.string.mighty_glance_cost)} $amount"
+        showTokens -> "${text(R.string.mighty_glance_today)}. ${value.tokens} $units"
+        else -> "${text(R.string.mighty_glance_today)}. $amount"
+      },
+    )
+    val models = if (known) value.models.take(layout.models) else emptyList()
+    show(R.id.glance_models, models.isNotEmpty())
+    for (model in models) {
+      val row = RemoteViews(context.packageName, R.layout.mighty_glance_metric)
+      val cost = model.cost
+      val share = if (showCost && cost != null) money(cost) else compact.format(model.tokens)
+      row.setTextViewText(R.id.glance_label, model.label)
+      row.setTextViewText(R.id.glance_amount, share)
+      addView(R.id.glance_models, row)
+      spoken += if (showCost && cost != null) "${model.label} $share" else "${model.label} ${model.tokens} $units"
+    }
+    link(R.id.glance_today, usage, spoken.joinToString(". "))
   }
 
-  // Keep model tokens and account limits separate, especially when a provider has multiple login profiles.
-  private fun RemoteViews.usageRows(value: HomeSnapshot, layout: Layout) {
+  private fun RemoteViews.activity(value: HomeSnapshot, layout: Layout) {
+    val show = value.showTasks(now)
+    setTextViewText(R.id.glance_active_label, text(R.string.mighty_glance_tasks_tiny))
+    setTextViewText(R.id.glance_count, if (show) value.active.toString() else text(R.string.mighty_glance_unavailable))
+    // Large text keeps only the amber number; the spoken label below still says what it counts.
+    val waiting = if (layout.largeText) value.needsAttention.toString()
+      else context.getString(R.string.mighty_glance_waiting_tiny, value.needsAttention.toString())
+    setTextViewText(R.id.glance_waiting, waiting)
+    setTextColor(R.id.glance_waiting, amber)
+    show(R.id.glance_waiting, show && value.needsAttention > 0)
+    size(R.id.glance_active_label, if (layout.largeText) 10 else 11)
+    size(R.id.glance_count, if (layout.largeText) 10 else 12)
+    size(R.id.glance_waiting, if (layout.largeText) 10 else 11)
+    val running = "${text(R.string.mighty_glance_running)} ${value.active - value.needsAttention}"
+    val attention = "${text(R.string.mighty_glance_waiting)} ${value.needsAttention}"
+    val spoken = text(R.string.mighty_glance_active) + " " +
+      if (show) "${value.active}. $running. $attention" else text(R.string.mighty_glance_unavailable)
+    link(R.id.glance_activity, all, spoken)
+  }
+
+  // Each limit keeps its own source and age. Limits are never combined across login profiles or computers.
+  private fun RemoteViews.rings(value: HomeSnapshot, quotas: List<HomeSnapshot.Quota>, layout: Layout) {
     val spoken = mutableListOf<String>()
-    val models = if (layout.showModels && value.showTokens(now)) value.models else emptyList()
-    val quotas = value.visibleQuotas(now)
-    show(R.id.glance_models, models.isNotEmpty())
-    show(R.id.glance_quotas, quotas.isNotEmpty())
-    show(R.id.glance_quota_status, quotas.isEmpty())
-    for (model in models) {
-      val metric = RemoteViews(context.packageName, R.layout.mighty_glance_metric)
-      metric.setTextViewText(R.id.glance_label, model.label)
-      metric.setTextViewText(R.id.glance_amount, compact.format(model.tokens))
-      metric.show(R.id.glance_meter, false)
-      addView(R.id.glance_models, metric)
-      spoken += "${model.label} ${model.tokens} ${text(R.string.mighty_glance_tokens)}"
-    }
+    val shown = quotas.take(layout.rings)
+    show(R.id.glance_quotas, shown.isNotEmpty())
+    show(R.id.glance_quota_status, shown.isEmpty())
     val used = text(R.string.mighty_glance_used)
-    if (quotas.isEmpty()) {
+    if (shown.isEmpty()) {
       // MC-430: limits the computer does not share say where to turn them on, not just "not shared".
       val line = when (value.quotaState) {
         "private" -> text(R.string.mighty_glance_share_hint)
@@ -201,27 +264,63 @@ internal class HomeWidgetViews(
       setTextViewText(R.id.glance_quota_status, line)
       spoken += line
     }
-    for (quota in quotas) {
-      val period = when (quota.period) {
-        "5h" -> text(R.string.mighty_glance_hours)
-        "7d" -> text(R.string.mighty_glance_week)
-        else -> quota.period
-      }
-      val metric = RemoteViews(context.packageName, R.layout.mighty_glance_metric)
+    for (quota in shown) {
+      val cell = RemoteViews(context.packageName, if (layout.bigRing) R.layout.mighty_glance_ring_large else R.layout.mighty_glance_ring)
       val percent = quota.usedPercent.roundToInt()
       val stale = now >= quota.staleAt
-      val marker = text(if (stale) R.string.mighty_glance_stale else R.string.mighty_glance_usedshort)
-      val short = layout.compactColumns && quotas.size > 1
-      metric.setTextViewText(R.id.glance_label, "${quota.label} ${if (short) quota.period else period}")
-      metric.size(R.id.glance_label, 11)
-      metric.setTextViewText(R.id.glance_amount, if (short && !stale) "$percent%" else "$percent% $marker")
-      metric.setTextColor(R.id.glance_amount, if (percent >= 80 || stale) amber else blue)
-      metric.setProgressBar(R.id.glance_meter, 100, percent, false)
-      addView(R.id.glance_quotas, metric)
+      val warn = percent >= 80 || stale
+      cell.show(R.id.glance_ring, !warn)
+      cell.show(R.id.glance_ring_warn, warn)
+      cell.setProgressBar(if (warn) R.id.glance_ring_warn else R.id.glance_ring, 100, percent, false)
+      cell.setTextViewText(R.id.glance_percent, "$percent%")
+      cell.setTextColor(R.id.glance_percent, if (warn) amber else blue)
+      if (layout.largeText) cell.size(R.id.glance_percent, 9)
+      val name = "${quota.label} ${period(quota)}"
+      cell.setTextViewText(R.id.glance_label, name)
+      cell.show(R.id.glance_label, layout.ringLabel)
+      val reset = when {
+        stale -> text(R.string.mighty_glance_stale)
+        quota.resetsAt != null -> context.getString(R.string.mighty_glance_resets, resetText(quota.resetsAt))
+        else -> ""
+      }
+      cell.setTextViewText(R.id.glance_reset, reset)
+      cell.setTextColor(R.id.glance_reset, if (stale) amber else secondary)
+      cell.show(R.id.glance_reset, layout.ringReset && reset.isNotEmpty())
+      addView(R.id.glance_quotas, cell)
       val measured = Date(quota.measuredAt)
-      spoken += "${quota.label}. $period. $used $percent% $marker. ${text(R.string.mighty_glance_timestamp)} ${date.format(measured)} ${time.format(measured)}"
+      val marker = text(if (stale) R.string.mighty_glance_stale else R.string.mighty_glance_usedshort)
+      spoken += "$name. $used $percent% $marker. $reset. ${text(R.string.mighty_glance_timestamp)} ${date.format(measured)} ${time.format(measured)}"
     }
     link(R.id.glance_usage, usage, spoken.joinToString(". "))
+  }
+
+  /** A fresh limit at 80% or more gets a line of its own on a tall widget. */
+  private fun RemoteViews.limitAlert(quotas: List<HomeSnapshot.Quota>): Boolean {
+    val quota = quotas.filter { now < it.staleAt && it.usedPercent >= 80 }.maxByOrNull { it.usedPercent } ?: return false
+    val percent = quota.usedPercent.roundToInt().toString()
+    val line = quota.resetsAt?.let {
+      context.getString(R.string.mighty_glance_limit_alert, quota.label, period(quota), percent, resetText(it))
+    } ?: "${quota.label} ${period(quota)} $percent%"
+    setTextViewText(R.id.glance_limit_alert, line)
+    show(R.id.glance_limit_alert, true)
+    link(R.id.glance_limit_alert, usage, line)
+    return true
+  }
+
+  /** The last seven days' cost, today highlighted. Bar heights are relative to the week's largest day. */
+  private fun RemoteViews.week(value: HomeSnapshot): Boolean {
+    val days = value.week ?: return false
+    if (!value.showCost(now)) return false
+    val top = days.maxOrNull()?.takeIf { it > 0 } ?: 1.0
+    days.forEachIndexed { i, usd ->
+      val bar = BARS[i]
+      setImageViewResource(bar, if (i == days.lastIndex) R.drawable.mighty_glance_bar_today else R.drawable.mighty_glance_bar)
+      setInt(bar, "setImageLevel", ((usd / top) * 10_000).roundToInt().coerceIn(300, 10_000))
+    }
+    show(R.id.glance_week, true)
+    val spoken = days.mapIndexed { i, usd -> if (i == days.lastIndex) "${text(R.string.mighty_glance_today_bar)} ${money(usd)}" else money(usd) }
+    link(R.id.glance_week, usage, "${text(R.string.mighty_glance_week_cost)}. ${spoken.joinToString(", ")}")
+    return true
   }
 
   private fun RemoteViews.taskRows(value: HomeSnapshot, maximum: Int, largeText: Boolean) {

@@ -32,4 +32,12 @@
     <string name="mighty_glance_kind_bot">ボット</string>
     <string name="mighty_glance_kind_loop">ループ</string>
     <string name="mighty_glance_share_hint">上限を表示するには、コンピューターの設定で「スマートフォンにアカウントの利用上限を共有」をオンにしてください</string>
+    <string name="mighty_glance_cost">今日のコスト</string>
+    <string name="mighty_glance_cost_short">コスト</string>
+    <string name="mighty_glance_week_cost">過去7日間</string>
+    <string name="mighty_glance_resets">%1$sにリセット</string>
+    <string name="mighty_glance_limit_alert">%1$s %2$s %3$s%% 使用 · %4$sにリセット</string>
+    <string name="mighty_glance_today_bar">今日</string>
+    <string name="mighty_glance_tasks_tiny">作業</string>
+    <string name="mighty_glance_waiting_tiny">確認 %1$s</string>
 </resources>
