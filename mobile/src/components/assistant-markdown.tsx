@@ -11,14 +11,20 @@ import { resultReference } from '@/lib/result-files';
 import { headingFontFamily, monoFontFamily, radius, spacing, usePalette, useStyles, type Palette } from '@/theme';
 
 /**
- * Bare URLs become links, a single
- * newline stays a line break (CLI answers are written for a terminal, not for a
- * paragraph-joining renderer), and raw HTML is shown as text rather than parsed.
+ * Bare URLs become links, newlines stay line breaks, and raw HTML stays text.
  */
 const parser = MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false });
 // Only answers can resolve file: destinations against the host's verified file list.
 const answerParser = MarkdownIt(parser.options);
 answerParser.validateLink = (url: string) => /^file:\/\/\/(?!\/)/i.test(url) || parser.validateLink(url);
+// Linkify would turn README.md into http://README.md and split that name off the
+// end of a Windows path. Keep file tokens whole without disabling bare domains.
+const matchLinks = answerParser.linkify.match.bind(answerParser.linkify);
+const sourceName = /^[^/?#]+\.(?:md|rs|sh|py|js|ts|rb|go|kt|cs|cc|pl|mm)(?::\d+)?(?:[?#].*)?$/i;
+answerParser.linkify.match = (text: string) =>
+  matchLinks(text)?.filter(({ schema, index, raw }: { schema: string; index: number; raw: string }) =>
+    schema || (text[index - 1] !== '\\' && !sourceName.test(raw)),
+  );
 
 /** A table cell's fixed width, so the columns line up across rows inside the sideways scroller. */
 const CELL_WIDTH = 140;
@@ -261,9 +267,9 @@ export const imageRule: NonNullable<RenderRules[string]> = (node, _children, _pa
 function referenceLabel(node: ASTNode): string {
   if (node.type === 'image') {
     const alt = node.attributes?.alt;
-    return (typeof alt === 'string' && alt.trim()) || node.content.trim();
+    if (typeof alt === 'string' && alt.trim()) return alt.trim();
   }
-  return node.content || node.children.map(referenceLabel).join('');
+  return node.children.length ? node.children.map(referenceLabel).join('') : node.content;
 }
 
 /** A remote image is a link labelled with its host. It is never loaded in the reply. */
@@ -295,8 +301,7 @@ function referenceRules({ resultFiles, workspacePath, onOpenFile }: ResultLinks)
     const url: string = image ? node.attributes.src : node.attributes.href;
     const host = image ? remoteImageHost(url) : undefined;
     const label = referenceLabel(node).trim() || (host ? t('images.remote') : '');
-    // Linkify interprets names such as README.md as web domains. A known file wins for
-    // those inferred links only. An explicit link always uses its destination.
+    // An exact file wins over an inferred domain. An explicit link always uses its destination.
     const inferred = node.markup === 'linkify' && resultFiles?.length ? lookup(label) : undefined;
     const local = inferred?.file ? inferred : lookup(url);
     if (image && !local && !host) return imageRule(node, children, parents, styles);

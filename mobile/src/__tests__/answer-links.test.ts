@@ -84,6 +84,53 @@ describe('result links in the real phone Markdown renderer', () => {
     expect(root.findAllByType(Image)).toHaveLength(0);
   });
 
+  it('does not invent websites from file names or Windows path segments and preserves ordinary web addresses', () => {
+    const root = show({
+      text: [
+        'README.md', 'README.md#help', 'script.sh', 'C:\\Other\\README.md', 'C:\\Other\\example.com',
+        'example.com', 'www.example.org', 'naver.com', 'https://example.md', '[문서](https://example.com/README.md)',
+        'example.com/docs/read.md',
+      ].join('\n'),
+    });
+    expect(words(root)).toContain('C:\\Other\\README.md');
+    act(() => links().forEach((item) => item.props.onPress()));
+    expect(openURL.mock.calls).toEqual([
+      ['http://example.com'], ['http://www.example.org'], ['http://naver.com'],
+      ['https://example.md'], ['https://example.com/README.md'], ['http://example.com/docs/read.md'],
+    ]);
+  });
+
+  it('uses an entire Windows path, even if the file name on its own looks like a domain', () => {
+    const readme = { path: 'README.md' };
+    const onOpenFile = jest.fn();
+    show({
+      text: 'C:\\Work\\README.md\nC:\\Other\\README.md\nREADME.md:3',
+      resultFiles: [readme],
+      workspacePath: 'C:\\Work',
+      onOpenFile,
+    });
+    expect(links().map(words)).toEqual(['C:\\Work\\README.md', 'README.md:3']);
+    act(() => links().forEach((item) => item.props.onPress()));
+    expect(onOpenFile.mock.calls).toEqual([[readme], [readme]]);
+    expect(openURL).not.toHaveBeenCalled();
+  });
+
+  it('gives a sandbox artifact a name without treating it as a workspace file', () => {
+    const onOpenFile = jest.fn();
+    const root = show({
+      text: [
+        '![](sandbox:/mnt/data/phone.png?sig=secret)', '[](sandbox:/mnt/data/첫%20시안.html)',
+        '![](sandbox:/mnt/data/a%2Fb.png)', '![](sandbox:/mnt/data/a%E2%80%AEgnp.exe)',
+      ].join('\n'),
+      resultFiles: [{ path: 'phone.png' }, { path: '첫 시안.html' }],
+      onOpenFile,
+    });
+    expect(words(root)).toMatch(/phone\.png.*첫 시안\.html/s);
+    expect(words(root)).not.toMatch(/mnt|secret|a\/b|\u202e/);
+    expect(links()).toHaveLength(0);
+    expect(openURL).not.toHaveBeenCalled();
+  });
+
   it('does not guess a result file from an unrelated path, a traversal or another scheme', () => {
     const onOpenFile = jest.fn();
     show({

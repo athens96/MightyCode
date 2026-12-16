@@ -10,6 +10,9 @@ import { MAX_RUN_RESULT_FILES, type MobileResultFile } from '@/api/types';
 export const RESULT_FILES_FOLDED = 5;
 /** The longest path the file preview route takes, in UTF-8 bytes (docs/mobile-remote.md "파일"). */
 export const MAX_RESULT_FILE_PATH_BYTES = 4096;
+// Percent-decoding a destination can introduce control and direction marks after the
+// answer has already passed through the normal display-text filter.
+const unsafePath = /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/;
 
 function utf8Bytes(text: string): number {
   let bytes = 0;
@@ -25,7 +28,7 @@ function utf8Bytes(text: string): number {
  * `..` component, no NUL, no backslash, at most `MAX_RESULT_FILE_PATH_BYTES`.
  */
 function previewablePath(path: string): boolean {
-  if (path.length === 0 || path.includes('\0') || path.includes('\\') || utf8Bytes(path) > MAX_RESULT_FILE_PATH_BYTES) return false;
+  if (path.length === 0 || unsafePath.test(path) || path.includes('\\') || utf8Bytes(path) > MAX_RESULT_FILE_PATH_BYTES) return false;
   return path.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..');
 }
 
@@ -42,7 +45,8 @@ export function parseResultFiles(raw: unknown): MobileResultFile[] | undefined {
     if (files.length >= MAX_RUN_RESULT_FILES) break;
     if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
     const { path, line } = item as Record<string, unknown>;
-    if (typeof path !== 'string' || !previewablePath(path) || seen.has(path)) continue;
+    // The workspace resolver also refuses drive letters, alternate streams and schemes.
+    if (typeof path !== 'string' || path.includes(':') || !previewablePath(path) || seen.has(path)) continue;
     seen.add(path);
     const file: MobileResultFile = { path };
     if (typeof line === 'number' && Number.isInteger(line) && line > 0) file.line = line;
@@ -62,18 +66,30 @@ export function resultReference(
   workspacePath?: string,
 ): { path: string; file?: MobileResultFile } | undefined {
   if (!destination || destination.length > MAX_RESULT_FILE_PATH_BYTES * 3 || destination.startsWith('#')) return undefined;
+  // A sandbox reference belongs to another filesystem. Keep a name for the
+  // reader without looking up a same-named file here or revealing its query.
+  if (/^sandbox:\/(?!\/)/i.test(destination)) {
+    const source = destination.split(/[?#]/, 1)[0]!;
+    try {
+      const name = decodeURIComponent(source.slice(source.lastIndexOf('/') + 1));
+      return previewablePath(name) && !/[/:?#]/.test(name) ? { path: name } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   // Classify schemes before decoding. An invalid percent escape in a web image
   // must not turn its URL into a file label or leak an otherwise hidden source.
   const fileUrl = /^file:\/\/\/(?!\/)/i.test(destination);
   const drive = /^[a-z]:(?:[/\\]|%5c)/i.test(destination);
-  if (!fileUrl && !drive && /^[a-z][a-z0-9.+-]*:/i.test(destination)) return undefined;
+  const rootFileLine = /^[^/:]+\.\w{1,12}:[1-9]\d{0,5}$/.test(destination);
+  if (!fileUrl && !drive && !rootFileLine && /^[a-z][a-z0-9.+-]*:/i.test(destination)) return undefined;
   let path: string;
   try {
     path = decodeURIComponent(fileUrl ? destination.slice('file://'.length) : destination).replace(/\\/g, '/');
   } catch {
     return { path: destination };
   }
-  if (/[\u0000-\u001f\u007f]/.test(path)) return { path: destination };
+  if (unsafePath.test(path)) return { path: destination };
   if (fileUrl) path = path.replace(/^\/([A-Za-z]:\/)/, '$1');
   if (path.startsWith('//')) return undefined;
   if (path.startsWith('/') || /^[A-Za-z]:\//.test(path)) {
