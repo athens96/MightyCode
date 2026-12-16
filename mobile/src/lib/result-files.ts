@@ -80,7 +80,7 @@ export function resultReference(
   // Classify schemes before decoding. An invalid percent escape in a web image
   // must not turn its URL into a file label or leak an otherwise hidden source.
   const fileUrl = /^file:\/\/\/(?!\/)/i.test(destination);
-  const drive = /^[a-z]:(?:[/\\]|%5c)/i.test(destination);
+  const drive = /^[a-z]:(?:[/\\]|%5c|%2f)/i.test(destination);
   const rootFileLine = /^[^/:]+\.\w{1,12}:[1-9]\d{0,5}$/.test(destination);
   if (!fileUrl && !drive && !rootFileLine && /^[a-z][a-z0-9.+-]*:/i.test(destination)) return undefined;
   let path: string;

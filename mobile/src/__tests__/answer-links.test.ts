@@ -104,14 +104,14 @@ describe('result links in the real phone Markdown renderer', () => {
     const readme = { path: 'README.md' };
     const onOpenFile = jest.fn();
     show({
-      text: 'C:\\Work\\README.md\nC:\\Other\\README.md\nREADME.md:3',
+      text: 'C:\\Work\\README.md\nC:\\Other\\README.md\nREADME.md:3\n[창](C:%2fWork%2FREADME.md)',
       resultFiles: [readme],
       workspacePath: 'C:\\Work',
       onOpenFile,
     });
-    expect(links().map(words)).toEqual(['C:\\Work\\README.md', 'README.md:3']);
+    expect(links().map(words)).toEqual(['C:\\Work\\README.md', 'README.md:3', '창 (README.md)']);
     act(() => links().forEach((item) => item.props.onPress()));
-    expect(onOpenFile.mock.calls).toEqual([[readme], [readme]]);
+    expect(onOpenFile.mock.calls).toEqual([[readme], [readme], [readme]]);
     expect(openURL).not.toHaveBeenCalled();
   });
 
