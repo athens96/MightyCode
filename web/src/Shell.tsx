@@ -45,7 +45,7 @@ export function Shell({ desk, computers, start, content }: Props) {
       {host && <div className="status" role="status">
         <span className={'dot ' + view.kind}/>
         {view.kind === 'online' ? t('settings.mobileRemote.connectedBadge') :
-          view.kind === 'error' ? w('disconnect') : view.kind === 'pending' ? w('pending') : w('loading')}
+          view.kind === 'error' ? w('disconnected') : view.kind === 'pending' ? w('pending') : w('loading')}
       </div>}
       {host && <button className="plain iconBtn" aria-label={w('disconnect')} title={w('disconnect')} onClick={desk.disconnect}><Icon name="x" size={18}/></button>}
     </header>
@@ -53,7 +53,7 @@ export function Shell({ desk, computers, start, content }: Props) {
       <section className="intro">
         <span className="eyebrow"><Icon name="shield" size={16}/>{w('private')}</span>
         <h1>{w('first')}</h1><p>{w('intro')}</p>
-        <ol><li>{w('setup')}</li><li>{w('approval')}</li></ol>
+        <ol><li>{w('setup')}</li><li>{w('linkHow')}</li><li>{w('approval')}</li></ol>
         <small>{w('web')} {__WEB_BUILD__}</small>
       </section>
       <section className="panel setup">

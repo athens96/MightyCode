@@ -10,10 +10,10 @@ type Confirm = {title:Word; item:string; run:()=>Promise<unknown>; exit?:boolean
 export function useAccount(desk:Desk,onClear:()=>void) {
   const [account,setAccount]=useState<Account>()
   const [busy,setBusy]=useState(true)
-  const [error,setError]=useState<ReturnType<typeof reason>>()
+  const [error,setError]=useState<ReturnType<typeof reason> | 'linkSlow'>()
   const [recovery,setRecovery]=useState('')
   const [candidate,setCandidate]=useState<{host:Preview;code:string}>()
-  const [linked,setLinked]=useState<string>()
+  const [linked,setLinked]=useState<{serverId:string;until:number}>()
   const [confirm,setConfirm]=useState<Confirm>()
   const channel=useRef<BroadcastChannel|null>(null)
   const generation=useRef(0)
@@ -51,7 +51,7 @@ export function useAccount(desk:Desk,onClear:()=>void) {
       if(current!==generation.current)return
       if(account && next.account!==account.account)clear()
       setAccount(next)
-      if(next.computers.some(c=>c.serverId===linked))setLinked(undefined)
+      if(next.computers.some(c=>c.serverId===linked?.serverId))setLinked(undefined)
     }catch(error){
       if(initial && error instanceof Unauthorized)return
       throw error
@@ -66,10 +66,20 @@ export function useAccount(desk:Desk,onClear:()=>void) {
     return ()=>{generation.current++;channel.current?.close()}
   },[desk])
   useEffect(()=>{
-    if(!linked || busy || !account || error)return
-    const timer=setTimeout(()=>{setLinked(undefined);void run(()=>refresh())},4500)
-    return ()=>clearTimeout(timer)
-  },[linked,busy,account,error])
+    if(!linked || busy || !account || error || confirm || candidate)return
+    let checking=false
+    const timer=setInterval(()=>{
+      if(checking)return
+      if(Date.now()>=linked.until){
+        setLinked(undefined)
+        setError('linkSlow')
+        return
+      }
+      checking=true
+      void run(()=>refresh()).finally(()=>{checking=false})
+    },3000)
+    return ()=>clearInterval(timer)
+  },[linked,busy,account,error,confirm,candidate])
 
   function login(type:'login'|'register'|'recover',code?:string){
     void run(async()=>{
@@ -118,8 +128,10 @@ export function useAccount(desk:Desk,onClear:()=>void) {
         <p>{w(confirm.title==='deleteAccount'?'deleteHelp':'removeHelp')}</p>
         <div className="actions">
           <button className="danger" onClick={()=>void run(async()=>{
+            const current=generation.current
             setConfirm(undefined)
             await confirm.run()
+            if(current!==generation.current)return
             if(confirm.exit)exit()
             else await refresh()
           })}>{w('confirm')}</button>
@@ -131,9 +143,10 @@ export function useAccount(desk:Desk,onClear:()=>void) {
           <p>{w('match')}</p><code>{candidate.host.fingerprint}</code>
           <div className="actions">
             <button className="primary" onClick={()=>void run(async()=>{
+              const current=generation.current
               setCandidate(undefined)
               await account.confirm(candidate.code,candidate.host)
-              setLinked(candidate.host.serverId)
+              if(current===generation.current)setLinked({serverId:candidate.host.serverId,until:Date.now()+30000})
             })}>{w('confirmLink')}</button>
             <button onClick={()=>setCandidate(undefined)}>{w('cancel')}</button>
           </div>
@@ -141,7 +154,11 @@ export function useAccount(desk:Desk,onClear:()=>void) {
           e.preventDefault()
           const code=String(new FormData(e.currentTarget).get('code')).trim().toUpperCase()
           e.currentTarget.reset()
-          void run(async()=>setCandidate({host:await account.inspect(code),code}))
+          void run(async()=>{
+            const current=generation.current
+            const host=await account.inspect(code)
+            if(current===generation.current)setCandidate({host,code})
+          })
         }}>
           <label>{w('code')}<input name="code" required autoComplete="off" spellCheck={false} type="password" minLength={12} maxLength={12} pattern="[0-9A-Fa-f]{12}"/></label>
           <button type="submit" className="primary">{w('inspect')}</button>
