@@ -1,97 +1,185 @@
 import { useState } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { Conversation } from './Conversation'
-import { date,w,t } from './i18n'
-import { label,pathId,type State } from './protocol'
+import { date, w, t } from './i18n'
+import { label, pathId, type State } from './protocol'
 import { created } from './sessions'
-import { Back,Empty,Status,useTask,type Screen } from './ui'
+import { Back, Empty, Status, useTask, type Screen } from './ui'
 
-type Workspace=State['workspaces'][number]
-function NewWindow({screen,workspace,back}:{screen:Screen;workspace:Workspace;back:()=>void}){
-  const {view,desk,go}=screen
-  const agents=view.info.agents
-  const [choice,select]=useState(agents[0])
-  const task=useTask()
-  const allowed=view.info.access.execute
-  return <div className="editor">
-    <div className="row"><Back onClick={back}/><h2>{w('newWindow')}</h2></div>
-    <form className="panel stack pad" onSubmit={event=>{
-      event.preventDefault()
-      if(!allowed||!choice||!agents.includes(choice))return
-      void task.run(async()=>{
-        const {sessionId}=created.parse(await desk.command(view,'/m1/workspaces/'+pathId(workspace.id)+'/sessions',
-          {kind:'claude',provider:choice}))
-        await desk.refresh(false)
-        if(task.live())go({section:'workspaces',sessionId})
-      })
-    }}>
-      <small>{label(view.host)}</small>
-      <h2 className="row"><Icon name="folder" size={20}/>{workspace.name}</h2>
-      <p>{w('newHelp')}</p>
-      {agents.length?<label>{w('agent')}
-        <select required value={choice??''} disabled={task.busy||!allowed} onChange={e=>select(e.target.value)}>
-          {agents.map(id=><option key={id} value={id}>{id}</option>)}
-        </select>
-      </label>:<small>{w('noAgent')}</small>}
-      {!allowed && <small>{w('lockedHelp')}</small>}
-      <div className="actions">
-        <button className="primary" type="submit" disabled={task.busy||!allowed||!choice||!agents.includes(choice)}>
-          <Icon name="plus"/>{w('newWindow')}
-        </button>
-        <button type="button" disabled={task.busy} onClick={back}>{w('cancel')}</button>
+type Workspace = State['workspaces'][number]
+function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Workspace; back: () => void }) {
+  const { view, desk, go } = screen
+  const agents = view.info.agents
+  const [choice, select] = useState(agents[0])
+  const task = useTask()
+  const allowed = view.info.access.execute
+  return (
+    <div className="editor">
+      <div className="row">
+        <Back onClick={back} />
+        <h2>{w('newWindow')}</h2>
       </div>
-      {task.notice}
-    </form>
-  </div>
-}
-
-export function Workspaces({screen}:{screen:Screen}){
-  const [search,setSearch]=useState('')
-  const {view,go,route}=screen
-  const {workspaces,sessions}=view.data
-  const {sessionId,createIn}=route.section==='workspaces'?route:{}
-  const selected=sessions.find(s=>s.id===sessionId)
-  const workspace=workspaces.find(ws=>ws.id===(createIn??selected?.workspaceId))
-  const home=()=>go({section:'workspaces'})
-  const query=search.trim().toLocaleLowerCase()
-  const groups=workspaces.map(ws=>({
-    ws, panes:sessions.filter(p=>p.workspaceId===ws.id && [ws.name,p.title,p.provider].join(' ').toLocaleLowerCase().includes(query))
-      .sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)),
-  })).filter(({ws,panes})=>panes.length||ws.name.toLocaleLowerCase().includes(query))
-  const active=!!(sessionId||createIn)
-  if(!workspaces.length && !selected)return <Empty title={w('empty')} icon="folder-open"><p>{w('scope')}</p></Empty>
-  return <div className={'split'+(active?' active':'')}>
-    <aside className="listing stack">
-      <h2>{t('sidebar.workspacesHeader')}</h2>
-      <input value={search} type="search" aria-label={w('search')} placeholder={w('search')} onChange={e=>setSearch(e.target.value)}/>
-      {!groups.length && <small>{w('noMatch')}</small>}
-      {groups.map(({ws,panes})=><section key={ws.id} className="group">
-        <div className="row spread groupTitle">
-          <h3 className="row"><Icon name="folder" size={17}/>{ws.name}</h3>
-          <button className="plain" disabled={!view.info.access.execute} title={ws.name+' · '+w('newWindow')}
-            onClick={()=>go({section:'workspaces',createIn:ws.id})}>
-            <Icon name="plus"/>{w('newWindow')}
+      <form
+        className="panel stack pad"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!allowed || !choice || !agents.includes(choice)) return
+          void task.run(async () => {
+            const { sessionId } = created.parse(
+              await desk.command(view, '/m1/workspaces/' + pathId(workspace.id) + '/sessions', {
+                kind: 'claude',
+                provider: choice,
+              }),
+            )
+            await desk.refresh(false)
+            if (task.live()) go({ section: 'workspaces', sessionId })
+          })
+        }}
+      >
+        <small>{label(view.host)}</small>
+        <h2 className="row">
+          <Icon name="folder" size={20} />
+          {workspace.name}
+        </h2>
+        <p>{w('newHelp')}</p>
+        {agents.length ? (
+          <label>
+            {w('agent')}
+            <select
+              required
+              value={choice ?? ''}
+              disabled={task.busy || !allowed}
+              onChange={(e) => select(e.target.value)}
+            >
+              {agents.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <small>{w('noAgent')}</small>
+        )}
+        {!allowed && <small>{w('lockedHelp')}</small>}
+        <div className="actions">
+          <button
+            className="primary"
+            type="submit"
+            disabled={task.busy || !allowed || !choice || !agents.includes(choice)}
+          >
+            <Icon name="plus" />
+            {w('newWindow')}
+          </button>
+          <button type="button" disabled={task.busy} onClick={back}>
+            {w('cancel')}
           </button>
         </div>
-        {panes.map(pane=><button className="item plain window" key={pane.id} aria-pressed={pane.id===sessionId}
-          onClick={()=>go({section:'workspaces',sessionId:pane.id})}>
-          <span className="itemLabel">
-            <strong>{pane.title||pane.provider}</strong>
-            <small>{pane.preview?.text||pane.provider}</small>
-            <span className="row spread"><Status session={pane}/><small>{date(pane.updatedAt)}</small></span>
-          </span>
-        </button>)}
-        {!panes.length && <small>{w('noWindows')}</small>}
-      </section>)}
-      {!view.info.access.execute&&<small>{w('lockedHelp')}</small>}
-    </aside>
-    <div className="detail">
-      {createIn&&workspace?<NewWindow key={createIn} screen={screen} workspace={workspace} back={home}/>:
-       selected?<Conversation key={selected.id} screen={screen} session={selected} source={workspace?.name??w('windows')} back={home}/>:
-       active?<Empty icon="triangle-alert" title={w('gone')}><Back onClick={home}/></Empty>:
-       <Empty icon="message-square" title={w('chooseWindow')}>
-         <p>{label(view.host)}</p>
-       </Empty>}
+        {task.notice}
+      </form>
     </div>
-  </div>
+  )
+}
+
+export function Workspaces({ screen }: { screen: Screen }) {
+  const [search, setSearch] = useState('')
+  const { view, go, route } = screen
+  const { workspaces, sessions } = view.data
+  const { sessionId, createIn } = route.section === 'workspaces' ? route : {}
+  const selected = sessions.find((s) => s.id === sessionId)
+  const workspace = workspaces.find((ws) => ws.id === (createIn ?? selected?.workspaceId))
+  const home = () => go({ section: 'workspaces' })
+  const query = search.trim().toLocaleLowerCase()
+  const groups = workspaces
+    .map((ws) => ({
+      ws,
+      panes: sessions
+        .filter(
+          (p) =>
+            p.workspaceId === ws.id && [ws.name, p.title, p.provider].join(' ').toLocaleLowerCase().includes(query),
+        )
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    }))
+    .filter(({ ws, panes }) => panes.length || ws.name.toLocaleLowerCase().includes(query))
+  const active = !!(sessionId || createIn)
+  if (!workspaces.length && !selected)
+    return (
+      <Empty title={w('empty')} icon="folder-open">
+        <p>{w('scope')}</p>
+      </Empty>
+    )
+  return (
+    <div className={'split' + (active ? ' active' : '')}>
+      <aside className="listing stack">
+        <h2>{t('sidebar.workspacesHeader')}</h2>
+        <input
+          value={search}
+          type="search"
+          aria-label={w('search')}
+          placeholder={w('search')}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {!groups.length && <small>{w('noMatch')}</small>}
+        {groups.map(({ ws, panes }) => (
+          <section key={ws.id} className="group">
+            <div className="row spread groupTitle">
+              <h3 className="row">
+                <Icon name="folder" size={17} />
+                {ws.name}
+              </h3>
+              <button
+                className="plain"
+                disabled={!view.info.access.execute}
+                title={ws.name + ' · ' + w('newWindow')}
+                onClick={() => go({ section: 'workspaces', createIn: ws.id })}
+              >
+                <Icon name="plus" />
+                {w('newWindow')}
+              </button>
+            </div>
+            {panes.map((pane) => (
+              <button
+                className="item plain window"
+                key={pane.id}
+                aria-pressed={pane.id === sessionId}
+                onClick={() => go({ section: 'workspaces', sessionId: pane.id })}
+              >
+                <span className="itemLabel">
+                  <strong>{pane.title || pane.provider}</strong>
+                  <small>{pane.preview?.text || pane.provider}</small>
+                  <span className="row spread">
+                    <Status session={pane} />
+                    <small>{date(pane.updatedAt)}</small>
+                  </span>
+                </span>
+              </button>
+            ))}
+            {!panes.length && <small>{w('noWindows')}</small>}
+          </section>
+        ))}
+        {!view.info.access.execute && <small>{w('lockedHelp')}</small>}
+      </aside>
+      <div className="detail">
+        {createIn && workspace ? (
+          <NewWindow key={createIn} screen={screen} workspace={workspace} back={home} />
+        ) : selected ? (
+          <Conversation
+            key={selected.id}
+            screen={screen}
+            session={selected}
+            source={workspace?.name ?? w('windows')}
+            back={home}
+          />
+        ) : active ? (
+          <Empty icon="triangle-alert" title={w('gone')}>
+            <Back onClick={home} />
+          </Empty>
+        ) : (
+          <Empty icon="message-square" title={w('chooseWindow')}>
+            <p>{label(view.host)}</p>
+          </Empty>
+        )}
+      </div>
+    </div>
+  )
 }

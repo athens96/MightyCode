@@ -5,4 +5,4 @@ import './style.css'
 
 document.documentElement.lang = language
 const root = document.getElementById('root')
-if (root) createRoot(root).render(<App/>)
+if (root) createRoot(root).render(<App />)

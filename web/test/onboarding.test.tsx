@@ -7,79 +7,107 @@ import { w } from '../src/i18n'
 import { label } from '../src/protocol'
 import { mac } from './render'
 
-vi.mock('../src/account',async importOriginal=>({
-  ...await importOriginal<typeof import('../src/account')>(),loadAccount:vi.fn(),
+vi.mock('../src/account', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/account')>()),
+  loadAccount: vi.fn(),
 }))
 
-afterEach(()=>{
+afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.resetAllMocks()
 })
 
-const machine={...mac,fingerprint:'f'.repeat(43)}
-const first=()=>{
-  const account:Account={
-    account:'a'.repeat(43),challenge:'b'.repeat(43),device:'c'.repeat(43),computers:[],devices:[],
-    inspect:vi.fn(async()=>machine),confirm:vi.fn(async()=>{}),revoke:async()=>({ok:true}),unlink:async()=>({ok:true}),
-    remove:async()=>({ok:true}),proof:async()=>{throw new Error('No relay connection until the person chooses the computer')},
+const machine = { ...mac, fingerprint: 'f'.repeat(43) }
+const first = () => {
+  const account: Account = {
+    account: 'a'.repeat(43),
+    challenge: 'b'.repeat(43),
+    device: 'c'.repeat(43),
+    computers: [],
+    devices: [],
+    inspect: vi.fn(async () => machine),
+    confirm: vi.fn(async () => {}),
+    revoke: async () => ({ ok: true }),
+    unlink: async () => ({ ok: true }),
+    remove: async () => ({ ok: true }),
+    proof: async () => {
+      throw new Error('No relay connection until the person chooses the computer')
+    },
   }
   return account
 }
-const code='12AB3456CDEF'
-async function preview(account:Account){
+const code = '12AB3456CDEF'
+async function preview(account: Account) {
   vi.useFakeTimers()
   vi.mocked(loadAccount).mockResolvedValue(account)
-  await act(async()=>{render(<App/>)})
+  await act(async () => {
+    render(<App />)
+  })
   expect(screen.getByText(w('linkHow'))).toBeTruthy()
-  const field=screen.getByLabelText(w('code'))
-  fireEvent.change(field,{target:{value:code.toLowerCase()}})
-  await act(async()=>{fireEvent.click(screen.getByText(w('inspect')))})
+  const field = screen.getByLabelText(w('code'))
+  fireEvent.change(field, { target: { value: code.toLowerCase() } })
+  await act(async () => {
+    fireEvent.click(screen.getByText(w('inspect')))
+  })
   expect(account.inspect).toHaveBeenCalledWith(code)
   expect(account.confirm).not.toHaveBeenCalled()
   expect(screen.getByText(machine.fingerprint)).toBeTruthy()
   expect(document.body.textContent).not.toContain(code)
 }
-async function waitForPoll(){
-  await act(async()=>{await vi.advanceTimersByTimeAsync(3000)})
+async function waitForPoll() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000)
+  })
 }
-test('a slow host appears automatically only after the fingerprint is confirmed',async()=>{
-  const account=first()
+test('a slow host appears automatically only after the fingerprint is confirmed', async () => {
+  const account = first()
   await preview(account)
-  await act(async()=>{fireEvent.click(screen.getByText(w('confirmLink')))})
-  expect(account.confirm).toHaveBeenCalledWith(code,machine)
+  await act(async () => {
+    fireEvent.click(screen.getByText(w('confirmLink')))
+  })
+  expect(account.confirm).toHaveBeenCalledWith(code, machine)
   await waitForPoll()
   expect(screen.getByText(w('linked'))).toBeTruthy()
-  vi.mocked(loadAccount).mockResolvedValue({...account,computers:[machine]})
+  vi.mocked(loadAccount).mockResolvedValue({ ...account, computers: [machine] })
   await waitForPoll()
   expect(screen.queryByText(w('linked'))).toBeNull()
-  expect(screen.getByRole('button',{name:text=>text.includes(label(machine))})).toBeTruthy()
+  expect(screen.getByRole('button', { name: (text) => text.includes(label(machine)) })).toBeTruthy()
   await waitForPoll()
   expect(loadAccount).toHaveBeenCalledTimes(3)
 })
-test('link confirmation is never replayed, and polling ends with manual recovery',async()=>{
-  const account=first()
+test('link confirmation is never replayed, and polling ends with manual recovery', async () => {
+  const account = first()
   await preview(account)
-  await act(async()=>{fireEvent.click(screen.getByText(w('confirmLink')))})
-  for(let i=0;i<10;i++) await waitForPoll()
+  await act(async () => {
+    fireEvent.click(screen.getByText(w('confirmLink')))
+  })
+  for (let i = 0; i < 10; i++) await waitForPoll()
   expect(screen.getByRole('alert').textContent).toContain(w('linkSlow'))
-  const count=vi.mocked(loadAccount).mock.calls.length
+  const count = vi.mocked(loadAccount).mock.calls.length
   await waitForPoll()
   expect(loadAccount).toHaveBeenCalledTimes(count)
   expect(account.confirm).toHaveBeenCalledTimes(1)
   expect(screen.getByText(w('refresh'))).toBeTruthy()
 })
-test('dismissal in another tab clears the confirmation and stops account polling',async()=>{
-  let loggedOut: (()=>void)|undefined
-  vi.stubGlobal('BroadcastChannel',class {
-    set onmessage(value:()=>void){loggedOut=value}
-    close(){}
-  })
-  const account=first()
+test('dismissal in another tab clears the confirmation and stops account polling', async () => {
+  let loggedOut: (() => void) | undefined
+  vi.stubGlobal(
+    'BroadcastChannel',
+    class {
+      set onmessage(value: () => void) {
+        loggedOut = value
+      }
+      close() {}
+    },
+  )
+  const account = first()
   await preview(account)
   expect(loggedOut).toBeTypeOf('function')
-  await act(async()=>{loggedOut?.()})
+  await act(async () => {
+    loggedOut?.()
+  })
   expect(screen.queryByText(machine.fingerprint)).toBeNull()
   expect(screen.getByText(w('login'))).toBeTruthy()
   await waitForPoll()

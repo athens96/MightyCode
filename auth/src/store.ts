@@ -1,21 +1,39 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
-import { createHash,randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
 
-export const minute=60, day=86400, accessLife=15*minute, refreshLife=30*day, certificateLife=day/2
-export const random = (size=32) => randomBytes(size).toString('base64url')
-export const digest = (value:string|Buffer) => createHash('sha256').update(value).digest('base64url')
+export const minute = 60,
+  day = 86400,
+  accessLife = 15 * minute,
+  refreshLife = 30 * day,
+  certificateLife = day / 2
+export const random = (size = 32) => randomBytes(size).toString('base64url')
+export const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('base64url')
 export class Refusal extends Error {
-  readonly status:number
-  constructor(status=401) { super('request refused'); this.status=status }
+  readonly status: number
+  constructor(status = 401) {
+    super('request refused')
+    this.status = status
+  }
 }
 export const id = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
-export const serverId=z.string().regex(/^[0-9a-f]{64}$/)
-export const label=z.string().trim().min(1).max(64).regex(/^[^\p{Cc}\p{Cf}]+$/u)
-export const session = z.object({account:id, family:id, device:id.nullable(), fresh:z.number(),expires:z.number()})
+export const serverId = z.string().regex(/^[0-9a-f]{64}$/)
+export const label = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[^\p{Cc}\p{Cf}]+$/u)
+export const session = z.object({
+  account: id,
+  family: id,
+  device: id.nullable(),
+  fresh: z.number(),
+  expires: z.number(),
+})
 export type Session = z.infer<typeof session>
 
-const schema=`
+const schema = `
 PRAGMA foreign_keys=ON;
 PRAGMA journal_mode=WAL;
 PRAGMA secure_delete=ON;
@@ -54,20 +72,26 @@ CREATE TABLE IF NOT EXISTS audit(
 `
 
 export class Store {
-  readonly db:DatabaseSync
-  readonly now:()=>number
-  constructor(file:string,now=()=>Math.floor(Date.now()/1000)) {
-    this.db=new DatabaseSync(file)
+  readonly db: DatabaseSync
+  readonly now: () => number
+  constructor(file: string, now = () => Math.floor(Date.now() / 1000)) {
+    this.db = new DatabaseSync(file)
     this.db.exec(schema)
-    this.now=now
+    this.now = now
   }
-  one(sql:string,...params:SQLInputValue[]) { return this.db.prepare(sql).get(...params) }
-  all(sql:string,...params:SQLInputValue[]) { return this.db.prepare(sql).all(...params) }
-  run(sql:string,...params:SQLInputValue[]) { return this.db.prepare(sql).run(...params).changes }
-  transaction<T>(fn:()=>T) {
+  one(sql: string, ...params: SQLInputValue[]) {
+    return this.db.prepare(sql).get(...params)
+  }
+  all(sql: string, ...params: SQLInputValue[]) {
+    return this.db.prepare(sql).all(...params)
+  }
+  run(sql: string, ...params: SQLInputValue[]) {
+    return this.db.prepare(sql).run(...params).changes
+  }
+  transaction<T>(fn: () => T) {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      const result=fn()
+      const result = fn()
       this.db.exec('COMMIT')
       return result
     } catch (error) {
@@ -75,65 +99,96 @@ export class Store {
       throw error
     }
   }
-  log(account:string|null,event:string) {
-    this.run('INSERT INTO audit VALUES(?,?,?)',account,event,this.now())
+  log(account: string | null, event: string) {
+    this.run('INSERT INTO audit VALUES(?,?,?)', account, event, this.now())
   }
   prune() {
-    const now=this.now()
-    this.run('DELETE FROM linking WHERE expires<=?',now)
-    this.run('DELETE FROM sessions WHERE expires<=? OR revoked<=?',now,now-certificateLife)
-    this.run('DELETE FROM audit WHERE at<=?',now-30*day)
+    const now = this.now()
+    this.run('DELETE FROM linking WHERE expires<=?', now)
+    this.run('DELETE FROM sessions WHERE expires<=? OR revoked<=?', now, now - certificateLife)
+    this.run('DELETE FROM audit WHERE at<=?', now - 30 * day)
   }
-  start(account:string) {
-    const now=this.now()
-    const access=random(), refresh=random(),family=random()
-    this.run(`INSERT INTO sessions(family,account,accessHash,accessEnd,refreshHash,expires,fresh)
-      VALUES(?,?,?,?,?,?,?)`,family,account,digest(access),now+accessLife,digest(refresh),now+refreshLife,now)
-    this.log(account,'sign-in')
-    return {access,refresh}
+  start(account: string) {
+    const now = this.now()
+    const access = random(),
+      refresh = random(),
+      family = random()
+    this.run(
+      `INSERT INTO sessions(family,account,accessHash,accessEnd,refreshHash,expires,fresh)
+      VALUES(?,?,?,?,?,?,?)`,
+      family,
+      account,
+      digest(access),
+      now + accessLife,
+      digest(refresh),
+      now + refreshLife,
+      now,
+    )
+    this.log(account, 'sign-in')
+    return { access, refresh }
   }
-  authenticate(token:string):Session {
-    const row=this.one(`SELECT account, family, device, fresh, expires FROM sessions
-      WHERE accessHash=? AND accessEnd>? AND revoked IS NULL`,digest(token),this.now())
-    if(!row)throw new Refusal()
+  authenticate(token: string): Session {
+    const row = this.one(
+      `SELECT account, family, device, fresh, expires FROM sessions
+      WHERE accessHash=? AND accessEnd>? AND revoked IS NULL`,
+      digest(token),
+      this.now(),
+    )
+    if (!row) throw new Refusal()
     return session.parse(row)
   }
-  rotate(previous:string) {
-    const old=digest(previous)
+  rotate(previous: string) {
+    const old = digest(previous)
     // Replay must commit the revocation even though the caller receives 401.
-    const tokens=this.transaction(()=>{
-      const now=this.now()
-      const row=this.one('SELECT family,account FROM sessions WHERE refreshHash=? AND expires>? AND revoked IS NULL',old,now)
-      if(!row) {
-        const used=this.one('SELECT family FROM consumed WHERE hash=?',old)
-        if(used) {
-          const family=id.parse(used.family)
-          const owner=this.one('SELECT account FROM sessions WHERE family=?',family)
-          this.run('UPDATE sessions SET revoked=? WHERE family=? AND revoked IS NULL',now,family)
-          if(owner)this.log(id.parse(owner.account),'refresh-replay')
+    const tokens = this.transaction(() => {
+      const now = this.now()
+      const row = this.one(
+        'SELECT family,account FROM sessions WHERE refreshHash=? AND expires>? AND revoked IS NULL',
+        old,
+        now,
+      )
+      if (!row) {
+        const used = this.one('SELECT family FROM consumed WHERE hash=?', old)
+        if (used) {
+          const family = id.parse(used.family)
+          const owner = this.one('SELECT account FROM sessions WHERE family=?', family)
+          this.run('UPDATE sessions SET revoked=? WHERE family=? AND revoked IS NULL', now, family)
+          if (owner) this.log(id.parse(owner.account), 'refresh-replay')
         }
         return
       }
-      const access=random(),refresh=random()
-      const family=id.parse(row.family)
-      this.run('INSERT INTO consumed VALUES(?,?)',old,family)
-      this.run('UPDATE sessions SET accessHash=?, accessEnd=?, refreshHash=?, expires=? WHERE family=?',
-        digest(access),now+accessLife,digest(refresh),now+refreshLife,family)
-      return {access,refresh}
+      const access = random(),
+        refresh = random()
+      const family = id.parse(row.family)
+      this.run('INSERT INTO consumed VALUES(?,?)', old, family)
+      this.run(
+        'UPDATE sessions SET accessHash=?, accessEnd=?, refreshHash=?, expires=? WHERE family=?',
+        digest(access),
+        now + accessLife,
+        digest(refresh),
+        now + refreshLife,
+        family,
+      )
+      return { access, refresh }
     })
-    if(!tokens)throw new Refusal()
+    if (!tokens) throw new Refusal()
     return tokens
   }
-  logout(access:string,refresh:string) {
-    this.run(`UPDATE sessions SET revoked=? WHERE (accessHash=? OR refreshHash=?)
-      AND revoked IS NULL`,this.now(),digest(access),digest(refresh))
+  logout(access: string, refresh: string) {
+    this.run(
+      `UPDATE sessions SET revoked=? WHERE (accessHash=? OR refreshHash=?)
+      AND revoked IS NULL`,
+      this.now(),
+      digest(access),
+      digest(refresh),
+    )
   }
-  revoke(account:string,device:string) {
-    this.transaction(()=>{
-      const now=this.now()
-      this.run('UPDATE devices SET revoked=? WHERE account=? AND id=? AND revoked IS NULL',now,account,device)
-      this.run('UPDATE sessions SET revoked=? WHERE account=? AND device=? AND revoked IS NULL',now,account,device)
-      this.log(account,'revoke-device')
+  revoke(account: string, device: string) {
+    this.transaction(() => {
+      const now = this.now()
+      this.run('UPDATE devices SET revoked=? WHERE account=? AND id=? AND revoked IS NULL', now, account, device)
+      this.run('UPDATE sessions SET revoked=? WHERE account=? AND device=? AND revoked IS NULL', now, account, device)
+      this.log(account, 'revoke-device')
     })
   }
 }
