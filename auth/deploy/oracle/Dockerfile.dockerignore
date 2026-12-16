@@ -8,6 +8,7 @@
 !web/vite.config.ts
 !web/index.html
 !locales/*.json
+!native/windows/web/package.json
 !native/windows/web/src/icons/**
 !native/windows/web/src/i18n/browser.ts
 !native/windows/web/src/assets/app-icon.png
