@@ -6,6 +6,8 @@ struct MightyHomeSnapshot: Codable {
   static let kind = "MightyCodeGlance"
   static let staleAfter: Int64 = 15 * 60_000
   static let hideAfter: Int64 = 60 * 60_000
+  static let weekDays = 7
+  private static let ageStep: Int64 = 5 * 60_000
   static let maximumBytes = 16_384
 
   struct Model: Codable {
@@ -23,7 +25,8 @@ struct MightyHomeSnapshot: Codable {
     let resetsAt: Int64?
 
     var staleAt: Int64 { measuredAt + staleAfter }
-    var expiry: Int64 { min(resetsAt ?? Int64.max, measuredAt + hideAfter) }
+    /// MC-432: once its reset time passes, the old percentage no longer holds; the widget says it was reset instead.
+    func reset(at now: Int64) -> Bool { resetsAt.map { now >= $0 } ?? false }
   }
 
   enum QuotaState: String, Codable {
@@ -99,25 +102,70 @@ struct MightyHomeSnapshot: Codable {
     return Int64(end.timeIntervalSince1970 * 1_000)
   }
 
+  static func millis(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1_000).rounded()) }
+  static func date(_ at: Int64) -> Date { Date(timeIntervalSince1970: Double(at) / 1_000) }
+  static func startOfDay(_ at: Int64) -> Int64 { millis(Calendar.current.startOfDay(for: date(at))) }
+  private static func nextDay(_ at: Int64) -> Int64 {
+    millis(Calendar.current.date(byAdding: .day, value: 1, to: date(at)) ?? date(at + 86_400_000))
+  }
+
+  /**
+   * MC-432: the moments an age label measured from `from` changes after `now`: at `staleAfter`, every five minutes in the
+   * first hour, then every hour until that day ends. The day changes come from the midnights in `changes(after:)`.
+   */
+  static func ageSteps(from: Int64, after now: Int64) -> [Int64] {
+    var times = [from + staleAfter]
+    var at = from + staleAfter + ageStep
+    while at <= from + hideAfter {
+      times.append(at)
+      at += ageStep
+    }
+    let dayEnd = nextDay(startOfDay(from))
+    at = from + 2 * hideAfter
+    while at < dayEnd {
+      times.append(at)
+      at += hideAfter
+    }
+    return times.filter { $0 > now }
+  }
+
   /// The system can render these changes without a background task or another connection.
   func changes(after now: Int64) -> [Int64] {
     guard connected > 0 else { return [] }
-    var times = [updatedAt + Self.staleAfter, updatedAt + Self.hideAfter]
-    if tokens != nil || cost != nil { times.append(dayEnd) }
+    var times = [updatedAt + Self.staleAfter, updatedAt + Self.hideAfter] + Self.ageSteps(from: updatedAt, after: now)
+    var end = dayEnd
+    var midnight = Self.nextDay(Self.startOfDay(now))
+    for _ in 0...Self.weekDays {
+      times += [end, midnight]
+      end = Self.nextDay(end)
+      midnight = Self.nextDay(midnight)
+    }
     for quota in quotas {
-      if quota.staleAt < quota.expiry { times.append(quota.staleAt) }
-      times.append(quota.expiry)
+      times += [quota.staleAt] + Self.ageSteps(from: quota.measuredAt, after: now)
+      if let reset = quota.resetsAt { times.append(reset) }
     }
     return Set(times.filter { $0 > now }).sorted()
   }
 
   func stale(at now: Int64) -> Bool { now >= updatedAt + Self.staleAfter }
+  /// The task list only while it is recent: an old list would show finished work as still running. The counts stay.
   func showTasks(at now: Int64) -> Bool {
     connected > 0 && updatedAt > 0 && now + 60_000 >= updatedAt && now < updatedAt + Self.hideAfter
   }
-  func showTokens(at now: Int64) -> Bool { connected > 0 && now < dayEnd && tokens != nil }
-  func showCost(at now: Int64) -> Bool { connected > 0 && now < dayEnd && cost != nil }
-  func visibleQuotas(at now: Int64) -> [Quota] { quotas.filter { $0.expiry > now } }
+  // MC-432: the app refreshes the widget only while it is open, so the last values stay, labelled with their day and age.
+  var showTokens: Bool { connected > 0 && tokens != nil }
+  var showCost: Bool { connected > 0 && cost != nil }
+
+  /// How many midnights (the computer's day) have passed since the snapshot: 0 today, 1 yesterday, at most `weekDays` + 1.
+  func daysBehind(at now: Int64) -> Int {
+    var end = dayEnd
+    var days = 0
+    while now >= end && days <= Self.weekDays {
+      days += 1
+      end = Self.nextDay(end)
+    }
+    return days
+  }
 }
 
 #if os(iOS)

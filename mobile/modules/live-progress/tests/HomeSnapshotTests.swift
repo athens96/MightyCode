@@ -24,20 +24,27 @@ struct HomeSnapshotTests {
     // MC-431: cost first, per model, and the last seven days.
     precondition(snapshot.cost == 25.68 && snapshot.week?.count == 7 && snapshot.week?.last == 25.68)
     precondition(snapshot.models[0].cost == 23.5 && Snapshot.decode(written)?.week == snapshot.week)
-    precondition(snapshot.showCost(at: now + 7_199_999) && !snapshot.showCost(at: now + 7_200_000))
+    // MC-432: the amount stays after the computer's midnight, named by its day.
+    precondition(snapshot.showCost && snapshot.daysBehind(at: now + 7_199_999) == 0 && snapshot.daysBehind(at: now + 7_200_000) == 1)
+    precondition(snapshot.daysBehind(at: now + 30 * 86_400_000) == 8)
     let older = decode(["cost": NSNull(), "week": NSNull()])!
     precondition(older.cost == nil && older.week == nil && older.tokens == 128_000)
 
     // The account measurement predates the last task update. One limit resets before the hour.
-    let expected: [Int64] = [600_000, 900_000, 1_800_000, 3_600_000, 7_200_000]
-    precondition(snapshot.changes(after: now) == expected.map { $0 + now })
+    // MC-432: also every age step (5 minutes in the first hour), each midnight and each reset.
+    let changes = snapshot.changes(after: now)
+    precondition(changes == Array(Set(changes)).sorted())
+    for step: Int64 in [600_000, 900_000, 1_800_000, 3_600_000, 7_200_000, 10_000_000] {
+      precondition(changes.contains(now + step), "missing change at \(step)")
+    }
+    let early = changes.filter { $0 >= now + 900_000 && $0 <= now + 3_600_000 }
+    precondition(zip(early, early.dropFirst()).allSatisfy { $1 - $0 <= 300_000 })
     precondition(snapshot.quotas[0].staleAt == now + 600_000)
     precondition(!snapshot.stale(at: now + 899_999) && snapshot.stale(at: now + 900_000))
     precondition(snapshot.showTasks(at: now + 3_599_999) && !snapshot.showTasks(at: now + 3_600_000))
-    precondition(snapshot.showTokens(at: now + 7_199_999) && !snapshot.showTokens(at: now + 7_200_000))
-    precondition(snapshot.visibleQuotas(at: now + 1_799_999).count == 2)
-    precondition(snapshot.visibleQuotas(at: now + 1_800_000).count == 1)
-    precondition(snapshot.visibleQuotas(at: now + 3_600_000).isEmpty)
+    precondition(snapshot.showTokens && snapshot.quotas.count == 2)
+    precondition(!snapshot.quotas[0].reset(at: now + 1_799_999) && snapshot.quotas[0].reset(at: now + 1_800_000))
+    precondition(!snapshot.quotas[1].reset(at: now + 3_600_000))
 
     let invalid: [[String: Any]] = [
       ["version": 2], ["active": -1], ["active": 0], ["needsAttention": 6], ["tokens": -1],
@@ -61,7 +68,7 @@ struct HomeSnapshotTests {
     empty["cost"] = NSNull()
     empty["week"] = NSNull()
     let offline = decode(empty)!
-    precondition(!offline.showTasks(at: now) && !offline.showTokens(at: now) && offline.changes(after: now).isEmpty)
+    precondition(!offline.showTasks(at: now) && !offline.showTokens && offline.changes(after: now).isEmpty)
     print("Swift home widget snapshot checks passed.")
   }
 }

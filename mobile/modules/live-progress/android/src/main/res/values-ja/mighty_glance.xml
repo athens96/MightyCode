@@ -16,7 +16,7 @@
     <string name="mighty_glance_more">他%1$s件</string>
     <string name="mighty_glance_idle">実行中の作業はありません</string>
     <string name="mighty_glance_setup">アプリでパソコンを接続してください</string>
-    <string name="mighty_glance_refresh">アプリで最新の作業を確認</string>
+    <string name="mighty_glance_refresh">↻ タップして最新の作業を表示</string>
     <string name="mighty_glance_unavailable">確認不可</string>
     <string name="mighty_glance_stale">以前の情報</string>
     <string name="mighty_glance_connected">接続</string>
@@ -40,4 +40,10 @@
     <string name="mighty_glance_today_bar">今日</string>
     <string name="mighty_glance_tasks_tiny">作業</string>
     <string name="mighty_glance_waiting_tiny">確認 %1$s</string>
+    <string name="mighty_glance_yesterday">昨日</string>
+    <string name="mighty_glance_cost_on">%1$sのコスト</string>
+    <string name="mighty_glance_minutes_ago">%1$s分前</string>
+    <string name="mighty_glance_hours_ago">%1$s時間前</string>
+    <string name="mighty_glance_reset_done">リセット済み</string>
+    <string name="mighty_glance_as_of">%1$s時点</string>
 </resources>

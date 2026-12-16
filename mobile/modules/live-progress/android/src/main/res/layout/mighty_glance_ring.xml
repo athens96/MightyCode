@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- MC-431 (option C): one account limit. The ring is blue, or amber from 80% or when the measurement is old. -->
+<!-- MC-431 (option C): one account limit. The ring is blue, amber from 80%, and muted when the measurement is old (MC-432). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
@@ -27,6 +27,16 @@
             android:indeterminate="false"
             android:max="100"
             android:progressDrawable="@drawable/mighty_glance_ring_amber"
+            android:visibility="gone"
+            android:importantForAccessibility="no" />
+        <ProgressBar
+            android:id="@+id/glance_ring_old"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:indeterminate="false"
+            android:max="100"
+            android:progressDrawable="@drawable/mighty_glance_ring_old"
             android:visibility="gone"
             android:importantForAccessibility="no" />
         <TextView

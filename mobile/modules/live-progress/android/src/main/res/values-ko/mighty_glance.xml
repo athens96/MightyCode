@@ -16,7 +16,7 @@
     <string name="mighty_glance_more">+%1$s개 더</string>
     <string name="mighty_glance_idle">활동 중인 작업이 없어요</string>
     <string name="mighty_glance_setup">앱에서 컴퓨터를 연결하세요</string>
-    <string name="mighty_glance_refresh">앱에서 최신 작업 확인</string>
+    <string name="mighty_glance_refresh">↻ 눌러서 최신 작업 보기</string>
     <string name="mighty_glance_unavailable">확인 불가</string>
     <string name="mighty_glance_stale">이전 정보</string>
     <string name="mighty_glance_connected">연결</string>
@@ -40,4 +40,10 @@
     <string name="mighty_glance_today_bar">오늘</string>
     <string name="mighty_glance_tasks_tiny">작업</string>
     <string name="mighty_glance_waiting_tiny">확인 %1$s</string>
+    <string name="mighty_glance_yesterday">어제</string>
+    <string name="mighty_glance_cost_on">%1$s 비용</string>
+    <string name="mighty_glance_minutes_ago">%1$s분 전</string>
+    <string name="mighty_glance_hours_ago">%1$s시간 전</string>
+    <string name="mighty_glance_reset_done">초기화됨</string>
+    <string name="mighty_glance_as_of">%1$s 기준</string>
 </resources>

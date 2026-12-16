@@ -124,14 +124,20 @@ private struct HomeView: View {
       if let snapshot = entry.snapshot, snapshot.totalHosts > 0 {
         let isStale = snapshot.updatedAt > 0 && snapshot.stale(at: entry.now)
         let range = "\(snapshot.connected)/\(snapshot.totalHosts)"
-        Text(range + " " + words("connected"))
+        Text(isStale ? range : range + " " + words("connected"))
           .foregroundStyle(snapshot.connected < snapshot.totalHosts ? amber : .secondary)
           .accessibilityLabel(words("scope") + " " + range + " " + words("connected"))
         if snapshot.updatedAt > 0 {
-          if isStale { Text(words("stale")).foregroundStyle(amber) }
-          Text(snapshot.date, style: .time).foregroundStyle(.secondary)
-            .accessibilityLabel(words("checked") + " " + snapshot.date.formatted(date: .abbreviated, time: .shortened))
-            .layoutPriority(1)
+          let checked = words("checked") + " " + snapshot.date.formatted(date: .abbreviated, time: .shortened)
+          if isStale {
+            // MC-432: an old snapshot shows its age and a refresh mark; a tap opens the app, which reloads the widget.
+            let age = ago(snapshot.updatedAt)
+            Text(age + " ↻").fontWeight(.semibold).foregroundStyle(amber)
+              .accessibilityLabel(checked + ", " + age).layoutPriority(1)
+          } else {
+            Text(snapshot.date, style: .time).foregroundStyle(.secondary)
+              .accessibilityLabel(checked).layoutPriority(1)
+          }
         }
       }
     }
@@ -159,18 +165,44 @@ private struct HomeView: View {
     return text.replacingOccurrences(of: "%@", with: values.first ?? "").replacingOccurrences(of: "%%", with: "%")
   }
 
+  /**
+   * MC-432: how old a value is: minutes in the first hour, hours for the rest of that day, then "Yesterday" or a date. The
+   * clock time is left out so the header fits; the spoken header still has it.
+   */
+  private func ago(_ at: Int64) -> String {
+    let age = max(0, entry.now - at)
+    let today = MightyHomeSnapshot.startOfDay(entry.now)
+    let yesterday = MightyHomeSnapshot.millis(
+      Calendar.current.date(byAdding: .day, value: -1, to: MightyHomeSnapshot.date(today)) ?? MightyHomeSnapshot.date(today))
+    if age < MightyHomeSnapshot.hideAfter { return fill("minutes_ago", String(max(1, age / 300_000 * 5))) }
+    if at >= today { return fill("hours_ago", String(age / MightyHomeSnapshot.hideAfter)) }
+    if at >= yesterday { return words("yesterday") }
+    return MightyHomeSnapshot.date(at).formatted(.dateTime.month(.abbreviated).day())
+  }
+
+  /// MC-432: after the computer's midnight the amount is the last day's, so it names that day.
+  private func dayWord(_ value: MightyHomeSnapshot) -> String? {
+    switch value.daysBehind(at: entry.now) {
+    case 0: return nil
+    case 1: return words("yesterday")
+    default: return value.date.formatted(.dateTime.month(.abbreviated).day())
+    }
+  }
+
   private func summary(_ value: MightyHomeSnapshot) -> some View {
-    let cost = value.showCost(at: entry.now) ? value.cost : nil
-    let tokens = value.showTokens(at: entry.now) ? value.tokens : nil
+    let cost = value.showCost ? value.cost : nil
+    let tokens = value.showTokens ? value.tokens : nil
+    let day = dayWord(value)
+    let costName = day.map { fill("cost_on", $0) } ?? words("cost")
     return VStack(alignment: .leading, spacing: 2) {
       Link(destination: usage) {
         VStack(alignment: .leading, spacing: 0) {
-          let label = words(cost != nil ? "cost" : "today")
-          Text(simplified ? words(cost != nil ? "cost_short" : "today_short") : label)
+          let label = cost != nil ? costName : day ?? words("today")
+          Text(simplified ? (day ?? words(cost != nil ? "cost_short" : "today_short")) : label)
             .foregroundStyle(.secondary).accessibilityLabel(label)
           if let cost {
             Text(money(cost)).font(.title2.bold())
-              .accessibilityLabel("\(words("cost")) \(money(cost))")
+              .accessibilityLabel("\(costName) \(money(cost))")
           } else if let tokens {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
               Text(compact(tokens)).font(.title2.bold()).layoutPriority(1)
@@ -179,7 +211,7 @@ private struct HomeView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(tokens.formatted()) \(words("tokens"))")
           } else {
-            Text(words(value.tokens == nil && value.cost == nil ? "unavailable" : "expired")).font(.subheadline.bold())
+            Text(words("unavailable")).font(.subheadline.bold())
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -210,30 +242,30 @@ private struct HomeView: View {
   }
 
   private func activity(_ value: MightyHomeSnapshot) -> some View {
-    let show = value.showTasks(at: entry.now)
+    // MC-432: the counts stay after the task list gives way; muted once they are older than the list.
+    let recent = value.showTasks(at: entry.now)
     let running = value.active - value.needsAttention
     return Link(destination: all) {
       HStack(spacing: 4) {
         Text(words("tasks_tiny")).foregroundStyle(.secondary)
-        Text(show ? String(value.active) : words("unavailable")).fontWeight(.bold)
-        if show, value.needsAttention > 0 {
+        Text(String(value.active)).fontWeight(.bold).foregroundStyle(recent ? Color.primary : Color.secondary)
+        if value.needsAttention > 0 {
           Text(simplified ? String(value.needsAttention) : fill("waiting_tiny", String(value.needsAttention)))
-            .fontWeight(.semibold).foregroundStyle(amber)
+            .fontWeight(.semibold).foregroundStyle(recent ? amber : Color.secondary)
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(
-        words("active") + " " + (show
-          ? "\(value.active). \(words("running")) \(running). \(words("waiting")) \(value.needsAttention)"
-          : words("unavailable")))
+        words("active") + " \(value.active). \(words("running")) \(running). \(words("waiting")) \(value.needsAttention)"
+          + (recent ? "" : ". " + fill("as_of", ago(value.updatedAt))))
     }
   }
 
   // Each limit keeps its own source and age. Limits are never combined across login profiles or computers.
   private func limits(_ value: MightyHomeSnapshot) -> some View {
-    let rows = value.visibleQuotas(at: entry.now)
+    let rows = value.quotas
     return Link(destination: usage) {
       Group {
         if rows.isEmpty {
@@ -269,34 +301,40 @@ private struct HomeView: View {
   private func ring(_ row: MightyHomeSnapshot.Quota) -> some View {
     let size: CGFloat = large ? 60 : 46
     let percent = Int(row.usedPercent.rounded())
-    let stale = entry.now >= row.staleAt
-    let color = percent >= 80 || stale ? amber : blue
-    let marker = words(stale ? "stale" : "usedshort")
-    let measured = Date(timeIntervalSince1970: Double(row.measuredAt) / 1_000)
-    let reset = row.resetsAt.map { fill("resets", resetText($0)) }
+    // MC-432: past its reset time the old percentage no longer holds; an old measurement is muted with its age.
+    let reset = row.reset(at: entry.now)
+    let old = !reset && entry.now >= row.staleAt
+    let color: Color = reset || old ? .secondary : percent >= 80 ? amber : blue
+    let measured = MightyHomeSnapshot.date(row.measuredAt)
+    let note = reset ? words("reset_done") : old ? ago(row.measuredAt) : row.resetsAt.map { fill("resets", resetText($0)) }
+    let name = "\(row.label) \(period(row))"
     return VStack(spacing: 2) {
       ZStack {
         Circle().stroke(Color.secondary.opacity(0.18), lineWidth: size / 10)
-        Circle().trim(from: 0, to: min(1, max(0, row.usedPercent / 100)))
-          .stroke(color, style: StrokeStyle(lineWidth: size / 10, lineCap: .round))
+        Circle().trim(from: 0, to: reset ? 0 : min(1, max(0, row.usedPercent / 100)))
+          .stroke(color.opacity(old ? 0.6 : 1), style: StrokeStyle(lineWidth: size / 10, lineCap: .round))
           .rotationEffect(.degrees(-90))
-        Text("\(percent)%").font(.system(size: size * 0.24, weight: .bold)).foregroundStyle(color)
+        Text(reset ? "—" : "\(percent)%").font(.system(size: size * 0.24, weight: .bold)).foregroundStyle(color)
       }
       .frame(width: size, height: size)
-      Text("\(row.label) \(period(row))").fontWeight(.semibold).frame(maxWidth: 84)
-      if let reset, !simplified {
-        Text(reset).foregroundStyle(stale ? amber : .secondary).frame(maxWidth: 84)
+      Text(name).fontWeight(.semibold).frame(maxWidth: 84)
+      if let note, !simplified {
+        Text(note).foregroundStyle(.secondary).frame(maxWidth: 84)
       }
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(
-      "\(row.label) \(period(row)) \(words("used")) \(percent)% \(marker). \(reset ?? ""). \(words("timestamp")) \(measured.formatted())")
+      reset
+        ? "\(name). \(note ?? "")"
+        : old
+          ? "\(name) \(words("used")) \(percent)% \(fill("as_of", note ?? "")). \(words("timestamp")) \(measured.formatted())"
+          : "\(name) \(words("used")) \(percent)% \(words("usedshort")). \(note ?? ""). \(words("timestamp")) \(measured.formatted())")
   }
 
   /// A fresh limit at 80% or more gets its own line on the large widget.
   private func limitAlert(_ value: MightyHomeSnapshot) -> String? {
-    guard let row = value.visibleQuotas(at: entry.now)
-      .filter({ entry.now < $0.staleAt && $0.usedPercent >= 80 })
+    guard let row = value.quotas
+      .filter({ entry.now < $0.staleAt && !$0.reset(at: entry.now) && $0.usedPercent >= 80 })
       .max(by: { $0.usedPercent < $1.usedPercent })
     else { return nil }
     let percent = String(Int(row.usedPercent.rounded()))
@@ -304,20 +342,33 @@ private struct HomeView: View {
     return fill("limit_alert", row.label, period(row), percent, resetText(at))
   }
 
-  /// The last seven days' cost, today highlighted. Bar heights are relative to the week's largest day.
+  /**
+   * The last seven days' cost, today highlighted. Bar heights are relative to the week's largest day. MC-432: after the
+   * computer's midnight the days move left and the days not seen yet (today last) are dashed outlines.
+   */
   @ViewBuilder
   private func week(_ value: MightyHomeSnapshot) -> some View {
-    if let days = value.week, value.showCost(at: entry.now) {
-      let top = max(days.max() ?? 0, 0.01)
+    let behind = value.daysBehind(at: entry.now)
+    if let days = value.week, value.showCost, behind < days.count {
+      let known = Array(days.dropFirst(behind))
+      let top = max(known.max() ?? 0, 0.01)
+      let slots = MightyHomeSnapshot.weekDays
       Link(destination: usage) {
         VStack(alignment: .leading, spacing: 3) {
           Text(words("week_cost")).foregroundStyle(.secondary)
           HStack(alignment: .bottom, spacing: 4) {
-            ForEach(days.indices, id: \.self) { index in
-              RoundedRectangle(cornerRadius: 2)
-                .fill(index == days.count - 1 ? blue : Color.secondary.opacity(0.35))
-                .frame(height: max(2, 24 * days[index] / top))
-                .frame(maxWidth: .infinity)
+            ForEach(0..<slots, id: \.self) { index in
+              if index < known.count {
+                RoundedRectangle(cornerRadius: 2)
+                  .fill(behind == 0 && index == known.count - 1 ? blue : Color.secondary.opacity(0.35))
+                  .frame(height: max(2, 24 * known[index] / top))
+                  .frame(maxWidth: .infinity)
+              } else {
+                RoundedRectangle(cornerRadius: 2)
+                  .strokeBorder(Color.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                  .frame(height: 24)
+                  .frame(maxWidth: .infinity)
+              }
             }
           }
           .frame(height: 24, alignment: .bottom)
@@ -327,8 +378,11 @@ private struct HomeView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
           words("week_cost") + ". "
-            + days.indices.map { $0 == days.count - 1 ? "\(words("today_bar")) \(money(days[$0]))" : money(days[$0]) }
-              .joined(separator: ", "))
+            + (0..<slots).map { index in
+              let amount = index < known.count ? money(known[index]) : words("unavailable")
+              return index == slots - 1 ? "\(words("today_bar")) \(amount)" : amount
+            }
+            .joined(separator: ", "))
       }
     }
   }

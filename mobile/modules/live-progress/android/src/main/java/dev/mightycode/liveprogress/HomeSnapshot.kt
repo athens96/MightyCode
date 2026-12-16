@@ -33,7 +33,8 @@ internal data class HomeSnapshot(
     val resetsAt: Long?,
   ) {
     val staleAt: Long get() = measuredAt + STALE_AFTER
-    val expiry: Long get() = minOf(resetsAt ?: Long.MAX_VALUE, measuredAt + HIDE_AFTER)
+    /** MC-432: once its reset time passes, the old percentage no longer holds; the widget says it was reset instead. */
+    fun reset(now: Long) = resetsAt != null && now >= resetsAt
   }
 
   private val dayEnd: Long = todayUntil ?: Calendar.getInstance().apply {
@@ -46,20 +47,37 @@ internal data class HomeSnapshot(
   }.timeInMillis
 
   fun stale(now: Long) = now >= updatedAt + STALE_AFTER
+  /** The task list only while it is recent: an old list would show finished work as still running. The counts stay. */
   fun showTasks(now: Long) = connected > 0 && updatedAt > 0 && now + 60_000 >= updatedAt && now < updatedAt + HIDE_AFTER
-  fun showTokens(now: Long) = connected > 0 && now < dayEnd && tokens != null
-  fun showCost(now: Long) = connected > 0 && now < dayEnd && cost != null
-  fun visibleQuotas(now: Long) = quotas.filter { it.expiry > now }
+  // MC-432: the app refreshes the widget only while it is open, so the last values stay, labelled with their day and age.
+  fun showTokens() = connected > 0 && tokens != null
+  fun showCost() = connected > 0 && cost != null
+
+  /** How many midnights (the computer's day) have passed since the snapshot: 0 today, 1 yesterday, at most [WEEK_DAYS] + 1. */
+  fun daysBehind(now: Long): Int {
+    var end = dayEnd
+    var days = 0
+    while (now >= end && days <= WEEK_DAYS) {
+      days++
+      end = nextDay(end)
+    }
+    return days
+  }
 
   fun nextChange(now: Long): Long? {
     if (connected == 0) return null
-    val times = mutableListOf(updatedAt + STALE_AFTER, updatedAt + HIDE_AFTER)
-    if (tokens != null || cost != null) times.add(dayEnd)
-    for (quota in quotas) {
-      if (quota.staleAt < quota.expiry) times.add(quota.staleAt)
-      times.add(quota.expiry)
+    val times = mutableListOf(updatedAt + STALE_AFTER, updatedAt + HIDE_AFTER, ageStep(updatedAt, now), nextDay(startOfDay(now)))
+    var end = dayEnd
+    repeat(WEEK_DAYS + 1) {
+      times.add(end)
+      end = nextDay(end)
     }
-    return times.filter { it > now }.minOrNull()
+    for (quota in quotas) {
+      times.add(quota.staleAt)
+      times.add(ageStep(quota.measuredAt, now))
+      quota.resetsAt?.let(times::add)
+    }
+    return times.filterNotNull().filter { it > now }.minOrNull()
   }
 
   // Construct a fresh object. The argument from JS may contain extra keys that must never be persisted.
@@ -83,6 +101,35 @@ internal data class HomeSnapshot(
     private val KINDS = setOf("session", "bot", "loop")
     const val STALE_AFTER = 15 * 60_000L
     const val HIDE_AFTER = 60 * 60_000L
+    const val WEEK_DAYS = 7
+    private const val AGE_STEP = 5 * 60_000L
+
+    private fun nextDay(at: Long) = Calendar.getInstance().apply {
+      timeInMillis = at
+      add(Calendar.DAY_OF_MONTH, 1)
+    }.timeInMillis
+
+    fun startOfDay(at: Long) = Calendar.getInstance().apply {
+      timeInMillis = at
+      set(Calendar.HOUR_OF_DAY, 0)
+      set(Calendar.MINUTE, 0)
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    /**
+     * When an age label measured from [from] next changes: it starts at [STALE_AFTER], then moves every five minutes in the
+     * first hour and every hour for the rest of that day. Day changes come from the midnights in [nextChange].
+     */
+    fun ageStep(from: Long, now: Long): Long? {
+      val age = now - from
+      return when {
+        age < STALE_AFTER -> from + STALE_AFTER
+        age < HIDE_AFTER -> from + (age / AGE_STEP + 1) * AGE_STEP
+        startOfDay(from) == startOfDay(now) -> from + (age / HIDE_AFTER + 1) * HIDE_AFTER
+        else -> null
+      }
+    }
     private const val MAX_TIMESTAMP = 253_402_300_799_999L
     private val taskKey = Regex("[A-Za-z0-9_-]{8,100}")
     private val unsafe = Regex("""[/\\@:=\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]""")

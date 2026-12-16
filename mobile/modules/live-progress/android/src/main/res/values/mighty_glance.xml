@@ -16,7 +16,7 @@
     <string name="mighty_glance_more">+%1$s more</string>
     <string name="mighty_glance_idle">No active tasks</string>
     <string name="mighty_glance_setup">Connect a computer in Mighty Code</string>
-    <string name="mighty_glance_refresh">Open the app for current tasks</string>
+    <string name="mighty_glance_refresh">↻ Tap for current tasks</string>
     <string name="mighty_glance_unavailable">Unavailable</string>
     <string name="mighty_glance_stale">Earlier</string>
     <string name="mighty_glance_connected">connected</string>
@@ -40,4 +40,10 @@
     <string name="mighty_glance_today_bar">today</string>
     <string name="mighty_glance_tasks_tiny">Tasks</string>
     <string name="mighty_glance_waiting_tiny">%1$s waiting</string>
+    <string name="mighty_glance_yesterday">Yesterday</string>
+    <string name="mighty_glance_cost_on">Cost · %1$s</string>
+    <string name="mighty_glance_minutes_ago">%1$s min ago</string>
+    <string name="mighty_glance_hours_ago">%1$s h ago</string>
+    <string name="mighty_glance_reset_done">Reset</string>
+    <string name="mighty_glance_as_of">As of %1$s</string>
 </resources>

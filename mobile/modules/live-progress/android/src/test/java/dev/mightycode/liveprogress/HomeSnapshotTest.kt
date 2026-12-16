@@ -31,18 +31,28 @@ class HomeSnapshotTest {
   }
 
   @Test fun measurementResetStaleAndDayBoundariesAreIndependent() {
-    val changes = generateSequence(now) { snapshot.nextChange(it) }.drop(1).take(10).map { it - now }.toList()
-    assertEquals(listOf(600_000L, 900_000L, 1_800_000L, 3_600_000L, 7_200_000L), changes)
+    val changes = generateSequence(now) { snapshot.nextChange(it) }.drop(1).take(40).map { it - now }.toList()
+    assertEquals(changes.sorted().distinct(), changes)
+    // Stale limit, stale snapshot, a limit's reset, the task list's end, the computer's midnight and the other reset.
+    for (moment in listOf(600_000L, 900_000L, 1_800_000L, 3_600_000L, 7_200_000L, 10_000_000L)) {
+      assertTrue("$moment in $changes", moment in changes)
+    }
+    // The age label moves every five minutes in the first hour.
+    assertTrue(changes.filter { it in 900_000L..3_600_000L }.zipWithNext().all { (a, b) -> b - a <= 300_000L })
     assertEquals(now + 600_000, snapshot.quotas.first().staleAt)
     assertFalse(snapshot.stale(now + 899_999))
     assertTrue(snapshot.stale(now + 900_000))
     assertTrue(snapshot.showTasks(now + 3_599_999))
     assertFalse(snapshot.showTasks(now + 3_600_000))
-    assertTrue(snapshot.showTokens(now + 7_199_999))
-    assertFalse(snapshot.showTokens(now + 7_200_000))
-    assertEquals(2, snapshot.visibleQuotas(now + 1_799_999).size)
-    assertEquals(1, snapshot.visibleQuotas(now + 1_800_000).size)
-    assertTrue(snapshot.visibleQuotas(now + 3_600_000).isEmpty())
+    // MC-432: amounts and limits stay; their day and reset state change instead.
+    assertTrue(snapshot.showTokens())
+    assertTrue(snapshot.showCost())
+    assertEquals(0, snapshot.daysBehind(now + 7_199_999))
+    assertEquals(1, snapshot.daysBehind(now + 7_200_000))
+    assertEquals(HomeSnapshot.WEEK_DAYS + 1, snapshot.daysBehind(now + 30 * 86_400_000L))
+    assertFalse(snapshot.quotas.first().reset(now + 1_799_999))
+    assertTrue(snapshot.quotas.first().reset(now + 1_800_000))
+    assertFalse(snapshot.quotas.last().reset(now + 1_800_000))
   }
 
   @Test fun rejectsInvalidShapeOversizeAndUnsafeLabels() {
@@ -68,7 +78,7 @@ class HomeSnapshotTest {
     assertEquals("private", idle.quotaState)
     val offline = requireNotNull(HomeSnapshot.decode(empty.put("connected", 0).put("tokens", JSONObject.NULL).put("cost", JSONObject.NULL).put("week", JSONObject.NULL).toString()))
     assertFalse(offline.showTasks(now))
-    assertFalse(offline.showTokens(now))
+    assertFalse(offline.showTokens())
     assertNull(offline.nextChange(now))
   }
 }

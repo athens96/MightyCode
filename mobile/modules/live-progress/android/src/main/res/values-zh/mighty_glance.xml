@@ -16,7 +16,7 @@
     <string name="mighty_glance_more">另有 %1$s 项</string>
     <string name="mighty_glance_idle">暂无活动任务</string>
     <string name="mighty_glance_setup">请在应用中连接电脑</string>
-    <string name="mighty_glance_refresh">打开应用查看最新任务</string>
+    <string name="mighty_glance_refresh">↻ 轻点查看最新任务</string>
     <string name="mighty_glance_unavailable">无法确认</string>
     <string name="mighty_glance_stale">较早信息</string>
     <string name="mighty_glance_connected">已连接</string>
@@ -40,4 +40,10 @@
     <string name="mighty_glance_today_bar">今天</string>
     <string name="mighty_glance_tasks_tiny">任务</string>
     <string name="mighty_glance_waiting_tiny">待确认 %1$s</string>
+    <string name="mighty_glance_yesterday">昨天</string>
+    <string name="mighty_glance_cost_on">%1$s费用</string>
+    <string name="mighty_glance_minutes_ago">%1$s分钟前</string>
+    <string name="mighty_glance_hours_ago">%1$s小时前</string>
+    <string name="mighty_glance_reset_done">已重置</string>
+    <string name="mighty_glance_as_of">截至%1$s</string>
 </resources>

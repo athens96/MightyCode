@@ -175,10 +175,10 @@
     "glance.refresh" : {
       "extractionState" : "manual",
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Open the app for current tasks" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "アプリで最新の作業を確認" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "앱에서 최신 작업 확인" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "打开应用查看最新任务" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "↻ Tap for current tasks" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "↻ タップして最新の作業を表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "↻ 눌러서 최신 작업 보기" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "↻ 轻点查看最新任务" } }
       }
     },
     "glance.unavailable" : {
@@ -422,6 +422,60 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "確認 %@" } },
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "확인 %@" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待确认 %@" } }
+      }
+    },
+    "glance.yesterday" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Yesterday" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "昨日" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "어제" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "昨天" } }
+      }
+    },
+    "glance.cost_on" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Cost · %@" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%@のコスト" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@ 비용" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@费用" } }
+      }
+    },
+    "glance.minutes_ago" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ min ago" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%@分前" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@분 전" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@分钟前" } }
+      }
+    },
+    "glance.hours_ago" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ h ago" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%@時間前" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@시간 전" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@小时前" } }
+      }
+    },
+    "glance.reset_done" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Reset" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "リセット済み" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "초기화됨" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已重置" } }
+      }
+    },
+    "glance.as_of" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "As of %@" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%@時点" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@ 기준" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "截至%@" } }
       }
     }
   },

@@ -168,17 +168,22 @@ class HomeWidgetViewsTest {
       RuntimeEnvironment.setQualifiers("$locale-mdpi")
       for (scale in listOf(1f, 1.3f, 1.5f, 2f)) {
         RuntimeEnvironment.setFontScale(scale)
-        for (minutes in listOf(0, 16)) {
+        // MC-432: an old snapshot shows its age (minutes, then "Yesterday") and a refresh mark; the spoken header keeps the clock.
+        for (minutes in listOf(0, 16, 180)) {
           val view = render(height = 128, width = 230, at = checked + minutes * 60_000L, data = data)
           val header = view.findViewById<View>(R.id.glance_header)
           val time = header.findViewById<TextView>(R.id.glance_time)
           val scope = header.findViewById<TextView>(R.id.glance_connected)
           val clock = DateFormat.getTimeFormat(app).format(Date(checked))
-          assertTrue(time.text.startsWith(clock))
-          assertEquals(minutes > 0, time.text.contains(app.getString(R.string.mighty_glance_stale)))
+          val expected = when (minutes) {
+            0 -> clock
+            16 -> app.getString(R.string.mighty_glance_minutes_ago, "15") + " ↻"
+            else -> "${app.getString(R.string.mighty_glance_yesterday)} ↻"
+          }
+          assertEquals(expected, time.text.toString())
           assertTrue(scope.text.contains("2/2"))
           assertTrue(header.contentDescription.contains(app.getString(R.string.mighty_glance_connected)))
-          assertEquals(minutes > 0, header.contentDescription.contains(app.getString(R.string.mighty_glance_stale)))
+          assertTrue(header.contentDescription.contains(clock))
           for (text in listOf(time, scope)) {
             if (text.width == 0 || text.layout.getEllipsisCount(0) != 0) {
               clipped += "$locale ${scale}x ${minutes}m '${text.text}' (${text.width}px)"
@@ -322,12 +327,76 @@ class HomeWidgetViewsTest {
     assertEquals(2, rows.childCount)
     HomeWidgetViews(app, snapshot, now + 3_600_000).render(316, 1f).reapply(app, view)
     assertEquals(0, rows.childCount)
-    assertEquals(0, view.findViewById<ViewGroup>(R.id.glance_quotas).childCount)
+    // MC-432: an hour later the limit stays (this narrow render has room for one ring); only the task list gives way.
+    assertEquals(1, view.findViewById<ViewGroup>(R.id.glance_quotas).childCount)
     assertEquals(2, view.findViewById<ViewGroup>(R.id.glance_models).childCount)
     HomeWidgetViews(app, null, now).render(316, 1f).reapply(app, view)
     assertEquals(View.GONE, view.findViewById<View>(R.id.glance_summary).visibility)
     assertEquals(View.GONE, view.findViewById<View>(R.id.glance_connected).visibility)
     assertEquals(0, view.findViewById<ViewGroup>(R.id.glance_models).childCount)
     assertEquals(View.VISIBLE, view.findViewById<View>(R.id.glance_empty).visibility)
+  }
+
+  // MC-432: the app refreshes the widget only while it is open. Old values stay with their day and age.
+  @Test @Config(qualifiers = "ko-rKR-mdpi")
+  fun anOldSnapshotKeepsItsValuesWithTheirDayAndAge() {
+    val day = 86_400_000L
+    val base = Calendar.getInstance().apply {
+      timeInMillis = now
+      set(Calendar.HOUR_OF_DAY, 10)
+      set(Calendar.MINUTE, 0)
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val midnight = Calendar.getInstance().apply {
+      timeInMillis = HomeSnapshot.startOfDay(base)
+      add(Calendar.DAY_OF_MONTH, 1)
+    }.timeInMillis
+    val data = snapshot.copy(
+      updatedAt = base,
+      todayUntil = midnight,
+      quotas = listOf(
+        snapshot.quotas[0].copy(measuredAt = base - 300_000, resetsAt = base + 1_800_000),
+        snapshot.quotas[1].copy(measuredAt = base, resetsAt = base + 3 * day),
+      ),
+    )
+    fun text(view: View, id: Int) = view.findViewById<TextView>(id).text.toString()
+    fun cell(view: View, i: Int) = view.findViewById<ViewGroup>(R.id.glance_quotas).getChildAt(i)
+
+    // 90 minutes later: the same day. The cost and counts stay, one limit was reset, the other is muted with its age.
+    val later = render(316, at = base + 90 * 60_000L, data = data)
+    assertEquals("오늘 비용", text(later, R.id.glance_today_label))
+    assertEquals("$25.68", text(later, R.id.glance_tokens))
+    assertEquals("5", text(later, R.id.glance_count))
+    assertEquals(View.VISIBLE, later.findViewById<View>(R.id.glance_waiting).visibility)
+    assertEquals("1시간 전 ↻", text(later, R.id.glance_time))
+    assertEquals(0, later.findViewById<ViewGroup>(R.id.glance_rows).childCount)
+    assertEquals(app.getString(R.string.mighty_glance_refresh), text(later, R.id.glance_more_count))
+    assertEquals("—", text(cell(later, 0), R.id.glance_percent))
+    assertEquals("초기화됨", text(cell(later, 0), R.id.glance_reset))
+    assertEquals("86%", text(cell(later, 1), R.id.glance_percent))
+    assertEquals("1시간 전", text(cell(later, 1), R.id.glance_reset))
+    assertEquals(View.VISIBLE, cell(later, 1).findViewById<View>(R.id.glance_ring_old).visibility)
+    assertEquals(View.GONE, cell(later, 1).findViewById<View>(R.id.glance_ring_warn).visibility)
+    assertEquals(View.GONE, later.findViewById<View>(R.id.glance_limit_alert).visibility)
+    assertEquals(View.VISIBLE, later.findViewById<View>(R.id.glance_week).visibility)
+    assertTrue(later.findViewById<View>(R.id.glance_activity).contentDescription.contains("기준"))
+
+    // The next morning: yesterday's cost, the week moved on with today not seen yet.
+    val morning = render(316, at = midnight + 8 * 3_600_000L, data = data)
+    assertEquals("어제 비용", text(morning, R.id.glance_today_label))
+    assertEquals("$25.68", text(morning, R.id.glance_tokens))
+    assertEquals("어제 ↻", text(morning, R.id.glance_time))
+    assertEquals("어제", text(cell(morning, 1), R.id.glance_reset))
+    val week = morning.findViewById<View>(R.id.glance_week)
+    assertEquals(View.VISIBLE, week.visibility)
+    assertTrue(week.contentDescription.endsWith("오늘 확인 불가"))
+    assertTrue(week.contentDescription.startsWith("지난 7일. $15.70"))
+
+    // A week and more later the chart has nothing left to show; the cost names its day.
+    val gone = render(316, at = base + 9 * day, data = data)
+    assertEquals(View.GONE, gone.findViewById<View>(R.id.glance_week).visibility)
+    assertTrue(text(gone, R.id.glance_today_label).endsWith(" 비용"))
+    assertEquals("$25.68", text(gone, R.id.glance_tokens))
   }
 }
