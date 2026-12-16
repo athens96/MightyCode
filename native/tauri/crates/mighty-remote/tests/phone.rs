@@ -1272,7 +1272,11 @@ async fn file_changes_the_phone_gets_changes_only_with_changes_1_under_the_file_
     use mighty_files::changes::ChangeSet;
     let world = World::new("mobile-changes");
     std::fs::write(world.folder().join("a.txt"), "new\n").unwrap();
+    let checkout = world.temp.path().join("worktree");
+    std::fs::create_dir(&checkout).unwrap();
+    std::fs::write(checkout.join("a.txt"), "from the run\n").unwrap();
     world.desk.set_sessions(vec![pane("pane", "w")]);
+    world.desk.calls().run_folders.insert("pane".into(), checkout.to_string_lossy().into_owned());
     world.desk.calls().file_changes = Some(ChangeSet {
         base: "run",
         hunks: vec![],
@@ -1286,7 +1290,9 @@ async fn file_changes_the_phone_gets_changes_only_with_changes_1_under_the_file_
     });
     let (_, plain) = world.route("GET", "/m1/workspaces/w/file?path=a.txt", None).await;
     assert!(plain.get("changes").is_none(), "without changes=1 no changes travel");
+    assert_eq!(plain["text"], "new\n");
     let (status, changed) = world.route("GET", "/m1/workspaces/w/file?path=a.txt&changes=1&session=pane&run=run-1", None).await;
+    assert_eq!(changed["text"], "from the run\n", "a result link opens the file in its own checkout");
     assert!(
         status == 200 && changed["changes"]["base"] == "run" && changed["changes"]["runId"] == "run-1",
         "changes=1 carries the changes: {changed}"
