@@ -130,6 +130,8 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
   if (!state) return [];
   const source = { hostId: host.id, hostName: host.name, pairedAt: host.pairedAt };
   const workspaces = new Set(state.workspaces.map((w) => w.id));
+  // MC-430: a row with no name of its own goes by its workspace's name, which the user chose (never a request's text).
+  const workspaceName = new Map(state.workspaces.map((w) => [w.id, w.name]));
   const panes = new Map(state.sessions
     .filter((s) => workspaces.has(s.workspaceId) && canShow(s))
     .map((s) => [s.id, s]));
@@ -139,7 +141,7 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     if (!waiting && session.status !== 'running') continue;
     rows.set(session.id, {
       ...source, kind: 'session', id: session.id, title: session.title, waiting,
-      widgetTitle: namedTitle(session),
+      widgetTitle: namedTitle(session) ?? workspaceName.get(session.workspaceId),
       at: time(waiting ? session.attention?.at : undefined) || time(session.updatedAt),
     });
   }
@@ -157,10 +159,10 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     if (loop.readOnly || loop.computer || loop.completedAt || !workspaces.has(loop.workspaceId) ||
         (loop.state !== 'running' && loop.state !== 'paused')) continue;
     const pane = rows.get(loop.paneId);
-    // A loop's pane is titled from its goal (fixed by the host), so the widget shows the loop kind instead.
+    // A loop's pane is titled from its goal (fixed by the host), so the widget shows its workspace instead.
     rows.set(loop.paneId || 'loop|' + loop.id, {
       ...source, kind: 'loop', id: loop.id, title: loop.title,
-      widgetTitle: undefined,
+      widgetTitle: workspaceName.get(loop.workspaceId),
       waiting: loop.state === 'paused' || !!pane?.waiting,
       at: pane?.at || time(loop.activeAt) || time(loop.startedAt),
     });

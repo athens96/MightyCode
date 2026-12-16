@@ -20,7 +20,6 @@
     <string name="mighty_glance_unavailable">확인 불가</string>
     <string name="mighty_glance_stale">이전 정보</string>
     <string name="mighty_glance_connected">연결</string>
-    <string name="mighty_glance_unshared">공유 안 함</string>
     <string name="mighty_glance_missing">미제공</string>
     <string name="mighty_glance_expired">갱신 대기</string>
     <string name="mighty_glance_hours">5시간</string>
@@ -29,4 +28,8 @@
     <string name="mighty_glance_scope">컴퓨터</string>
     <string name="mighty_glance_timestamp">측정 시각</string>
     <string name="mighty_glance_usedshort">사용</string>
+    <string name="mighty_glance_kind_session">대화</string>
+    <string name="mighty_glance_kind_bot">봇</string>
+    <string name="mighty_glance_kind_loop">루프</string>
+    <string name="mighty_glance_share_hint">한도를 보려면 컴퓨터 설정에서 ‘휴대폰에 계정 한도 공유’를 켜세요</string>
 </resources>

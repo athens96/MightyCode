@@ -194,8 +194,9 @@ fn claude_context() {
         last.input_tokens == Some(2400)
             && last.context_used_tokens == Some(350)
             && last.context_window_tokens == Some(200000)
-            && last.token_scope == "run",
-        "Run totals must not overwrite current context"
+            && last.token_scope == "session"
+            && last.cost_scope.as_deref() == Some("session"),
+        "Session totals (MC-430) must not overwrite current context"
     );
     let stamp = "2026-09-16T00:00:00Z";
     // `new SessionUsage { … }` written by Wire.Json: its defaults (provider claude, scope run) are written too.

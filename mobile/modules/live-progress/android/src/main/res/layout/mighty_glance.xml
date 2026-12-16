@@ -8,7 +8,7 @@
     android:paddingTop="9dp"
     android:paddingBottom="9dp"
     android:background="@drawable/mighty_glance_surface"
-    android:gravity="center_vertical"
+    android:gravity="top"
     android:orientation="vertical">
 
     <LinearLayout
@@ -155,13 +155,15 @@
             android:orientation="horizontal" />
         <TextView
             android:id="@+id/glance_quota_status"
-            style="@style/MightyGlanceCaption" />
+            style="@style/MightyGlanceCaption"
+            android:maxLines="2" />
     </LinearLayout>
 
     <LinearLayout
         android:id="@+id/glance_tasks"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="0dp"
+        android:layout_weight="1"
         android:visibility="gone"
         android:orientation="vertical">
         <ImageView style="@style/MightyGlanceDivider" android:contentDescription="@null" />

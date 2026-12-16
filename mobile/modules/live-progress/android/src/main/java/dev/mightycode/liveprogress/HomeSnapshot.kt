@@ -20,7 +20,8 @@ internal data class HomeSnapshot(
   val tasks: List<TaskRow>,
 ) {
   data class Model(val label: String, val tokens: Long)
-  data class TaskRow(val key: String, val title: String?, val host: String?, val waiting: Boolean)
+  /** MC-430: `kind` (session, bot or loop) names a row whose title is hidden; it says nothing about the task itself. */
+  data class TaskRow(val key: String, val title: String?, val host: String?, val waiting: Boolean, val kind: String? = null)
   data class Quota(
     val label: String,
     val period: String,
@@ -68,11 +69,13 @@ internal data class HomeSnapshot(
         .put("measuredAt", it.measuredAt).put("resetsAt", it.resetsAt)
     }))
     .put("tasks", JSONArray(tasks.map {
-      JSONObject().put("key", it.key).put("title", it.title).put("host", it.host).put("waiting", it.waiting)
+      JSONObject().put("key", it.key).put("title", it.title).put("host", it.host).put("waiting", it.waiting).put("kind", it.kind)
     })).toString()
 
   companion object {
     const val MAX_BYTES = 16_384
+    const val MAX_TASKS = 5
+    private val KINDS = setOf("session", "bot", "loop")
     const val STALE_AFTER = 15 * 60_000L
     const val HIDE_AFTER = 60 * 60_000L
     private const val MAX_TIMESTAMP = 253_402_300_799_999L
@@ -121,10 +124,11 @@ internal data class HomeSnapshot(
             if (isNull("resetsAt")) null else number("resetsAt", MAX_TIMESTAMP),
           )
         }
-        val tasks = rows("tasks", minOf(3, active)) {
+        val tasks = rows("tasks", minOf(MAX_TASKS, active)) {
           val key = get("key") as String
           require(taskKey.matches(key))
-          TaskRow(key, label("title"), label("host"), get("waiting") as Boolean)
+          val kind = if (has("kind") && !isNull("kind")) (get("kind") as String).also { require(it in KINDS) } else null
+          TaskRow(key, label("title"), label("host"), get("waiting") as Boolean, kind)
         }
         require(connected > 0 || (models.isEmpty() && quotas.isEmpty() && tasks.isEmpty() && tokens == null))
         HomeSnapshot(

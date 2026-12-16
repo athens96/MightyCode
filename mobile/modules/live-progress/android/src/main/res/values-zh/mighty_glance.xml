@@ -20,7 +20,6 @@
     <string name="mighty_glance_unavailable">无法确认</string>
     <string name="mighty_glance_stale">较早信息</string>
     <string name="mighty_glance_connected">已连接</string>
-    <string name="mighty_glance_unshared">未共享</string>
     <string name="mighty_glance_missing">未提供</string>
     <string name="mighty_glance_expired">等待更新</string>
     <string name="mighty_glance_hours">5 小时</string>
@@ -29,4 +28,8 @@
     <string name="mighty_glance_scope">电脑</string>
     <string name="mighty_glance_timestamp">测量时间</string>
     <string name="mighty_glance_usedshort">已用</string>
+    <string name="mighty_glance_kind_session">对话</string>
+    <string name="mighty_glance_kind_bot">机器人</string>
+    <string name="mighty_glance_kind_loop">循环</string>
+    <string name="mighty_glance_share_hint">要查看限额，请在电脑设置中开启“向手机共享账户限额”</string>
 </resources>

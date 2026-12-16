@@ -33,6 +33,8 @@ struct MightyHomeSnapshot: Codable {
     let title: String?
     let host: String?
     let waiting: Bool
+    /// MC-430: session, bot or loop. Names a row whose title is hidden; older snapshots have none.
+    let kind: String?
   }
 
   let version: Int
@@ -63,7 +65,7 @@ struct MightyHomeSnapshot: Codable {
       (0...1_000_000).contains(value.active), (0...value.active).contains(value.needsAttention),
       (0...1_000_000).contains(value.modelCount), (value.tokens ?? 0) >= 0,
       timestamp.contains(value.todayUntil ?? 0),
-      value.models.count <= 2, value.quotas.count <= 2, value.tasks.count <= min(3, value.active),
+      value.models.count <= 2, value.quotas.count <= 2, value.tasks.count <= min(5, value.active),
       value.models.allSatisfy({ label($0.label) && $0.tokens >= 0 }),
       value.quotas.isEmpty || value.quotaState == .shared,
       value.quotas.allSatisfy({
@@ -73,6 +75,7 @@ struct MightyHomeSnapshot: Codable {
       value.tasks.allSatisfy({
         $0.key.range(of: #"^[A-Za-z0-9_-]{8,100}\z"#, options: .regularExpression) != nil
           && ($0.title.map { label($0) } ?? true) && ($0.host.map { label($0) } ?? true)
+          && ($0.kind.map { ["session", "bot", "loop"].contains($0) } ?? true)
       }),
       value.connected > 0 || (value.models.isEmpty && value.quotas.isEmpty && value.tasks.isEmpty && value.tokens == nil)
     else { return nil }

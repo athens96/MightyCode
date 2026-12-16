@@ -294,15 +294,15 @@ describe('widget privacy preference', () => {
 });
 
 describe('widget titles', () => {
-  it('never names a delegated child by its fixed title, which is its task text', () => {
+  it('never names a delegated child by its fixed title, which is its task text, only by its workspace (MC-430)', () => {
     const base = host();
     const child = pane('pane-child', { title: 'Review my proposed salary raise', titleMode: 'fixed', parentSessionId: 'pane-app' });
     const tasks = hostTasks({ ...base, state: { ...base.state!, sessions: [...base.state!.sessions, child] } });
-    expect(tasks.find((t) => t.id === 'pane-child')?.widgetTitle).toBeUndefined();
+    expect(tasks.find((t) => t.id === 'pane-child')?.widgetTitle).toBe('Mighty');
     expect(tasks.find((t) => t.id === 'pane-approval')?.widgetTitle).toBe('Tests');
   });
 
-  it('never names a usage-limit continuation or a loop by the goal its fixed title carries', () => {
+  it('never names a usage-limit continuation or a loop by the goal its fixed title carries, only by its workspace', () => {
     const base = host();
     const continued = pane('pane-next', {
       title: 'Review my proposed salary raise (Codex)', titleMode: 'fixed',
@@ -311,9 +311,10 @@ describe('widget titles', () => {
     const looping = pane('pane-loop', { title: 'Loop · Fix the salary sheet', titleMode: 'fixed' });
     const loops = parseLoops({ enabled: true, loops: [{ id: 'l', paneId: 'pane-loop', workspaceId: 'team', state: 'running' }] });
     const tasks = hostTasks({ ...base, loops, state: { ...base.state!, sessions: [...base.state!.sessions, continued, looping] } });
-    expect(tasks.find((t) => t.id === 'pane-next')?.widgetTitle).toBeUndefined();
+    expect(tasks.find((t) => t.id === 'pane-next')?.widgetTitle).toBe('Mighty');
     const loopRow = tasks.find((t) => t.kind === 'loop');
     expect(loopRow?.id).toBe('l');
-    expect(loopRow?.widgetTitle).toBeUndefined();
+    expect(loopRow?.widgetTitle).toBe('Mighty');
+    expect(JSON.stringify(tasks.map((t) => t.widgetTitle))).not.toContain('salary');
   });
 });

@@ -64,9 +64,15 @@ impl UsageLedger {
         usage: &SessionUsage,
         day: &str,
     ) -> Option<UsageRecord> {
-        let previous = self.last.get(pane_id);
-        let same_session =
-            previous.is_some_and(|prev| prev.provider_session_id.is_some() && prev.provider_session_id == usage.provider_session_id);
+        let same = |prev: &UsageLast| prev.provider_session_id.is_some() && prev.provider_session_id == usage.provider_session_id;
+        // MC-430: a session resumed in another pane carries on the same running total, so its baseline is the one the
+        // pane that last ran it kept, not zero.
+        let previous = self
+            .last
+            .get(pane_id)
+            .filter(|prev| same(prev))
+            .or_else(|| self.last.values().filter(|prev| same(prev)).max_by_key(|prev| prev.tokens.unwrap_or(0)));
+        let same_session = previous.is_some();
 
         let delta_f64 = |value: Option<f64>, scope: Option<&str>, before: Option<f64>| -> f64 {
             let Some(v) = value.filter(|n| n.is_finite() && *n >= 0.0) else { return 0.0 };
@@ -265,6 +271,20 @@ mod tests {
             rate_limits_updated_at: None,
             updated_at: "2026-11-22T00:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn a_session_resumed_in_another_pane_records_only_its_growth() {
+        let mut ledger = UsageLedger::default();
+        let first = sample_usage("s1", "session", Some(4.0), Some(12_000), "claude-opus-5-5");
+        assert_eq!(ledger.record("pane-1", "ws-1", "claude", "default", &first, "2026-12-16").unwrap().tokens, 12_000);
+        // MC-430: the resumed session reports the whole running total again; only the new run's growth counts.
+        let resumed = sample_usage("s1", "session", Some(4.5), Some(12_700), "claude-opus-5-5");
+        let record = ledger.record("pane-2", "ws-1", "claude", "default", &resumed, "2026-12-16").unwrap();
+        assert!(record.tokens == 700 && (record.cost_usd - 0.5).abs() < 1e-9, "{record:?}");
+        // A session no pane has seen still counts in full.
+        let other = sample_usage("s2", "session", Some(1.0), Some(300), "claude-opus-5-5");
+        assert_eq!(ledger.record("pane-3", "ws-1", "claude", "default", &other, "2026-12-16").unwrap().tokens, 300);
     }
 
     #[test]

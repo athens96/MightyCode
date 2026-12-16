@@ -20,7 +20,6 @@
     <string name="mighty_glance_unavailable">Unavailable</string>
     <string name="mighty_glance_stale">Earlier</string>
     <string name="mighty_glance_connected">connected</string>
-    <string name="mighty_glance_unshared">Not shared</string>
     <string name="mighty_glance_missing">Not provided</string>
     <string name="mighty_glance_expired">Awaiting update</string>
     <string name="mighty_glance_hours">5h</string>
@@ -29,4 +28,8 @@
     <string name="mighty_glance_scope">Computers</string>
     <string name="mighty_glance_timestamp">Measured</string>
     <string name="mighty_glance_usedshort">used</string>
+    <string name="mighty_glance_kind_session">Chat</string>
+    <string name="mighty_glance_kind_bot">Bot</string>
+    <string name="mighty_glance_kind_loop">Loop</string>
+    <string name="mighty_glance_share_hint">To see limits, turn on “Share account limits with phones” in the computer’s settings</string>
 </resources>

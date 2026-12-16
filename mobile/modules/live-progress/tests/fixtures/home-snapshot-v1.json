@@ -40,19 +40,36 @@
       "key": "AB_123456789",
       "title": null,
       "host": null,
-      "waiting": true
+      "waiting": true,
+      "kind": "session"
     },
     {
       "key": "X0DEcf2323-c",
       "title": "Build",
       "host": "Mac",
       "waiting": false,
-      "internal": "not-for-the-widget"
+      "internal": "not-for-the-widget",
+      "kind": "bot"
     },
     {
       "key": "2340-DEcfg",
       "title": "Sync",
       "host": "PC",
+      "waiting": false,
+      "kind": "loop"
+    },
+    {
+      "key": "Fz9_qrsTUV",
+      "kind": "session",
+      "title": null,
+      "host": null,
+      "waiting": false
+    },
+    {
+      "key": "Kk77_abcdef",
+      "kind": "loop",
+      "title": "Docs",
+      "host": "Mac",
       "waiting": false
     }
   ],

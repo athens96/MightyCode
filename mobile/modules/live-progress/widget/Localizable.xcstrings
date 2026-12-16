@@ -118,6 +118,33 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "任务" } }
       }
     },
+    "glance.kind_session" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Chat" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "チャット" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "대화" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "对话" } }
+      }
+    },
+    "glance.kind_bot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Bot" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ボット" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "봇" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "机器人" } }
+      }
+    },
+    "glance.kind_loop" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Loop" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ループ" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "루프" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "循环" } }
+      }
+    },
     "glance.more" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -181,13 +208,13 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已连接" } }
       }
     },
-    "glance.unshared" : {
+    "glance.share_hint" : {
       "extractionState" : "manual",
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Not shared" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "共有なし" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "공유 안 함" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未共享" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "To see limits, turn on “Share account limits with phones” in the computer’s settings" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "上限を表示するには、コンピューターの設定で「スマートフォンにアカウントの利用上限を共有」をオンにしてください" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "한도를 보려면 컴퓨터 설정에서 ‘휴대폰에 계정 한도 공유’를 켜세요" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "要查看限额，请在电脑设置中开启“向手机共享账户限额”" } }
       }
     },
     "glance.missing" : {

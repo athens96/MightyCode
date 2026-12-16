@@ -17,8 +17,12 @@ export interface WidgetSnapshot {
   models: { label: string; tokens: number }[];
   quotas: { label: string; period: string; usedPercent: number; measuredAt: number; resetsAt?: number }[];
   quotaState: 'shared' | 'private' | 'unavailable' | 'expired';
-  tasks: { key: string; title: string | null; host: string | null; waiting: boolean }[];
+  /** `kind` names a row whose title is hidden ("Chat 1", "Bot 1"); it says nothing about the task itself. */
+  tasks: { key: string; kind: 'session' | 'bot' | 'loop'; title: string | null; host: string | null; waiting: boolean }[];
 }
+
+/** The most task rows a widget snapshot carries (a tall Android widget shows up to this many). */
+export const WIDGET_TASKS = 5;
 
 function label(value: string | undefined, max = 64): string | null {
   if (!value || value.length > 256 || /[\/\\@:=\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)) return null;
@@ -74,8 +78,8 @@ export function widgetSnapshot(
     quotas: rows,
     quotaState: rows.length ? 'shared' : quotas.length && !current.length ? 'expired' :
       hosts.some((h) => h.usage?.quotaState === 'private') ? 'private' : 'unavailable',
-    tasks: salt ? tasks.slice(0, 3).map((task) => ({
-      key: taskKey(salt, task), waiting: task.waiting,
+    tasks: salt ? tasks.slice(0, WIDGET_TASKS).map((task) => ({
+      key: taskKey(salt, task), kind: task.kind, waiting: task.waiting,
       title: showNames && task.widgetTitle !== task.id ? label(task.widgetTitle) : null,
       host: showNames && task.hostName !== task.hostId ? label(task.hostName) : null,
     })) : [],

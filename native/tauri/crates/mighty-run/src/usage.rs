@@ -406,6 +406,9 @@ impl SessionUsageTracker {
         match meta::prop(root, "modelUsage") {
             Some(Value::Object(models)) if (1..=128).contains(&models.len()) => {
                 if models.values().all(Value::is_object) {
+                    // MC-430: `modelUsage` is the Claude session's running total (a resumed session carries it on), so the usage
+                    // ledger takes the growth since the last run instead of adding the whole session again each run.
+                    self.value.token_scope = "session".into();
                     let rows: Vec<(&String, &Value)> = models.iter().collect();
                     let per = |f: &dyn Fn(&Value) -> Option<i64>| sum(&rows.iter().map(|(_, row)| f(row)).collect::<Vec<_>>());
                     self.value.input_tokens = per(&|row| {
@@ -442,7 +445,8 @@ impl SessionUsageTracker {
             && let Some(cost) = cost(meta::number(root, "total_cost_usd"))
         {
             self.value.cost_usd = Some(cost);
-            self.value.cost_scope = Some("run".into());
+            // MC-430: `total_cost_usd` is the session's running total too.
+            self.value.cost_scope = Some("session".into());
         }
         self.publish();
     }

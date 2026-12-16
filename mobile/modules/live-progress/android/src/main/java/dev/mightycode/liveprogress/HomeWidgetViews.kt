@@ -51,21 +51,30 @@ internal class HomeWidgetViews(
     val compactColumns = width < WIDE || expanded
     val showUsage = height >= 220 || !expanded || (height >= 128 && !largeText)
     val showModels = height >= 316 || (height >= 288 && !largeText) || (height >= 110 && !expanded)
-    val rows = when {
-      height < 250 -> 0
-      largeText -> if (height >= 300) 2 else 1
-      height >= 316 || (height >= 288 && !expanded) -> 3
-      else -> 2
-    }
     val padding = when {
       height < 128 -> 1
       tight || height < 220 -> 3
       else -> 8
     }
+    // MC-430: as many rows as the height left under the header, the counts, the usage block and the list title holds,
+    // so a tall widget lists more work instead of centering three rows in empty space.
+    val rows = when {
+      height < 250 -> 0
+      largeText -> if (height >= 300) 2 else 1
+      // Enlarged text makes every row taller than ROW, so it keeps the fixed counts that fit at that size.
+      expanded -> if (height >= 316) 3 else 2
+      else -> ((height - 2 * padding - HEADER - SUMMARY - (if (showUsage) USAGE else 0) - LIST_TITLE) / ROW)
+        .coerceIn(if (height >= 288) 3 else 2, HomeSnapshot.MAX_TASKS)
+    }
   }
 
   companion object {
     const val WIDE = 290
+    private const val HEADER = 22
+    private const val SUMMARY = 50
+    private const val USAGE = 46
+    private const val LIST_TITLE = 31
+    private const val ROW = 40
   }
 
   fun render(height: Int, scale: Float, width: Int = 230) = RemoteViews(context.packageName, R.layout.mighty_glance).apply {
@@ -183,13 +192,14 @@ internal class HomeWidgetViews(
     }
     val used = text(R.string.mighty_glance_used)
     if (quotas.isEmpty()) {
-      val status = when (value.quotaState) {
-        "private" -> text(R.string.mighty_glance_unshared)
-        "unavailable" -> text(R.string.mighty_glance_missing)
-        else -> text(R.string.mighty_glance_expired)
+      // MC-430: limits the computer does not share say where to turn them on, not just "not shared".
+      val line = when (value.quotaState) {
+        "private" -> text(R.string.mighty_glance_share_hint)
+        "unavailable" -> "$used · ${text(R.string.mighty_glance_missing)}"
+        else -> "$used · ${text(R.string.mighty_glance_expired)}"
       }
-      setTextViewText(R.id.glance_quota_status, "$used · $status")
-      spoken += "$used. $status"
+      setTextViewText(R.id.glance_quota_status, line)
+      spoken += line
     }
     for (quota in quotas) {
       val period = when (quota.period) {
@@ -226,10 +236,20 @@ internal class HomeWidgetViews(
     show(R.id.glance_tasks, true)
     setTextViewText(R.id.glance_more_count, more)
     link(R.id.glance_more, all, "${text(R.string.mighty_glance_list)}. $more")
-    tasks.forEachIndexed { index, item ->
+    val seen = mutableMapOf<String?, Int>()
+    tasks.forEach { item ->
       val row = RemoteViews(context.packageName, R.layout.mighty_glance_task)
       val status = text(if (item.waiting) R.string.mighty_glance_waiting else R.string.mighty_glance_running)
-      val title = item.title ?: "${text(R.string.mighty_glance_task)} ${index + 1}"
+      // MC-430: a hidden title reads "Chat 1", "Bot 1" or "Loop 1", numbered within its kind, instead of "Task 1".
+      val number = (seen[item.kind] ?: 0) + 1
+      seen[item.kind] = number
+      val kind = when (item.kind) {
+        "bot" -> R.string.mighty_glance_kind_bot
+        "loop" -> R.string.mighty_glance_kind_loop
+        "session" -> R.string.mighty_glance_kind_session
+        else -> R.string.mighty_glance_task
+      }
+      val title = item.title ?: "${text(kind)} $number"
       row.setImageViewResource(R.id.glance_task_icon, if (item.waiting) R.drawable.mighty_glance_waiting else R.drawable.mighty_glance_running)
       row.setTextViewText(R.id.glance_title, title)
       row.setTextViewText(R.id.glance_host, item.host)

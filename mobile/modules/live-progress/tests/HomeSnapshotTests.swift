@@ -16,7 +16,7 @@ struct HomeSnapshotTests {
     let now = snapshot.updatedAt
     precondition(snapshot.tokens == 128_000 && snapshot.models.count == 2 && snapshot.modelCount == 3)
     precondition(snapshot.connected == 2 && snapshot.active == 5 && snapshot.needsAttention == 1)
-    precondition(snapshot.tasks.count == 3 && snapshot.tasks[0].title == nil && snapshot.tasks[0].waiting)
+    precondition(snapshot.tasks.count == 5 && snapshot.tasks[1].kind == "bot" && snapshot.tasks[0].title == nil && snapshot.tasks[0].waiting)
     let written = try JSONEncoder().encode(snapshot)
     let encoded = String(decoding: written, as: UTF8.self)
     precondition(!encoded.contains("unshared-extra") && !encoded.contains("not-for-the-widget"))

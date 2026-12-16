@@ -30,7 +30,8 @@ describe('activity across paired computers (MC-418)', () => {
       active: 5, needsAttention: 1, connected: 2, totalHosts: 2, tokens: 128_000, modelCount: 3,
       models: native.models, quotaState: 'shared', todayUntil,
     });
-    expect(snapshot?.tasks).toHaveLength(3);
+    expect(snapshot?.tasks).toHaveLength(5);
+    expect(snapshot?.tasks.every((t) => t.kind === 'session')).toBe(true);
     expect(snapshot?.quotas.map((q) => q.usedPercent).sort()).toEqual([72, 86]);
     const offset = now - native.updatedAt;
     expect(snapshot?.quotas).toEqual(native.quotas.map((q) => ({
@@ -153,7 +154,7 @@ describe('usage and account disclosure', () => {
 });
 
 describe('home screen boundary', () => {
-  it('sends opaque keys, never paths, raw identifiers or previews and only explicitly titled tasks after opting in', () => {
+  it('sends opaque keys, never paths, raw identifiers or previews and only user-chosen names after opting in', () => {
     const summary = summarize([host()], now);
     const hidden = widgetSnapshot(summary, salt, false, now)!;
     expect(hidden.tasks.every((t) => t.title === null && t.host === null && /^[\w-]{43}$/.test(t.key))).toBe(true);
@@ -162,7 +163,8 @@ describe('home screen boundary', () => {
     }
     const shown = widgetSnapshot(summary, salt, true, now)!;
     expect(shown.tasks[0]).toMatchObject({ title: 'Tests', host: 'Studio' });
-    expect(shown.tasks[1]?.title).toBeNull();
+    // MC-430: an automatically titled pane goes by its workspace's name, never its request.
+    expect(shown.tasks[1]?.title).toBe('Mighty');
     const task = summary.tasks[0]!;
     expect(taskKey(salt, task)).not.toBe(taskKey('different', task));
     expect(taskKey(salt, task)).not.toBe(taskKey(salt, { ...task, pairedAt: 'replaced' }));

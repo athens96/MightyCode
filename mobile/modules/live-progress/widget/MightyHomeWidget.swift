@@ -210,8 +210,13 @@ private struct HomeView: View {
         }
         let rows = value.visibleQuotas(at: entry.now)
         if rows.isEmpty {
-          let key = value.quotaState == .private ? "unshared" : (value.quotaState == .unavailable ? "missing" : "expired")
-          Text(words("used") + " · " + words(key)).foregroundStyle(.secondary)
+          // MC-430: limits the computer does not share say where to turn them on, not just "not shared".
+          if value.quotaState == .private {
+            Text(words("share_hint")).foregroundStyle(.secondary).lineLimit(2)
+          } else {
+            Text(words("used") + " · " + words(value.quotaState == .unavailable ? "missing" : "expired"))
+              .foregroundStyle(.secondary)
+          }
         } else {
           HStack(spacing: 12) {
             ForEach(rows.indices, id: \.self) { index in
@@ -263,7 +268,8 @@ private struct HomeView: View {
 
   private func taskList(_ value: MightyHomeSnapshot) -> some View {
     let available = value.showTasks(at: entry.now)
-    let rows = available ? Array(value.tasks.prefix(simplified ? 2 : 3)) : []
+    // MC-430: the large widget lists four rows (five no longer fit beside two-line limits), so it leaves no empty half.
+    let rows = available ? Array(value.tasks.prefix(simplified ? 2 : 4)) : []
     return VStack(spacing: 0) {
       Link(destination: all) {
         HStack {
@@ -278,6 +284,7 @@ private struct HomeView: View {
       if rows.isEmpty {
         empty(words(available && value.active == 0 ? "idle" : "refresh"), icon: "tray")
       } else {
+        let titles = fallbackTitles(rows)
         ForEach(rows.indices, id: \.self) { index in
           if index > 0 { Divider() }
           let task = rows[index]
@@ -289,7 +296,7 @@ private struct HomeView: View {
                 .foregroundStyle(color).frame(width: 24, height: 24)
                 .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 7)).accessibilityHidden(true)
               VStack(alignment: .leading, spacing: 1) {
-                Text(task.title ?? "\(words("task")) \(index + 1)").font(.footnote.weight(.semibold))
+                Text(task.title ?? titles[index]).font(.footnote.weight(.semibold))
                 if let host = task.host { Text(host).foregroundStyle(.secondary) }
               }
               Spacer(minLength: 1)
@@ -299,6 +306,18 @@ private struct HomeView: View {
           }
         }
       }
-    }.frame(maxHeight: 175, alignment: .top)
+    }.frame(maxHeight: .infinity, alignment: .top)
+  }
+
+  // MC-430: a hidden title reads "Chat 1", "Bot 1" or "Loop 1", numbered within its kind, instead of "Task 1".
+  private func fallbackTitles(_ rows: [MightyHomeSnapshot.TaskRow]) -> [String] {
+    var seen: [String: Int] = [:]
+    return rows.map { row in
+      let kind = row.kind ?? ""
+      let number = (seen[kind] ?? 0) + 1
+      seen[kind] = number
+      let key = ["session": "kind_session", "bot": "kind_bot", "loop": "kind_loop"][kind] ?? "task"
+      return "\(words(key)) \(number)"
+    }
   }
 }

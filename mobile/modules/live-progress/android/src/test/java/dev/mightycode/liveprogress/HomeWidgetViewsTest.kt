@@ -57,6 +57,26 @@ class HomeWidgetViewsTest {
     }
   }
 
+  @Test fun aTallWidgetListsMoreRowsAndNamesHiddenTitlesByKind() {
+    // MC-430: the fixture's rows are chat (hidden), bot "Build", loop "Sync", chat (hidden), loop "Docs".
+    val view = render(440)
+    val rows = view.findViewById<ViewGroup>(R.id.glance_rows)
+    assertEquals(HomeSnapshot.MAX_TASKS, rows.childCount)
+    val titles = (0 until rows.childCount).map { rows.getChildAt(it).findViewById<TextView>(R.id.glance_title).text.toString() }
+    assertEquals(listOf("Chat 1", "Build", "Sync", "Chat 2", "Docs"), titles)
+    val header = view.findViewById<View>(R.id.glance_header)
+    assertTrue("the header stays at the top: ${header.top}", header.top <= 10)
+    assertTrue("rows fit: ${rows.bottom}", view.findViewById<View>(R.id.glance_tasks).bottom <= 440)
+  }
+
+  @Test fun unsharedLimitsSayWhereToTurnThemOn() {
+    val json = JSONObject(widgetFixture()).put("quotaState", "private").put("quotas", org.json.JSONArray()).toString()
+    val data = requireNotNull(HomeSnapshot.decode(json))
+    val line = render(316, data = data).findViewById<TextView>(R.id.glance_quota_status)
+    assertEquals(View.VISIBLE, line.visibility)
+    assertEquals(app.getString(R.string.mighty_glance_share_hint), line.text.toString())
+  }
+
   @Test @Config(qualifiers = "ko-rKR-mdpi")
   fun largerTextRetainsTheCountAttentionAndTimestamp() {
     val amount = render(128).findViewById<TextView>(R.id.glance_tokens)
