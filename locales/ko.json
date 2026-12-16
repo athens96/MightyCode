@@ -6701,6 +6701,8 @@
   "web.client.scheduleHelp": "선택한 예약만 변경합니다.",
   "web.client.reviewInApp": "컴퓨터에서 예약 상태와 중복된 작업명을 확인하세요.",
   "web.client.newLoop": "새 루프",
+  "web.client.goalTooLong": "목표를 {limit}자 이하로 줄여 주세요.",
+  "web.client.goalNull": "목표에 포함된 보이지 않는 문자(U+0000)를 지워 주세요.",
   "web.client.loopPick": "루프를 선택하세요",
   "web.client.draft": "검사와 한도 검토",
   "web.client.draftPolicy": "이 컴퓨터가 제안한 검사 중에서 선택하세요. 10분이 지나거나 연결이 끊기면 초안을 다시 검토해야 합니다.",

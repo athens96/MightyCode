@@ -6701,6 +6701,8 @@
   "web.client.scheduleHelp": "仅更改所选计划。",
   "web.client.reviewInApp": "请在应用中查看计划状态和重复的任务名。",
   "web.client.newLoop": "新建循环",
+  "web.client.goalTooLong": "请将目标缩短至 {limit} 个字符以内。",
+  "web.client.goalNull": "请删除目标中的不可见字符（U+0000）。",
   "web.client.loopPick": "选择循环",
   "web.client.draft": "查看检查和限制",
   "web.client.draftPolicy": "选择此电脑建议的检查。10 分钟后或断开连接后需要重新确认。",

@@ -6701,6 +6701,8 @@
   "web.client.scheduleHelp": "選んだ予定だけを変更します。",
   "web.client.reviewInApp": "アプリで予定の状態と重複する作業名を確認してください。",
   "web.client.newLoop": "新しいループ",
+  "web.client.goalTooLong": "目標を{limit}文字以内にしてください。",
+  "web.client.goalNull": "目標に含まれている非表示の文字（U+0000）を削除してください。",
   "web.client.loopPick": "ループを選んでください",
   "web.client.draft": "チェックと上限を確認",
   "web.client.draftPolicy": "このコンピューターが提案したチェックを選びます。10分経過時や切断時は再確認が必要です。",

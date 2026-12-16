@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
-import { date, t, w } from './i18n'
+import { date, language, t, w } from './i18n'
 import { draft, loop, loopReason, loopStatus, rounds, useLoops, type Draft, type Loop, type Round } from './loopData'
 import { Failure, label, pathId } from './protocol'
 import { Back, bytes, Empty, Loading, Text, literal, useTask, useRead, type Screen } from './ui'
@@ -69,6 +69,7 @@ export function Loops({ screen }: { screen: Screen }) {
   )
 }
 
+const goalLimit = 20_000
 type Editor = { screen: Screen; back: () => void }
 function Create({ screen, back }: Editor) {
   const { view, desk } = screen
@@ -79,12 +80,19 @@ function Create({ screen, back }: Editor) {
   const task = useTask()
   const workspace = view.data.workspaces.find((item) => item.id === workspaceId)
   const ready = workspace && agent && view.info.agents.includes(agent)
-  const valid = !!goal.trim() && !goal.includes('\0') && [...goal.trim()].length <= 20000
+  const hintId = useId()
+  const trimmed = goal.trim()
+  const error = trimmed.includes('\0')
+    ? w('goalNull')
+    : [...trimmed].length > goalLimit
+      ? t('goalTooLong', { limit: goalLimit.toLocaleString(language) })
+      : undefined
+  const valid = !!trimmed && !error
   const review = () => {
     if (!ready || !valid) return
     void task.run(async () => {
-      const reply = draft.parse(await desk.command(view, '/m1/loops/draft', { workspaceId, goal: goal.trim() }))
-      if (reply.workspaceId !== workspaceId || reply.goal !== goal.trim()) throw new Failure('protocol')
+      const reply = draft.parse(await desk.command(view, '/m1/loops/draft', { workspaceId, goal: trimmed }))
+      if (reply.workspaceId !== workspaceId || reply.goal !== trimmed) throw new Failure('protocol')
       setPreview(reply)
     })
   }
@@ -133,12 +141,18 @@ function Create({ screen, back }: Editor) {
             {t('loop.ui.create.goal')}
             <textarea
               value={goal}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={valid ? undefined : hintId}
               disabled={task.busy}
               onChange={(e) => edit(e.target.value)}
               placeholder={t('loop.ui.create.goalPlaceholder')}
             />
           </label>
-          {!valid && <small>{goal.trim() ? w('tooLong') : t('loop.ui.create.goalRequired')}</small>}
+          {!valid && (
+            <small id={hintId} role={error ? 'alert' : undefined}>
+              {error ?? t('loop.ui.create.goalRequired')}
+            </small>
+          )}
           {task.notice}
           <button className="primary" disabled={task.busy || !ready || !valid}>
             {w('draft')}

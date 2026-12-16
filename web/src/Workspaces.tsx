@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { Conversation } from './Conversation'
 import { date, w, t } from './i18n'
@@ -107,6 +107,23 @@ export function Workspaces({ screen }: { screen: Screen }) {
         .filter(({ ws, panes }) => panes.length || ws.name.toLocaleLowerCase().includes(query))
     : orderedGroups
   const active = !!(sessionId || createIn)
+  const searchBox = useRef<HTMLInputElement>(null)
+  const detail = useRef<HTMLDivElement>(null)
+  const activeButton = useRef<HTMLButtonElement>(null)
+  const returnTo = useRef<HTMLButtonElement | HTMLInputElement>(null)
+  // The list is hidden on narrow screens. Move focus only on navigation, never on a host update.
+  useLayoutEffect(() => {
+    if (sessionId || createIn) {
+      returnTo.current = activeButton.current ?? searchBox.current
+      detail.current?.focus()
+    } else if (returnTo.current) {
+      const target = returnTo.current
+      returnTo.current = null
+      if (target.isConnected && !target.disabled) target.focus()
+      else searchBox.current?.focus()
+    }
+  }, [sessionId, createIn])
+  const title = createIn && workspace ? w('newWindow') : selected?.title || selected?.provider || w('gone')
   if (!workspaces.length && !selected)
     return (
       <Empty title={w('empty')} icon="folder-open">
@@ -118,6 +135,7 @@ export function Workspaces({ screen }: { screen: Screen }) {
       <aside className="listing stack">
         <h2>{t('sidebar.workspacesHeader')}</h2>
         <input
+          ref={searchBox}
           value={search}
           type="search"
           aria-label={w('search')}
@@ -133,8 +151,10 @@ export function Workspaces({ screen }: { screen: Screen }) {
                 {ws.name}
               </h3>
               <button
+                ref={createIn === ws.id ? activeButton : undefined}
                 className="plain"
                 disabled={!view.info.access.execute}
+                aria-label={w('newWindow') + ' · ' + ws.name}
                 title={ws.name + ' · ' + w('newWindow')}
                 onClick={() => go({ section: 'workspaces', createIn: ws.id })}
               >
@@ -144,6 +164,7 @@ export function Workspaces({ screen }: { screen: Screen }) {
             </div>
             {panes.map((pane) => (
               <button
+                ref={sessionId === pane.id ? activeButton : undefined}
                 className="item plain window"
                 key={pane.id}
                 aria-pressed={pane.id === sessionId}
@@ -164,7 +185,13 @@ export function Workspaces({ screen }: { screen: Screen }) {
         ))}
         {!view.info.access.execute && <small>{w('lockedHelp')}</small>}
       </aside>
-      <div className="detail">
+      <div
+        className="detail"
+        ref={detail}
+        role={active ? 'region' : undefined}
+        aria-label={active ? [workspace?.name, title].filter(Boolean).join(' · ') : undefined}
+        tabIndex={active ? -1 : undefined}
+      >
         {createIn && workspace ? (
           <NewWindow key={createIn} screen={screen} workspace={workspace} back={home} />
         ) : selected ? (

@@ -148,6 +148,8 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     scheduleHelp: t('web.client.scheduleHelp'),
     reviewInApp: t('web.client.reviewInApp'),
     newLoop: t('web.client.newLoop'),
+    goalTooLong: t('web.client.goalTooLong'),
+    goalNull: t('web.client.goalNull'),
     loopPick: t('web.client.loopPick'),
     draft: t('web.client.draft'),
     draftPolicy: t('web.client.draftPolicy'),

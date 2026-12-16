@@ -176,6 +176,8 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
 function Composer({ screen, session, path }: { screen: Screen; session?: Session; path: string }) {
   const [text, setText] = useState('')
   const [confirm, setConfirm] = useState(false)
+  const stopButton = useRef<HTMLButtonElement>(null)
+  const restoreStopFocus = useRef(false)
   const task = useTask()
   const { view, desk } = screen
   const running = session?.status === 'running'
@@ -184,6 +186,16 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
   useEffect(() => {
     if (!running) setConfirm(false)
   }, [running])
+  function cancelStop() {
+    restoreStopFocus.current = true
+    setConfirm(false)
+  }
+  useLayoutEffect(() => {
+    if (restoreStopFocus.current) {
+      restoreStopFocus.current = false
+      stopButton.current?.focus()
+    }
+  }, [confirm])
   // Keep the draft and submission lock in this window while a failed read is retried.
   if (!session) return null
   if (!allowed)
@@ -195,6 +207,12 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
   return (
     <form
       className="composer stack"
+      onKeyDown={(event) => {
+        if (confirm && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          cancelStop()
+        }
+      }}
       onSubmit={(e) => {
         e.preventDefault()
         if (!text.trim() || large || confirm) return
@@ -221,9 +239,9 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
       <div className="row spread">
         <small>{label(view.host)}</small>
         {confirm && running ? (
-          <div className="actions">
+          <div key="stop-confirmation" className="actions" role="group" aria-label={w('stopHelp')}>
             <strong>{w('stopHelp')}</strong>
-            <button type="button" disabled={task.busy} onClick={() => setConfirm(false)}>
+            <button type="button" autoFocus disabled={task.busy} onClick={cancelStop}>
               {w('cancel')}
             </button>
             <button
@@ -244,7 +262,13 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
         ) : (
           <div className="actions">
             {running && (
-              <button type="button" className="danger" disabled={task.busy} onClick={() => setConfirm(true)}>
+              <button
+                ref={stopButton}
+                type="button"
+                className="danger"
+                disabled={task.busy}
+                onClick={() => setConfirm(true)}
+              >
                 <Icon name="square" size={13} />
                 {w('stop')}
               </button>

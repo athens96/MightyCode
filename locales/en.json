@@ -6701,6 +6701,8 @@
   "web.client.scheduleHelp": "Change only the selected schedule.",
   "web.client.reviewInApp": "Check the schedule or duplicate job names in the app.",
   "web.client.newLoop": "New loop",
+  "web.client.goalTooLong": "Shorten the goal to {limit} characters or fewer.",
+  "web.client.goalNull": "Remove the invisible null character (U+0000) from the goal.",
   "web.client.loopPick": "Select a loop",
   "web.client.draft": "Review checks and limits",
   "web.client.draftPolicy": "Select checks proposed by this computer. Review expires after 10 minutes or on disconnect.",

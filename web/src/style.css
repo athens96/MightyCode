@@ -440,6 +440,9 @@ details[open] > summary {
   min-height: 0;
   overflow: auto;
 }
+.detail:focus-visible {
+  outline-offset: -3px;
+}
 .group {
   display: grid;
   gap: 0.2rem;
