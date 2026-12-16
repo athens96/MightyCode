@@ -342,6 +342,11 @@ fn ask_targets_of(host: &Host, snapshot: &AppSnapshot, pane: &RunSession) -> (Ve
     (targets, effective)
 }
 
+/// The list and its preview must resolve relative paths against the same local checkout.
+fn local_run_folder<'a>(pane: &'a RunSession, workspace: &'a Workspace) -> Option<&'a str> {
+    workspace.is_local().then(|| pane.working_folder.as_deref().unwrap_or_else(|| workspace.path()))
+}
+
 impl Desk {
     /// `MobileSnapshot(roles)`: what a pane's detail carries beside its record.
     fn snapshot_extras(&self, pane: &RunSession, roles: bool) -> MobilePaneExtras {
@@ -370,8 +375,8 @@ impl Desk {
             options: offered,
         };
         // A run's resultFiles are looked for in the pane's own folder, once per result (the pane's memo).
-        let workspace = snapshot.workspace(pane.workspace_id()).cloned();
-        let root = workspace.as_ref().filter(|w| w.remote.is_none()).map(|w| w.path().to_string());
+        let workspace = snapshot.workspace(pane.workspace_id());
+        let root = workspace.and_then(|w| local_run_folder(&pane, w));
         let memo = {
             let mut kept = lock(&self.kept);
             // A closed pane's memo goes with it.
@@ -392,22 +397,21 @@ impl Desk {
         let tails = crate::tails::output_for(pane.id());
         let flow = roles.then(|| {
             let alive = |id: &str| snapshot.session(id).is_some();
+            let definitions_root = workspace.filter(|w| w.remote.is_none()).map(Workspace::path);
             let definitions =
-                crate::mighty::definitions_for(&PHONE_DEFINITIONS, &host, pane.id(), &saved, root.as_deref(), alive, |host, _| {
+                crate::mighty::definitions_for(&PHONE_DEFINITIONS, &host, pane.id(), &saved, definitions_root, alive, |host, _| {
                     // The pane's digest reads them: the phone is told at the next pass.
                     changed(host);
                 });
             mighty::Roles { fan_out: pane.provider() == "claude", definitions: (*definitions).clone() }
         });
-        let lookup =
-            StdFiles { ignores_case: root.as_deref().is_some_and(|r| crate::platform::names_ignore_case(std::path::Path::new(r))) };
         let runs = mighty::runs(
             &saved,
             &RunsInputs {
                 title: style_names.is_some().then_some(&title as &dyn Fn(&str) -> Option<String>),
                 output_tails: Some(&tails),
-                workspace_root: root.as_deref(),
-                lookup: Some(&lookup),
+                workspace_root: root,
+                lookup: None, // The memo probes the volume only when it has to resolve a new result.
                 result_files: Some(&memo),
                 roles: flow.as_ref(),
             },
@@ -1597,8 +1601,7 @@ impl PhoneDesk for Desk {
     fn run_folder(&self, session_id: &str) -> Option<String> {
         let snapshot = self.snapshot();
         let pane = snapshot.session(session_id)?;
-        let workspace = snapshot.workspace(pane.workspace_id()).filter(|w| w.remote.is_none())?;
-        Some(pane.working_folder.clone().unwrap_or_else(|| workspace.path().to_string()))
+        local_run_folder(pane, snapshot.workspace(pane.workspace_id())?).map(str::to_string)
     }
     fn originals_run(&self, session_id: &str, run_id: Option<&str>) -> Option<String> {
         let run = run_id?;
@@ -1853,6 +1856,26 @@ impl PhoneDesk for Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn result_links_and_previews_use_the_panes_local_checkout() {
+        let mut workspace = Workspace { path: Some("project".into()), ..Workspace::default() };
+        let mut pane = RunSession::default();
+        assert_eq!(local_run_folder(&pane, &workspace), Some("project"));
+        pane.working_folder = Some("worktree".into());
+        assert_eq!(local_run_folder(&pane, &workspace), Some("worktree"));
+        workspace.ssh = Some(mighty_core::model::SshWorkspaceRef { machine: "m".into(), host: "host".into(), dir: "/srv/app".into() });
+        assert_eq!(local_run_folder(&pane, &workspace), None, "an SSH pane's working folder is on its machine");
+        workspace.ssh = None;
+        workspace.remote = Some(mighty_core::model::RemoteWorkspaceReference {
+            connection_id: Some("connection".into()),
+            workspace_id: Some("remote".into()),
+            host_name: Some("host".into()),
+            version: 2,
+            mirror: false,
+        });
+        assert_eq!(local_run_folder(&pane, &workspace), None, "remote worktree paths cannot select files on this computer");
+    }
 
     fn en() -> mighty_core::locale::Locale {
         mighty_core::locale::Locale::new("en")

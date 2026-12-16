@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use mighty_core::graph::{Awaiting, MightyGraphAgent, MightyGraphRun, shown_agents};
 use mighty_core::json::JsonOut;
 use mighty_core::locale::Locale;
-use mighty_core::model::{BackgroundTask, BackgroundWork, LogEntry, RunSession};
+use mighty_core::model::{BackgroundTask, BackgroundWork, LogEntry, MessagePhase, RunSession, answer_entry};
 use mighty_core::time::{self, DateTimeOffset};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -141,6 +141,7 @@ pub struct MobileMightyRun {
     pub notice_run: Option<bool>,
     pub background_waiting: Option<i32>,
     pub result_files: Option<Vec<MobileResultFile>>,
+    pub result_entry_id: Option<String>,
     pub awaiting_notice: Option<MobileAwaitingNotice>,
     pub returning: Option<MobileReturn>,
     pub progress: Option<MobileProgress>,
@@ -159,6 +160,7 @@ impl MobileOut for MobileMightyRun {
         out.prop_opt_bool("noticeRun", self.notice_run);
         out.prop_opt_int("backgroundWaiting", self.background_waiting.map(i64::from));
         prop(out, "resultFiles", self.result_files.as_ref());
+        out.prop_str("resultEntryId", self.result_entry_id.as_deref());
         prop(out, "awaitingNotice", self.awaiting_notice.as_ref());
         prop(out, "returning", self.returning.as_ref());
         prop(out, "progress", self.progress.as_ref());
@@ -991,37 +993,62 @@ pub fn runs(values: &[MightyGraphRun], inputs: &RunsInputs, locale: &Locale) -> 
         }
         requests.push(latest);
     }
-    let mut result = Vec::new();
-    for index in offset..values.len() {
+    // Older cards use the main block's shorter output. Keep their file lists separate from the full-answer
+    // budget, sharing one extra list's worth across the window, newest first (MC-428).
+    let mut history_left = MAXIMUM_RUN_RESULT_FILES;
+    let mut result = Vec::with_capacity(window.len());
+    for index in (offset..values.len()).rev() {
         let run = &values[index];
         let state = status(run.status());
         let notice = run.notice_run == Some(true);
         let waiting = support::background_waiting(run);
-        let result_text =
-            if carried.is_some_and(|c| index >= c) && settled(state) { output(run.final_output(), MAXIMUM_RUN_RESULT) } else { None };
+        let current = carried.is_some_and(|c| index >= c);
+        let result_text = if current && settled(state) { output(run.final_output(), MAXIMUM_RUN_RESULT) } else { None };
         let request = requests[index].map(|at| &values[at]);
-        let files =
-            if result_text.is_some() { run_result_files(run, inputs.workspace_root, inputs.lookup, inputs.result_files) } else { None };
         let ordinal = ordinals.get(index).copied().unwrap_or(0);
+        let blocks = blocks(run, ordinal, inputs.output_tails, inputs.roles, request, window, locale);
+        let history_card = !current && history_left > 0 && blocks.first().is_some_and(|main| main.output.is_some());
+        let mut files = if result_text.is_some() || history_card {
+            run_result_files(run, inputs.workspace_root, inputs.lookup, inputs.result_files)
+        } else {
+            None
+        };
+        if history_card && let Some(list) = &mut files {
+            list.truncate(history_left);
+            history_left -= list.len();
+        }
         result.push(MobileMightyRun {
             id: run.id().into(),
             input: clean(run.input(), MAXIMUM_TEXT, false),
             title: if notice { Some(notice::heading(run, locale)) } else { inputs.title.and_then(|t| t(run.input())) },
             status: state.into(),
-            blocks: blocks(run, ordinal, inputs.output_tails, inputs.roles, request, window, locale),
+            blocks,
             result: result_text,
             notice_run: notice.then_some(true),
             background_waiting: (waiting > 0).then_some(waiting),
+            result_entry_id: files.as_ref().and_then(|_| result_entry_id(run)),
             result_files: files,
             awaiting_notice: MobileAwaitingNotice::from(notice::awaiting_notice(run, values, locale).as_ref()),
             returning: inputs.roles.and_then(|r| returning(run, r, locale)),
             progress: inputs.roles.and_then(|_| progress(index, values, ordinal, locale)),
         });
     }
+    result.reverse();
     if let Some(memo) = inputs.result_files {
         memo.prune();
     }
     result
+}
+
+/// The original transcript answer, if present. A graph-only result (normalize::refresh_result) has no row to open in chat.
+fn result_entry_id(run: &MightyGraphRun) -> Option<String> {
+    let answer = answer_entry(run.root_entries())?;
+    (matches!(answer.phase, None | Some(MessagePhase::FinalAnswer))
+        && answer.activity.is_none()
+        && !answer.id().trim().is_empty()
+        && answer.id().strip_suffix("-result") != Some(run.id())
+        && answer.text() == run.final_output()?)
+    .then(|| answer.id().to_string())
 }
 
 /// `MobileMightySupport.RunResultFiles`: the files a completed, finished run's result names inside the root, the first fifty; None
@@ -1071,7 +1098,7 @@ pub fn legacy_runs(session: &RunSession) -> Vec<MightyGraphRun> {
     fn finish(run: &mut MightyGraphRun, status: &str) {
         run.status = Some(status.into());
         if status == "completed" {
-            run.final_output = mighty_core::model::answer_entry(run.root_entries())
+            run.final_output = answer_entry(run.root_entries())
                 .or_else(|| run.root_entries().iter().rev().find(|e| e.kind() == "assistant"))
                 .map(|e| e.text().to_string());
         }

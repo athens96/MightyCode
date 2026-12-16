@@ -883,6 +883,49 @@ async fn mobile_host_reply_limits_are_the_macs() {
     assert_eq!(world.route("GET", "/m1/sessions/s", None).await.0, 413, "a reply over the limit is refused whole");
 }
 
+#[tokio::test]
+async fn result_history_does_not_push_a_session_reply_over_its_limit() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let world = World::new("mobile-result-limit");
+    world.desk.set_sessions(vec![pane("s", "w")]);
+    // As on the desktop, reading the summary's queue count does not ask for the whole session.
+    world.desk.calls().queue_count = Some(Arc::new(|_| 0));
+    let filler = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    {
+        let (filler, calls) = (filler.clone(), calls.clone());
+        world.desk.calls().extras = Some(Arc::new(move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            MobilePaneExtras {
+                settings: Some(json!({"filler": "x".repeat(filler.load(Ordering::SeqCst))})),
+                mighty: Some(json!({"runs":[
+                    {"id":"old","resultEntryId":"one","resultFiles":[{"path":"시안.png"}]},
+                    {"id":"new","resultEntryId":"two","resultFiles":[{"path":"new.html"}],"result":"new"},
+                    {"id":"notice","resultFiles":[{"path":"more.md"}],"result":"more","noticeRun":true}
+                ]})),
+                status_line: Some(json!({"kept":true})),
+                ..MobilePaneExtras::default()
+            }
+        }));
+    }
+    let path = "/m1/sessions/s?bodySince=";
+    let full = world.raw("GET", path, None).await;
+    let before: Value = serde_json::from_str(&full.body).unwrap();
+    assert_eq!(before["mighty"]["runs"][0]["resultEntryId"], "one");
+    filler.store(MAXIMUM_REPLY_BYTES - full.body.len() + 1, Ordering::SeqCst);
+    let (status, compact) = world.route("GET", path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "one desk read per reply");
+    assert_eq!(compact["body"], before["body"]);
+    assert_eq!(compact["statusLine"], before["statusLine"]);
+    assert_eq!(compact["mighty"]["runs"][0], json!({"id":"old"}));
+    assert_eq!(compact["mighty"]["runs"][1], json!({"id":"new","resultFiles":[{"path":"new.html"}],"result":"new"}));
+    assert_eq!(compact["mighty"]["runs"][2], before["mighty"]["runs"][2]);
+    filler.store(MAXIMUM_REPLY_BYTES, Ordering::SeqCst);
+    assert_eq!(world.route("GET", path, None).await.0, 413, "the original reply itself must still fit");
+}
+
 /// PhoneAppUpdateVerification.cs `TheRouteValidatesAndAsksBeforeStoppingRequests` (L1258).
 #[tokio::test]
 async fn phone_app_update_the_route_validates_and_asks_before_stopping_requests() {

@@ -30,7 +30,7 @@ use mighty_core::app_update_view::{Phase, State};
 use mighty_core::graph::{GraphAdvisorCall, GraphAgentFigures, MightyGraphAgent, MightyGraphRun};
 use mighty_core::json::Wire;
 use mighty_core::locale::Locale;
-use mighty_core::model::{AgentActivity, LogEntry, RunSession, SessionRateLimit, Workspace};
+use mighty_core::model::{AgentActivity, LogEntry, MessagePhase, RunSession, SessionRateLimit, Workspace};
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_delegation::delivery::{DelegationDeliveryItem, DelegationDeliveryKind, mobile_items};
 use mighty_graph::result_files::StdFiles;
@@ -282,11 +282,16 @@ fn mobile_host_runs_carry_the_result_files_the_desktop_lists() {
         )
     };
     let mut values = vec![
-        made("old", "completed", "older named docs/note.md", false),
+        made("old", "completed", "![note](docs/note.md) [duplicate](docs/note.md) [out](../root-outside.txt) docs/missing.md", false),
         made("new", "completed", &format!("{named} and {}", outside.display()), false),
     ];
     let wire = with_root(&values, None, &root_text);
-    assert!(wire[0].result_files.is_none(), "a run that does not carry its result carries no files either");
+    assert!(wire[0].result.is_none(), "an older run still uses its shorter main block output");
+    assert_eq!(
+        wire[0].result_files.as_deref(),
+        Some(&[MobileResultFile { path: "docs/note.md".into(), line: None }][..]),
+        "starting another request keeps the previous result's files"
+    );
     let expected =
         vec![MobileResultFile { path: "docs/note.md".into(), line: None }, MobileResultFile { path: "src/app.ts".into(), line: Some(12) }];
     assert_eq!(wire[1].result_files.as_ref(), Some(&expected), "the desktop panel's list: real workspace files only, in order, once each");
@@ -348,17 +353,19 @@ fn mobile_host_runs_carry_the_result_files_the_desktop_lists() {
     };
     let count = || looks.load(std::sync::atomic::Ordering::SeqCst);
     let first = with_root(&values, Some(&memo), &root_text);
-    assert!(count() == 1 && first[1].result_files == wire[1].result_files && memo.count() == 1, "the first reply looks the result through");
+    assert!(count() == 2 && first == wire && memo.count() == 2, "each completed result is looked through once");
     let second = with_root(&values, Some(&memo), &root_text);
-    assert!(count() == 1 && second[1].result_files == wire[1].result_files, "the next reply for the same result does not look again");
+    assert!(count() == 2 && second == wire, "the next reply for the same results does not look again");
     values[1].final_output = Some(format!("{} and docs/note.md once more", values[1].final_output.clone().unwrap()));
     with_root(&values, Some(&memo), &root_text);
-    assert_eq!(count(), 2, "a result that changed is looked through again");
-    with_root(&values, Some(&memo), &root.join("docs").to_string_lossy());
-    assert_eq!(count(), 3, "another folder is looked through again");
+    assert_eq!(count(), 3, "only the result that changed is looked through again");
+    let moved = with_root(&values, Some(&memo), &root.join("docs").to_string_lossy());
+    assert!(count() == 5 && moved.iter().all(|r| r.result_files.is_none()), "a new folder cannot inherit either list");
     values[1].status = Some("running".into());
-    with_root(&values, Some(&memo), &root_text);
-    assert_eq!(memo.count(), 0, "a run that no longer carries a result is dropped from the memo");
+    let active = with_root(&values, Some(&memo), &root_text);
+    assert!(memo.count() == 1 && active[0] == wire[0], "only the previous answer remains while the next one runs");
+    with_root(&values[1..], Some(&memo), &root_text);
+    assert_eq!(memo.count(), 0, "a run that leaves the phone window is dropped from the memo");
     let json: Value = serde_json::from_str(&wire[1].to_json()).unwrap();
     let list = json["resultFiles"].as_array().unwrap();
     assert!(
@@ -366,9 +373,77 @@ fn mobile_host_runs_carry_the_result_files_the_desktop_lists() {
         "the wire shape is resultFiles: [{{ path, line? }}]"
     );
     assert!(
-        serde_json::from_str::<Value>(&wire[0].to_json()).unwrap().get("resultFiles").is_none(),
+        serde_json::from_str::<Value>(&active[1].to_json()).unwrap().get("resultFiles").is_none(),
         "a run without files has no resultFiles on the wire"
     );
+}
+
+#[test]
+fn result_files_follow_the_actual_assistant_answer_into_history() {
+    let temp = Temp::new("phone-history-answer");
+    let folder = temp.path().to_string_lossy();
+    std::fs::write(temp.path().join("report.html"), "report").unwrap();
+    let output = format!("{} [결과](report.html)", "x".repeat(mighty::MAXIMUM_BLOCK_OUTPUT));
+    let mut old = MightyGraphRun {
+        final_output: Some(output.clone()),
+        root_entries: Some(vec![
+            LogEntry { phase: Some(MessagePhase::FinalAnswer), ..entry("answer", "assistant", &output, 1) },
+            LogEntry { phase: Some(MessagePhase::Commentary), ..entry("step", "assistant", &output, 2) },
+        ]),
+        ..run("old", "", "completed")
+    };
+    let lookup = files();
+    let inputs = RunsInputs { workspace_root: Some(&folder), lookup: Some(&lookup), ..RunsInputs::default() };
+    let on_phone = |runs: &[MightyGraphRun]| serde_json::from_str::<Value>(&mighty::runs(runs, &inputs, &l()).to_json()).unwrap();
+    let current = on_phone(std::slice::from_ref(&old));
+    assert_eq!(current[0]["resultEntryId"], "answer");
+    let history = on_phone(&[old.clone(), run("next", "", "running")]);
+    assert_eq!(history[0]["resultFiles"], json!([{"path":"report.html"}]));
+    assert_eq!(history[0]["resultEntryId"], "answer");
+    assert!(history[0].get("result").is_none() && !history[0]["blocks"][0]["output"].as_str().unwrap().contains("report"));
+    for candidate in [
+        entry("old-result", "assistant", &output, 1),
+        entry("", "assistant", &output, 1),
+        entry("partial", "assistant", "a different answer", 1),
+        entry("echo", "user", &output, 1),
+        LogEntry { phase: Some(MessagePhase::Commentary), ..entry("step", "assistant", &output, 1) },
+        LogEntry { phase: Some(MessagePhase::PartialAnswer), ..entry("part", "assistant", &output, 1) },
+    ] {
+        old.root_entries = Some(vec![candidate]);
+        let wire = on_phone(std::slice::from_ref(&old));
+        assert!(wire[0].get("resultEntryId").is_none() && wire[0]["resultFiles"] == current[0]["resultFiles"]);
+    }
+    old.root_entries = Some(vec![entry("unphased", "assistant", &output, 1)]);
+    assert_eq!(on_phone(std::slice::from_ref(&old))[0]["resultEntryId"], "unphased");
+    assert!(runs(&[old])[0].result_entry_id.is_none(), "without a local folder there are no files to associate");
+}
+
+#[test]
+fn history_files_share_one_extra_list_newest_first_and_reuse_the_memo() {
+    let lookups = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let memo = {
+        let lookups = lookups.clone();
+        ResultFilesMemo::new(move |run, _| {
+            lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some((0..30).map(|i| MobileResultFile { path: format!("{}/{i}.html", run.id()), line: None }).collect())
+        })
+    };
+    let inputs = RunsInputs { workspace_root: Some("root"), result_files: Some(&memo), ..RunsInputs::default() };
+    let completed = |id: &str| MightyGraphRun { final_output: Some("answer".into()), ..run(id, "", "completed") };
+    let mut values = vec![completed("oldest"), completed("previous"), completed("recent")];
+    let before = mighty::runs(&values, &inputs, &l());
+    assert_eq!(before[2].result_files.as_ref().unwrap().len(), 30);
+    values.push(completed("latest"));
+    values.push(MightyGraphRun { notice_run: Some(true), ..completed("notice") });
+    let after = mighty::runs(&values, &inputs, &l());
+    assert_eq!(after.iter().map(|r| r.result_files.as_ref().map_or(0, Vec::len)).collect::<Vec<_>>(), [0, 20, 30, 30, 30]);
+    assert_eq!(after[1].result_files.as_ref().unwrap()[19].path, "previous/19.html");
+    assert!(after[..3].iter().all(|r| r.result.is_none()) && after[3..].iter().all(|r| r.result.is_some()));
+    assert_eq!(mighty::runs(&values, &inputs, &l()), after);
+    assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 5, "a new request reuses the previous result's lookup");
+    assert_eq!(memo.count(), 4, "an exhausted history budget also drops the unused memo");
+    let back = mighty::runs(&values[..2], &inputs, &l());
+    assert_eq!(back[1].result_files.as_ref().unwrap().len(), 30, "trimming a reply does not trim the memo");
 }
 
 /// MobileHostVerification.cs:160 `APaneWithoutAGraphIsGroupedFromItsTranscript` (L472).

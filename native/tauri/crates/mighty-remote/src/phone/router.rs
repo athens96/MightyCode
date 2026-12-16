@@ -214,6 +214,20 @@ fn prop_value(out: &mut JsonOut, name: &str, value: Option<&Value>) {
     }
 }
 
+/// MC-428: recover the previous payload size if history links would cost the phone its whole reply.
+/// The newest request and its notices carry `result` and keep their original lists.
+fn omit_result_history(mighty: &mut Value) -> bool {
+    let Some(runs) = mighty.get_mut("runs").and_then(Value::as_array_mut) else { return false };
+    let mut changed = false;
+    for run in runs.iter_mut().filter_map(Value::as_object_mut) {
+        changed |= run.remove("resultEntryId").is_some();
+        if !run.contains_key("result") {
+            changed |= run.remove("resultFiles").is_some();
+        }
+    }
+    changed
+}
+
 /// `SubmitReply(result)`: a receipt answers with its outcome word in `accepted` and `outcome` and its ids; any other answer as before.
 pub fn submit_reply(result: &ActionAnswer) -> String {
     match result {
@@ -887,7 +901,7 @@ impl Inner {
         let logs = pane.logs();
         let window = mighty::phone_entries(&logs[logs.len().saturating_sub(mighty::MAXIMUM_ENTRIES)..]);
         let answer = body.map(|since| self.bodies.answer(pane.id(), &window, since));
-        reply(200, self.detail(pane, &detail, (&window, answer.as_ref())))
+        reply(200, self.detail(pane, detail, (&window, answer.as_ref())))
     }
 
     /// `Detail(pane, detail)`, with the entries to send (`entries`: the window, and MC-53's answer when the phone asked
@@ -895,7 +909,7 @@ impl Inner {
     fn detail(
         &self,
         pane: &RunSession,
-        detail: &MobilePaneExtras,
+        mut detail: MobilePaneExtras,
         (window, body): (&Vec<LogEntry>, Option<&crate::body_delta::BodyAnswer>),
     ) -> String {
         let l = locale();
@@ -941,7 +955,12 @@ impl Inner {
         }
         out.prop_opt_float("elapsedSeconds", pane.run_timing.as_ref().map(|t| mighty_run::timing::elapsed(t, None)));
         prop_value(&mut out, "settings", detail.settings.as_ref());
-        prop_value(&mut out, "mighty", detail.mighty.as_ref());
+        let mighty_part = detail.mighty.as_mut().filter(|v| !v.is_null()).map(|value| {
+            out.name("mighty");
+            let start = out.as_str().len();
+            out.value(value);
+            (value, start..out.as_str().len())
+        });
         prop_value(&mut out, "statusLine", detail.status_line.as_ref());
         if let Some(limits) = mighty::rate_limits(usage.and_then(|u| u.rate_limits.as_deref()), &l) {
             out.name("rateLimits");
@@ -1006,7 +1025,17 @@ impl Inner {
             out.value(verify);
         }
         out.end_object();
-        out.finish()
+        let mut reply = out.finish();
+        // Re-encode only this value, without reading the desk, permissions or body delta a second time.
+        if reply.len() > MAXIMUM_REPLY_BYTES
+            && let Some((mighty, range)) = mighty_part
+            && omit_result_history(mighty)
+        {
+            let mut compact = JsonOut::new();
+            compact.value(mighty);
+            reply.replace_range(range, compact.as_str());
+        }
+        reply
     }
 
     async fn route(self: &Arc<Self>, device: &str, method: &str, path: &str, body: Option<&RawValue>) -> Routed {

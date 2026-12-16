@@ -1432,10 +1432,12 @@ export interface MobileMightyRun {
    */
   backgroundWaiting?: number;
   /**
-   * The workspace files the run's final result names, as the Mac's 결과에 나온 파일 panel lists them: only on a
-   * run that carries `result` and completed, at most `MAX_RUN_RESULT_FILES`. Absent when none (and from older hosts).
+   * The verified workspace files in a completed answer. Each full `result` can carry `MAX_RUN_RESULT_FILES`;
+   * earlier cards using the main block output share that many more, newest first. Absent when empty.
    */
   resultFiles?: MobileResultFile[];
+  /** The matching assistant log entry for these files, when known. Older hosts omit it. */
+  resultEntryId?: string;
   /**
    * The request awaits the notices of background work it started (the host's `BackgroundNoticeRuns.awaitingNotice`):
    * its result card is the 알림 대기 block. Absent otherwise (and from older hosts).
