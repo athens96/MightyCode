@@ -419,7 +419,7 @@ impl Connection {
                 decided => decided,
             };
 
-            let device_id = match decision {
+            match decision {
                 AuthDecision::Refused(refusal) => {
                     if self.direct
                         && let Some(peer) = self.peer
@@ -454,8 +454,7 @@ impl Connection {
                     self.send(out.finish().into_bytes()).await;
                     device_id
                 }
-            };
-            device_id
+            }
         };
         host.authenticated();
         tasks.spawn(heartbeat(self.clone()));
@@ -602,7 +601,7 @@ async fn handle<H: ConnectionHost>(
         }
     };
     if connection.web_revoked() {
-        connection.cancel();
+        connection.close_web().await;
         return;
     }
     let frame = reply_frame(&id, &reply);
@@ -646,7 +645,10 @@ async fn writer<S>(
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     while let Some(outgoing) = inbox.recv().await {
-        let sealed = (outgoing.plaintext.len() <= MAXIMUM_PLAINTEXT).then(|| cipher.seal(&outgoing.plaintext).ok()).flatten();
+        // A decision may have been withdrawn while the reply waited in the bounded outbox.
+        let revoked = connection.web_revoked();
+        let plaintext = if revoked { br#"{"type":"revoked"}"#.as_slice() } else { outgoing.plaintext.as_slice() };
+        let sealed = (plaintext.len() <= MAXIMUM_PLAINTEXT).then(|| cipher.seal(plaintext).ok()).flatten();
         let written = match sealed {
             Some(frame) => sink.send(Message::binary(frame)).await.is_ok(),
             None => false,
@@ -654,7 +656,7 @@ async fn writer<S>(
         if let Some(sent) = outgoing.sent {
             let _ = sent.send(written);
         }
-        if !written {
+        if revoked || !written {
             connection.cancel();
             break;
         }

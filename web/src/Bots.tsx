@@ -4,7 +4,7 @@ import {original,result,useBots,type Bot,type BotApproval,type Bots as BotData,t
 import {Conversation} from './Conversation'
 import {date,t,w,type Word} from './i18n'
 import {Failure,label,pathId} from './protocol'
-import {Back,Empty,Loading,Text,useRead,useTask,type Screen} from './ui'
+import {Back,Empty,Loading,Text,literal,useRead,useTask,type Screen} from './ui'
 
 const states={needsYou:'waiting',working:'running',asleep:'asleep',idle:'idle'} as const
 const outcomes={failed:'error',report:'report',needs:'needs',ok:'reportOk'} as const
@@ -134,7 +134,7 @@ export function ReportCard({report,screen}:{report:Report;screen:Screen}){
       <span className={report.status==='failed'?'danger':'muted'}>{w(outcomes[report.status])}</span></div>
     <small>{date(report.at)}{report.reason?' · '+report.reason:''}</small>
     <Text>{report.summary}</Text>
-    {report.items.map((item,i)=><div key={i}><Text>{item.text}</Text>{item.url&&<small><bdi>{item.url}</bdi></small>}</div>)}
+    {report.items.map((item,i)=><div key={i}><Text>{item.text}</Text>{item.url&&<small><bdi>{literal(item.url)}</bdi></small>}</div>)}
     {run&&<small>{w('original')} · {run.name} · {date(run.at)} · {run.state} · {run.id}</small>}
     <div className="actions">
       {runId&&<button aria-expanded={open} onClick={()=>toggle(!open)}>{w('original')}</button>}
@@ -168,7 +168,7 @@ export function BotDecision({screen,pending,disabled,paused}:{screen:Screen;pend
     <small>{label(view.host)} · @{pending.handle} · {date(pending.at)}</small>
     <h3>{pending.rule}{pending.workspace?' · '+pending.workspace:''}</h3>
     <div><small>{w('topic')}</small><Text>{pending.title||pending.subject}</Text>
-      {pending.url&&<small><bdi>{pending.url}</bdi></small>}</div>
+      {pending.url&&<small><bdi>{literal(pending.url)}</bdi></small>}</div>
     <div><small>{w('impact')}</small><Text>{pending.what}</Text></div>
     {pending.preview&&<Text>{pending.preview}</Text>}
     {view.info.access.respond?<div className="actions">

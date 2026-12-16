@@ -10,6 +10,7 @@
 !locales/*.json
 !native/windows/web/src/icons/**
 !native/windows/web/src/assets/app-icon.png
+!native/licenses/lucide-LICENSE
 !native/contracts/fixtures/web-0.9.json
 !mobile/src/api/types.ts
 !mobile/src/api/relay/crypto.ts

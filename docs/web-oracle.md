@@ -48,4 +48,6 @@ python3 -B -m unittest discover -s auth/deploy/oracle/tests
 CADDY=/absolute/path/to/caddy node auth/deploy/oracle/local-check.mjs
 ```
 
+이전 릴리스의 빌드 결과가 있으면 `PREVIOUS_WEB=/absolute/previous/dist`를 마지막 명령에 함께 지정한다. 검사기는 같은 인증 서버와 DB를 유지하면서 현재 → 이전 → 현재 순으로 로컬 사이트를 교체한다. 매번 빌드 헤더와 보안 정책을 검사하고, 돌아온 정적 파일 목록이 최초와 일치하는지 확인한다. 공용 라이브러리와 화면 코드는 해시가 붙은 별도 파일로 배포한다. `/licenses.txt`와 `/icons-license.txt`에 사용된 라이브러리와 아이콘의 고지 내용을 제공한다.
+
 마지막 검사는 임시 TLS 인증서와 실제 정적 빌드, 임시 인증 DB를 루프백으로 검증한다. 공개 DNS, 운영 인증서, 결제나 실기 검증은 포함하지 않는다.

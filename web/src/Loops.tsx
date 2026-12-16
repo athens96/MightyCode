@@ -3,7 +3,7 @@ import {Icon} from '../../native/windows/web/src/icons/Icon'
 import {date,t,w} from './i18n'
 import {draft,loop,loopReason,loopStatus,rounds,useLoops,type Draft,type Loop,type Round} from './loopData'
 import {Failure,label,pathId} from './protocol'
-import {Back,bytes,Empty,Loading,Text,useTask,useRead,type Screen} from './ui'
+import {Back,bytes,Empty,Loading,Text,literal,useTask,useRead,type Screen} from './ui'
 
 export function Loops({screen}:{screen:Screen}){
   const read=useLoops(screen)
@@ -246,7 +246,7 @@ function Turn({item,round}:{item:Loop;round:Round}){
       <Text>{c.summary}</Text>
     </div>)}
     <div className="files stack"><h3>{w('changes')}</h3>
-      {round.files.map((file,i)=><code key={i} dir="auto">{file.oldPath&&file.oldPath+' → '}{file.path} · {file.status} +{file.added??0} −{file.removed??0}</code>)}
+      {round.files.map((file,i)=><code key={i} dir="auto">{file.oldPath&&literal(file.oldPath)+' → '}{literal(file.path)} · {file.status} +{file.added??0} −{file.removed??0}</code>)}
       {!round.files.length&&<small>{t(round.live?'loop.ui.round.noChangesYet':'loop.ui.round.noChanges')}</small>}
       {round.more>0&&<small>{t('loop.ui.round.filesNotListed',{count:String(round.more)})}</small>}
     </div>

@@ -5,7 +5,7 @@ export const relay = 'wss://mighty-relay.athens96.workers.dev'
 export const serverId = z.string().regex(/^[a-f0-9]{64}$/).brand<'ServerId'>()
 export const publicKey = z.string().regex(/^[a-zA-Z0-9+/]{43}=$/)
 export const computer = z.object({
-  serverId, name: z.string().min(1).max(128), platform: z.enum(['darwin', 'win32']),
+  serverId, name: z.string().trim().min(1).max(128).regex(/^[^\p{Cc}\u202a-\u202e\u2066-\u2069]+$/u), platform: z.enum(['darwin', 'win32']),
   publicKey, lastSeen: z.number().int().nonnegative(),
 })
 export type Computer = z.infer<typeof computer>
@@ -46,7 +46,9 @@ export interface Pipe {
   request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown>
   close(): void
 }
+export type Stage='account'|'relay'|'handshake'|'approval'|'capabilities'|'state'|'session'
 export interface ConnectionEvents {
+  stage?(step:Stage):void
   pending(): void
   notify(event: Notice): void
   closed(error: Failure): void

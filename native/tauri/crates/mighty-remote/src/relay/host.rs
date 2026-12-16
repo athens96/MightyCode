@@ -350,7 +350,9 @@ impl RelayHost {
     pub fn close_revoked_browsers(&self) {
         for client in self.shared.clients() {
             if client.web_revoked() {
-                client.cancel();
+                self.shared.spawn(async move {
+                    client.close_web().await;
+                });
             }
         }
     }
@@ -364,11 +366,14 @@ impl RelayHost {
         let settings = shared.settings();
         let before = shared.link_on(&settings);
         let web = shared.web.get().ok_or(RelayError::Unsaved)?;
-        if on && shared.relay_for_push() != DEFAULT_RELAY {
+        if on && !shared.web_relay() {
             return Err(RelayError::InvalidRelay);
         }
         web.access.set_enabled(on).map_err(|_| RelayError::Unsaved)?;
-        self.close_revoked_browsers();
+        if !on {
+            let clients = shared.clients();
+            futures_util::future::join_all(clients.iter().filter(|c| c.web_revoked()).map(|c| c.close_web())).await;
+        }
         if before != shared.link_on(&settings) {
             shared.clone().restart(settings, guard).await?;
         }
@@ -673,7 +678,13 @@ impl Shared {
     }
 
     fn web_enabled(&self) -> bool {
-        self.web.get().is_some_and(|s| s.access.enabled())
+        self.web.get().is_some_and(|s| s.access.enabled()) && self.web_relay()
+    }
+
+    // The desktop offers the shipped relay only. A loopback relay remains available to local integration harnesses.
+    fn web_relay(&self) -> bool {
+        let relay = self.relay_for_push();
+        relay == DEFAULT_RELAY || relay.strip_prefix("ws://127.0.0.1:").is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p > 0))
     }
 
     fn direct_endpoints(&self) -> Vec<String> {
@@ -1156,7 +1167,7 @@ impl Shared {
 
 impl ConnectionHost for Shared {
     fn web(&self) -> Option<Arc<crate::web::Service>> {
-        self.web.get().cloned()
+        self.web.get().filter(|_| self.web_relay()).cloned()
     }
     fn identity(&self) -> &Identity {
         &self.identity

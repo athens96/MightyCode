@@ -7,8 +7,10 @@ COPY web/ ./
 COPY locales/ ../locales/
 COPY native/windows/web/src/icons/ ../native/windows/web/src/icons/
 COPY native/windows/web/src/assets/app-icon.png ../native/windows/web/src/assets/app-icon.png
+COPY native/licenses/lucide-LICENSE ../native/licenses/lucide-LICENSE
 COPY native/contracts/fixtures/web-0.9.json ../native/contracts/fixtures/web-0.9.json
 COPY mobile/src/api/ ../mobile/src/api/
+ARG MIGHTY_WEB_BUILD
 RUN npm run build
 
 FROM caddy:2.11.9-alpine AS site

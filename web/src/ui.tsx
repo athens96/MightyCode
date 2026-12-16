@@ -75,7 +75,11 @@ export function Status({session}:{session:Session}){
   const name=pending?'waiting':session.status
   return <span className={'badge '+name}>{w(name)}{pending>0?' · '+pending:''}</span>
 }
+// Preserve line breaks in messages, but make control codes that could disguise a file or approval visible.
+export function literal(value:string) {
+  return value.replace(/[\u202a-\u202e\u2066-\u2069]/giu,c=>'\\u'+c.charCodeAt(0).toString(16).toUpperCase())
+}
 export function Text({children}:{children:string}){
-  return <div className="prose" dir="auto">{children}</div>
+  return <div className="prose" dir="auto">{literal(children)}</div>
 }
 export function bytes(text:string){return new TextEncoder().encode(text).length}

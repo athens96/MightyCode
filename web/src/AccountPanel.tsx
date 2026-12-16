@@ -10,7 +10,7 @@ type Confirm = {title:Word; item:string; run:()=>Promise<unknown>; exit?:boolean
 export function useAccount(desk:Desk,onClear:()=>void) {
   const [account,setAccount]=useState<Account>()
   const [busy,setBusy]=useState(true)
-  const [error,setError]=useState<Word>()
+  const [error,setError]=useState<ReturnType<typeof reason>>()
   const [recovery,setRecovery]=useState('')
   const [candidate,setCandidate]=useState<{host:Preview;code:string}>()
   const [linked,setLinked]=useState<string>()
@@ -165,7 +165,7 @@ export function useAccount(desk:Desk,onClear:()=>void) {
       </>}
     </>}
     {busy && <small role="status">{w('loading')}</small>}
-    {error && <small role="alert">{w(error)}</small>}
+    {error && <small role="alert">{w(error)} <code>account / {error}</code></small>}
   </fieldset>
   return {account:recovery?undefined:account, panel, recovery}
 }

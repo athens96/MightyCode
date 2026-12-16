@@ -1,12 +1,12 @@
 import type {z} from 'zod'
-import { Failure, info, reason, state, type Computer, type Connect, type Info, type Notice, type Pipe, type Problem, type State } from './protocol'
+import { Failure, info, reason, state, type Computer, type Connect, type Info, type Notice, type Pipe, type Problem, type Stage, type State } from './protocol'
 import { receipt, Receipts, type Result } from './receipts'
 
 export type Connected = {
   kind:'online'; host:Computer;info:Info;data:State;epoch:number;refresh:number;receipts:Result[]
 }
 export type View = { kind:'start' } | { kind:'loading'|'pending';host:Computer }
-  | {kind:'error';host:Computer;problem:Problem;unconfirmed:boolean;reconnect:boolean} | Connected
+  | {kind:'error';host:Computer;problem:Problem;stage:Stage;unconfirmed:boolean;reconnect:boolean} | Connected
 
 // A unique lifetime per selection, including A → B → A. All callbacks carry that lifetime.
 export class Desk {
@@ -42,40 +42,50 @@ export class Desk {
     this.early=undefined
     this.show({kind:'start'})
   }
-  private fail(host:Computer,error:unknown) {
+  private fail(host:Computer,error:unknown,stage:Stage='session') {
     const problem=reason(error)
     const connected=this.view.kind==='online'
     const last=this.view.kind==='online'?this.view.host:host
     const reconnect=connected && problem==='offline'
     const unconfirmed=!!this.pipe && this.receipts.entries(this.receipts.key(host,this.pipe)).length>0
     this.disconnect()
-    this.show({kind:'error',host:last,problem,unconfirmed,reconnect})
+    this.show({kind:'error',host:last,problem,stage,unconfirmed,reconnect})
   }
   select=async(host:Computer)=>{
     this.disconnect()
     const epoch=this.epoch
     const controller=this.current=new AbortController()
     const live=()=>!controller.signal.aborted
+    let stage:Stage='account'
     this.show({kind:'loading',host})
     try{
       const pipe=await this.connect(host,{
-        pending:()=>{if(live())this.show({kind:'pending',host})},
-        closed:error=>{if(live())this.fail(host,error)},
+        stage:step=>{stage=step},
+        pending:()=>{if(live()){stage='approval';this.show({kind:'pending',host})}},
+        closed:error=>{if(live())this.fail(host,error,stage)},
         notify:notice=>{if(live())this.notify(notice)},
       },controller.signal)
       if(!live())return pipe.close()
       this.pipe=pipe
+      stage='capabilities'
       const header=await this.header(pipe)
       if(!live())return
-      const data=state.parse(await pipe.request('GET','/m1/state'))
+      stage='state'
+      const data=await this.baseline(pipe)
+      stage='session'
       if(!live())return
       const receipts=this.receipts.entries(this.receipts.key(host,pipe)).map(({actionId}):Result=>({actionId,state:'pending'}))
       this.show({kind:'online',host:{...host,lastSeen:Date.now()},info:header,data,epoch,refresh:0,receipts})
       if(this.early)this.notify(this.early)
       await this.reconcile()
     }catch(error){
-      if(live())this.fail(host,error)
+      if(live())this.fail(host,error,stage)
     }
+  }
+  private async baseline(pipe:Pipe){
+    const result=state.safeParse(await pipe.request('GET','/m1/state'))
+    if(!result.success)throw new Failure('protocol')
+    return result.data
   }
   private async header(pipe:Pipe){
     const header=info.safeParse(await pipe.request('GET','/m1/info'))
@@ -111,7 +121,7 @@ export class Desk {
         this.queued=undefined
         let header=full?await this.header(pipe):undefined
         if(!this.active(epoch))return
-        const data=state.parse(await pipe.request('GET','/m1/state'))
+        const data=await this.baseline(pipe)
         const old=this.active(epoch)
         if(!old)return
         const backwards=data.revision<old.data.revision
@@ -124,7 +134,7 @@ export class Desk {
       }
     }catch(error){
       const view=this.active(epoch)
-      if(view)this.fail(view.host,error)
+      if(view)this.fail(view.host,error,'state')
     }
   }
   read=async<T>(view:Connected,path:string,schema:z.ZodType<T>)=>{

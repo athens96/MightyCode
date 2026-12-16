@@ -27,26 +27,37 @@ export async function verify(origin,release,local={}) {
   assert.equal(page.headers['x-mighty-build'],release)
   assert.equal(page.headers['cache-control'],'no-store')
   assert.equal(page.headers['referrer-policy'],'no-referrer')
+  assert.equal(page.headers['x-frame-options'],'DENY')
+  assert.equal(page.headers['x-content-type-options'],'nosniff')
+  assert.equal(page.headers['cross-origin-resource-policy'],'same-origin')
+  assert.match(page.headers['strict-transport-security'],/max-age=31536000/)
+  assert.ok(!page.headers['set-cookie'])
   const policy=page.headers['content-security-policy']
   for(const directive of ["default-src 'none'","frame-ancestors 'none'","script-src 'self'","style-src 'self'",
     "connect-src 'self' wss://mighty-relay.athens96.workers.dev"]) {
     assert.ok(policy?.split(';').map(d=>d.trim()).includes(directive),'CSP '+directive)
   }
+  assert.doesNotMatch(policy,/unsafe-inline|unsafe-eval|\*/)
   assert.doesNotMatch(page.text,/unsafe-inline|https?:\/\/|<script[^>]*>\s*\S+\s*<\/script>/)
   const assets=[...page.text.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(m=>m[1])
   assert.ok(assets.some(a=>a.endsWith('.js')) && assets.some(a=>a.endsWith('.css')))
   for(const path of assets) {
+    assert.match(path,/^\/assets\/[A-Za-z0-9._-]+-[A-Za-z0-9_-]{8,}\.(js|css|png)$/)
     const asset=await read(path)
     assert.equal(asset.code,200)
     assert.match(asset.headers['cache-control'],/immutable/)
     assert.doesNotMatch(asset.text,/sourceMappingURL=|https?:\/\/[^"' ]*\.map\b/)
   }
-  assert.equal((await read('/.env')).code,404)
+  for(const path of ['/.env','/src/main.tsx','/api/','/account.sqlite','/signing.pem','/assets/not-published.js.map']) {
+    assert.equal((await read(path)).code,404)
+  }
   const health=await read('/healthz')
   assert.equal(health.code,200)
+  assert.equal(health.headers['cache-control'],'no-store')
   assert.equal(JSON.parse(health.text).ok,true)
   const wrong=await read('/api/login/options','https://foreign.invalid')
   assert.equal(wrong.code,403)
+  assert.equal(wrong.headers['cache-control'],'no-store')
   assert.equal(wrong.headers['access-control-allow-origin'],undefined)
   const options=await read('/api/login/options',origin)
   assert.equal(options.code,200)
@@ -56,6 +67,7 @@ export async function verify(origin,release,local={}) {
   assert.equal(JSON.parse(options.text).userVerification,'required')
   const cookie=options.headers['set-cookie']?.[0] ?? ''
   assert.ok(cookie.startsWith('__Host-mc-flow=') && ['HttpOnly','Secure','SameSite=Strict','Path=/'].every(k=>cookie.includes(k)))
+  return assets.sort()
 }
 if(import.meta.main){
   const [origin,release]=process.argv.slice(2)

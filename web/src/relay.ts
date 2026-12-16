@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import {
   deriveForwardSecretSessionKey, generateHandshakeNonce, generateKeyPair, fromBase64,
-  toBase64, RelayCipher, DIRECTION_CLIENT_TO_HOST, DIRECTION_HOST_TO_CLIENT, MAXIMUM_FRAME,
+  toBase64, RelayCipher, DIRECTION_CLIENT_TO_HOST, DIRECTION_HOST_TO_CLIENT, MAXIMUM_FRAME, NONCE_LENGTH, TAG_LENGTH,
 } from '../../mobile/src/api/relay/crypto'
 import { computer, publicKey, Failure, relay, type Computer, type ConnectionEvents, type Pipe, type Problem } from './protocol'
 
@@ -28,11 +28,12 @@ export interface Proof {
   remember(auth: z.infer<typeof accepted>): void
 }
 
-export function parseInvitation(text: string, name: string): {host: Computer; proof: Proof} {
+export function parseInvitation(text: string, name: string,known:readonly Computer[]=[]): {host: Computer; proof: Proof} {
   try {
     if (!name.trim() || name.trim().length > 64 || text.length > 2048) throw new Failure('invalid')
     const parsed = invitation.parse(JSON.parse(text))
     const host = computer.parse({...parsed, lastSeen:Date.now()})
+    if(known.some(item=>item.serverId===host.serverId && item.publicKey!==host.publicKey))throw new Failure('keyChanged')
     let credentials: Credentials = {kind:'pair', code: parsed.code, name:name.trim()}
     let expires = Date.now() + 300_000
     return { host, proof:{
@@ -46,7 +47,10 @@ export function parseInvitation(text: string, name: string): {host: Computer; pr
         expires = auth.expires * 1000
       },
     }}
-  } catch { throw new Failure('invalid') }
+  } catch(error) {
+    if(error instanceof Failure)throw error
+    throw new Failure('invalid')
+  }
 }
 
 type Open = (url:string) => WebSocket
@@ -80,6 +84,7 @@ export function openTunnel({host,proof,events,signal,open=url=>new WebSocket(url
     const nonce = generateHandshakeNonce()
     const clientKey = toBase64(pair.publicKey)
     const params = new URLSearchParams({serverId:host.serverId, role:'client',connectionId:crypto.randomUUID(),v:'1'})
+    events.stage?.('relay')
     const ws = open(`${relay}/ws?${params}`)
     ws.binaryType = 'arraybuffer'
     let cipher: RelayCipher | undefined
@@ -111,9 +116,10 @@ export function openTunnel({host,proof,events,signal,open=url=>new WebSocket(url
     }
     function send(value:unknown) {
       if (ended || !cipher || ws.readyState !== 1) throw new Failure('offline')
-      const frame = cipher.sealJson(value)
-      if (frame.length > MAXIMUM_FRAME) throw new Failure('large')
-      ws.send(new Uint8Array(frame))
+      const plain=new TextEncoder().encode(JSON.stringify(value))
+      // Do not consume a sequence number for an unsent frame.
+      if(plain.length+NONCE_LENGTH+TAG_LENGTH>MAXIMUM_FRAME)throw new Failure('large')
+      ws.send(new Uint8Array(cipher.seal(plain)))
     }
     const pipe:Pipe = {
       get device(){return device},
@@ -129,7 +135,15 @@ export function openTunnel({host,proof,events,signal,open=url=>new WebSocket(url
           }, 30_000)
           pending.set(id,{resolve,reject,timer})
           try { send({id,method,path,body}) }
-          catch { finish('offline') }
+          catch(error) {
+            if(error instanceof Failure && error.reason==='large'){
+              clearTimeout(timer)
+              pending.delete(id)
+              reject(new Failure('large',413))
+              return
+            }
+            finish('offline')
+          }
         })
       },
     }
@@ -150,12 +164,14 @@ export function openTunnel({host,proof,events,signal,open=url=>new WebSocket(url
         pair.secretKey.fill(0)
         cipher = new RelayCipher(key,DIRECTION_CLIENT_TO_HOST,DIRECTION_HOST_TO_CLIENT,true)
         awaitingProof = true
+        events.stage?.('approval')
         const credentials = await proof.present({nonce:remote.nonce,clientKey})
         if (ended) return
         awaitingProof = false
         send({type:'auth',role:'web',credentials})
         return
       }
+      if(frame instanceof ArrayBuffer && frame.byteLength>MAXIMUM_FRAME) throw new Failure('large')
       if (awaitingProof || !(frame instanceof ArrayBuffer)) throw new Failure('protocol')
       const value = z.record(z.string(),z.unknown()).parse(cipher.openJson(new Uint8Array(frame)))
       last = Date.now()
@@ -198,7 +214,11 @@ export function openTunnel({host,proof,events,signal,open=url=>new WebSocket(url
     }
 
     signal.addEventListener('abort',abort,{once:true})
-    ws.onopen = () => ws.send(JSON.stringify({type:'hello',v:1,fs:1,web:1,clientKey,nonce:toBase64(nonce)}))
+    ws.onopen = () => {
+      events.stage?.('handshake')
+      try {ws.send(JSON.stringify({type:'hello',v:1,fs:1,web:1,clientKey,nonce:toBase64(nonce)}))}
+      catch {finish('offline')}
+    }
     ws.onmessage = event => { void receive(event.data).catch(error=>finish(error instanceof Failure ? error.reason : 'protocol')) }
     ws.onerror = () => finish('offline')
     ws.onclose = event => finish(event.code === 4429 ? 'busy' : 'offline')

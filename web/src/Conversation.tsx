@@ -3,7 +3,7 @@ import {Icon} from '../../native/windows/web/src/icons/Icon'
 import {date,w} from './i18n'
 import {Failure,label,pathId,type Session} from './protocol'
 import {detail,page,stopped,submitted,type Detail,type Page} from './sessions'
-import {Back,Loading,Status,Text,bytes,useRead,useTask,type Screen} from './ui'
+import {Back,Loading,Status,Text,literal,bytes,useRead,useTask,type Screen} from './ui'
 
 type Props={screen:Screen;session:Session;source:string;back:()=>void}
 export function Conversation({screen,session,source,back}:Props){
@@ -77,7 +77,7 @@ function Transcript({screen,data,path}:{screen:Screen;data:Detail;path:string}){
       {data.changes.length>0&&<details className="files">
         <summary>{w('changes')} · {data.changes.length}</summary>
         <small>{w('changesHelp')}</small>
-        {data.changes.map(file=><code key={file} className="row"><Icon name="file"/><bdi>{file}</bdi></code>)}
+        {data.changes.map(file=><code key={file} className="row"><Icon name="file"/><bdi>{literal(file)}</bdi></code>)}
       </details>}
       {data.queued.length>0&&<details open className="files"><summary>{w('queued')} · {data.queued.length}</summary>
         <ol>{data.queued.map(item=><li key={item.id}><Text>{item.text}</Text></li>)}</ol>

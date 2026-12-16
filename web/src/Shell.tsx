@@ -6,6 +6,7 @@ import { label, type Computer } from './protocol'
 import type { Route,Screen } from './ui'
 import type { Connected, Desk } from './desk'
 
+declare const __WEB_BUILD__: string
 export const sections = {
   workspaces: { title: t('sidebar.workspacesHeader'), icon: 'folder' },
   bots: { title: t('phone.tabs.bots'), icon: 'bot' },
@@ -53,6 +54,7 @@ export function Shell({ desk, computers, start, content }: Props) {
         <span className="eyebrow"><Icon name="shield" size={16}/>{w('private')}</span>
         <h1>{w('first')}</h1><p>{w('intro')}</p>
         <ol><li>{w('setup')}</li><li>{w('approval')}</li></ol>
+        <small>{w('web')} {__WEB_BUILD__}</small>
       </section>
       <section className="panel setup">
         {computers.length > 0 && <><h2>{w('choose')}</h2>
@@ -70,6 +72,7 @@ export function Shell({ desk, computers, start, content }: Props) {
         <h2>{label(view.host)}</h2>
         <p role="status">{view.kind === 'error' ? w(view.problem) : w(view.kind)}</p>
         <small>{w('lastSeen')} · {date(view.host.lastSeen)}</small>
+        {view.kind==='error'&&<small>{w('diagnostic')} <code>{view.stage} / {view.problem}</code> · {__WEB_BUILD__}</small>}
         {view.kind==='error' && view.unconfirmed && <p role="alert">{w('unknown')}</p>}
         <div className="actions">
           {view.kind === 'error' && ['offline','busy','timeout','authOffline'].includes(view.problem) &&

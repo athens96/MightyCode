@@ -132,6 +132,14 @@ impl Journal {
                 fs::remove_file(file.path())?;
             } else {
                 count += 1;
+                // Browser tabs have independent action ids. Restore a decision taken before a restart, too.
+                if index.scanned == 0
+                    && let Ok(saved) = serde_json::from_slice::<Receipt>(&fs::read(file.path())?)
+                    && let Some(decision) = saved.intent.decision
+                    && saved.completed.is_none_or(|outcome| !(400..500).contains(&outcome.status))
+                {
+                    index.decisions.insert(decision, saved.created);
+                }
             }
         }
         index.count = count;
@@ -260,6 +268,11 @@ impl Access {
                 Err(_) => return error(503),
             };
             if !access.valid(&lease) {
+                if let Claim::New(receipt) = result {
+                    let denied = Outcome { status: 403, fields: Map::new() };
+                    let writer = access.clone();
+                    let _ = tokio::task::spawn_blocking(move || writer.journal.finish(&key, receipt, denied)).await;
+                }
                 return error(403);
             }
             match result {

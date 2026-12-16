@@ -162,5 +162,7 @@ export const words = {
   recent: ["Recent results", "최근 결과", "最近の結果", "最近的结果"],
   inboxPending: ["Needs your response", "응답할 요청", "回答待ち", "等待回复"],
   reviewPrompt: ["Review the request and its effect before answering.", "응답하기 전에 요청 내용과 영향을 확인하세요.", "回答前にリクエストの内容と影響を確認してください。", "回复前请查看请求及其影响。"],
-  questionSize: ["Keep each answer under 8,193 bytes.", "답변마다 8,192바이트 이내로 입력하세요.", "各回答は8,192バイト以内にしてください。", "每个回答不得超过 8,192 字节。"],
+  questionSize: ["Use at most 8,192 bytes per answer.", "답변마다 8,192바이트 이내로 입력하세요.", "各回答は8,192バイト以内にしてください。", "每个回答不得超过 8,192 字节。"],
+  diagnostic: ["Diagnostic code", "진단 코드", "診断コード", "诊断代码"],
+  forgetTemporary: ["Forget one-time access in this tab", "이 탭의 일회용 연결 지우기", "このタブの一時接続を解除", "清除此标签页的临时连接"],
 } satisfies Record<string, [string, string, string, string]>

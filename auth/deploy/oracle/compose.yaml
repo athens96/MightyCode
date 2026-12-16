@@ -31,6 +31,8 @@ services:
       context: ../../..
       dockerfile: auth/deploy/oracle/Dockerfile
       target: site
+      args:
+        MIGHTY_WEB_BUILD: ${RELEASE}
     restart: unless-stopped
     environment:
       WEB_HOST: ${WEB_HOST:?set WEB_HOST}

@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
+import metadata from './package.json' with { type:'json' }
+const {version}=metadata
 
+const release=process.env.MIGHTY_WEB_BUILD
+if(release && !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(release))throw new Error('Invalid release ID')
 const here = (file: string) => resolve(import.meta.dirname, file)
 
 // Keep the native and phone dictionaries out of the browser bundle.
@@ -25,7 +29,13 @@ const labels = ['en', 'ko', 'ja', 'zh'].map(language => {
 })
 
 export default defineConfig({
-  define: { __APP_LABELS__: JSON.stringify(labels) },
+  plugins:[{
+    name:'desktop-icon-license',
+    generateBundle(){
+      this.emitFile({type:'asset',fileName:'icons-license.txt',source:readFileSync(here('../native/licenses/lucide-LICENSE'),'utf8')})
+    }
+  }],
+  define: { __WEB_BUILD__:JSON.stringify(release?version+' · '+release:version),__APP_LABELS__: JSON.stringify(labels) },
   resolve: {
     dedupe: ['react', 'react-dom', '@noble/ciphers', '@noble/curves', '@noble/hashes'],
     alias: {
@@ -40,5 +50,7 @@ export default defineConfig({
     fs: { allow: [here('.'), here('../native/windows/web/src/icons'), here('../native/contracts/fixtures'),
       here('../native/windows/web/src/assets'), here('../mobile/src/api'), here('../locales')] },
   },
-  build: { target: 'es2022', assetsInlineLimit: 0 },
+  build: { target: 'es2022', assetsInlineLimit: 0, license:{fileName:'licenses.txt'},
+    rolldownOptions:{output:{codeSplitting:{groups:[{name:'vendor',test:/node_modules/}]}}}
+  },
 })

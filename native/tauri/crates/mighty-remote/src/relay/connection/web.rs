@@ -39,6 +39,15 @@ impl Connection {
         lock(&self.web).as_ref().is_some_and(|p| !p.valid())
     }
 
+    pub(crate) async fn close_web(&self) {
+        if !self.web_revoked() {
+            return;
+        }
+        let notice = self.send_and_wait(br#"{"type":"revoked"}"#.to_vec());
+        let _ = tokio::time::timeout(Duration::from_millis(500), notice).await;
+        self.cancel();
+    }
+
     pub(super) async fn web_auth(&self, service: &Arc<Service>, auth: &Value, nonce: &str, client_key: &str) -> Result<String, Refusal> {
         let credentials = &auth["credentials"];
         let admission = if credentials["kind"] == "certificate" {
@@ -73,7 +82,7 @@ impl Connection {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             if !peer.valid() {
-                self.cancel();
+                self.close_web().await;
                 return;
             }
             let router = peer.router.clone();

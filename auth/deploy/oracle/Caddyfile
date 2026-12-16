@@ -28,7 +28,7 @@
 			header_up X-Real-IP {remote_host}
 		}
 	}
-	@page path / /index.html
+	@page path / /index.html /licenses.txt /icons-license.txt
 	handle @page {
 		header Cache-Control "no-store"
 		file_server
