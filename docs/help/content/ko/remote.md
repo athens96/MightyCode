@@ -11,7 +11,33 @@ Mac이나 Windows 컴퓨터 두 대의 Mighty Code를 이으면, 한쪽에서 �
 
 상대 컴퓨터에 Mighty Code를 설치할 수 없다면 [SSH 머신](#ssh)으로 그 컴퓨터의 폴더에서 작업할 수 있습니다.
 
-모두 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} 탭에서 합니다. 탭 맨 위에 안내 한 줄이 있고, 그 아래에 {{ui:settings.remote.shareTitle}} | {{ui:settings.remote.connectTitle}} | {{ui:settings.remote.phoneTab}} 탭이 있습니다. 안쪽 탭은 앱이 실행되는 동안만 기억합니다. 휴대폰 연결은 [휴대폰 원격](phone.md)을 보세요.
+모두 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} 탭에서 합니다. 탭 맨 위에 안내 한 줄이 있고, 그 아래에 {{ui:settings.remote.shareTitle}} | {{ui:settings.remote.connectTitle}} | {{ui:settings.remote.phoneTab}} | {{ui:settings.web.tab}} 탭이 있습니다. 안쪽 탭은 앱이 실행되는 동안만 기억합니다. 휴대폰 연결은 [휴대폰 원격](phone.md)을 보세요.
+
+## 웹에서 내 컴퓨터 사용하기 {#web}
+
+작업을 실행할 Mac이나 Windows PC에 Mighty Code 0.9.0 이상이 필요합니다. Mac에서는 Claude와 Codex, Windows에서는 Claude를 쓸 수 있습니다. 먼저 컴퓨터에서 사용할 에이전트에 로그인하세요.
+
+1. 앱에서 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}} 탭을 열고 {{ui:settings.web.toggle}} 스위치를 켭니다.
+2. {{ui:settings.web.new}} 아래에서 공개할 워크스페이스와 독립 봇을 고릅니다. 처음에는 {{ui:settings.web.read}} 권한만 있습니다. 필요한 경우에만 {{ui:settings.web.execute}} 또는 {{ui:settings.web.respond}} 권한을 추가하세요.
+3. 서비스 운영자가 알려 준 HTTPS 주소를 확인합니다. 앱의 {{ui:settings.web.origin}} 칸에 같은 주소를 넣고 {{ui:settings.web.account}} 단추를 누릅니다.
+4. 브라우저에서 같은 주소를 직접 열고 패스키로 로그인합니다. 처음 계정을 만들 때는 복구 코드를 안전한 곳에 따로 보관하세요.
+5. 앱의 12자리 코드를 5분 안에 웹에 입력합니다. 컴퓨터 이름과 공개키 지문이 앱과 일치할 때만 연결을 확인하세요.
+6. 웹에서 컴퓨터를 선택합니다. 앱에 표시된 브라우저 이름과 공유 범위를 확인한 뒤 60초 안에 승인합니다. 새 브라우저마다 한 번씩 승인합니다.
+
+한 탭에서만 연결하려면 앱의 {{ui:settings.web.copy}} 단추를 누릅니다. 5분 안에 웹의 일회용 연결 입력란에 붙여 넣고 앱에서 승인하세요. 새로고침하거나 탭을 닫으면 일회용 연결 정보가 사라집니다.
+
+### 작업을 이어 가거나 접근을 끊으려면 {#web-reconnect}
+
+- 요청을 보내기 전에 상단의 컴퓨터 이름과 OS를 확인하세요. 선택한 컴퓨터가 작업을 실행합니다. 탭을 닫아도 앱이 접수한 작업은 계속됩니다. 질문이나 승인이 필요하면 응답을 기다립니다.
+- 컴퓨터가 잠들거나 앱이 종료되면 새 요청을 보낼 수 없습니다. 컴퓨터를 깨우고 앱을 연 뒤 같은 컴퓨터에 다시 연결하세요. 접수가 확인되지 않은 요청은 실행 이력을 먼저 확인하세요.
+- 앱에서 브라우저별 공유 범위를 바꾸거나 {{ui:settings.web.revoke}} 단추로 한 기기의 접근을 끊습니다. {{ui:settings.web.toggle}} 스위치를 끄면 모든 웹 기기를 해제합니다. 실행 중인 작업을 멈추려면 앱에서 따로 중지하세요.
+- 계정에서 컴퓨터를 빼려면 앱의 {{ui:settings.web.unlink}} 단추를 누릅니다. 브라우저를 잃어버렸다면 다른 기기로 로그인해 해당 기기를 해제하세요. 컴퓨터가 인증 서버에 닿지 않으면 기존 인증서는 발급 후 최대 12시간 유효합니다. 즉시 차단하려면 컴퓨터에서 웹 연결을 끄세요.
+
+### 계정에 남는 정보 {#web-data}
+
+인증 서버는 계정 식별자, 패스키 공개 정보, 복구 코드의 해시, 로그인 상태와 기기 정보를 저장합니다. 기기 정보에는 이름, OS, 식별자, 공개키와 마지막 확인 시각이 포함됩니다. 인증 기록은 30일 동안 보관합니다. 작업 본문은 웹과 컴퓨터 사이에서 암호화합니다.
+
+웹에서 계정을 삭제하면 서버의 해당 계정과 기기, 세션과 인증 기록이 삭제됩니다. 백업은 최대 7일 뒤 폐기합니다. 컴퓨터의 작업 이력은 남습니다. 지원을 요청할 때는 웹 빌드, 앱과 브라우저 버전, 연결 단계와 오류 종류만 알려 주세요. 연결 정보, 복구 코드와 대화는 보내지 마세요.
 
 ## 준비 {#prepare}
 - 두 컴퓨터에 Mighty Code를 설치합니다.

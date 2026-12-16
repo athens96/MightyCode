@@ -11,7 +11,33 @@ There are two ways to link them.
 
 When the other computer can't run Mighty Code, work in its folders as an [SSH machine](#ssh).
 
-Everything happens in {{ui:menu.settings}} → the {{ui:settings.remote.navTitle}} tab. A line of introduction sits at the top, with the {{ui:settings.remote.shareTitle}} | {{ui:settings.remote.connectTitle}} | {{ui:settings.remote.phoneTab}} tabs below it. The inner tab you chose is remembered only while the app runs. For phones, see [Phone remote](phone.md).
+Everything happens in {{ui:menu.settings}} → the {{ui:settings.remote.navTitle}} tab. A line of introduction sits at the top, with the {{ui:settings.remote.shareTitle}} | {{ui:settings.remote.connectTitle}} | {{ui:settings.remote.phoneTab}} | {{ui:settings.web.tab}} tabs below it. The inner tab you chose is remembered only while the app runs. For phones, see [Phone remote](phone.md).
+
+## Use your computer from a browser {#web}
+
+Install Mighty Code 0.9.0 or later on the Mac or Windows PC that will run the work. Web access supports Claude and Codex on Mac and Claude on Windows. Sign in to the agent on that computer first.
+
+1. In the app, open {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}}. Turn on {{ui:settings.web.toggle}}.
+2. Under {{ui:settings.web.new}}, choose the workspaces and independent bots to share. The default is {{ui:settings.web.read}}. Add {{ui:settings.web.execute}} or {{ui:settings.web.respond}} only if needed.
+3. Check the HTTPS address supplied by the service operator. Enter it in {{ui:settings.web.origin}} and select {{ui:settings.web.account}}.
+4. Open the same address in your browser. Sign in with a passkey. When you create an account, keep the recovery code in a safe place.
+5. Enter the 12 characters from the app in the browser within five minutes. Confirm only if the computer name and public key fingerprint match the app.
+6. Choose the computer in the browser. Check the browser name and shared items in the app. Approve within 60 seconds. Repeat this approval once for each new browser.
+
+For one tab only, select {{ui:settings.web.copy}} in the app. Paste the details into the one-time connection field within five minutes. Approve in the app. Reloading or closing the tab clears these details.
+
+### Reconnect or end access {#web-reconnect}
+
+- Check the computer name and operating system at the top before sending a request. The selected computer runs the task. Closing the tab leaves accepted work running. Questions and approvals wait for a reply.
+- If the computer sleeps or the app quits, you cannot send a request. Wake the computer, open the app, and reconnect to the same computer. If a receipt is missing, check the run history before sending again.
+- In the app, change what a browser can access or select {{ui:settings.web.revoke}} for that browser. Turn off {{ui:settings.web.toggle}} to revoke all browsers. Stop running tasks separately in the app.
+- To remove the computer from your account, select {{ui:settings.web.unlink}} in the app. If you lose a device, sign in on another device and revoke the lost one. Without access to the account server, a computer can accept an existing certificate for up to 12 hours after issue. Turn off web access on the computer for immediate effect.
+
+### Account data {#web-data}
+
+The account server stores your account ID, public passkey details, a hash of the recovery code, session records, and device details. Device details include names, operating systems, IDs, public keys, and last contact times. The server keeps authentication events for 30 days. The browser and computer encrypt task content end to end.
+
+Deleting an account on the web removes its account, devices, sessions, and authentication events from the server. Backups expire within seven days. Local work history stays on your computer. For support, share only the web build, app and browser versions, connection stage, and error type. Keep connection details, recovery codes, and conversations private.
 
 ## Before you start {#prepare}
 - Install Mighty Code on both computers.
