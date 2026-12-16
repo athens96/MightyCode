@@ -16,19 +16,23 @@ pub const MAXIMUM_RESULT_TEXTS: usize = 200;
 pub const MAXIMUM_PATH_BYTES: usize = 1_024;
 pub const MAXIMUM_MATCHES_PER_TEXT: usize = 200;
 
-/// `PathPattern` without its look-arounds, anchored: a path needs a directory segment or a drive prefix and an ASCII extension. The
-/// negative look-ahead `(?![A-Za-z0-9_/\\])` is the last group (consumed, then given back), the look-behind is checked by hand
-/// (`path_matches`); the regex crate's leftmost-first match is the one .NET's backtracking finds.
+/// A directory segment or drive and a filename with an ASCII extension. Match both boundaries in the same
+/// search so a long run of non-ASCII prose isn't searched again starting at every character.
 static PATH_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^((?:[A-Za-z]:[/\\](?:[\p{L}\p{N}_.@-]+[/\\])*|(?:\.{1,2}[/\\]|[/\\])?(?:[\p{L}\p{N}_.@-]+[/\\])+)[\p{L}\p{N}_.@-]+\.[A-Za-z0-9]{1,8})(?::(\d{1,6}))?(?:[^A-Za-z0-9_/\\]|\z)",
+        r"(?:\A|[^A-Za-z0-9_/\\.:@~-])((?:[A-Za-z]:[/\\](?:[\p{L}\p{N}_.@-]+[/\\])*|(?:\.{1,2}[/\\]|[/\\])?(?:[\p{L}\p{N}_.@-]+[/\\])+)[\p{L}\p{N}_.@-]+\.[A-Za-z0-9]{1,8})(?:(?::|#L)(\d{1,6}))?(?:[^A-Za-z0-9_/\\]|\z)",
     )
     .expect("regex")
 });
 static WEB_PATTERN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s<>"'`)\]]+"#).expect("regex"));
-/// Inline Markdown link: the destination is a reference, its label is not.
+/// Inline Markdown link. A thumbnail in the label can have a destination of its own.
 static MARKDOWN_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\[(?<label>[^\]\[]*)\]\(\s*<?(?<dest>[^)\s<>]*)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"#).expect("regex")
+    Regex::new(concat!(
+        r"\[(?:[^\]\[]*|(?<image>!\[[^\]\[]*\]\([^\[\]\r\n]*\)))\]\(\s*",
+        r"(?:<(?<angled>[^<>\r\n]*)>|(?<dest>(?:[^()\s<>]|\([^()\s<>]*\))*))",
+        r#"(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"#,
+    ))
+    .expect("regex")
 });
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z][A-Za-z0-9+.-]*):").expect("regex"));
 
@@ -46,31 +50,17 @@ pub struct ResultFile {
     pub line: Option<i32>,
 }
 
-/// The look-behind of `PathPattern`: no path character right before a match.
-fn path_may_start(text: &str, at: usize) -> bool {
-    !text[..at]
-        .chars()
-        .next_back()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '\\' | '.' | ':' | '@' | '~' | '-'))
-}
-
-/// Every `PathPattern` match in `text`, as .NET's `Matches` finds them: (start, end, path, line).
+/// Every plain path in order (start, end, path, line). Adjacent paths can share a boundary.
 fn path_matches(text: &str) -> Vec<(usize, usize, String, Option<String>)> {
     let mut found = vec![];
     let mut at = 0;
-    while at <= text.len() && found.len() < MAXIMUM_MATCHES_PER_TEXT {
-        let Some(c) = text[at..].chars().next() else { break };
-        if path_may_start(text, at)
-            && let Some(captures) = PATH_PATTERN.captures(&text[at..])
-        {
-            let path = captures.get(1).expect("the path group");
-            let line = captures.get(2);
-            let end = at + line.map_or(path.end(), |l| l.end());
-            found.push((at, end, path.as_str().to_string(), line.map(|l| l.as_str().to_string())));
-            at = end.max(at + c.len_utf8());
-            continue;
-        }
-        at += c.len_utf8();
+    while found.len() < MAXIMUM_MATCHES_PER_TEXT {
+        let Some(captures) = PATH_PATTERN.captures_at(text, at) else { break };
+        let path = captures.get(1).expect("the path group");
+        let line = captures.get(2);
+        let end = line.map_or(path.end(), |l| l.end());
+        found.push((path.start(), end, path.as_str().to_string(), line.map(|l| l.as_str().to_string())));
+        at = end;
     }
     found
 }
@@ -105,7 +95,10 @@ pub fn local_path(destination: &str) -> Option<String> {
     }
     let bytes = destination.as_bytes();
     let scheme = SCHEME.captures(destination);
-    let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\');
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(&bytes[2..], [b'/' | b'\\', ..] | [b'%', b'5', b'C' | b'c', ..] | [b'%', b'2', b'F' | b'f', ..]);
     if let Some(scheme) = &scheme
         && !drive
         && !scheme[1].eq_ignore_ascii_case("file")
@@ -170,9 +163,10 @@ pub fn files_in<S: AsRef<str>>(texts: &[S], root: Option<&str>, lookup: &dyn Res
             if whole.start() > at {
                 collector.plain(&text[at..whole.start()]);
             }
-            if let Some(destination) = local_path(&link["dest"]) {
-                collector.add(&destination, None);
+            if let Some(image) = link.name("image").and_then(|image| MARKDOWN_LINK.captures(image.as_str())) {
+                collector.markdown(&image);
             }
+            collector.markdown(&link);
             at = whole.end();
         }
         if at < text.len() {
@@ -196,6 +190,23 @@ impl Collector<'_> {
         self.remaining <= 0 || self.files.len() >= MAXIMUM_RESULT_FILES
     }
 
+    fn markdown(&mut self, link: &regex::Captures<'_>) {
+        let dest = link.name("angled").or_else(|| link.name("dest")).expect("the link destination").as_str();
+        if let Some(path) = local_path(dest) {
+            self.add(&path, None);
+        } else if let Some((name, line)) = line_target(dest)
+            && !name.contains(['/', '\\', ':'])
+            && let Some((stem, extension)) = name.rsplit_once('.')
+            && !stem.is_empty()
+            && (1..=12).contains(&extension.len())
+            && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+            && let Some(path) = local_path(name)
+        {
+            // A root filename followed by a colon (README.md:3) looks like a URL scheme.
+            self.add(&path, Some(line));
+        }
+    }
+
     fn add(&mut self, path: &str, line: Option<i32>) {
         if self.full() {
             return;
@@ -203,19 +214,12 @@ impl Collector<'_> {
         self.remaining -= 1;
         let mut line = line;
         let mut resolved = self.lookup.resolve(path, &self.base);
-        // Markdown destinations can carry the same :line convention as plain transcript paths. A real filename containing ':' wins.
+        // An actual filename containing a colon or fragment takes precedence over a line reference.
         if resolved.is_none()
-            && let Some(colon) = path.rfind(':')
+            && let Some((file, number)) = line_target(path)
         {
-            let suffix = &path[colon + 1..];
-            if (1..=6).contains(&suffix.len())
-                && suffix.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(number) = suffix.parse::<i32>()
-                && number > 0
-            {
-                resolved = self.lookup.resolve(&path[..colon], &self.base);
-                line = Some(number);
-            }
+            resolved = self.lookup.resolve(file, &self.base);
+            line = Some(number);
         }
         let Some(resolved) = resolved else { return };
         let key = if self.lookup.ignores_case() { resolved.to_lowercase() } else { resolved.clone() };
@@ -234,6 +238,16 @@ impl Collector<'_> {
             }
         }
     }
+}
+
+fn line_target(path: &str) -> Option<(&str, i32)> {
+    let (name, marker) = path.split_at(path.rfind([':', '#'])?);
+    let digits = marker.strip_prefix(':').or_else(|| marker.strip_prefix("#L"))?;
+    if !(1..=6).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let line = digits.parse().ok()?;
+    (line > 0).then_some((name, line))
 }
 
 /// The disk as C# reads it (`ResultFiles.Resolve` through `WorkspaceFiles`): a reference made absolute against the real root on paper and
@@ -301,6 +315,14 @@ mod tests {
         assert!(matches("~src/a.ts").is_empty());
     }
 
+    #[test]
+    fn a_long_answer_finds_adjacent_paths_but_no_url_or_forbidden_suffix() {
+        let prose = "결과".repeat(12_500);
+        let found = matches(&format!("{prose} src/화면.ts:12,out/a.png out/b.svg#L4 ~secret/n.md https://example.org/out/in.md"));
+        let paths: Vec<_> = found.iter().map(|m| (m.path.as_str(), m.line)).collect();
+        assert_eq!(paths, [("src/화면.ts", Some(12)), ("out/a.png", None), ("out/b.svg", Some(4))]);
+    }
+
     /// A folder of its own under the temporary folder, removed when dropped.
     struct Temp(std::path::PathBuf);
 
@@ -308,6 +330,39 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn markdown_results_keep_spaces_parentheses_and_source_lines() {
+        let temp = Temp(std::env::temp_dir().join(format!("mighty-answer-{}", mighty_core::wire::new_id())));
+        let root = temp.0.join("project");
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        let names = ["out/화면 (검토).html", "out/chart(1).png", "out/app.ts", "out/note.md#L3", "out/note.md"];
+        for name in names {
+            std::fs::write(root.join(name), "ok").unwrap();
+        }
+        std::fs::write(temp.0.join("hidden.txt"), "outside").unwrap();
+        let text = r#"[화면](<out/화면 (검토).html> "시안") ![](out/chart(1).png) [코드](out/app.ts#L9)
+            [이름](out/note.md#L3) [중복](out/app.ts:8) [밖](<../hidden.txt>) [주소](https://example.com/out/note.md#L5)"#;
+        let files = files_in(&[text], root.to_str(), &StdFiles { ignores_case: cfg!(windows) });
+        let found: Vec<_> = files.iter().map(|file| (file.path.as_str(), file.line)).collect();
+        assert_eq!(found, [(names[0], None), (names[1], None), (names[2], Some(9)), (names[3], None)]);
+    }
+
+    #[test]
+    fn a_linked_picture_and_a_root_file_with_a_line_number_keep_their_destinations() {
+        let temp = Temp(std::env::temp_dir().join(format!("mighty-linked-picture-{}", mighty_core::wire::new_id())));
+        std::fs::create_dir_all(temp.0.join("out")).unwrap();
+        for name in ["thumb.png", "out/첫 시안.html", "README.md", "out/label.png", "hidden.md"] {
+            std::fs::write(temp.0.join(name), "ok").unwrap();
+        }
+        let text = "[소스](README.md:3) [![out/label.png](thumb.png)](out/첫%20시안.html) [주소](https://hidden.md:3)";
+        let files = files_in(&[text], temp.0.to_str(), &StdFiles { ignores_case: cfg!(windows) });
+        let found: Vec<_> = files.iter().map(|file| (file.path.as_str(), file.line)).collect();
+        assert_eq!(found, [("README.md", Some(3)), ("thumb.png", None), ("out/첫 시안.html", None)]);
+        assert_eq!(local_path("C:%5CProj%5Cdocs%5Cread.md").as_deref(), Some(r"C:\Proj\docs\read.md"));
+        assert_eq!(local_path("C:%2fProj%2fread.md").as_deref(), Some("C:/Proj/read.md"));
+        assert_eq!(local_path("x:read.md"), None);
     }
 
     #[test]
