@@ -32,7 +32,7 @@
     <string name="mighty_glance_kind_bot">机器人</string>
     <string name="mighty_glance_kind_loop">循环</string>
     <string name="mighty_glance_off">已关闭</string>
-    <string name="mighty_glance_share_hint">开启限额：电脑设置 › 远程连接 › 手机</string>
+    <string name="mighty_glance_share_hint">开启限额：设置 › 远程连接 › 手机</string>
     <string name="mighty_glance_cost">今日费用</string>
     <string name="mighty_glance_cost_short">费用</string>
     <string name="mighty_glance_week_cost">过去 7 天</string>

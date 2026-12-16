@@ -32,7 +32,7 @@
     <string name="mighty_glance_kind_bot">ボット</string>
     <string name="mighty_glance_kind_loop">ループ</string>
     <string name="mighty_glance_off">オフ</string>
-    <string name="mighty_glance_share_hint">上限の表示: コンピューターの設定 › リモート接続 › スマートフォン</string>
+    <string name="mighty_glance_share_hint">上限: 設定 › リモート接続 › スマートフォン</string>
     <string name="mighty_glance_cost">今日のコスト</string>
     <string name="mighty_glance_cost_short">コスト</string>
     <string name="mighty_glance_week_cost">過去7日間</string>

@@ -242,6 +242,39 @@ class HomeWidgetViewsTest {
     }
   }
 
+  // MC-436: height the content does not use goes to the alert, the chart and then even gaps, not to an empty bottom.
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun spareHeightGoesToTheChartAndTheGaps() {
+    val one = org.json.JSONArray().put(JSONObject(widgetFixture()).getJSONArray("tasks").getJSONObject(1))
+    val few = requireNotNull(HomeSnapshot.decode(JSONObject(widgetFixture()).put("active", 1).put("tasks", one).toString()))
+    for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) {
+      RuntimeEnvironment.setQualifiers("$locale-xxhdpi")
+      RuntimeEnvironment.setFontScale(1f)
+      for (height in listOf(160, 180, 200, 250, 316, 440)) for (width in listOf(230, 320)) for (data in listOf(snapshot, few)) {
+        val case = "$locale ${height}dp ${width}dp ${data.tasks.size} tasks"
+        assertFitsVertically(render(height, width = width, data = data), case)
+      }
+    }
+    RuntimeEnvironment.setQualifiers("en-mdpi")
+    // A 4×2 widget with no room for a row centres the summary under the header.
+    val short = render(180)
+    assertEquals(View.VISIBLE, short.findViewById<View>(R.id.glance_gap_top).visibility)
+    assertEquals(View.GONE, short.findViewById<View>(R.id.glance_tasks).visibility)
+    // One task leaves room for the week chart below 316dp and for gaps around it.
+    val list = render(250, data = few)
+    assertEquals(View.VISIBLE, list.findViewById<View>(R.id.glance_gap_middle).visibility)
+    assertEquals(1, list.findViewById<ViewGroup>(R.id.glance_rows).childCount)
+    assertEquals(View.VISIBLE, render(288, data = few).findViewById<View>(R.id.glance_week).visibility)
+    // A list that fills the widget keeps no gaps.
+    val full = render(440)
+    assertEquals(HomeSnapshot.MAX_TASKS, full.findViewById<ViewGroup>(R.id.glance_rows).childCount)
+    assertEquals(View.GONE, full.findViewById<View>(R.id.glance_gap_top).visibility)
+    // The settings path needs a wide widget; a narrow one says "Off" under the ring only.
+    val json = JSONObject(widgetFixture()).put("quotaState", "private").put("quotas", org.json.JSONArray()).toString()
+    val off = requireNotNull(HomeSnapshot.decode(json))
+    assertEquals(View.GONE, render(316, width = 230, data = off).findViewById<View>(R.id.glance_limit_hint).visibility)
+  }
+
   @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun unsharedLimitsKeepTheShapeAtEveryHeight() {
     // MC-436 (C2): empty rings and the one-line path fit wherever the shared rings did.

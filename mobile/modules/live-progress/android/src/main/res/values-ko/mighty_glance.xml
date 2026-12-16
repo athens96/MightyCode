@@ -32,7 +32,7 @@
     <string name="mighty_glance_kind_bot">봇</string>
     <string name="mighty_glance_kind_loop">루프</string>
     <string name="mighty_glance_off">꺼짐</string>
-    <string name="mighty_glance_share_hint">한도 켜기: 컴퓨터 설정 › 원격 연결 › 휴대폰</string>
+    <string name="mighty_glance_share_hint">한도 켜기: 설정 › 원격 연결 › 휴대폰</string>
     <string name="mighty_glance_cost">오늘 비용</string>
     <string name="mighty_glance_cost_short">비용</string>
     <string name="mighty_glance_week_cost">지난 7일</string>

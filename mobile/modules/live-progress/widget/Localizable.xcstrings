@@ -211,10 +211,10 @@
     "glance.share_hint" : {
       "extractionState" : "manual",
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Turn on limits: computer Settings › Remote Connection › Phone" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "上限の表示: コンピューターの設定 › リモート接続 › スマートフォン" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "한도 켜기: 컴퓨터 설정 › 원격 연결 › 휴대폰" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "开启限额：电脑设置 › 远程连接 › 手机" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Turn on: Settings › Remote Connection › Phone" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "上限: 設定 › リモート接続 › スマートフォン" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "한도 켜기: 설정 › 원격 연결 › 휴대폰" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "开启限额：设置 › 远程连接 › 手机" } }
       }
     },
     "glance.missing" : {

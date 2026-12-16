@@ -97,6 +97,8 @@ private struct HomeView: View {
             Spacer(minLength: 4)
             Divider()
             taskList(snapshot)
+            // MC-436: a short list shares the spare height with the gap above it instead of leaving the bottom empty.
+            Spacer(minLength: 0)
           } else {
             Spacer(minLength: 0)
           }
@@ -455,7 +457,6 @@ private struct HomeView: View {
       }
     }
     .padding(.top, 4)
-    .frame(maxHeight: .infinity, alignment: .top)
   }
 
   // MC-430: a hidden title reads "Chat 1", "Bot 1" or "Loop 1", numbered within its kind, instead of "Task 1".

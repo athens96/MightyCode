@@ -57,6 +57,15 @@
         android:maxLines="3"
         android:text="@string/mighty_glance_setup" />
 
+    <!-- MC-436: three weighted gaps share the height the content leaves free (the top one a fifth), so a short list or a widget taller than its
+         content spreads out instead of leaving the bottom empty. -->
+    <FrameLayout
+        android:id="@+id/glance_gap_top"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/glance_limit_alert"
         style="@style/MightyGlanceCaption"
@@ -150,6 +159,13 @@
         android:ellipsize="end"
         android:visibility="gone" />
 
+    <FrameLayout
+        android:id="@+id/glance_gap_middle"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="2"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/glance_week"
         android:layout_width="match_parent"
@@ -179,8 +195,7 @@
     <LinearLayout
         android:id="@+id/glance_tasks"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
+        android:layout_height="wrap_content"
         android:visibility="gone"
         android:orientation="vertical">
         <ImageView style="@style/MightyGlanceDivider" android:contentDescription="@null" />
@@ -204,4 +219,11 @@
                 android:textColor="@color/mighty_glance_blue" />
         </LinearLayout>
     </LinearLayout>
+    <FrameLayout
+        android:id="@+id/glance_gap_bottom"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="2"
+        android:visibility="gone" />
+
 </LinearLayout>

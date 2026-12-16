@@ -94,7 +94,7 @@ internal class HomeWidgetViews(
     val ringLabel = height >= 110 && !largeText
     val ringReset = height >= 128 && !expanded
     // MC-436: room for the one line under the summary that says where to turn shared limits on.
-    val hint = height >= 150 && !largeText
+    val hint = height >= 150 && wide && !largeText
     // Large text stacks the amount and the activity line; below 160dp the label above them no longer fits.
     val todayLabel = !(largeText && height < 160)
     val models = when {
@@ -114,21 +114,36 @@ internal class HomeWidgetViews(
 
     /** As many task rows as the height left under the header, the summary, the alert, the chart and the list title holds. */
     fun rows(height: Int, alert: Boolean, week: Boolean, hint: Boolean = false) = when {
-      !tall -> 0
-      largeText -> if (height >= 300) 2 else 1
+      largeText -> if (!tall) 0 else if (height >= 300) 2 else 1
       // Enlarged text makes every row taller than ROW, so it keeps the fixed counts that fit at that size.
-      expanded -> if (height >= 316) 3 else 2
+      expanded -> if (!tall) 0 else if (height >= 316) 3 else 2
+      // MC-436: from 160dp a row shows wherever one fits, so a 4×2 widget is not half empty.
+      height < LIST -> 0
       // Text a little above 1x still grows each text block, so the fixed heights grow with it.
       else -> {
         val grow = scale.coerceAtLeast(1f)
         val used = (SUMMARY + (if (alert) ALERT else 0) + (if (hint) HINT else 0) + (if (week) WEEK else 0) + LIST_TITLE) * grow
-        ((height - 2 * padding - HEADER - used) / (ROW * grow)).toInt().coerceIn(1, HomeSnapshot.MAX_TASKS)
+        val fit = ((height - 2 * padding - HEADER - used) / (ROW * grow)).toInt()
+        if (tall) fit.coerceIn(1, HomeSnapshot.MAX_TASKS) else fit.coerceIn(0, HomeSnapshot.MAX_TASKS)
       }
     }
+
+    /**
+     * MC-436: the height a list of [rows] rows leaves free, in dp at 1x. A short list hands the rest to the alert line
+     * and the week chart before the gaps spread what is still left.
+     */
+    /** Only 1x text from 160dp has heights [spare] can count on. */
+    fun roomy(height: Int) = !expanded && !largeText && height >= LIST
+
+    fun spare(height: Int, rows: Int, hint: Boolean): Int =
+      if (!roomy(height)) 0
+      else height - 2 * padding - HEADER - SUMMARY - (if (hint) HINT else 0) - LIST_TITLE - rows * ROW
   }
 
   companion object {
     const val WIDE = 290
+    private const val LIST = 160
+    private const val GAP = 12
     private const val HEADER = 22
     private const val SUMMARY = 96
     private const val ALERT = 17
@@ -136,6 +151,7 @@ internal class HomeWidgetViews(
     private const val WEEK = 48
     private const val LIST_TITLE = 31
     private const val ROW = 40
+    private val GAPS = intArrayOf(R.id.glance_gap_top, R.id.glance_gap_middle, R.id.glance_gap_bottom)
     private val BARS = intArrayOf(
       R.id.glance_bar_0, R.id.glance_bar_1, R.id.glance_bar_2, R.id.glance_bar_3,
       R.id.glance_bar_4, R.id.glance_bar_5, R.id.glance_bar_6,
@@ -159,6 +175,7 @@ internal class HomeWidgetViews(
     show(R.id.glance_week, false)
     show(R.id.glance_limit_alert, false)
     show(R.id.glance_limit_hint, false)
+    for (gap in GAPS) show(gap, false)
     // A launcher may reapply these actions to the previous layout. Remove old rows even when the
     // new state hides the section, especially after a sharing change or widget resize.
     removeAllViews(R.id.glance_models)
@@ -202,10 +219,19 @@ internal class HomeWidgetViews(
     activity(data, layout)
     val quotas = data.quotas
     val hint = rings(data, quotas, layout)
-    val alert = layout.extras && limitAlert(quotas)
-    val week = layout.extras && week(data)
+    // MC-436: the tallest sizes always show the alert and the chart; a shorter one shows them when the tasks leave room.
+    val listed = if (data.showTasks(now)) data.tasks.size.coerceIn(1, HomeSnapshot.MAX_TASKS) else 1
+    var spare = layout.spare(height, listed, hint)
+    val week = (layout.extras || spare >= WEEK) && week(data)
+    if (week && !layout.extras) spare -= WEEK
+    val alert = (layout.extras || spare >= ALERT) && limitAlert(quotas)
     val rows = layout.rows(height, alert, week, hint)
     if (rows > 0) taskRows(data, rows, largeText)
+    // Weighted gaps measure the content without the height limit, so they show only when the content leaves room.
+    val shown = if (rows > 0) minOf(rows, listed) else 0
+    val left = layout.spare(height, shown, hint) - (if (week) WEEK else 0) - (if (alert) ALERT else 0) -
+      (if (rows == 0) -LIST_TITLE else 0)
+    if (layout.roomy(height) && left >= GAP) for (gap in GAPS) show(gap, true)
   }
 
   /** The reset moment as a clock time today or a short date, never a countdown that goes stale between updates. */
