@@ -1275,7 +1275,7 @@ async fn file_changes_the_phone_gets_changes_only_with_changes_1_under_the_file_
     let checkout = world.temp.path().join("worktree");
     std::fs::create_dir(&checkout).unwrap();
     std::fs::write(checkout.join("a.txt"), "from the run\n").unwrap();
-    world.desk.set_sessions(vec![pane("pane", "w")]);
+    world.desk.set_sessions(vec![RunSession { working_folder: Some(checkout.to_string_lossy().into_owned()), ..pane("pane", "w") }]);
     world.desk.calls().run_folders.insert("pane".into(), checkout.to_string_lossy().into_owned());
     world.desk.calls().file_changes = Some(ChangeSet {
         base: "run",
@@ -1308,6 +1308,29 @@ async fn file_changes_the_phone_gets_changes_only_with_changes_1_under_the_file_
         assert!(status == 400 && body["error"] == "Unexpected file argument.", "{bad} is refused: {status} {body}");
     }
     assert!(CAPABILITIES.contains(&"fileChanges"), "the host advertises it");
+}
+
+#[tokio::test]
+async fn a_stale_result_link_never_opens_the_workspace_copy() {
+    let world = World::new("mobile-stale-result");
+    std::fs::write(world.folder().join("a.txt"), "workspace").unwrap();
+    let route = "/m1/workspaces/w/file?path=a.txt&changes=1&session=pane&run=run-1";
+    let child = RunSession { working_folder: Some(world.temp.path().join("missing").to_string_lossy().into_owned()), ..pane("pane", "w") };
+    let missing = world.route("GET", "/m1/workspaces/w/file?path=missing.txt", None).await;
+    assert_eq!(missing.0, 404);
+    for sessions in [vec![], vec![pane("pane", "other")], vec![child.clone()]] {
+        world.desk.set_sessions(sessions);
+        assert_eq!(world.route("GET", route, None).await, missing);
+    }
+    world.desk.calls().run_folders.insert("pane".into(), child.working_folder.unwrap());
+    assert_eq!(world.route("GET", route, None).await, missing, "the checkout has been removed");
+    world.desk.calls().run_folders.insert("pane".into(), world.folder().to_string_lossy().into_owned());
+    assert_eq!(world.route("GET", route, None).await, missing, "a different checkout now has the same file");
+    world.desk.calls().run_folders.clear();
+    world.desk.set_sessions(vec![pane("pane", "w")]);
+    assert_eq!(world.route("GET", route, None).await.1["text"], "workspace", "a plain pane uses its workspace");
+    world.desk.set_sessions(vec![]);
+    assert_eq!(world.route("GET", "/m1/workspaces/w/file?path=a.txt&changes=1", None).await.1["text"], "workspace");
 }
 
 /// 휴대폰에서 볼 워크스페이스: by default a paired phone sees every workspace of this computer; held to the shared ones it lists, reads

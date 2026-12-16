@@ -1579,11 +1579,25 @@ impl Inner {
             let snapshot = desk.snapshot();
             let pane = scope
                 .as_ref()
-                .and_then(|(session, _)| session.clone())
-                .filter(|session| snapshot.sessions().iter().any(|s| s.id() == session && s.workspace_id() == stage_id));
-            let folder = pane.as_ref().and_then(|p| desk.run_folder(p)).map(PathBuf::from).unwrap_or(root);
+                .and_then(|(session, _)| session.as_deref())
+                .and_then(|session| snapshot.session(session))
+                .filter(|p| p.workspace_id() == stage_id);
+            let folder = pane.and_then(|p| desk.run_folder(p.id())).map(PathBuf::from).unwrap_or(root);
+            // A result link names both a pane and a run. Losing its pane or worktree must not open a same-named
+            // file in another checkout. A plain file-browser request has no such scope.
+            if matches!(scope, Some((Some(_), Some(_)))) {
+                let pane = pane.ok_or_else(|| files::not_found(&locale))?;
+                let workspace = snapshot
+                    .workspace(&stage_id)
+                    .filter(|w| w.is_local() && w.path() == workspace.path())
+                    .ok_or_else(|| files::not_found(&locale))?;
+                let expected = pane.working_folder.as_deref().unwrap_or_else(|| workspace.path());
+                if expected.is_empty() || folder != std::path::Path::new(expected) {
+                    return Err(files::not_found(&locale));
+                }
+            }
             let stage = files::prepare(&stage_id, &stage_relative, &folder, mighty_composer::files::file_handles().as_ref(), &locale)?;
-            Ok((stage, pane, folder))
+            Ok((stage, pane.map(|p| p.id().to_string()), folder))
         })
         .await?;
         // Only text has changes, worked out in the same two slots.
