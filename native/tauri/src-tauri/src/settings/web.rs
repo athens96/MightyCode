@@ -135,6 +135,9 @@ pub fn page(host: &Arc<Host>, ui: &mut Ui) -> El {
     if !enabled {
         return rows.finish();
     }
+    if let Some(client) = crate::mobile::ui(host).web_account.get() {
+        rows.add(account(host, ui, &relay, client, supported));
+    }
     let initial = web.access.initial();
     rows.add(sub_heading(ui, l.get("settings.web.new")));
     rows.add(permissions(host, ui, &relay, None, &initial));
@@ -181,6 +184,66 @@ pub fn page(host: &Arc<Host>, ui: &mut Ui) -> El {
             });
         });
         rows.add(ui.settings_push(revoke, ControlSize::Small, false, true));
+    }
+    rows.finish()
+}
+
+fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<mighty_remote::web::AccountClient>, supported: bool) -> El {
+    let mut rows = ui.settings_rows();
+    let l = host.locale;
+    let (to, account) = (host.clone(), client.clone());
+    if let Some((origin, blocked)) = client.linked() {
+        rows.add(sub_heading(ui, l.get("settings.web.linked")));
+        rows.add(caption(ui, format!("{} · {}", origin, client.fingerprint())));
+        if blocked {
+            rows.add(caption(ui, l.get("settings.web.issuer")));
+        } else if crate::mobile::ui(host).web_offline.load(std::sync::atomic::Ordering::Relaxed) {
+            rows.add(caption(ui, l.get("settings.web.offline")));
+        }
+        let target = relay.clone();
+        let unlink = ui
+            .button(l.get("settings.web.unlink"), move || {
+                let (host, account, target) = (to.clone(), account.clone(), target.clone());
+                crate::native::act(&to, async move {
+                    let result = account.unlink().await;
+                    target.close_revoked_browsers();
+                    crate::mobile::touch(&host);
+                    result.map_err(|_| host.locale.get("settings.web.saveFailed"))
+                });
+            })
+            .aid("settings-web-unlink");
+        rows.add(ui.settings_push(unlink, ControlSize::Small, false, true));
+    } else if let Some((origin, code)) = client.code() {
+        rows.add(sub_heading(ui, origin));
+        rows.add(ui.settings_text(code, TextStyle::size(18.0).mono()).aid("settings-web-account-code"));
+        rows.add(caption(ui, format!("{} · {}", crate::mobile::machine_name(), client.fingerprint())));
+        rows.add(caption(ui, l.get("settings.web.accountHint")));
+    } else {
+        let entry = ui.local("web-origin", || option_env!("MIGHTY_WEB_ORIGIN").unwrap_or_default().to_owned());
+        let writing = entry.clone();
+        rows.add(
+            ui.settings_field(El::text_box(entry.get()), 12.0)
+                .placeholder("https://")
+                .named(l.get("settings.web.origin"))
+                .aid("settings-web-origin")
+                .on_text(move |text| writing.set(text)),
+        );
+        let begin = ui
+            .button(l.get("settings.web.account"), move || {
+                let (host, account, origin) = (to.clone(), account.clone(), entry.get());
+                crate::native::act(&to, async move {
+                    account
+                        .begin(origin.trim(), &crate::mobile::machine_name(), crate::platform::profile().m1_platform)
+                        .await
+                        .map_err(|_| host.locale.get("settings.web.saveFailed"))?;
+                    crate::mobile::touch(&host);
+                    Ok(())
+                });
+            })
+            .enabled(supported)
+            .aid("settings-web-link");
+        rows.add(ui.settings_push(begin, ControlSize::Small, true, false));
+        rows.add(caption(ui, l.get("settings.web.accountHint")));
     }
     rows.finish()
 }

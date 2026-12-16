@@ -15,6 +15,9 @@ use zeroize::Zeroizing;
 use crate::identity::{hash, random_token};
 use crate::phone::router::Router;
 
+mod account;
+pub use account::AccountClient;
+
 pub const CODE_SECONDS: i64 = 300;
 pub const LEASE_SECONDS: i64 = 12 * 3600;
 const MAX_BROWSERS: usize = 32;
@@ -79,11 +82,12 @@ struct Saved {
     enabled: bool,
     initial: Scope,
     browsers: BTreeMap<String, Browser>,
+    link: Option<account::Link>,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { server: String::new(), enabled: false, initial: Scope::read_only(), browsers: BTreeMap::new() }
+        Self { server: String::new(), enabled: false, initial: Scope::read_only(), browsers: BTreeMap::new(), link: None }
     }
 }
 
@@ -133,6 +137,7 @@ pub struct Pending {
     browser: Browser,
     token: Option<Zeroizing<String>>,
     revision: u64,
+    session: Option<String>,
     expires: i64,
 }
 
@@ -148,11 +153,19 @@ pub struct Lease {
     pub scope: Scope,
     generation: String,
     pub expires: i64,
+    session: Option<String>,
 }
 
 impl Browser {
     fn lease(&self, expires: i64) -> Lease {
-        Lease { id: self.id.clone(), name: self.name.clone(), scope: self.scope.clone(), generation: self.generation.clone(), expires }
+        Lease {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            scope: self.scope.clone(),
+            generation: self.generation.clone(),
+            expires,
+            session: None,
+        }
     }
 }
 
@@ -207,13 +220,21 @@ impl Access {
     pub fn reset(&self) -> Result<(), Refusal> {
         let mut state = self.lock();
         state.code = None;
-        self.save(&mut state, Saved::default())
+        if self.path.try_exists().map_err(|_| Refusal::Unsaved)? {
+            self.save(&mut state, Saved::default())?;
+        } else {
+            state.saved = Saved::default();
+            state.revision += 1;
+        }
+        Ok(())
     }
 
-    pub fn rebind(&self, server: String) -> Result<(), Refusal> {
+    // reset() has already invalidated durable grants before the host key changed.
+    pub(crate) fn rebind(&self, server: String) {
         let mut state = self.lock();
         state.code = None;
-        self.save(&mut state, Saved { server, ..Saved::default() })
+        state.saved = Saved { server, ..Saved::default() };
+        state.revision += 1;
     }
 
     pub fn set_enabled(&self, on: bool) -> Result<(), Refusal> {
@@ -223,6 +244,9 @@ impl Access {
         state.code = None;
         if !on {
             next.browsers.clear();
+            if let Some(link) = &mut next.link {
+                link.cutoff = now();
+            }
         }
         self.save(&mut state, next)
     }
@@ -244,7 +268,12 @@ impl Access {
     pub fn revoke(&self, id: &str) -> Result<(), Refusal> {
         let mut state = self.lock();
         let mut next = state.saved.clone();
-        next.browsers.remove(id);
+        if let Some(browser) = next.browsers.remove(id)
+            && browser.token_hash.is_none()
+            && let Some(link) = &mut next.link
+        {
+            link.withdrawn.insert(id.to_owned(), now());
+        }
         self.save(&mut state, next)
     }
 
@@ -281,7 +310,7 @@ impl Access {
                     generation: random_token(),
                     expires: Some(now() + LEASE_SECONDS),
                 };
-                Ok(Admission::Pending(Pending { browser, token: Some(token), expires, revision: state.revision }))
+                Ok(Admission::Pending(Pending { browser, token: Some(token), expires, session: None, revision: state.revision }))
             }
             Credentials::Token { id, token } => {
                 let b = state.saved.browsers.get(&id).ok_or(Refusal::Revoked)?;
@@ -311,7 +340,8 @@ impl Access {
         if next.browsers.values().filter(|b| b.expires.is_none_or(|end| end > now())).count() >= MAX_BROWSERS {
             return Err(Refusal::Busy);
         }
-        let lease = pending.browser.lease(pending.browser.expires.unwrap_or(pending.expires));
+        let mut lease = pending.browser.lease(pending.browser.expires.unwrap_or(pending.expires));
+        lease.session = pending.session;
         next.browsers.insert(lease.id.clone(), pending.browser);
         self.save(&mut state, next)?;
         Ok((lease, pending.token))
@@ -321,6 +351,7 @@ impl Access {
         let state = self.lock();
         state.saved.enabled
             && lease.expires > now()
+            && lease.session.as_ref().is_none_or(|session| state.saved.link.as_ref().is_some_and(|link| link.accepts(&lease.id, session)))
             && state
                 .saved
                 .browsers

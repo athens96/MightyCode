@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
+import { useAccount } from './AccountPanel'
+import type { Account } from './account'
 import { Desk } from './desk'
 import { Shell, sections } from './Shell'
 import { Failure, type Computer } from './protocol'
@@ -29,20 +31,26 @@ function Pair({add}: {add:(host:Computer, proof:Proof)=>void}) {
 }
 
 export function App() {
+  const current=useRef<Account|undefined>(undefined)
   const [hosts,setHosts] = useState<Computer[]>([])
   const [proofs] = useState(()=>new Map<string, Proof>())
   const [desk] = useState(()=>new Desk(async(host,events,signal)=>{
-    const proof = proofs.get(host.serverId)
+    const proof = proofs.get(host.serverId) ?? await current.current?.proof(host)
+    if(signal.aborted)throw new Failure('offline')
     if (!proof) throw new Failure('revoked')
     return openTunnel({host,events,signal,proof})
   }))
-  return <Shell desk={desk} computers={hosts} start={<>
-    <h2>{w('add')}</h2>
+  const {account,panel,recovery}=useAccount(desk,()=>{proofs.clear(); setHosts([])})
+  current.current=account
+  const computers = [...hosts,...(account?.computers??[]).filter(host=>!proofs.has(host.serverId))]
+  return <Shell desk={desk} computers={computers} start={<>
+    {panel}
+    {!recovery &&
     <Pair add={(host,proof)=>{
       proofs.set(host.serverId,proof)
       setHosts(old=>[host,...old.filter(c=>c.serverId !== host.serverId)])
       void desk.select(host)
-    }}/>
+    }}/>}
   </>} content={(view,section)=><section className="empty">
     <h2>{sections[section].title}</h2>
     {view.data.workspaces.map(ws=><p key={ws.id}>{ws.name}</p>)}

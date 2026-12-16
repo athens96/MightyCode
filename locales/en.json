@@ -6566,5 +6566,12 @@
   "settings.web.verify": "Check the browser name, shared items and permissions. Only allow requests you initiated.",
   "settings.web.revoke": "Revoke browser",
   "settings.web.empty": "No items selected",
-  "settings.web.saveFailed": "Could not save web access. Check the relay and local storage."
+  "settings.web.saveFailed": "Could not save web access. Check the relay and local storage.",
+  "settings.web.account": "Link to an account",
+  "settings.web.origin": "Trusted web address",
+  "settings.web.accountHint": "Open this address, sign in and enter the code. Compare the computer name and key fingerprint before confirming.",
+  "settings.web.unlink": "Unlink this computer",
+  "settings.web.linked": "Linked account",
+  "settings.web.issuer": "The account or signing key changed. Connections are blocked. Verify the service before linking again.",
+  "settings.web.offline": "Account service unavailable. Existing certificates work until expiry."
 }

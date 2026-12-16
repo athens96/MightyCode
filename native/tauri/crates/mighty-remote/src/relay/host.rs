@@ -430,7 +430,7 @@ impl RelayHost {
             }
             shared.identity.rotate().map_err(|_| RelayError::Unsaved)?;
             if let Some(web) = shared.web.get() {
-                web.access.rebind(shared.identity.server_id()).map_err(|_| RelayError::Unsaved)?;
+                web.access.rebind(shared.identity.server_id());
             }
             lock(&shared.approvals).clear();
             for client in shared.clients() {

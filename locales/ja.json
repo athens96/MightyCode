@@ -6566,5 +6566,12 @@
   "settings.web.verify": "ブラウザー名、共有項目と権限を確認し、ご自身の要求のみ許可してください。",
   "settings.web.revoke": "ブラウザーを解除",
   "settings.web.empty": "選択した項目なし",
-  "settings.web.saveFailed": "ウェブ接続設定を保存できません。リレーとストレージを確認してください。"
+  "settings.web.saveFailed": "ウェブ接続設定を保存できません。リレーとストレージを確認してください。",
+  "settings.web.account": "アカウントに接続",
+  "settings.web.origin": "信頼するウェブアドレス",
+  "settings.web.accountHint": "このアドレスでログインし、コードを入力します。コンピューター名と鍵の指紋を照合してください。",
+  "settings.web.unlink": "このコンピューターを解除",
+  "settings.web.linked": "接続したアカウント",
+  "settings.web.issuer": "アカウントまたは署名鍵が変わり接続を遮断しました。サービスを確認し再接続してください。",
+  "settings.web.offline": "認証サービスに接続できません。既存の証明書は期限まで有効です。"
 }

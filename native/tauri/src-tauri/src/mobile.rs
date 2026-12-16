@@ -62,6 +62,8 @@ pub struct MobileState {
     /// Bumped when a push note arrives or remote settings/devices change so the 250 ms tick skips idle `push.observe` passes.
     note_epoch: AtomicU64,
     pub ui: Mutex<BoxState>,
+    pub web_account: std::sync::OnceLock<Arc<mighty_remote::web::AccountClient>>,
+    pub web_offline: AtomicBool,
 }
 
 fn state(host: &Host) -> Arc<MobileState> {
@@ -166,9 +168,13 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
     let folder = platform.paths.data_dir().join(mighty_platform::pairing::identity_file::FOLDER);
     match mighty_remote::web::Access::open(folder.join("web-browsers.json"), &identity.server_id()) {
         Ok(access) => {
+            let access = Arc::new(access);
+            let client = Arc::new(mighty_remote::web::AccountClient::new(identity.clone(), access.clone(), ports.https.clone()));
+            let _ = state(host).web_account.set(client.clone());
+            tauri::async_runtime::spawn(watch_account(Arc::downgrade(host), Arc::downgrade(&relay), client));
             let weak = Arc::downgrade(host);
             relay.install_web(mighty_remote::web::Service {
-                access: Arc::new(access),
+                access,
                 router: crate::phone::router(host),
                 approve: Arc::new(move |approval| {
                     let weak = weak.clone();
@@ -216,6 +222,35 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
             host.log.line("mobile remote: started");
         }
     });
+}
+
+/// Account outages never stall the mobile notification tick or the relay handshakes.
+async fn watch_account(weak: std::sync::Weak<Host>, relay: std::sync::Weak<RelayHost>, client: Arc<mighty_remote::web::AccountClient>) {
+    let mut sync_at = std::time::Instant::now();
+    loop {
+        {
+            let (Some(host), Some(relay)) = (weak.upgrade(), relay.upgrade()) else { return };
+            if host.closing() {
+                return;
+            }
+            if relay.web().is_some_and(|s| s.access.enabled()) {
+                if client.code().is_some() {
+                    let connected = client.poll().await;
+                    if !matches!(connected, Ok(false)) {
+                        touch(&host);
+                    }
+                } else if client.linked().is_some() && std::time::Instant::now() >= sync_at {
+                    sync_at = std::time::Instant::now() + Duration::from_secs(60);
+                    let offline =
+                        matches!(client.sync().await, Err(mighty_remote::web::Refusal::Timeout | mighty_remote::web::Refusal::Busy));
+                    state(&host).web_offline.store(offline, Ordering::Relaxed);
+                    relay.close_revoked_browsers();
+                    touch(&host);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
 }
 
 /// Asks the person at this computer about a device that registers with a pairing code: the window brought forward, an OS notification

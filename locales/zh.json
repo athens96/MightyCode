@@ -6566,5 +6566,12 @@
   "settings.web.verify": "请检查浏览器名称、共享项目和权限。仅批准您本人发起的请求。",
   "settings.web.revoke": "撤销浏览器",
   "settings.web.empty": "未选择任何项目",
-  "settings.web.saveFailed": "无法保存网页连接设置。请检查中继和存储。"
+  "settings.web.saveFailed": "无法保存网页连接设置。请检查中继和存储。",
+  "settings.web.account": "关联账号",
+  "settings.web.origin": "可信网页地址",
+  "settings.web.accountHint": "打开此网址登录并输入代码，确认前请核对电脑名称和公钥指纹。",
+  "settings.web.unlink": "取消关联这台电脑",
+  "settings.web.linked": "已关联账号",
+  "settings.web.issuer": "账号或签名密钥已更改，已阻止连接。请核对服务后重新关联。",
+  "settings.web.offline": "认证服务无响应。已有证书可使用至到期。"
 }

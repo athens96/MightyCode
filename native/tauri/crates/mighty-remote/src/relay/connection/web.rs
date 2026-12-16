@@ -39,9 +39,14 @@ impl Connection {
         lock(&self.web).as_ref().is_some_and(|p| !p.valid())
     }
 
-    pub(super) async fn web_auth(&self, service: &Arc<Service>, auth: &Value, _nonce: &str, _client_key: &str) -> Result<String, Refusal> {
-        let credentials = serde_json::from_value(auth["credentials"].clone()).map_err(|_| Refusal::Invalid)?;
-        let (lease, token) = match service.access.admit(credentials)? {
+    pub(super) async fn web_auth(&self, service: &Arc<Service>, auth: &Value, nonce: &str, client_key: &str) -> Result<String, Refusal> {
+        let credentials = &auth["credentials"];
+        let admission = if credentials["kind"] == "certificate" {
+            service.access.certificate(credentials, nonce, client_key)?
+        } else {
+            service.access.admit(serde_json::from_value(credentials.clone()).map_err(|_| Refusal::Invalid)?)?
+        };
+        let (lease, token) = match admission {
             Admission::Ready(lease) => (lease, None),
             Admission::Pending(pending) => {
                 self.send(br#"{"type":"auth_pending","timeout":60}"#.to_vec()).await;

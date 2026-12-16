@@ -32,7 +32,7 @@ export const state = z.object({
 })
 export type State = z.infer<typeof state>
 export type Problem = 'invalid' | 'unsupported' | 'timeout' | 'keyChanged' | 'offline' | 'revoked' | 'denied'
-  | 'busy' | 'protocol' | 'failed' | 'gone' | 'unknown' | 'large' | 'disabled'
+  | 'busy' | 'protocol' | 'failed' | 'gone' | 'unknown' | 'large' | 'disabled' | 'storage' | 'authOffline' | 'signInAgain' | 'passkeyError'
 export class Failure extends Error {
   constructor(readonly reason: Problem, readonly status?: number) { super(reason) }
 }

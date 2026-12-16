@@ -125,6 +125,8 @@ export function accountServer({store,origin,key,behindCaddy=false}:{
         return {ok:true}
     }
     const session=store.authenticate(access)
+    const expectedAccount=req.headers['x-mighty-account']
+    if(expectedAccount!==undefined && expectedAccount!==session.account)throw new Refusal(403)
     switch(path) {
       case 'profile':
         empty.parse(input)

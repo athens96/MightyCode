@@ -6566,5 +6566,12 @@
   "settings.web.verify": "브라우저 이름, 공유 항목, 권한을 확인하세요. 직접 요청한 경우에만 허용하세요.",
   "settings.web.revoke": "브라우저 해제",
   "settings.web.empty": "선택한 항목 없음",
-  "settings.web.saveFailed": "웹 연결 설정을 저장하지 못했습니다. 릴레이와 저장소를 확인하세요."
+  "settings.web.saveFailed": "웹 연결 설정을 저장하지 못했습니다. 릴레이와 저장소를 확인하세요.",
+  "settings.web.account": "계정에 연결",
+  "settings.web.origin": "신뢰하는 웹 주소",
+  "settings.web.accountHint": "이 주소에서 로그인하고 코드를 입력하세요. 확인 전에 컴퓨터 이름과 공개키 지문을 대조하세요.",
+  "settings.web.unlink": "이 컴퓨터 계정 연결 해제",
+  "settings.web.linked": "연결한 계정",
+  "settings.web.issuer": "계정 또는 서버 서명 키가 달라 연결을 차단했습니다. 서비스 주소와 키를 확인하고 다시 연결하세요.",
+  "settings.web.offline": "인증 서버 응답이 없습니다. 이미 받은 인증서만 만료 전까지 사용할 수 있습니다."
 }
