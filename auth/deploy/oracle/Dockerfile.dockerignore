@@ -1,0 +1,15 @@
+**
+!auth/src/**
+!auth/package*.json
+!auth/deploy/oracle/Caddyfile
+!web/src/**
+!web/package*.json
+!web/tsconfig.json
+!web/vite.config.ts
+!web/index.html
+!locales/*.json
+!native/windows/web/src/icons/**
+!native/windows/web/src/assets/app-icon.png
+!native/contracts/fixtures/web-0.9.json
+!mobile/src/api/types.ts
+!mobile/src/api/relay/crypto.ts
