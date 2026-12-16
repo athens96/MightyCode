@@ -85,7 +85,7 @@ export class Devices {
     const db = this.store
     return db.transaction(() => {
       const row = db.one(
-        'SELECT account FROM linking WHERE attempt=? AND secretHash=? AND expires>?',
+        'SELECT account,serverId FROM linking WHERE attempt=? AND secretHash=? AND expires>?',
         attempt,
         secretHash,
         db.now(),
@@ -101,7 +101,8 @@ export class Devices {
         )
       )
         throw new Refusal(409)
-      db.run('DELETE FROM linking WHERE attempt=?', attempt)
+      // Only one link can win. Retire overlapping codes so they cannot survive an unlink.
+      db.run('DELETE FROM linking WHERE serverId=?', serverId.parse(row.serverId))
       // Relinking must not leave a window in which a revoked certificate can ask for approval.
       return { pending: false, ...this.trust(id.parse(row.account)) }
     })

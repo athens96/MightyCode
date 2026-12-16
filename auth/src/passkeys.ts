@@ -119,6 +119,8 @@ export class Passkeys {
           throw new Refusal()
         for (const table of ['devices', 'sessions'])
           db.run(`UPDATE ${table} SET revoked=? WHERE account=? AND revoked IS NULL`, db.now(), flow.account)
+        // A confirmation made with the old credentials must not finish after recovery.
+        db.run('DELETE FROM linking WHERE account=?', flow.account)
         db.log(flow.account, 'recover')
       } else {
         db.run(

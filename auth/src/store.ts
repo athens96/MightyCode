@@ -104,7 +104,8 @@ export class Store {
   }
   prune() {
     const now = this.now()
-    this.run('DELETE FROM linking WHERE expires<=?', now)
+    // The first request after an upgrade may still find older codes for an active link.
+    this.run('DELETE FROM linking WHERE expires<=? OR serverId IN (SELECT serverId FROM hosts)', now)
     this.run('DELETE FROM sessions WHERE expires<=? OR revoked<=?', now, now - certificateLife)
     this.run('DELETE FROM audit WHERE at<=?', now - 30 * day)
   }
@@ -175,12 +176,15 @@ export class Store {
     return tokens
   }
   logout(access: string, refresh: string) {
+    // Another tab may have rotated both cookies while this logout was in flight.
+    const refreshHash = digest(refresh)
     this.run(
-      `UPDATE sessions SET revoked=? WHERE (accessHash=? OR refreshHash=?)
-      AND revoked IS NULL`,
+      `UPDATE sessions SET revoked=? WHERE revoked IS NULL AND
+      (accessHash=? OR refreshHash=? OR family=(SELECT family FROM consumed WHERE hash=?))`,
       this.now(),
       digest(access),
-      digest(refresh),
+      refreshHash,
+      refreshHash,
     )
   }
   revoke(account: string, device: string) {
