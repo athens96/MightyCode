@@ -6551,5 +6551,20 @@
   "settings.terminal.predictionOff": "オフ",
   "settings.terminal.predictionAuto": "自動",
   "settings.terminal.predictionAlways": "常に",
-  "settings.terminal.predictionDescription": "SSH リモートのように応答が遅いターミナルで、入力した文字をサーバーのエコーを待たずに薄く先に表示します。サーバーの出力が届くと実際の文字に置き換わります。自動は応答が遅いときだけ表示します。パスワード入力中や vim のような全画面プログラムでは表示しません。"
+  "settings.terminal.predictionDescription": "SSH リモートのように応答が遅いターミナルで、入力した文字をサーバーのエコーを待たずに薄く先に表示します。サーバーの出力が届くと実際の文字に置き換わります。自動は応答が遅いときだけ表示します。パスワード入力中や vim のような全画面プログラムでは表示しません。",
+  "settings.web.tab": "ウェブ",
+  "settings.web.toggle": "ウェブ接続を許可",
+  "settings.web.hint": "ブラウザー別に共有範囲と権限を選択します。オフにするとすべてのブラウザーを解除します。受け付けた作業は残ります。",
+  "settings.web.new": "新しいブラウザー",
+  "settings.web.read": "共有した作業と会話を表示",
+  "settings.web.execute": "作業を実行・停止",
+  "settings.web.respond": "質問と承認に回答",
+  "settings.web.copy": "ワンタイム接続情報をコピー",
+  "settings.web.copyNote": "5 分以内にウェブに貼り付け、60 秒以内にここで許可してください。",
+  "settings.web.unavailable": "ウェブ接続には既定のリレーとローカルストレージが必要です。",
+  "settings.web.approve": "{computer} にこのブラウザーの接続を許可しますか？",
+  "settings.web.verify": "ブラウザー名、共有項目と権限を確認し、ご自身の要求のみ許可してください。",
+  "settings.web.revoke": "ブラウザーを解除",
+  "settings.web.empty": "選択した項目なし",
+  "settings.web.saveFailed": "ウェブ接続設定を保存できません。リレーとストレージを確認してください。"
 }

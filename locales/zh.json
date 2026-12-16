@@ -6551,5 +6551,20 @@
   "settings.terminal.predictionOff": "关闭",
   "settings.terminal.predictionAuto": "自动",
   "settings.terminal.predictionAlways": "始终",
-  "settings.terminal.predictionDescription": "在 SSH 远程这类响应较慢的终端中，不等服务器回显，先以淡色显示输入的字符。服务器输出到达后会换成实际的字符。自动只在响应较慢时显示。输入密码时或在 vim 等全屏程序中不显示。"
+  "settings.terminal.predictionDescription": "在 SSH 远程这类响应较慢的终端中，不等服务器回显，先以淡色显示输入的字符。服务器输出到达后会换成实际的字符。自动只在响应较慢时显示。输入密码时或在 vim 等全屏程序中不显示。",
+  "settings.web.tab": "网页",
+  "settings.web.toggle": "允许网页连接",
+  "settings.web.hint": "为每个浏览器选择共享内容和权限。关闭后会断开所有浏览器，已接受的任务仍留在电脑上。",
+  "settings.web.new": "新浏览器",
+  "settings.web.read": "查看共享的任务与对话",
+  "settings.web.execute": "运行和停止任务",
+  "settings.web.respond": "回答问题和审批",
+  "settings.web.copy": "复制一次性网页连接信息",
+  "settings.web.copyNote": "请在 5 分钟内粘贴到网页，并在收到请求后 60 秒内在此批准。",
+  "settings.web.unavailable": "网页连接需要默认中继和本地存储。",
+  "settings.web.approve": "允许此浏览器连接到 {computer} 吗？",
+  "settings.web.verify": "请检查浏览器名称、共享项目和权限。仅批准您本人发起的请求。",
+  "settings.web.revoke": "撤销浏览器",
+  "settings.web.empty": "未选择任何项目",
+  "settings.web.saveFailed": "无法保存网页连接设置。请检查中继和存储。"
 }

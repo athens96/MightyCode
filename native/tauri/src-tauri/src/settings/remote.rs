@@ -41,16 +41,18 @@ pub enum Tab {
     Share,
     Connect,
     Phone,
+    Web,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Share, Tab::Connect, Tab::Phone];
+    const ALL: [Tab; 4] = [Tab::Share, Tab::Connect, Tab::Phone, Tab::Web];
 
     fn id(self) -> &'static str {
         match self {
             Tab::Share => "share",
             Tab::Connect => "connect",
             Tab::Phone => "phone",
+            Tab::Web => "web",
         }
     }
 
@@ -59,6 +61,7 @@ impl Tab {
             Tab::Share => "settings.remote.shareTitle",
             Tab::Connect => "settings.remote.connectTitle",
             Tab::Phone => "settings.remote.phoneTab",
+            Tab::Web => "settings.web.tab",
         }
     }
 }
@@ -197,6 +200,9 @@ pub fn remote_workspaces(host: &Arc<Host>, ui: &mut Ui) -> El {
     );
     rows.add(tabs);
     match shown {
+        Tab::Web => {
+            rows.add(super::web::page(host, ui));
+        }
         Tab::Phone => {
             rows.add(super::mobile::mobile_remote(host, ui));
             if let Some(firewall) = firewall(host, ui) {

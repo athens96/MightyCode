@@ -163,6 +163,26 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
     relay_platform.network = ports.network.clone();
     relay_platform.proxy = ports.proxy.clone();
     let relay = Arc::new(RelayHost::with_options(identity.clone(), saved.clone(), handler, relay_platform, options));
+    let folder = platform.paths.data_dir().join(mighty_platform::pairing::identity_file::FOLDER);
+    match mighty_remote::web::Access::open(folder.join("web-browsers.json"), &identity.server_id()) {
+        Ok(access) => {
+            let weak = Arc::downgrade(host);
+            relay.install_web(mighty_remote::web::Service {
+                access: Arc::new(access),
+                router: crate::phone::router(host),
+                approve: Arc::new(move |approval| {
+                    let weak = weak.clone();
+                    Box::pin(async move {
+                        let Some(host) = weak.upgrade().filter(|h| !h.closing() && h.smoke.is_none()) else { return false };
+                        let (title, text) = crate::settings::web::approval_text(&host, &approval);
+                        crate::server::bring_forward(&host);
+                        confirm_device(&host, title, text).await
+                    })
+                }),
+            });
+        }
+        Err(_) => host.log.line("web remote: browser grants unavailable"),
+    }
     let (for_push, for_switch) = (Arc::downgrade(&relay), Arc::downgrade(&relay));
     let seams = PushSeams::new(
         ports.https.clone(),
@@ -216,8 +236,6 @@ fn approver(host: &Arc<Host>) -> Approver {
 
 /// [`approver`]'s question; true when allowed.
 async fn ask(host: &Arc<Host>, request: ApprovalRequest) -> bool {
-    use mighty_native::surface::{DefaultButton, DialogButton, DialogResult, DialogSpec};
-    use mighty_native::ui::Content;
     let locale = host.locale;
     let kind = locale.get(if request.desktop { "settings.mobileRemote.approval.computer" } else { "settings.mobileRemote.approval.phone" });
     let line = locale.get_with("settings.mobileRemote.approval.body", &[("name", &request.name), ("kind", &kind)]);
@@ -236,6 +254,13 @@ async fn ask(host: &Arc<Host>, request: ApprovalRequest) -> bool {
         text.push_str("\n\n");
         text.push_str(&locale.get("settings.mobileRemote.approval.replaces"));
     }
+    confirm_device(host, title, text).await
+}
+
+async fn confirm_device(host: &Arc<Host>, title: String, text: String) -> bool {
+    use mighty_native::surface::{DefaultButton, DialogButton, DialogResult, DialogSpec};
+    use mighty_native::ui::Content;
+    let locale = host.locale;
     let mut spec = DialogSpec::new(title, move |_| Content::Text(text.clone())).styled(None, None);
     spec.primary = Some(DialogButton::new(locale.get("settings.mobileRemote.approval.allow")));
     spec.close = Some(locale.get("settings.mobileRemote.approval.refuse"));

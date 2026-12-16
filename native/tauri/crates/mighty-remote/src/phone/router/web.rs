@@ -1,0 +1,213 @@
+//! Browser requests go through a positive route list over a separate projection of the desk.
+//! A browser cannot acquire a phone device or call a route added for the phone in future.
+use super::*;
+use crate::web::Scope;
+
+#[derive(Clone)]
+pub struct WebRouter {
+    router: Router,
+    scope: Scope,
+}
+
+fn denied() -> MobileError {
+    request(403, "Not allowed from this browser.")
+}
+
+fn parts(path: &str) -> Result<Vec<String>, MobileError> {
+    let (base, query) = path.split_once('?').unwrap_or((path, ""));
+    if !base.starts_with("/m1/") || path.contains(['#', '\\']) || path.chars().any(char::is_control) {
+        return Err(not_found());
+    }
+    let parts: Vec<String> = base[1..].split('/').map(unescape).collect();
+    if parts.iter().any(|s| {
+        s.is_empty() || s.trim() != s || s == "." || s == ".." || s.contains(['/', '\\', '?', '#', '%']) || s.chars().any(char::is_control)
+    }) {
+        return Err(not_found());
+    }
+    if !query.is_empty() && !(parts.len() == 4 && parts[1] == "sessions" && parts[3] == "entries") {
+        return Err(MobileError::Invalid);
+    }
+    Ok(parts)
+}
+
+fn check_fields(input: &Map<String, Value>, fields: &[&str]) -> Result<(), MobileError> {
+    if input.keys().all(|key| fields.contains(&key.as_str())) { Ok(()) } else { Err(MobileError::Invalid) }
+}
+
+impl WebRouter {
+    pub fn new(source: &Router, scope: Scope) -> Self {
+        let inner = &source.inner;
+        let options = RouterOptions::new(inner.options.uploads.clone(), inner.options.platform);
+        Self { router: Router::build(inner.desk.clone(), options, Some(scope.clone())), scope }
+    }
+
+    /// A scoped state revision, never another device's session id or revision.
+    pub fn observe(&self) -> Option<i64> {
+        if !self.scope.read {
+            return None;
+        }
+        self.router.changed();
+        self.router.observe();
+        self.router.take_notifications().into_iter().find(|(s, _)| s == "state").map(|(_, v)| v)
+    }
+
+    pub async fn request(&self, device: &str, method: &str, path: &str, input: Map<String, Value>) -> MobileReply {
+        match self.dispatch(device, method, path, input).await {
+            Ok(reply) => reply,
+            Err(error) => error_reply(error),
+        }
+    }
+
+    async fn dispatch(&self, device: &str, method: &str, path: &str, input: Map<String, Value>) -> Routed {
+        if !self.scope.read {
+            return Err(denied());
+        }
+        let parts = parts(path)?;
+        let route: Vec<&str> = parts.iter().map(String::as_str).collect();
+        let inner = &self.router.inner;
+        let desk = &inner.desk;
+        let capabilities = desk.extra_capabilities();
+        let has = |name: &str| capabilities.iter().any(|c| c == name);
+        let snapshot = desk.snapshot();
+        let session = |id: &str| {
+            snapshot.session(id).filter(|pane| self.scope.allows_pane(&snapshot, pane) && !desk.is_remote_session(id)).ok_or_else(not_found)
+        };
+        let workspace = |id: &str| snapshot.workspace(id).filter(|w| self.scope.allows_workspace(w)).ok_or_else(not_found);
+        if method == "POST" {
+            let responds = matches!(
+                route.as_slice(),
+                ["m1", "sessions", _, "permission" | "answers" | "plan"] | ["m1", "bot-approvals", _, "approve" | "skip"]
+            );
+            if !(if responds { self.scope.respond } else { self.scope.execute }) {
+                return Err(denied());
+            }
+        } else if method != "GET" || !input.is_empty() {
+            return Err(MobileError::Invalid);
+        }
+
+        match (method, route.as_slice()) {
+            ("GET", ["m1", "info"]) => {
+                let capabilities: Vec<_> = ["bots", "loops", "loopControl"].into_iter().filter(|c| has(c)).collect();
+                return Ok(value_reply(
+                    200,
+                    &json!({
+                        "protocol":1, "web":1, "hostId":desk.host_id(), "hostName":desk.host_name(),
+                        "platform":inner.options.platform, "appVersion":desk.app_version(),
+                        "capabilities":capabilities, "agents":desk.web_agents(),
+                        "access":{"read":true, "execute":self.scope.execute, "respond":self.scope.respond}
+                    }),
+                ));
+            }
+            ("GET", ["m1", "state"]) => self.router.changed(),
+            ("GET", ["m1", "sessions", id] | ["m1", "sessions", id, "entries"]) => {
+                session(id)?;
+            }
+            ("POST", ["m1", "workspaces", id, "sessions"]) => {
+                workspace(id)?;
+                check_fields(&input, &["kind", "provider"])?;
+                if required(&input, "kind")? != "claude" || !desk.web_agents().iter().any(|a| Some(a.as_str()) == text(&input, "provider"))
+                {
+                    return Err(MobileError::Invalid);
+                }
+            }
+            ("POST", ["m1", "sessions", id, operation]) => {
+                session(id)?;
+                match *operation {
+                    "submit" => check_fields(&input, &["text"])?,
+                    "stop" => check_fields(&input, &[])?,
+                    "permission" | "answers" | "plan" => self.check_response(id, operation, &input)?,
+                    _ => return Err(not_found()),
+                }
+            }
+            ("GET", ["m1", "bots"]) if has("bots") => {
+                let scope = self.scope.clone();
+                let desk = desk.clone();
+                return blocking(move || desk.web_bots(&scope).map(|v| value_reply(200, &v)).ok_or_else(not_found)).await;
+            }
+            (
+                "POST",
+                ["m1", "bots", _, "run" | "sleep" | "wake" | "enable" | "disable"] | ["m1", "bot-approvals", _, "approve" | "skip"],
+            ) if has("bots") => {
+                if route[2] == "_all" {
+                    return Err(not_found());
+                }
+                if route[3] == "run" {
+                    required(&input, "job")?;
+                }
+                let request = MobileBotRequest {
+                    route: parts[1..].to_vec(),
+                    body: input,
+                    device: device.to_owned(),
+                    allowed: Some(self.scope.workspace_ids(&snapshot)),
+                };
+                let value = desk.web_bot_action(self.scope.clone(), request).await?;
+                self.router.changed();
+                return Ok(value_reply(200, &value));
+            }
+            ("GET", ["m1", "loops"] | ["m1", "loops", _, "rounds"]) if has("loops") => {}
+            ("POST", ["m1", "loops", verb @ ("start" | "draft")]) if has("loops") && has("loopControl") => {
+                workspace(required(&input, "workspaceId")?)?;
+                if *verb == "start" {
+                    check_fields(&input, &["workspaceId", "goal", "agent", "criteria", "limits"])?;
+                    if !desk.web_agents().iter().any(|a| Some(a.as_str()) == text(&input, "agent")) {
+                        return Err(MobileError::Invalid);
+                    }
+                }
+            }
+            ("POST", ["m1", "loops", _, "pause" | "resume" | "stop" | "note"]) if has("loops") && has("loopControl") => {}
+            _ => return Err(not_found()),
+        }
+        let body = (method == "POST").then(|| serde_json::value::to_raw_value(&input)).transpose().map_err(|_| MobileError::Invalid)?;
+        let reply = inner.route(device, method, path, body.as_deref()).await?;
+        if method == "GET" && route[1] == "sessions" && reply.status == 200 {
+            let mut data: Value = serde_json::from_str(&reply.body).map_err(|_| MobileError::Changed)?;
+            project_detail(&mut data);
+            return Ok(value_reply(200, &data));
+        }
+        Ok(reply)
+    }
+
+    fn check_response(&self, id: &str, operation: &str, input: &Map<String, Value>) -> Result<(), MobileError> {
+        let inner = &self.router.inner;
+        let request_id = required(input, "requestId")?;
+        let run = required(input, "runId")?;
+        let pending = inner.pending(id).into_iter().find(|p| p.id == request_id && p.run_id == run);
+        let valid = match operation {
+            "permission" => {
+                check_fields(input, &["requestId", "runId", "allow"])?;
+                pending.as_ref().is_some_and(|p| p.can_allow && !p.can_answer_questions && !p.can_answer_plan)
+                    || inner.desk.pending_antigravity_card(id, request_id, run).is_some_and(|p| p.can_allow())
+            }
+            "answers" => {
+                check_fields(input, &["requestId", "runId", "answers"])?;
+                pending.as_ref().is_some_and(|p| p.can_answer_questions)
+            }
+            _ => {
+                check_fields(input, &["requestId", "runId", "decision", "feedback"])?;
+                pending.as_ref().is_some_and(|p| p.can_answer_plan)
+            }
+        };
+        if valid { Ok(()) } else { Err(MobileError::Changed) }
+    }
+}
+
+fn project_detail(data: &mut Value) {
+    let Some(fields) = data.as_object_mut() else { return };
+    let mut changes = vec![];
+    for run in fields.get("mighty").and_then(|m| m.get("runs")).and_then(Value::as_array).into_iter().flatten() {
+        for file in run.get("files").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(path) = file.get("path").and_then(Value::as_str) {
+                changes.push(json!({"path":path,"added":file["added"],"removed":file["removed"]}));
+            }
+        }
+    }
+    fields.retain(|k, _| {
+        matches!(k.as_str(), "protocol" | "revision" | "session" | "entries" | "hasOlder" | "hasMore" | "permissions" | "queued")
+    });
+    for entry in fields.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(value) = entry.as_object_mut() {
+            value.retain(|k, _| matches!(k.as_str(), "id" | "kind" | "text" | "timestamp"));
+        }
+    }
+    fields.insert("changes".into(), Value::Array(changes));
+}

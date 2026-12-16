@@ -6551,5 +6551,20 @@
   "settings.terminal.predictionOff": "Off",
   "settings.terminal.predictionAuto": "Auto",
   "settings.terminal.predictionAlways": "Always",
-  "settings.terminal.predictionDescription": "In terminals with a slow round trip, such as SSH machines, shows what you type faintly right away instead of waiting for the server's echo. The real characters replace it when the output arrives. Auto shows it only while the echo is slow. Nothing is shown while you type a password or in full-screen programs such as vim."
+  "settings.terminal.predictionDescription": "In terminals with a slow round trip, such as SSH machines, shows what you type faintly right away instead of waiting for the server's echo. The real characters replace it when the output arrives. Auto shows it only while the echo is slow. Nothing is shown while you type a password or in full-screen programs such as vim.",
+  "settings.web.tab": "Web",
+  "settings.web.toggle": "Allow web connections",
+  "settings.web.hint": "Choose what each browser can see and do. Turning this off disconnects all browsers. Accepted tasks stay on this computer.",
+  "settings.web.new": "New browsers",
+  "settings.web.read": "View shared tasks and conversations",
+  "settings.web.execute": "Run and stop tasks",
+  "settings.web.respond": "Answer questions and approvals",
+  "settings.web.copy": "Copy one-time web connection",
+  "settings.web.copyNote": "Paste into the web client within 5 minutes. Approve the browser here within 60 seconds.",
+  "settings.web.unavailable": "Web connections require the default relay and local storage.",
+  "settings.web.approve": "Allow this browser on {computer}?",
+  "settings.web.verify": "Check the browser name, shared items and permissions. Only allow requests you initiated.",
+  "settings.web.revoke": "Revoke browser",
+  "settings.web.empty": "No items selected",
+  "settings.web.saveFailed": "Could not save web access. Check the relay and local storage."
 }

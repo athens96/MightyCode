@@ -225,6 +225,20 @@ pub trait PhoneDesk: Send + Sync {
 
     /// `service.Snapshot`: the state as it is now (the run service's own copy).
     fn snapshot(&self) -> AppSnapshot;
+
+    /// The web client is offered only agents the host can start now.
+    fn web_agents(&self) -> Vec<String> {
+        vec![]
+    }
+
+    /// A bot home may hold many independent bots. A workspace grant alone cannot authorize it.
+    fn web_bots(&self, _scope: &crate::web::Scope) -> Option<Value> {
+        None
+    }
+
+    fn web_bot_action(&self, _scope: crate::web::Scope, _request: MobileBotRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
+        Box::pin(async { Err(MobileError::Unavailable) })
+    }
     /// The pane's body read from its file if the load left it on disk, before a route reads the pane (its detail, its entries, a
     /// send): the split state reads a pane outside the active workspace only when something asks for it.
     fn ensure_body(&self, id: &str) {

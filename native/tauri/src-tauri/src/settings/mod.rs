@@ -26,6 +26,7 @@ pub mod ssh;
 pub mod styles;
 pub mod tools;
 pub mod voice;
+pub(crate) mod web;
 
 use std::sync::Arc;
 

@@ -1269,7 +1269,7 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
     let body = request_.body.as_object().cloned().unwrap_or_default();
     let text = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_string);
     let id = request_.session_id.clone();
-    if request_.action == "create" {
+    if matches!(request_.action.as_str(), "create" | "web-create") {
         let provider = text("provider").unwrap_or_else(|| "claude".into());
         let created = {
             let view = host.view();
@@ -1282,7 +1282,15 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
                 created_at: Some(time::now_o()),
                 ..RunSession::default()
             };
-            mighty_core::add_pane::inherit(template, view.snapshot.sessions())
+            let mut created = mighty_core::add_pane::inherit(template, view.snapshot.sessions());
+            if request_.action == "web-create" {
+                if !view.snapshot.workspace(&id).is_some_and(|w| w.is_local() && !w.is_bot_home()) {
+                    return Err(not_found_session());
+                }
+                created.settings.get_or_insert_with(Default::default).permission_mode = "manual".into();
+                created.ask_target = None;
+            }
+            created
         };
         // The phone cannot be asked: the workspace's mode alone decides whether the pane gets its own worktree (W9-I, C#
         // `PaneWorktreePolicy.DecideWithoutAsking`). On a task of its own, so a dropped request never leaves a worktree without its pane.
@@ -1295,8 +1303,16 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
         return Ok(ActionAnswer::Value(json!(made)));
     }
     let pane = mobile_pane(&host, &id)?;
+    if request_.action == "web-submit"
+        && (pane.settings.as_ref().is_some_and(|s| s.permission_mode == "fullAccess")
+            || pane.mirror.is_some()
+            || pane.ask_target.is_some()
+            || !host.view().snapshot.workspace(pane.workspace_id()).is_some_and(|w| w.is_local()))
+    {
+        return Err(not_found_session());
+    }
     let answer = match request_.action.as_str() {
-        "submit" => ActionAnswer::Receipt(
+        "submit" | "web-submit" => ActionAnswer::Receipt(
             Box::pin(submit(&host, &id, &text("text").unwrap_or_default(), request_.attachments.unwrap_or_default(), false, None)).await?,
         ),
         "prompt-send" => {
@@ -1511,6 +1527,14 @@ fn image_preview(host: &Host, name: &str, bytes: &[u8]) -> MobileImageResult {
 }
 
 impl PhoneDesk for Desk {
+    fn web_agents(&self) -> Vec<String> {
+        let Ok(host) = self.host() else { return vec![] };
+        wire::PROVIDERS
+            .iter()
+            .filter(|p| host.runs().and_then(|runs| runs.runtime(p)).is_some_and(|r| r.available))
+            .map(|p| p.to_string())
+            .collect()
+    }
     fn snapshot(&self) -> AppSnapshot {
         self.host().map(|h| Desk::snapshot_of(&h)).unwrap_or_default()
     }
