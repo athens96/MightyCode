@@ -6,11 +6,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import {
-  exampleKeys, headLine, isHome, jobLine, lastWords, metricsLine, nowCards, phaseKeys, runDots, runLine, runPhase, spentWords, stepsLine,
+  exampleKeys, headLine, isHome, jobLine, lastWords, metricsLine, nowCards, phaseKeys, runDots, runLine, runPhase, skipOffer, spentWords, stepsLine,
   type BotHomeModel, type DryRunResult,
 } from './botHomeRules';
 import { DryRunResultCard, SnapshotChangesBox } from './botSafetyParts';
-import { scheduleWords } from './botTime';
+import { naturalWhen, scheduleWords } from './botTime';
 import { usePageOverlay } from './overlay';
 import './reportBox.css';
 import './botHome.css';
@@ -47,6 +47,10 @@ export interface BotHomeActions {
   onOpenUrl: (url: string) => void;
   /** MC-442: put an example sentence in the bot's input (nothing is sent). */
   onExample?: (text: string) => void;
+  /** MC-440: 이번만 건너뛰기 for the coming fire `at` of a job, or (`undo`) the skip taken back. */
+  onSkipOnce?: (key: string, at: string, undo: boolean) => void;
+  /** MC-440: 이 요청 취소 for one run waiting for its turn. */
+  onCancelWaiting?: (record: string) => void;
   onClose: () => void;
 }
 
@@ -70,6 +74,8 @@ export function BotHomeView({
 }) {
   const { t } = useServices();
   const now = nowCards(home);
+  // MC-440: the skip asked for and not yet confirmed (a job's key); its words say what it skips and what stays.
+  const [confirmSkip, setConfirmSkip] = useState<string | null>(null);
   return (
     <>
       <header className="report-box-head bot-home-head">
@@ -119,7 +125,7 @@ export function BotHomeView({
         {now.length > 0 && (
           <section data-testid="bot-home-now">
             <h3 className="report-day">{t('botHome.now.title')}</h3>
-            {now.map(({ run, phase, action, jobKey }) => (
+            {now.map(({ run, phase, action, jobKey, cancellable }) => (
               <article key={run.id} className="report-card" data-testid="bot-home-now-card" data-phase={phase}>
                 <div className="report-card-head">
                   <span className={'tone-dot ' + runDots[run.state]} aria-hidden="true" />
@@ -128,6 +134,13 @@ export function BotHomeView({
                   <span className="report-status" data-testid="bot-home-now-phase">{t(phaseKeys[phase])}</span>
                 </div>
                 {run.why && <p className="bot-home-line">{t('botHome.now.why', { why: run.why })}</p>}
+                {cancellable && actions.onCancelWaiting && (
+                  <div className="report-actions">
+                    <span className="bot-home-line">{t('botHome.cancel.what')}</span>
+                    <span className="spacer" />
+                    <button type="button" className="btn" disabled={busy === run.id} data-testid="bot-home-now-cancel" onClick={() => actions.onCancelWaiting!(run.id)}>{t('botHome.cancel')}</button>
+                  </div>
+                )}
                 {action && (
                   <div className="report-actions">
                     {action === 'answer' && run.pane && <button type="button" className="btn primary" data-testid="bot-home-now-answer" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.answer')}</button>}
@@ -195,7 +208,7 @@ export function BotHomeView({
                 <span className="spacer" />
                 {job.own
                   ? (
-                    <label className="bot-home-switch">
+                    <label className="bot-home-switch" title={t('botHome.switchHelp')}>
                       <input type="checkbox" checked={job.enabled} disabled={busy === job.key} aria-label={job.name} onChange={(event) => actions.onTurn(job.key, event.target.checked)} />
                       {t(job.enabled ? 'botHome.on' : 'botHome.off')}
                     </label>
@@ -203,8 +216,34 @@ export function BotHomeView({
                   : <span className="report-card-job">.mighty.yaml</span>}
               </div>
               <p className="bot-home-line">{jobLine(job, t)}</p>
+              {(() => {
+                // MC-440: 이번만 건너뛰기: the coming fire alone, said before it is done; a skipped one says so and can be taken back.
+                const offer = actions.onSkipOnce ? skipOffer(job) : null;
+                if (!offer) return null;
+                const when = naturalWhen(offer.at, t) || offer.at;
+                if (offer.kind === 'undo') {
+                  return (
+                    <div className="report-actions" data-testid="bot-home-skipped">
+                      <span className="bot-home-line">{t('botHome.skipOnce.done', { at: when, name: job.name })}</span>
+                      <span className="spacer" />
+                      <button type="button" className="btn" disabled={busy === job.key} data-testid="bot-home-skip-undo" onClick={() => actions.onSkipOnce!(job.key, offer.at, true)}>{t('botHome.skipOnce.undo')}</button>
+                    </div>
+                  );
+                }
+                return confirmSkip === job.key ? (
+                  <div className="report-actions" data-testid="bot-home-skip-confirm">
+                    <span className="bot-home-line">{t('botHome.skipOnce.what', { at: when, name: job.name })}</span>
+                    <span className="spacer" />
+                    <button type="button" className="btn primary" disabled={busy === job.key} data-testid="bot-home-skip-yes" onClick={() => { setConfirmSkip(null); actions.onSkipOnce!(job.key, offer.at, false); }}>{t('botHome.skipOnce')}</button>
+                    <button type="button" className="btn" onClick={() => setConfirmSkip(null)}>{t('bot.dialog.cancel')}</button>
+                  </div>
+                ) : null;
+              })()}
               <div className="report-actions">
                 <button type="button" className="btn" disabled={!job.runnable || busy === job.key} data-testid="bot-home-run" onClick={() => actions.onRun(job.key)}>{t('automation.jobs.runNow')}</button>
+                {actions.onSkipOnce && skipOffer(job)?.kind === 'skip' && confirmSkip !== job.key && (
+                  <button type="button" className="btn" disabled={busy === job.key} data-testid="bot-home-skip" onClick={() => setConfirmSkip(job.key)}>{t('botHome.skipOnce')}</button>
+                )}
                 {actions.onDryRun && (
                   <button
                     type="button"
@@ -390,6 +429,8 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
         },
         onOpenPane: openPane,
         onOpenUrl: (url) => { void bridge.call('openUrl', { url }).catch(() => {}); },
+        onSkipOnce: (key, at, undo) => ask(key, 'botHomeSkipOnce', { paneId: pane, key, at, undo }, undo ? null : t('botHome.skipOnce.noted')),
+        onCancelWaiting: (record) => ask(record, 'botHomeCancelWaiting', { paneId: pane, record }, t('botHome.cancel.done')),
         onExample: (text) => {
           store.dispatch({ kind: 'choose', paneId: pane });
           void bridge.call('selectSession', { id: pane }).catch(() => {});

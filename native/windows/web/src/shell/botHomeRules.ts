@@ -19,6 +19,8 @@ export interface BotHomeJob {
   /** Why it does not run. */
   why?: string | null;
   last?: { state: RunState; at: string } | null;
+  /** MC-440: the coming fire the person skipped with 이번만 건너뛰기 (RFC 3339). */
+  skipped?: string | null;
 }
 
 export type RunState = 'running' | 'blocked' | 'done' | 'failed' | 'stopped' | 'skipped';
@@ -316,6 +318,8 @@ export interface NowCard {
   action: NowAction;
   /** The job a 다시 실행 runs (only when its name names one job alone). */
   jobKey?: string;
+  /** MC-440: it waits for its turn in the queue, so 이 요청 취소 can take it out alone. */
+  cancellable: boolean;
 }
 
 /** MC-442: what stands now, for the head of the bot home: what waits for the person first, then what goes on, then each job's newest
@@ -338,10 +342,18 @@ export function nowCards(home: Pick<BotHomeModel, 'runs' | 'jobs'>): NowCard[] {
       : phase === 'failed' ? (run.pane ? 'open' : null)
       : phase === 'startFailed' ? (job ? 'runAgain' : null)
       : null;
-    cards.push({ run, phase, action, ...(action === 'runAgain' && job ? { jobKey: job.key } : {}) });
+    cards.push({ run, phase, action, cancellable: phase === 'waitingTurn', ...(action === 'runAgain' && job ? { jobKey: job.key } : {}) });
   }
   return cards.sort((a, b) => order[a.phase] - order[b.phase] || b.run.at.localeCompare(a.run.at));
 }
 
 /** MC-442: sentences a new person may pick, change and send (picking one fills the input; nothing is sent). */
 export const exampleKeys = ['botHome.example.summary', 'botHome.example.receipts', 'botHome.example.notice'] as const;
+
+/** MC-440: what 이번만 건너뛰기 offers for a job: its coming fire to skip (`skip`), the skipped one to take back (`undo`), or nothing (no
+ *  coming fire, or it does not run on its own). */
+export function skipOffer(job: Pick<BotHomeJob, 'schedule' | 'next' | 'runnable' | 'skipped'>): { kind: 'skip' | 'undo'; at: string } | null {
+  if (!job.schedule) return null;
+  if (job.skipped) return { kind: 'undo', at: job.skipped };
+  return job.next && job.runnable ? { kind: 'skip', at: job.next } : null;
+}

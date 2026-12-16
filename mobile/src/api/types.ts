@@ -614,6 +614,8 @@ export interface MobileBotHome {
 export interface MobileBotReportItem {
   text: string;
   url?: string;
+  /** MC-443: a file or place only the computer opens (its path stays there): the phone says where instead of opening anything. */
+  onComputer?: boolean;
 }
 
 /** One bot report, the newest first (MC-107). */

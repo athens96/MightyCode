@@ -187,3 +187,27 @@ export function foldSameResults(reports: readonly BotReport[]): (BotReport | Sam
 export function isSameResults(entry: BotReport | SameResults): entry is SameResults {
   return 'reports' in entry;
 }
+
+/** MC-441: what a 다시 실행 would start, as the host says before it does (bot_home.rs `botReportRerunPreview`). */
+export interface RerunPreview {
+  name: string;
+  workspace?: string | null;
+  folder?: string | null;
+  what: string;
+  /** A trigger's run: what it was about. */
+  subject?: string | null;
+  firedAt?: string | null;
+  /** Nothing changed since that run. */
+  same: boolean;
+  /** What changed (it may still run, as the job is now). */
+  changes: string[];
+  /** What stops it now (it must not run until fixed). */
+  blocked: string[];
+  error?: string;
+}
+
+/** MC-441: the confirm button's words: the same conditions, or the job as it is now; none while something blocks it. */
+export function rerunChoice(preview: RerunPreview): 'bot.report.rerunSame' | 'bot.report.rerunNow' | null {
+  if (preview.blocked.length > 0) return null;
+  return preview.same ? 'bot.report.rerunSame' : 'bot.report.rerunNow';
+}

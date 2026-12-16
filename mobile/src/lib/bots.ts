@@ -7,11 +7,13 @@ import type {
   MobileBot,
   MobileBotApproval,
   MobileBotReport,
+  MobileBotReportItem,
   MobileBotHome,
   MobileBotMetrics,
   MobileBotRun,
   MobileBots,
 } from '@/api/types';
+import { byActivity } from '@/lib/bot-report-view';
 import type { Tone } from '@/lib/status-tone';
 
 export const BOT_STATES: readonly BotState[] = ['needsYou', 'working', 'idle', 'asleep'];
@@ -255,12 +257,14 @@ function parseReport(value: unknown): MobileBotReport | undefined {
     handle,
     status: status(raw.status),
     summary: text(raw.summary) ?? '',
-    items: list(raw.items).flatMap((item) => {
+    items: list(raw.items).flatMap((item): MobileBotReportItem[] => {
       const line = record(item);
       const words = text(line?.text);
       if (!line || words === undefined) return [];
       const url = openableLink(text(line.url));
-      return [url ? { text: words, url } : { text: words }];
+      if (url) return [{ text: words, url }];
+      // MC-443: only the computer opens it; never a link in its place.
+      return [line.onComputer === true ? { text: words, onComputer: true } : { text: words }];
     }),
     at: text(raw.at) ?? '',
     read: raw.read === true,
@@ -316,7 +320,8 @@ export function parseBots(value: unknown): MobileBots {
     const summary = text(row?.summary);
     return id && handle && summary ? [{id, handle, summary}] : [];
   });
-  const reports = list(raw?.reports).flatMap((r) => parseReport(r) ?? []);
+  // MC-443: the newest activity first, as a newer computer sends them (an older one lists a result counted again where it first came).
+  const reports = byActivity(list(raw?.reports).flatMap((r) => parseReport(r) ?? []));
   const approvals = list(raw?.approvals)
     .flatMap((a) => parseApproval(a) ?? [])
     .sort((a, b) => a.at.localeCompare(b.at));

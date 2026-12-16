@@ -19,7 +19,17 @@ export interface BotMemoryState {
   userMax: number;
   flush: boolean;
   summaries?: boolean;
+  /** MC-448: the notes chosen for this bot's new conversations (새 대화에도 적용), in their order. */
+  applied?: string[];
+  /** MC-448: what the next new conversation is told, as the host tells it: the chosen notes, then the newest others. */
+  sent?: string[];
+  /** MC-448: the most the chosen notes take, in bytes as told ([`toldBytes`]). */
+  appliedMax?: number;
+  promptMax?: number;
 }
+
+/** MC-448: `botMemoryEdit`'s ops: 고정 (display only), 새 대화에도 적용 and its 해제 and 모두 해제, 삭제, and the reference files. */
+export type BotMemoryEditOp = 'add' | 'remove' | 'pin' | 'unpin' | 'delete' | 'apply' | 'unapply' | 'clearApplied';
 
 export interface DiffLine { kind: 'same' | 'removed' | 'added'; text: string }
 
@@ -48,6 +58,42 @@ export function utf8Bytes(text: string): number {
 
 export function userTooLong(text: string, max: number): boolean {
   return utf8Bytes(text) > max;
+}
+
+/** MC-448: what a note takes of what a new conversation is told, in bytes as the host counts it: `- note` and its line end. */
+export function toldBytes(note: string): number {
+  return new TextEncoder().encode(note).length + 3;
+}
+
+export function bytesOf(notes: readonly string[]): number {
+  return notes.reduce((sum, note) => sum + toldBytes(note), 0);
+}
+
+/** MC-448: whether choosing `note` fits beside the chosen ones; when not, by how much, and which chosen notes (the longest first)
+ * would make room if shortened or let go. Nothing is let go by itself: the person decides. */
+export interface ApplyCheck { fits: boolean; bytes: number; max: number; over: number; trim: { note: string; bytes: number }[] }
+
+export function applyCheck(state: Pick<BotMemoryState, 'applied' | 'appliedMax'>, note: string): ApplyCheck {
+  const others = (state.applied ?? []).filter((n) => n !== note);
+  const max = state.appliedMax ?? 3072;
+  const bytes = bytesOf(others) + toldBytes(note);
+  const over = Math.max(0, bytes - max);
+  const trim: ApplyCheck['trim'] = [];
+  if (over > 0) {
+    let freed = 0;
+    for (const n of [...others].sort((a, b) => toldBytes(b) - toldBytes(a))) {
+      if (freed >= over) break;
+      trim.push({ note: n, bytes: toldBytes(n) });
+      freed += toldBytes(n);
+    }
+  }
+  return { fits: over === 0, bytes, max, over, trim };
+}
+
+/** MC-448: the notes not told this time (no room left beside the chosen and newer ones). */
+export function notSent(state: Pick<BotMemoryState, 'notes' | 'sent'>): number {
+  const sent = new Set(state.sent ?? []);
+  return state.notes.filter((n) => !sent.has(n)).length;
 }
 
 /** How many lines a draft drops and adds. */

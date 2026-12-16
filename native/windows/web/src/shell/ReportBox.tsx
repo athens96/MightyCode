@@ -23,7 +23,8 @@ import {
 } from './eventRules';
 import {
   clockOf, filterReports, foldSameResults, groupByDay, isSameResults, lengthWords, noticeCounts, noticeDays, noticeMarks, openingTab, statusCounts, statusMarks,
-  type BotReport, type Notice, type NoticeFilter, type NoticeStatus, type NoticeTab, type ReportFilter, type ReportStatus, type SameResults,
+  rerunChoice, type BotReport, type Notice, type NoticeFilter, type NoticeStatus, type NoticeTab, type ReportFilter, type ReportStatus,
+  type RerunPreview, type SameResults,
 } from './reportRules';
 import {
   blocked, findingKey, proposalTitleKey, proposalWhyKey, proposalsFor, reasonLine, reasonMax, type BotProposal,
@@ -196,6 +197,45 @@ export function SameResultsLine({ group, open, onToggle }: { group: SameResults;
       </button>
       <p className="report-summary">{newest.summary}</p>
       {open && <p className="bot-wizard-muted">{t('bot.report.sameGroupHint')}</p>}
+    </article>
+  );
+}
+
+/** MC-441: before 다시 실행: the job, where it works, what it does, what changed since that run and what blocks it now; it runs only on
+ *  the person's yes, the same conditions or the job as it is now, and never while something blocks it. */
+export function RerunConfirm({ report, preview, busy, onRun, onCancel }: {
+  report: BotReport; preview: RerunPreview; busy: boolean; onRun: () => void; onCancel: () => void;
+}) {
+  const { t } = useServices();
+  const choice = rerunChoice(preview);
+  return (
+    <article className="report-card rerun-confirm" data-testid="rerun-confirm" role="group" aria-label={t('bot.report.rerunCheck')}>
+      <div className="report-card-head">
+        <span className={'tone-dot ' + (choice ? 'dot-wait' : 'dot-err')} aria-hidden="true" />
+        <b>{t('bot.report.rerunCheck')}</b>
+        <span className="report-card-job">@{report.handle}</span>
+      </div>
+      <dl className="approval-lines">
+        <div><dt>{t('bot.report.rerunJob')}</dt><dd>{[preview.name, preview.workspace].filter(Boolean).join(' · ')}</dd></div>
+        {preview.subject && <div><dt>{t('bot.report.rerunSubject')}</dt><dd>{preview.subject}</dd></div>}
+        <div><dt>{t('automation.approvals.what')}</dt><dd className="approval-what">{preview.what}</dd></div>
+        {preview.folder && <div><dt>{t('bot.report.rerunFolder')}</dt><dd>{preview.folder}</dd></div>}
+      </dl>
+      {preview.same && preview.blocked.length === 0 && <p className="bot-wizard-muted" data-testid="rerun-same">{t('bot.report.rerunUnchanged')}</p>}
+      {preview.changes.length > 0 && (
+        <ul className="proposal-findings" data-testid="rerun-changes">
+          {preview.changes.map((c) => <li key={c}><span className="tone-dot dot-wait" aria-hidden="true" /> {t('bot.report.rerunChanged')}: {c}</li>)}
+        </ul>
+      )}
+      {preview.blocked.length > 0 && (
+        <ul className="proposal-findings" data-testid="rerun-blocked" role="alert">
+          {preview.blocked.map((b) => <li key={b}><span className="tone-dot dot-err" aria-hidden="true" /> {t('bot.report.rerunBlocked')}: {b}</li>)}
+        </ul>
+      )}
+      <div className="report-actions">
+        {choice && <button type="button" className="btn primary" disabled={busy} data-testid="rerun-confirm-run" onClick={onRun}>{t(choice)}</button>}
+        <button type="button" className="btn" data-testid="rerun-confirm-cancel" onClick={onCancel}>{t('bot.dialog.cancel')}</button>
+      </div>
     </article>
   );
 }
@@ -556,12 +596,26 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
     select(report.pane);
     if (focus) window.setTimeout(() => (document.querySelector('[data-testid="composer-input"]') as HTMLTextAreaElement | null)?.focus(), 150);
   };
+  // MC-441: 다시 실행 asks first: what it starts and what changed; nothing runs until the person says yes.
+  const [rerunAsk, setRerunAsk] = useState<{ report: BotReport; preview: RerunPreview } | null>(null);
+  const [rerunning, setRerunning] = useState(false);
   const rerun = (report: BotReport) => {
     read(report.id);
+    setNote(null);
+    void bridge.call<RerunPreview>('botReportRerunPreview', { id: report.id }).then(
+      (preview) => {
+        if (!preview || preview.error) setNote(preview?.error ?? t('automation.retry.gone'));
+        else setRerunAsk({ report, preview: { ...preview, changes: preview.changes ?? [], blocked: preview.blocked ?? [] } });
+      },
+      () => setNote(t('automation.retry.gone')),
+    );
+  };
+  const rerunConfirmed = (report: BotReport) => {
+    setRerunning(true);
     void bridge.call<{ ok?: boolean; error?: string }>('botReportRerun', { id: report.id }).then(
       (answer) => setNote(answer.error ?? t('bot.report.rerunStarted', { handle: report.handle })),
       () => setNote(t('automation.retry.gone')),
-    );
+    ).finally(() => { setRerunning(false); setRerunAsk(null); });
   };
   const thumb = (report: BotReport, up: boolean) => {
     const next = report.thumb === up ? null : up;
@@ -774,6 +828,10 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
         </div>
       )}
       {note && <div className="report-box-note" role="status">{note}</div>}
+      {rerunAsk && (
+        <RerunConfirm report={rerunAsk.report} preview={rerunAsk.preview} busy={rerunning}
+          onRun={() => rerunConfirmed(rerunAsk.report)} onCancel={() => setRerunAsk(null)} />
+      )}
       <div className="report-box-body" ref={bodyRef}>
         {tab === 'bots' && briefing && !handle && <details className="report-card" open>
           <summary>{t('bot.report.digest')} · {new Date(briefing.at).toLocaleString()} · {briefing.rows.length}</summary>

@@ -91,12 +91,12 @@ pub const ALL: [AgentIoTool; 16] = [
     AgentIoTool {
         name: ASK_BOT,
         argument: "prompt",
-        description: "Send a request to a bot (an agent pane the person named, see list_bots): bot is its @handle, prompt the request. The bot works on it with its own settings and permissions, in its own pane; when it is busy the request waits in its queue. Returns at once; read the answer with bot_answer. A refusal comes back as `refused` with its reason. While working on a request another bot sent, a pane cannot ask a bot.",
+        description: "Send a request to a bot (an agent pane the person named, see list_bots): bot is its @handle, prompt the request. The bot works on it with its own settings and permissions, in its own pane; when it is busy the request waits in its queue. Returns at once with request, this request's own id; read its answer with bot_answer. A refusal comes back as `refused` with its reason. While working on a request another bot sent, a pane cannot ask a bot.",
     },
     AgentIoTool {
         name: BOT_ANSWER,
         argument: "bot",
-        description: "Read a bot's state and the answer to its last request: status (running, blocked while it waits for the person, or done) and its answer, secrets redacted. With wait: true it waits up to 20 seconds for the bot to finish first; call it again while it is still running.",
+        description: "Read a bot's state and the answer to a request you sent it: request is the id ask_bot returned (without it, your latest request to that bot). Status is running, blocked while it waits for the person, done, queued while it waits its turn, or unconfirmed when the app cannot tell which answer is that request's (no other request's answer is given in its place; do not send it again). Its answer comes with secrets redacted. With wait: true it waits up to 20 seconds for the bot to finish first; call it again while it is still running.",
     },
     AgentIoTool {
         name: CREATE_BOT,
@@ -299,12 +299,13 @@ fn browser_check_arguments(document: &Lenient, map: &serde_json::Map<String, Val
 }
 
 /// MC-58: the bot tools' arguments as compact JSON: `list_bots` takes none; `ask_bot` a `bot` (at most 40 characters) and a
-/// `prompt` (at most [`BOT_PROMPT_BYTES`], no NUL); `bot_answer` a `bot` and an optional boolean `wait`. The app finds the bot.
+/// `prompt` (at most [`BOT_PROMPT_BYTES`], no NUL); `bot_answer` a `bot`, an optional boolean `wait` and (MC-444) an optional `request`,
+/// the id `ask_bot` returned (an identifier). The app finds the bot.
 fn bot_arguments(document: &Lenient, tool: &str, map: &serde_json::Map<String, Value>) -> Result<String, Invalid> {
     let allowed: &[&str] = match tool {
         LIST_BOTS => &[],
         ASK_BOT => &["bot", "prompt"],
-        _ => &["bot", "wait"],
+        _ => &["bot", "wait", "request"],
     };
     if map.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(Invalid::NotOneString);
@@ -331,7 +332,13 @@ fn bot_arguments(document: &Lenient, tool: &str, map: &serde_json::Map<String, V
         Some(Value::Bool(wait)) => *wait,
         Some(_) => return Err(Invalid::NotOneString),
     };
-    Ok(serde_json::json!({ "bot": bot, "wait": wait }).to_string())
+    let mut read = serde_json::json!({ "bot": bot, "wait": wait });
+    match map.get("request") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(request)) if mighty_core::wire::identifier(request.trim()) => read["request"] = request.trim().into(),
+        Some(_) => return Err(Invalid::NotOneString),
+    }
+    Ok(read.to_string())
 }
 
 /// MC-65: `create_bot` / `update_bot`'s one `spec`, an object (or its JSON text), as compact JSON at most [`BOT_SPEC_BYTES`]; the app
@@ -659,5 +666,25 @@ mod tests {
         let read: Value = serde_json::from_str(&validate(BOT_ANSWER, &json!({"bot": "@r"})).unwrap()).unwrap();
         assert_eq!(read["wait"], false);
         assert_eq!(validate(BOT_ANSWER, &json!({"bot": "@r", "wait": "yes"})), Err(Invalid::NotOneString));
+    }
+}
+
+#[cfg(test)]
+mod bot_request_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// MC-444: `bot_answer` may name the request `ask_bot` returned; anything but an identifier is refused, and without one the
+    /// arguments read as before.
+    #[test]
+    fn bot_answer_takes_the_request_it_reads() {
+        let read: Value = serde_json::from_str(&validate(BOT_ANSWER, &json!({"bot": "@r", "request": " req-1 "})).unwrap()).unwrap();
+        assert_eq!(read, json!({"bot": "@r", "wait": false, "request": "req-1"}));
+        let read: Value = serde_json::from_str(&validate(BOT_ANSWER, &json!({"bot": "@r", "request": null})).unwrap()).unwrap();
+        assert_eq!(read, json!({"bot": "@r", "wait": false}));
+        for bad in [json!("a b"), json!(""), json!(7), json!("x".repeat(129))] {
+            assert_eq!(validate(BOT_ANSWER, &json!({"bot": "@r", "request": bad})), Err(Invalid::NotOneString), "{bad}");
+        }
+        assert_eq!(validate(ASK_BOT, &json!({"bot": "@r", "prompt": "x", "request": "a"})), Err(Invalid::NotOneString), "ask_bot makes it");
     }
 }

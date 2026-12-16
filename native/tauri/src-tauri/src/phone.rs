@@ -521,6 +521,12 @@ pub(crate) async fn control_send_item(host: &Arc<Host>, id: &str, text: &str) ->
     send_control(host, id, text, Origin::Control).await.map(|receipt| (receipt.outcome, receipt.queue_item))
 }
 
+/// MC-444: [`control_send`]'s whole receipt: the user entry it started as, or the queue item it waits as, so what asked reads the
+/// answer to its own request.
+pub(crate) async fn control_send_receipt(host: &Arc<Host>, id: &str, text: &str) -> Result<SubmitReceipt, (u16, String)> {
+    send_control(host, id, text, Origin::Control).await
+}
+
 /// A thread or messenger watches the exact task it started. Never let a queued task
 /// run later without that watcher, or wrap it for a different recipient.
 pub(crate) async fn directed_send(host: &Arc<Host>, id: &str, text: &str) -> Result<String, (u16, String)> {
@@ -637,6 +643,60 @@ async fn submit(
     queue_id: Option<&str>,
 ) -> Result<SubmitReceipt, MobileError> {
     submit_with_origin(host, id, text, files, prepared, queue_id, Origin::Human).await
+}
+
+/// MC-444: the sends the phone made lately, by pane and send id, with what each was answered.
+static SENDS: LazyLock<Mutex<crate::send_dedupe::Sends<Result<SubmitReceipt, MobileError>>>> = LazyLock::new(Default::default);
+
+/// MC-444: the phone's own key for one transmission (`sendId`): none from an older phone; anything but an identifier is refused.
+fn send_id_of(body: &serde_json::Map<String, Value>) -> Result<Option<String>, MobileError> {
+    match body.get("sendId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if crate::send_dedupe::valid_send_id(id) => Ok(Some(id.clone())),
+        Some(_) => Err(MobileError::Invalid),
+    }
+}
+
+/// MC-444: what one send's words and files are, so a send id never stands for two requests.
+fn send_fingerprint(text: &str, files: &[RunAttachment]) -> u64 {
+    let files: Vec<String> = files.iter().map(|f| format!("{}\0{}\0{}", f.name, f.media_type, f.data_base64.len())).collect();
+    crate::send_dedupe::fingerprint(text, &files)
+}
+
+/// MC-444: [`submit`] of the phone's own words, once per send id: the same send sent twice at once runs once and both are answered
+/// its receipt; sent again later it is answered again, marked a repeat, while the host keeps it ([`crate::send_dedupe::KEEP_FOR`]).
+/// A send that was refused is not kept, so sending it again tries again. Without a send id (an older phone) every send is its own.
+async fn submit_once(
+    host: &Arc<Host>,
+    id: &str,
+    text: &str,
+    files: Vec<RunAttachment>,
+    send_id: Option<&str>,
+) -> Result<SubmitReceipt, MobileError> {
+    use crate::send_dedupe::Claim;
+    let Some(send_id) = send_id else { return submit(host, id, text, files, false, None).await };
+    let claim = lock(&SENDS).claim(id, send_id, send_fingerprint(text, &files), std::time::Instant::now());
+    match claim {
+        Claim::Repeat(answer) => answer.map(|r| r.repeated()),
+        Claim::Wait(told) => told.await.map_err(|_| MobileError::Changed)?.map(|r| r.repeated()),
+        Claim::Conflict => Err(MobileError::Invalid),
+        Claim::First => {
+            /// A send dropped midway lets those waiting go and may be sent again.
+            struct Abandon<'a>(&'a str, &'a str, bool);
+            impl Drop for Abandon<'_> {
+                fn drop(&mut self) {
+                    if self.2 {
+                        lock(&SENDS).abandon(self.0, self.1);
+                    }
+                }
+            }
+            let mut dropped = Abandon(id, send_id, true);
+            let answer = submit(host, id, text, files, false, None).await.map(|r| r.for_send(Some(send_id)));
+            dropped.2 = false;
+            lock(&SENDS).finish(id, send_id, answer.clone(), answer.is_ok(), std::time::Instant::now());
+            answer
+        }
+    }
 }
 
 async fn submit_with_origin(
@@ -791,6 +851,10 @@ async fn start(
     // MC-440: the queue's item that starts, so the run is the record's whose item it is and nobody else's.
     crate::automation::fire::queue_item_starting(id, queue_id);
     let started = start_request(host, id, text, files, override_mode, queue_id.is_some(), continuation).await;
+    // MC-444: the user entry the queue item became, so what asked for that item reads its own answer.
+    if let (Some(item), Started::Now(Some(entry), _)) = (queue_id, &started) {
+        crate::send_dedupe::item_started(id, item, entry);
+    }
     let (answer, revoke) = answer_start(started, card.is_some(), &l);
     // A continuation that could not start leaves the queue with its rules, as the desktop's drain drops it (S-L3).
     if let (Some(reason), Some(card), Some(item)) = (revoke, card, queue_id) {
@@ -1335,9 +1399,12 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
         return Err(not_found_session());
     }
     let answer = match request_.action.as_str() {
-        "submit" | "web-submit" => ActionAnswer::Receipt(
-            Box::pin(submit(&host, &id, &text("text").unwrap_or_default(), request_.attachments.unwrap_or_default(), false, None)).await?,
-        ),
+        // MC-444: a send the phone sent again (the same `sendId`) is answered, never run twice; an older phone's (none) as before.
+        "submit" | "web-submit" => {
+            let send_id = send_id_of(&body)?;
+            let (words, files) = (text("text").unwrap_or_default(), request_.attachments.unwrap_or_default());
+            ActionAnswer::Receipt(Box::pin(submit_once(&host, &id, &words, files, send_id.as_deref())).await?)
+        }
         "prompt-send" => {
             let prompt_id = text("promptId").unwrap_or_default();
             let expanded = Box::pin(crate::saved_prompts::expand_for_pane(&host, Some(&id), Some(&prompt_id), None))

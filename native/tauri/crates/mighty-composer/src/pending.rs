@@ -160,6 +160,10 @@ pub struct SubmitReceipt {
     pub run_id: Option<String>,
     /// MC-440: the queue item a `queued` request became (the host's own; never in the phone's answer).
     pub queue_item: Option<String>,
+    /// MC-444: the phone's own key for the one transmission this answers (`sendId`), when it sent one.
+    pub send_id: Option<String>,
+    /// MC-444: this answers a retransmission of a send already taken: nothing ran again.
+    pub repeat: bool,
 }
 
 /// C# `MobileSubmitReply` (PendingDisplay.cs:166).
@@ -173,6 +177,12 @@ pub struct MobileSubmitReply {
     pub entry_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// MC-444: the phone's send id, echoed when it sent one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_id: Option<String>,
+    /// MC-444: true when the send had already been taken (only then written).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub repeat: bool,
 }
 
 /// C# `ComposerSendAnswer` (PendingDisplay.cs:169): the page's `send` answer.
@@ -194,7 +204,7 @@ pub struct ComposerSendAnswer<S: Serialize> {
 
 impl SubmitReceipt {
     pub fn new(outcome: &str) -> Self {
-        SubmitReceipt { outcome: outcome.into(), entry_id: None, run_id: None, queue_item: None }
+        SubmitReceipt { outcome: outcome.into(), entry_id: None, run_id: None, queue_item: None, send_id: None, repeat: false }
     }
 
     /// MC-440: `queued`, as the queue item `item`.
@@ -208,7 +218,19 @@ impl SubmitReceipt {
             entry_id: entry_id.map(str::to_string),
             run_id: run_id.map(str::to_string),
             queue_item: None,
+            send_id: None,
+            repeat: false,
         }
+    }
+
+    /// MC-444: this receipt as the answer to the send `send_id` (None: an older phone's send, answered as before).
+    pub fn for_send(self, send_id: Option<&str>) -> Self {
+        SubmitReceipt { send_id: send_id.map(str::to_string), ..self }
+    }
+
+    /// MC-444: this receipt as the answer to a retransmission of a send already taken: the same outcome and ids, marked a repeat.
+    pub fn repeated(&self) -> Self {
+        SubmitReceipt { repeat: true, ..self.clone() }
     }
 
     /// C# `SubmitReceipt.Accepted`.
@@ -224,6 +246,8 @@ impl SubmitReceipt {
             outcome: self.outcome.clone(),
             entry_id: self.entry_id.clone(),
             run_id: self.run_id.clone(),
+            send_id: self.send_id.clone(),
+            repeat: self.repeat,
         }
     }
 
@@ -303,5 +327,25 @@ mod queued_receipt_tests {
         let reply = serde_json::to_value(receipt.mobile_reply()).unwrap();
         assert!(!reply.to_string().contains("item-7"), "{reply}");
         assert_eq!(SubmitReceipt::new("started").queue_item, None);
+    }
+}
+
+#[cfg(test)]
+mod send_receipt_tests {
+    use super::*;
+
+    /// MC-444: a retransmission answers the first send's outcome and ids, marked a repeat; an older phone's send (no send id) is
+    /// answered exactly as before.
+    #[test]
+    fn a_repeat_answers_the_same_ids_and_an_old_phone_sees_no_change() {
+        let first = SubmitReceipt::with_ids("started", Some("e1"), Some("r1")).for_send(Some("send-1"));
+        let again = first.repeated();
+        assert_eq!((again.outcome.as_str(), again.entry_id.as_deref(), again.run_id.as_deref()), ("started", Some("e1"), Some("r1")));
+        assert!(again.repeat && !first.repeat);
+        let reply = serde_json::to_value(again.mobile_reply()).unwrap();
+        assert_eq!((reply["sendId"].as_str(), reply["repeat"].as_bool()), (Some("send-1"), Some(true)), "{reply}");
+        let old = serde_json::to_string(&SubmitReceipt::new("queued").for_send(None).mobile_reply()).unwrap();
+        assert_eq!(old, r#"{"protocol":1,"accepted":"queued","outcome":"queued"}"#);
+        assert_eq!(SubmitReceipt::queued("i").for_send(Some("s")).queue_item.as_deref(), Some("i"), "the queue item stays");
     }
 }

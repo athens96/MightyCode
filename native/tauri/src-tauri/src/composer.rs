@@ -629,6 +629,10 @@ fn drain_selected(host: Arc<Host>, id: String, selected: Option<String>) {
                 // MC-440: nothing started, so no later start is this item's.
                 crate::automation::fire::queue_item_starting(&id, None);
             }
+            // MC-444: the turn this queued item became, so a bot request drained here reads its own answer.
+            if let Ok(Some((Some(entry), _))) = &outcome {
+                crate::send_dedupe::item_started(&id, &next.id, entry);
+            }
             let failed_card = {
                 let mut view = host.view();
                 let mut failed_card = None;

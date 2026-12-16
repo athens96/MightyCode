@@ -173,26 +173,94 @@ pub fn from_answer(answer: &str) -> (&'static str, String, Vec<ReportItem>) {
         return ("ok", String::new(), vec![]);
     }
     let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("```")).unwrap_or(text);
-    let first = first.trim_start_matches(['-', '*', '>', ' ']);
-    // The end of the first sentence, after its stop (a CJK `。` is three bytes, so the cut follows the character's own length).
-    let sentence = match first.char_indices().find(|&(_, c)| matches!(c, '.' | '。' | '!' | '?')) {
+    // MC-443: a titled link in it reads as its title (`[공지](https://…)` → `공지`), so its address does not cut the sentence.
+    let first = TITLED_LINK.replace_all(first.trim_start_matches(['-', '*', '>', ' ']), "$1");
+    let first = first.as_ref();
+    // The end of the first sentence, after its stop (a CJK `。` is three bytes, so the cut follows the character's own length); a
+    // Latin stop ends it only before a space, never inside an address or a number.
+    let stop = first
+        .char_indices()
+        .find(|&(at, c)| c == '。' || (matches!(c, '.' | '!' | '?') && first[at + 1..].starts_with(char::is_whitespace)));
+    let sentence = match stop {
         Some((at, stop)) if at + stop.len_utf8() < first.len() && at > 10 => &first[..at + stop.len_utf8()],
         _ => first,
     };
-    let mut items = Vec::new();
-    for word in text.split_whitespace() {
-        let url = word.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '[' | ']' | ',' | '.' | '`' | '"' | '\''));
-        if (url.starts_with("https://") || url.starts_with("http://")) && !items.iter().any(|i: &ReportItem| i.url.as_deref() == Some(url))
-        {
-            let line = text.lines().find(|l| l.contains(url)).map(|l| cut(&l.replace(url, ""), ITEM_CHARS)).unwrap_or_default();
-            let line = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '*' | '(' | ')' | ':' | '[' | ']')).to_string();
-            items.push(ReportItem { text: if line.is_empty() { url.to_string() } else { line }, url: Some(url.to_string()) });
-            if items.len() == 3 {
-                break;
-            }
+    ("report", cut(sentence, SUMMARY_CHARS), answer_links(text))
+}
+
+/// MC-443: a titled markdown link (`[title](https://…)`, an image's `![alt](…)` too), its title and its address.
+static TITLED_LINK: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r#"!?\[([^\]\n]*)\]\(\s*<?(https?://[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)>?(?:\s+"[^"\n]*")?\s*\)"#)
+        .expect("titled link pattern")
+});
+/// MC-443: an address written as it is.
+static BARE_LINK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>"'`\[\]]+"#).expect("bare link pattern"));
+
+/// An address without the stop, comma or closing bracket written after it (a bracket it opened itself stays).
+fn trim_url(url: &str) -> &str {
+    let mut url = url;
+    loop {
+        let trimmed = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        let trimmed = match trimmed.strip_suffix(')') {
+            Some(rest) if trimmed.matches('(').count() < trimmed.matches(')').count() => rest,
+            _ => trimmed,
+        };
+        if trimmed.len() == url.len() {
+            return url;
         }
+        url = trimmed;
     }
-    ("report", cut(sentence, SUMMARY_CHARS), items)
+}
+
+/// MC-443: the links an answer names, in the order it names them (three at most): a titled markdown link with its title, an address
+/// written as it is with the words of its line. Each address once (a title found for it later names it), only an http(s) one with no
+/// secret in it (MC-144), and never an item without words.
+fn answer_links(text: &str) -> Vec<ReportItem> {
+    // Titled links blanked out (to the same length, so places stay) before the bare addresses are read, so none is read twice.
+    let mut blank = text.to_string();
+    let mut found: Vec<(usize, Option<String>, String)> = Vec::new();
+    for link in TITLED_LINK.captures_iter(text) {
+        let whole = link.get(0).expect("whole match");
+        found.push((whole.start(), Some(link[1].to_string()), link[2].to_string()));
+        blank.replace_range(whole.range(), &" ".repeat(whole.len()));
+    }
+    for bare in BARE_LINK.find_iter(&blank) {
+        found.push((bare.start(), None, trim_url(bare.as_str()).to_string()));
+    }
+    found.sort_by_key(|(at, _, _)| *at);
+    let words = |text: &str| -> String {
+        let text = cut(&safe_text(text), ITEM_CHARS);
+        text.trim_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '-' | '*' | '(' | ')' | ':' | '[' | ']' | '`' | '_' | '<' | '>' | '.' | ',' | ';')
+        })
+        .to_string()
+    };
+    // Each item and whether a title names it.
+    let mut items: Vec<(ReportItem, bool)> = Vec::new();
+    for (at, title, url) in found {
+        let Some(url) = safe_url(&url) else { continue };
+        let title = title.map(|t| words(&t)).filter(|t| !t.is_empty());
+        if let Some((same, titled)) = items.iter_mut().find(|(i, _)| i.url.as_deref() == Some(url.as_str())) {
+            if let Some(title) = title
+                && !*titled
+            {
+                (same.text, *titled) = (title, true);
+            }
+            continue;
+        }
+        if items.len() == 3 {
+            continue;
+        }
+        let titled = title.is_some();
+        let text = title.unwrap_or_else(|| {
+            let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+            let end = text[at..].find('\n').map_or(text.len(), |n| at + n);
+            let line = TITLED_LINK.replace_all(&text[start..end], "$1").replace(&url, "");
+            Some(words(&line)).filter(|w| !w.is_empty()).unwrap_or_else(|| url.clone())
+        });
+        items.push((ReportItem { text, url: Some(url) }, titled));
+    }
+    items.into_iter().map(|(item, _)| item).collect()
 }
 
 /// MC-439: whether two reports are the same run's (its record, or with none the same job and diagram run): only those are
@@ -220,23 +288,7 @@ fn repeats(last: &Report, next: &Report) -> bool {
 /// Keeps `report` (or counts it on the bot's last one when it says the same), writes it to the bot's reports file, and notifies the
 /// person when it needs them or failed. The report kept.
 pub fn keep(host: &Arc<Host>, report: Report) -> Report {
-    let kept = with_store(host, |store| {
-        if let Some(last) = store.reports.iter_mut().rev().find(|r| r.handle == report.handle)
-            && repeats(last, &report)
-        {
-            last.repeat += 1;
-            last.at = report.at.clone();
-            last.read = last.read && report.status == "ok";
-            last.cost_usd = report.cost_usd.or(last.cost_usd);
-            last.seconds = report.seconds.or(last.seconds);
-            last.run = report.run.clone().or(last.run.take());
-            return (last.clone(), true);
-        }
-        store.reports.push(report.clone());
-        let over = store.reports.len().saturating_sub(MAX_REPORTS);
-        store.reports.drain(..over);
-        (report.clone(), true)
-    });
+    let kept = with_store(host, |store| (store.keep(report), true));
     append_file(host, &kept);
     // MC-144: a muted bot's reports wait in the box without a notice.
     let muted = crate::automation::is_muted_bot(host, &kept.handle);
@@ -569,17 +621,41 @@ pub fn last_reports(host: &Host, bots: &mut [mighty_core::shell::SidebarBot]) {
 
 /// MC-107: the newest reports first, at most `max`, of the bots `shown` takes (the phone sees only its workspaces' bots).
 pub fn newest(host: &Host, max: usize, shown: impl Fn(&str) -> bool) -> Vec<Report> {
-    with_store(host, |store| (store.reports.iter().rev().filter(|r| shown(&r.handle)).take(max).cloned().collect(), false))
+    with_store(host, |store| (newest_of(&store.reports, max, shown), false))
 }
 
-/// MC-107: what the reports are, cheaply: how many, the newest and its time, and how many wait unread (the phone reads them
-/// again when it moves).
+/// MC-443: a report's last activity (its `at`, which a report counted again moves), in milliseconds; the oldest when unreadable.
+fn activity(report: &Report) -> i64 {
+    DateTime::parse_from_rfc3339(&report.at).map_or(i64::MIN, |t| t.timestamp_millis())
+}
+
+/// MC-443: `newest` over `reports`: those `shown` takes first (what another bot or workspace filed never takes a place), then by
+/// their last activity, the newest first (the later kept first at the same time), then at most `max`.
+pub(crate) fn newest_of(reports: &[Report], max: usize, shown: impl Fn(&str) -> bool) -> Vec<Report> {
+    let mut seen: Vec<(usize, &Report)> = reports.iter().enumerate().filter(|(_, r)| shown(&r.handle)).collect();
+    seen.sort_by_cached_key(|(index, report)| std::cmp::Reverse((activity(report), *index)));
+    seen.into_iter().take(max).map(|(_, r)| r.clone()).collect()
+}
+
+/// MC-107: what the reports are, cheaply (the phone reads them again when it moves). MC-443: every report's own changing parts —
+/// a report counted again anywhere in the list, its cost and time filled in late, read, 👍 — not only the last one's.
 pub fn digest(host: &Host) -> String {
-    with_store(host, |store| {
-        let last = store.reports.last().map(|r| format!("{}\u{1f}{}\u{1f}{}", r.id, r.at, r.repeat)).unwrap_or_default();
-        let read: usize = store.reports.iter().filter(|r| r.read).count();
-        (format!("{}\u{1f}{last}\u{1f}{read}:{:?}:{}", store.reports.len(), store.digest_sent, store.digest_ids.len()), false)
-    })
+    with_store(host, |store| (store_digest(store), false))
+}
+
+fn store_digest(store: &Store) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    for r in &store.reports {
+        (&r.id, &r.handle, &r.pane, &r.status, &r.summary, &r.at, &r.job, &r.reason, &r.event_url).hash(&mut hash);
+        (r.repeat, r.read, r.thumb, r.seconds, r.cost_usd.map(f64::to_bits), r.record.is_some()).hash(&mut hash);
+        r.snapshot.as_ref().map(|s| (&s.id, &s.reverted_at)).hash(&mut hash);
+        for item in &r.items {
+            (&item.text, &item.url).hash(&mut hash);
+        }
+    }
+    (store.digest_sent, &store.digest_ids).hash(&mut hash);
+    format!("{}\u{1f}{:016x}", store.reports.len(), hash.finish())
 }
 
 /// The report `id`, if it is kept.
@@ -627,6 +703,30 @@ pub fn digest_deadline(host: &Host) -> Option<DateTime<Utc>> {
 }
 
 impl Store {
+    /// [`keep`]'s step on the list: `report` counted on the bot's last one when it repeats it, else kept (the oldest dropped past
+    /// [`MAX_REPORTS`]). The report kept.
+    fn keep(&mut self, report: Report) -> Report {
+        if let Some(index) = self.reports.iter().rposition(|r| r.handle == report.handle)
+            && repeats(&self.reports[index], &report)
+        {
+            // MC-443: counted again, it is the newest activity: it moves to the end, so the box, the phone's newest and the trim
+            // of the oldest all see it as new, however many other bots' reports came between.
+            let mut last = self.reports.remove(index);
+            last.repeat += 1;
+            last.at = report.at.clone();
+            last.read = last.read && report.status == "ok";
+            last.cost_usd = report.cost_usd.or(last.cost_usd);
+            last.seconds = report.seconds.or(last.seconds);
+            last.run = report.run.clone().or(last.run.take());
+            self.reports.push(last.clone());
+            return last;
+        }
+        self.reports.push(report.clone());
+        let over = self.reports.len().saturating_sub(MAX_REPORTS);
+        self.reports.drain(..over);
+        report
+    }
+
     fn next_digest(&self, now: DateTime<Local>) -> Option<DateTime<Utc>> {
         let time = chrono::NaiveTime::parse_from_str(self.digest_time.as_deref()?, "%H:%M").ok()?;
         let today = now.date_naive();
@@ -967,5 +1067,139 @@ mod tests {
         assert_eq!(rerun_record(&of_job("x", None, "report"), None), Err("automation.retry.gone"));
         // A record no longer kept is the retry's own "cannot run" answer.
         assert_eq!(rerun_record(&pool, None), Ok("r-pool".into()));
+    }
+}
+
+#[cfg(test)]
+mod mc443_tests {
+    use super::*;
+
+    fn filed(handle: &str, summary: &str, record: &str, at: &str) -> Report {
+        Report {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            handle: handle.into(),
+            pane: Some(format!("pane-{handle}")),
+            status: "report".into(),
+            summary: summary.into(),
+            items: vec![],
+            at: at.into(),
+            record: Some(record.into()),
+            job: Some("수영장 공지 확인".into()),
+            reason: None,
+            cost_usd: None,
+            seconds: None,
+            event_url: None,
+            read: false,
+            thumb: None,
+            thumb_reason: None,
+            repeat: 1,
+            run: Some("g1".into()),
+            snapshot: None,
+        }
+    }
+
+    fn minute(n: u32) -> String {
+        format!("2026-12-16T{:02}:{:02}:00Z", 1 + n / 60, n % 60)
+    }
+
+    /// The same result filed again after 50 other bots' reports is the newest activity: first in the phone's newest 50 and in the
+    /// box's order, counted once, and the change is noticed.
+    #[test]
+    fn a_result_counted_again_after_fifty_others_is_still_the_newest() {
+        let mut store = Store::default();
+        let pool = store.keep(filed("콩이", "수영장 신청 안내를 찾았어요.", "r-pool", &minute(0)));
+        for n in 1..=50 {
+            store.keep(filed(&format!("bot{n}"), &format!("other {n}"), &format!("r{n}"), &minute(n)));
+        }
+        assert!(!newest_of(&store.reports, 50, |_| true).iter().any(|r| r.id == pool.id), "50 newer reports push it out first");
+        let before = store_digest(&store);
+        let again = store.keep(filed("콩이", "수영장 신청 안내를 찾았어요.", "r-pool", &minute(51)));
+        assert_eq!((again.id.as_str(), again.repeat, again.at.as_str()), (pool.id.as_str(), 2, minute(51).as_str()));
+        assert_eq!(store.reports.len(), 51, "counted on the same card, not kept twice");
+        let newest = newest_of(&store.reports, 50, |_| true);
+        assert_eq!(newest[0].id, pool.id, "the repeat is the newest activity");
+        assert_eq!(store.reports.last().map(|r| r.id.as_str()), Some(pool.id.as_str()), "the box (newest last) sees it too");
+        assert_ne!(before, store_digest(&store), "the phone reads it again");
+    }
+
+    /// An older list (a repeat counted in place) is still ordered by activity, and ties keep the later kept first.
+    #[test]
+    fn the_newest_are_ordered_by_activity_not_by_place() {
+        let reports = vec![
+            filed("a", "a", "ra", &minute(9)),
+            filed("b", "b", "rb", &minute(1)),
+            filed("c", "c", "rc", &minute(1)),
+            filed("d", "d", "rd", ""),
+        ];
+        let order: Vec<_> = newest_of(&reports, 10, |_| true).into_iter().map(|r| r.handle).collect();
+        assert_eq!(order, ["a", "c", "b", "d"], "an unreadable time sinks to the end");
+    }
+
+    /// Only the bots shown take a place: the newest of another workspace never push the phone's own out of its limit.
+    #[test]
+    fn the_scope_is_applied_before_the_limit() {
+        let mut reports = vec![filed("mine", "m", "rm", &minute(0))];
+        reports.extend((1..=60).map(|n| filed("theirs", &format!("t{n}"), &format!("t{n}"), &minute(n))));
+        let shown = newest_of(&reports, 50, |h| h == "mine");
+        assert_eq!(shown.iter().map(|r| r.handle.as_str()).collect::<Vec<_>>(), ["mine"]);
+        assert_eq!(newest_of(&reports, 50, |_| true).len(), 50);
+    }
+
+    /// The cost and time a run fills in after its report (and read, 👍) move the digest, though nothing else does.
+    #[test]
+    fn a_late_cost_or_time_moves_the_digest() {
+        let mut store = Store::default();
+        let first = store.keep(filed("콩이", "first", "r1", &minute(0)));
+        store.keep(filed("두부", "second", "r2", &minute(1)));
+        let base = store_digest(&store);
+        assert_eq!(base, store_digest(&store));
+        let index = store.reports.iter().position(|r| r.id == first.id).unwrap();
+        store.reports[index].seconds = Some(42);
+        let timed = store_digest(&store);
+        assert_ne!(base, timed, "time filled in late on a report that is not the last");
+        store.reports[index].cost_usd = Some(0.03);
+        let costed = store_digest(&store);
+        assert_ne!(timed, costed);
+        store.reports[index].thumb = Some(true);
+        assert_ne!(costed, store_digest(&store));
+    }
+
+    /// Titled links and bare addresses both become items, each address once (a title names it), and only safe http(s) ones.
+    #[test]
+    fn titled_and_bare_links_both_open_and_none_twice() {
+        let (status, summary, items) = from_answer(
+            "[수영장 신청 안내](https://city.example/pool/notice?id=7)를 찾았어요. 오전 10시 15분에 확인했어요.\n\
+             - 신청서: https://city.example/pool/form\n\
+             - 같은 공지 https://city.example/pool/notice?id=7\n\
+             - [로그인](https://me:pw@city.example/x) [토큰](https://city.example/d?token=abc) [파일](./out/result.md)",
+        );
+        assert_eq!(status, "report");
+        assert_eq!(summary, "수영장 신청 안내를 찾았어요.");
+        assert_eq!(
+            items,
+            vec![
+                ReportItem { text: "수영장 신청 안내".into(), url: Some("https://city.example/pool/notice?id=7".into()) },
+                ReportItem { text: "신청서".into(), url: Some("https://city.example/pool/form".into()) },
+            ]
+        );
+        // A bare address first, its title later: one item, named by the title.
+        let (_, _, items) = from_answer("Found it: https://a.example/n.\nSee [공지 원문](https://a.example/n) for the rest.");
+        assert_eq!(items, vec![ReportItem { text: "공지 원문".into(), url: Some("https://a.example/n".into()) }]);
+        // An address alone on its line is named by itself, never an empty item; an empty title falls back the same way.
+        let (_, _, items) = from_answer("Done today.\n<https://b.example/report>\n[](https://c.example/x)");
+        assert_eq!(items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["https://b.example/report", "https://c.example/x"]);
+        // No link: no item; a bracketed address keeps its own brackets.
+        assert!(from_answer("Nothing to open here.").2.is_empty());
+        let (_, _, items) = from_answer("Read (https://en.example/wiki/A_(b)).");
+        assert_eq!(items[0].url.as_deref(), Some("https://en.example/wiki/A_(b)"));
+    }
+
+    /// Three at most, in the order the answer names them.
+    #[test]
+    fn at_most_three_links_in_their_order() {
+        let (_, _, items) =
+            from_answer("Links:\n[one](https://x.example/1) https://x.example/2 [three](https://x.example/3) https://x.example/4");
+        let urls: Vec<_> = items.iter().filter_map(|i| i.url.as_deref()).collect();
+        assert_eq!(urls, ["https://x.example/1", "https://x.example/2", "https://x.example/3"]);
     }
 }

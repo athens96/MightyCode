@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ApprovalCard, BotRow, PauseAllCard, ReportRow } from '@/components/bots';
+import { ApprovalCard, BotRow, PauseAllCard, ReceivedNote, ReportRow } from '@/components/bots';
 import { BetaBadge, Button, EmptyState, ErrorBanner, ScreenTitle, SegmentedControl } from '@/components/ui';
 import { groupByKind } from '@/lib/bots';
 import { t } from '@/lib/i18n';
@@ -51,6 +51,7 @@ function HostBotsSection({ host, name, several }: { host: PairedHost; name: stri
       {several ? <HostHeader name={name} /> : null}
       <HostNote hostId={host.id} entry={entry} name={name} />
       {entry?.data && entry.error ? <ErrorBanner message={entry.error} /> : null}
+      <ReceivedNote hostId={host.id} hostName={name} />
       {entry?.data && groups.length === 0 ? <Text style={styles.note}>{t('phone.bots.empty.host')}</Text> : null}
       {groups.map((group) => (
         <View key={group.kind} style={styles.group}>
@@ -78,6 +79,7 @@ function HostReportsSection({ host, name, several }: { host: PairedHost; name: s
     <View style={styles.section}>
       {several ? <HostHeader name={name} /> : null}
       <HostNote hostId={host.id} entry={entry} name={name} />
+      <ReceivedNote hostId={host.id} hostName={name} />
       {briefing && <View style={styles.briefing}>
         <Text style={styles.groupTitle}>{t('bot.report.digest')} · {new Date(briefing.at).toLocaleString()} · {briefing.rows.length}</Text>
         {briefing.rows.map(row => <Text key={row.id} style={styles.note}>@{row.handle} · {row.summary}</Text>)}

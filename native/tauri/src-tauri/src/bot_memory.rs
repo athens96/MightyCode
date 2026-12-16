@@ -13,6 +13,10 @@
 //! - The tidy: past 80 notes (or on the person's button) a draft with duplicates merged is made, shown as a diff, checked for secrets
 //!   again and applied only when the person applies it, and only if the notes did not change since.
 //! - The search index (bot_memory_index.rs).
+//!
+//! MC-448: beside the display-only pin, the notes the person chose for this bot's new conversations ("새 대화에도 적용", `applied`
+//! in the bot's references.json, off for every note until chosen): told first within [`APPLIED_BYTES`], let go last past
+//! [`MAX_NOTES`], never dropped by the bot's own `forget` or a tidy; only the person's 적용 해제, 삭제 or 모두 해제 lets them go.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use tauri::Manager as _;
 
-use mighty_core::bot_memory::{DiffLine, FLUSH_AT_PERCENT, MAX_NOTES, Notes, TIDY_AT, USER_BYTES};
+use mighty_core::bot_memory::{APPLIED_BYTES, DiffLine, FLUSH_AT_PERCENT, MAX_NOTES, Notes, PROMPT_BYTES, TIDY_AT, USER_BYTES, told_bytes};
 use mighty_core::model::{AppSnapshot, RunSession};
 use mighty_run::bot::BotMemory;
 use serde_json::{Value, json};
@@ -105,6 +109,9 @@ pub fn notes(host: &Host, pane: &str) -> Notes {
 struct References {
     files: std::collections::BTreeMap<String, String>,
     pinned: HashSet<String>,
+    /// MC-448: the notes told to every new conversation of this bot, by [`applied_id`] (none in files from before it).
+    #[serde(default)]
+    applied: HashSet<String>,
 }
 
 fn reference_path(dir: &Path, pane: &str) -> Option<PathBuf> {
@@ -128,7 +135,35 @@ fn note_id(line: &str) -> String {
     format!("{:x}", Sha256::digest(line.as_bytes()))
 }
 
+/// MC-448: a chosen note's id: as notes are told apart, without case (a bot that remembers it again keeps it chosen).
+fn applied_id(note: &str) -> String {
+    note_id(&note.to_lowercase())
+}
+
 impl References {
+    /// MC-448: whether `note` is chosen for new conversations.
+    fn applies(&self, note: &str) -> bool {
+        self.applied.contains(&applied_id(note))
+    }
+
+    /// MC-448: the chosen notes of `notes`, in their order.
+    fn applied_of<'a>(&self, notes: &'a Notes) -> Vec<&'a String> {
+        notes.list().iter().filter(|n| self.applies(n)).collect()
+    }
+
+    /// MC-448: chooses `note` of `notes`, refused when the chosen ones would pass [`APPLIED_BYTES`] (none is let go for it).
+    fn apply(&mut self, notes: &Notes, note: &str) -> bool {
+        if !notes.list().iter().any(|n| n == note) {
+            return false;
+        }
+        let now: usize = self.applied_of(notes).iter().filter(|n| **n != note).map(|n| told_bytes(n)).sum();
+        if now + told_bytes(note) > APPLIED_BYTES {
+            return false;
+        }
+        self.applied.insert(applied_id(note));
+        true
+    }
+
     fn append_to(&self, notes: &mut String) {
         for text in self.files.values().take(4) {
             let excerpt = bot_memory_index::sessions::clean(text, 1000);
@@ -163,18 +198,24 @@ impl References {
 /// What a new conversation of the bot on `pane` is told: its notes and (MC-184) the person's USER.md.
 pub fn for_prompt(host: &Host, pane: &str) -> BotMemory {
     // MC-186: the skill list is the run service's to add (it knows the pane's folder).
-    let mut notes = read(host, pane, Notes::for_prompt).unwrap_or_default();
-    references(&host.data_dir, pane).append_to(&mut notes);
+    let refs = references(&host.data_dir, pane);
+    // MC-448: the chosen notes first, whole; the list the panel previews.
+    let mut notes = read(host, pane, |n| n.for_prompt_keeping(&|note| refs.applies(note))).unwrap_or_default();
+    refs.append_to(&mut notes);
     BotMemory { notes: (!notes.is_empty()).then_some(notes), user: user_for_prompt(host), skills: None }
 }
 
 /// A report's `remember` and `forget`: the ones dropped first. How many were kept and dropped. MC-184: notes that pass
 /// [`TIDY_AT`] here offer the person a tidy draft.
+/// MC-448: a note the person chose is neither forgotten here nor let go for newer ones (only the person's 삭제 forgets it).
 pub fn change(host: &Host, pane: &str, remember: &[String], forget: &[String]) -> (usize, usize) {
+    let refs = references(&host.data_dir, pane);
+    let chosen = |note: &str| refs.applies(note);
+    let forget: Vec<&String> = forget.iter().filter(|t| mighty_core::bot_memory::clean(t).is_none_or(|note| !chosen(&note))).collect();
     let (kept, gone, before, after) = with_notes(host, pane, |n| {
         let before = n.list().len();
-        let gone = n.forget(forget);
-        (n.remember(remember), gone, before, n.list().len())
+        let gone = n.forget(&forget);
+        (n.remember_keeping(remember, &chosen), gone, before, n.list().len())
     });
     if before <= TIDY_AT && after > TIDY_AT {
         lock(&TIDY_OFFERED).insert(pane.to_string());
@@ -412,7 +453,12 @@ pub fn on_run_finished(host: &Arc<Host>, pane: &str, ended: &str) {
 
 /// The draft for `notes`: the tidy list, the diff, and how many secrets the draft still holds.
 fn draft_of(notes: &Notes) -> (Notes, Vec<DiffLine>, usize) {
-    let tidy = notes.tidy();
+    draft_keeping(notes, &|_| false)
+}
+
+/// MC-448: [`draft_of`] that leaves the notes `keep` holds (the chosen ones) as they are.
+fn draft_keeping(notes: &Notes, keep: &dyn Fn(&str) -> bool) -> (Notes, Vec<DiffLine>, usize) {
+    let tidy = notes.tidy_keeping(keep);
     let diff = mighty_core::bot_memory::diff(notes.list(), tidy.list());
     let secrets = mighty_core::bot_memory::secrets_in(&tidy.text());
     (tidy, diff, secrets)
@@ -431,12 +477,19 @@ fn diff_json(diff: &[DiffLine]) -> Vec<Value> {
 /// MC-184: applies the tidy draft the person saw (`draft`, its text) to the notes of `pane`: only when it is still the draft of
 /// the notes as they are now (none kept or dropped since) and holds no secret.
 fn apply_tidy(host: &Host, pane: &str, draft: &str) -> Result<usize, &'static str> {
-    with_notes(host, pane, |notes| apply_draft(notes, draft))
+    let refs = references(&host.data_dir, pane);
+    with_notes(host, pane, |notes| apply_draft_keeping(notes, draft, &|n| refs.applies(n)))
 }
 
 /// [`apply_tidy`] on the notes in hand: how many fewer notes, or the locale key of why not.
+#[cfg(test)]
 fn apply_draft(notes: &mut Notes, draft: &str) -> Result<usize, &'static str> {
-    let (tidy, _, secrets) = draft_of(notes);
+    apply_draft_keeping(notes, draft, &|_| false)
+}
+
+/// MC-448: [`apply_draft`] of a draft that left the notes `keep` holds as they are.
+fn apply_draft_keeping(notes: &mut Notes, draft: &str, keep: &dyn Fn(&str) -> bool) -> Result<usize, &'static str> {
+    let (tidy, _, secrets) = draft_keeping(notes, keep);
     if tidy.text() != draft {
         return Err("bot.memory.tidy.changed");
     }
@@ -515,13 +568,19 @@ pub fn register(methods: &mut Registry) {
     // The bot memory panel: the bot's notes, USER.md and the switch.
     methods.add("botMemoryState", |host: Arc<Host>, args| async move {
         let pane = arg(&args, "paneId").unwrap_or_default().to_string();
-        let list = notes(&host, &pane).list().to_vec();
+        let all = notes(&host, &pane);
+        let list = all.list().to_vec();
         let refs = references(&host.data_dir, &pane);
         let pinned: Vec<_> = list.iter().filter(|n| refs.pinned.contains(&note_id(n))).collect();
         Ok(json!({
             "handle": handle_of(&host, &pane),
             "notes": list,
             "pinned":pinned,
+            // MC-448: the chosen notes, and the list the next new conversation is told (the one `for_prompt` tells).
+            "applied": refs.applied_of(&all),
+            "sent": all.told(&|n| refs.applies(n)),
+            "appliedMax": APPLIED_BYTES,
+            "promptMax": PROMPT_BYTES,
             "references":refs.files.keys().collect::<Vec<_>>(),
             "referenceBodies":refs.files,
             "maxNotes": MAX_NOTES,
@@ -547,15 +606,25 @@ pub fn register(methods: &mut Registry) {
         let list = notes(&host, pane);
         let valid: HashSet<_> = list.list().iter().map(|n| note_id(n)).collect();
         refs.pinned.retain(|n| valid.contains(n));
+        let chosen: HashSet<_> = list.list().iter().map(|n| applied_id(n)).collect();
+        refs.applied.retain(|n| chosen.contains(n));
         match op {
             "add" if refs.add(item, arg(&args, "body").unwrap_or_default()) => {}
             "remove" if refs.files.remove(item).is_some() => {}
             "pin" if valid.contains(&note_id(item)) => {
                 refs.pinned.insert(note_id(item));
             }
-            "unpin" | "delete" if valid.contains(&note_id(item)) => {
+            "unpin" if valid.contains(&note_id(item)) => {
                 refs.pinned.remove(&note_id(item));
             }
+            // MC-448: 삭제 lets the note go everywhere; 적용 해제 only takes it off the chosen list, the note stays.
+            "delete" if valid.contains(&note_id(item)) => {
+                refs.pinned.remove(&note_id(item));
+                refs.applied.remove(&applied_id(item));
+            }
+            "apply" if refs.apply(&list, item) => {}
+            "unapply" if refs.applied.remove(&applied_id(item)) => {}
+            "clearApplied" if !refs.applied.is_empty() => refs.applied.clear(),
             _ => return Ok(json!(false)),
         }
         let bytes = serde_json::to_vec(&refs).map_err(|e| e.to_string())?;
@@ -777,6 +846,64 @@ mod tests {
         assert_eq!(context_percent(&with(Some(80_000), None)), None);
         assert_eq!(context_percent(&with(Some(80_000), Some(0))), None);
         assert_eq!(context_percent(&RunSession::default()), None);
+    }
+
+    /// MC-448: older references.json files load with nothing chosen (a pin chooses nothing); choosing past the limit is refused
+    /// and unchooses nothing; the told list is the chosen notes and then the newest others.
+    #[test]
+    fn choosing_a_note_for_new_conversations_is_separate_from_the_pin() {
+        let old: References = serde_json::from_str(r#"{"files":{},"pinned":["x"]}"#).unwrap();
+        assert!(old.applied.is_empty() && old.pinned.len() == 1, "a pin chooses nothing");
+        let mut notes = Notes::parse(
+            "결과는 세 줄로 요약하기
+CI runs on main",
+        );
+        for n in 0..32 {
+            notes.remember(&[format!("{n:03} {}", "x".repeat(200))]);
+        }
+        let mut refs = References::default();
+        assert!(!refs.apply(&notes, "not a note"));
+        assert!(refs.apply(&notes, "결과는 세 줄로 요약하기"));
+        let told = notes.told(&|n| refs.applies(n));
+        assert_eq!(told[0], "결과는 세 줄로 요약하기");
+        assert!(!told.iter().any(|n| n == "CI runs on main"), "only the chosen one outlives the newer notes");
+        assert_eq!(
+            notes.for_prompt_keeping(&|n| refs.applies(n)).unwrap(),
+            told.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join(
+                "
+"
+            )
+        );
+        let long: Vec<String> = (0..5).map(|n| format!("{n} {}", "가".repeat(290))).collect();
+        let mut big = Notes::default();
+        big.remember(&long);
+        let mut refs = References::default();
+        let fit = long.iter().take_while(|n| refs.apply(&big, n)).count();
+        assert!((1..5).contains(&fit), "{fit}");
+        assert_eq!(refs.applied_of(&big).len(), fit, "the refused one unchose nothing");
+        assert!(refs.applied_of(&big).iter().map(|n| told_bytes(n)).sum::<usize>() <= APPLIED_BYTES);
+        let json = serde_json::to_string(&refs).unwrap();
+        let back: References = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.applied, refs.applied);
+    }
+
+    /// MC-448: a tidy leaves a chosen note as it is and is applied only as it was shown.
+    #[test]
+    fn a_tidy_draft_keeps_the_chosen_notes() {
+        let notes = Notes::parse(
+            "Summarise in three lines
+summarise in three lines.
+Node 22",
+        );
+        let mut refs = References::default();
+        assert!(refs.apply(&notes, "Summarise in three lines"));
+        let keep = |n: &str| refs.applies(n);
+        let (tidy, _, _) = draft_keeping(&notes, &keep);
+        assert_eq!(tidy.list(), ["Summarise in three lines", "Node 22"]);
+        let mut held = notes.clone();
+        assert_eq!(apply_draft_keeping(&mut held, &draft_of(&notes).0.text(), &keep), Err("bot.memory.tidy.changed"));
+        assert_eq!(apply_draft_keeping(&mut held, &tidy.text(), &keep), Ok(1));
+        assert!(held.list().contains(&"Summarise in three lines".to_string()));
     }
 
     /// MC-184: the draft is what the person sees; it is applied only while it is still the draft of the notes, and never with a

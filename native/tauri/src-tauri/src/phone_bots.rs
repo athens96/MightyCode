@@ -134,6 +134,9 @@ pub fn report_value(report: &Report) -> Value {
             let mut map = Map::new();
             map.insert("text".into(), json!(item.text));
             put(&mut map, "url", link(item.url.as_deref()));
+            // MC-443: a file or another place only the computer opens: the phone says so (and where) instead of offering
+            // something else under its name. Its path stays home.
+            put(&mut map, "onComputer", (item.url.is_some() && link(item.url.as_deref()).is_none()).then_some(true));
             Value::Object(map)
         })
         .collect();
@@ -474,7 +477,8 @@ fn handles(bots: &[PhoneBot]) -> HashSet<String> {
     bots.iter().map(|b| PaneBot::key(&b.bot.handle)).collect()
 }
 
-/// The reports of the bots the phone sees (every report when it sees every workspace, a bot since gone included).
+/// The reports of the bots the phone sees (every report when it sees every workspace, a bot since gone included). MC-443: only those
+/// are taken, then the newest activity first, then `max` — another workspace's reports never push the phone's own out.
 fn reports(host: &Host, bots: &[PhoneBot], allowed: Option<&[String]>, max: usize) -> Vec<Report> {
     let shown = handles(bots);
     crate::bot_report::newest(host, max, |handle| allowed.is_none() || shown.contains(&PaneBot::key(handle)))
@@ -885,5 +889,67 @@ mod tests {
         assert_eq!(status(check(&BotAction::ResumeAll, &seen, legacy, &l)), 403, "a release lets work start");
         assert_eq!(check(&BotAction::ResumeAll, &seen, "phone-1", &l).unwrap(), Target::All);
         assert_eq!(status(check(&BotAction::Mute { handle: "nobody".into(), on: true }, &seen, "phone-1", &l)), 404);
+    }
+}
+
+#[cfg(test)]
+mod mc443_tests {
+    use super::*;
+    use crate::bot_report::ReportItem;
+
+    fn report(handle: &str, at: &str, items: Vec<ReportItem>) -> Report {
+        Report {
+            id: format!("{handle}-{at}"),
+            handle: handle.into(),
+            pane: Some("p1".into()),
+            status: "report".into(),
+            summary: "수영장 신청 안내를 찾았어요.".into(),
+            items,
+            at: at.into(),
+            record: None,
+            job: None,
+            reason: None,
+            cost_usd: None,
+            seconds: None,
+            event_url: None,
+            read: false,
+            thumb: None,
+            thumb_reason: None,
+            repeat: 1,
+            run: None,
+            snapshot: None,
+        }
+    }
+
+    /// A web link opens on the phone; a link only the computer opens says so without its path; words alone stay words.
+    #[test]
+    fn an_item_only_the_computer_opens_says_so_without_its_path() {
+        let value = report_value(&report(
+            "콩이",
+            "2026-12-16T01:15:00Z",
+            vec![
+                ReportItem { text: "공지 원문".into(), url: Some("https://city.example/pool".into()) },
+                ReportItem { text: "결과 보고서".into(), url: Some("file:///Users/me/out/report.md".into()) },
+                ReportItem { text: "그냥 한 줄".into(), url: None },
+            ],
+        ));
+        let items = value["items"].as_array().unwrap();
+        assert_eq!(items[0], json!({"text": "공지 원문", "url": "https://city.example/pool"}));
+        assert_eq!(items[1], json!({"text": "결과 보고서", "onComputer": true}));
+        assert_eq!(items[2], json!({"text": "그냥 한 줄"}));
+        assert!(!value.to_string().contains("/Users/me"), "no path travels: {value}");
+    }
+
+    /// The phone's list: the bots it sees first, then the newest activity, then its limit.
+    #[test]
+    fn the_phone_gets_its_own_bots_newest_activity_first() {
+        let mut kept: Vec<Report> = (0..60).map(|n| report("남의봇", &format!("2026-12-16T02:{n:02}:00Z"), vec![])).collect();
+        kept.insert(0, report("콩이", "2026-12-16T03:00:00Z", vec![]));
+        kept.insert(1, report("콩이", "2026-12-16T01:00:00Z", vec![]));
+        let shown: HashSet<String> = [PaneBot::key("콩이")].into();
+        let list = crate::bot_report::newest_of(&kept, MAX_REPORTS, |h| shown.contains(&PaneBot::key(h)));
+        assert_eq!(list.iter().map(|r| r.at.as_str()).collect::<Vec<_>>(), ["2026-12-16T03:00:00Z", "2026-12-16T01:00:00Z"]);
+        let all = crate::bot_report::newest_of(&kept, MAX_REPORTS, |_| true);
+        assert_eq!((all.len(), all[0].at.as_str()), (MAX_REPORTS, "2026-12-16T03:00:00Z"), "the repeat kept early is still first");
     }
 }

@@ -7,6 +7,8 @@ export interface HostBots {
   /** The last `GET /m1/bots`, and the `botsRevision` of `/m1/state` it was read for. */
   data?: MobileBots;
   revision?: number;
+  /** MC-443: when the phone last received them (ms), said while the computer cannot be reached. */
+  receivedAt?: number;
   loading: boolean;
   error?: string;
   /** The host has no bot routes (an older desktop app): the screen asks for an update instead. */
@@ -18,11 +20,18 @@ export type BotsByHost = Record<string, HostBots>;
 const EMPTY: HostBots = { loading: false, unsupported: false };
 
 /** The bots read for `revision`: an answer for an older revision than the one held is dropped. */
-export function applyBots(state: BotsByHost, hostId: string, data: MobileBots, revision: number | undefined): BotsByHost {
+export function applyBots(
+  state: BotsByHost,
+  hostId: string,
+  data: MobileBots,
+  revision: number | undefined,
+  receivedAt?: number,
+): BotsByHost {
   const held = state[hostId] ?? EMPTY;
   if (revision !== undefined && held.revision !== undefined && revision < held.revision && held.data) return state;
   const next: HostBots = { data, loading: false, unsupported: false };
   if (revision !== undefined) next.revision = revision;
+  if (receivedAt !== undefined) next.receivedAt = receivedAt;
   return { ...state, [hostId]: next };
 }
 
@@ -77,7 +86,7 @@ export function forgetHost(state: BotsByHost, hostId: string): BotsByHost {
 
 interface BotsStore {
   hosts: BotsByHost;
-  apply: (hostId: string, data: MobileBots, revision: number | undefined) => void;
+  apply: (hostId: string, data: MobileBots, revision: number | undefined, receivedAt?: number) => void;
   mark: (hostId: string, change: { loading?: boolean; error?: string | undefined; unsupported?: boolean }) => void;
   read: (hostId: string, reportId: string) => void;
   dropApproval: (hostId: string, approvalId: string) => void;
@@ -86,7 +95,7 @@ interface BotsStore {
 
 export const useBotsStore = create<BotsStore>((set) => ({
   hosts: {},
-  apply: (hostId, data, revision) => set((prev) => ({ hosts: applyBots(prev.hosts, hostId, data, revision) })),
+  apply: (hostId, data, revision, receivedAt) => set((prev) => ({ hosts: applyBots(prev.hosts, hostId, data, revision, receivedAt) })),
   mark: (hostId, change) => set((prev) => ({ hosts: markBots(prev.hosts, hostId, change) })),
   read: (hostId, reportId) => set((prev) => ({ hosts: readReport(prev.hosts, hostId, reportId) })),
   dropApproval: (hostId, approvalId) => set((prev) => ({ hosts: dropApproval(prev.hosts, hostId, approvalId) })),

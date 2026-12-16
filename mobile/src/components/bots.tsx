@@ -17,9 +17,12 @@ import {
   statusLine,
   timeWords,
 } from '@/lib/bots';
+import { activityOf, clockWords, receivedNote, reportParts, reportPlace, resultKind } from '@/lib/bot-report-view';
 import { language, t } from '@/lib/i18n';
 import { refreshBots, useBotsStore } from '@/store/bots';
-import { useHostClient } from '@/store/live';
+import { useDashboardStore } from '@/store/dashboard';
+import { useHostsStore } from '@/store/hosts';
+import { useHostClient, useLiveStore } from '@/store/live';
 import { showToast } from '@/store/toast';
 import { radius, spacing, toneColors, useStyles, usePalette, type Palette } from '@/theme';
 
@@ -36,6 +39,34 @@ export function UnreadDot({ label }: { label?: string }) {
       importantForAccessibility={label ? 'yes' : 'no-hide-descendants'}
       style={styles.unread}
     />
+  );
+}
+
+/** The computer's name as the phone shows it (the name it gives itself, else the pairing's). */
+export function useHostName(hostId: string): string {
+  const live = useLiveStore((store) => store.states[hostId]?.hostName);
+  const paired = useHostsStore((store) => store.hosts.find((host) => host.id === hostId)?.name);
+  return live || paired || '';
+}
+
+/**
+ * MC-443: while the computer cannot be reached, what is shown is what came last: says from which computer and when it came. Draws
+ * nothing while connected or before anything came.
+ */
+export function ReceivedNote({ hostId, hostName }: { hostId: string; hostName?: string }) {
+  const styles = useStyles(makeStyles);
+  const named = useHostName(hostId);
+  const entry = useBotsStore((store) => store.hosts[hostId]);
+  const pollError = useDashboardStore((store) => store.polls[hostId]?.error);
+  const now = useNow(60_000);
+  const note = entry?.data
+    ? receivedNote(entry.receivedAt, Boolean(entry.error || pollError), hostName || named, now, t, language())
+    : undefined;
+  if (!note) return null;
+  return (
+    <Text accessibilityRole="text" style={styles.received} testID="bots-received">
+      {note}
+    </Text>
   );
 }
 
@@ -281,20 +312,39 @@ export function ReportRow({
   const styles = useStyles(makeStyles);
   const client = useHostClient(hostId);
   const markRead = useBotsStore((store) => store.read);
+  const bots = useBotsStore((store) => store.hosts[hostId]?.data?.bots);
+  const hostName = useHostName(hostId);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const now = useNow(60_000);
   const tone = reportTone(report.status);
   const word = t(REPORT_STATUS_KEYS[report.status]);
   const age = ageText(report.at, now);
+  // MC-443: when it was last checked (a result counted again moves it), its links named by what they are, and where the rest is.
+  const activity = activityOf(report);
+  const checked = activity !== undefined ? t('phone.bots.report.checkedAt', { time: clockWords(activity, now, t, language()) }) : undefined;
+  const fresh = resultKind(report) === 'new' && report.status !== 'ok';
+  const parts = reportParts(report);
+  const place = reportPlace(report, bots ?? []);
+  const where = { host: hostName, handle: report.handle };
+
+  const read = () => {
+    if (!report.read && client) {
+      markRead(hostId, report.id);
+      client.botReport(report.id, 'read').catch(() => refreshBots(hostId));
+    }
+  };
 
   const toggle = () => {
     const opening = !open;
     setOpen(opening);
-    if (opening && !report.read && client) {
-      markRead(hostId, report.id);
-      client.botReport(report.id, 'read').catch(() => refreshBots(hostId));
-    }
+    if (opening) read();
+  };
+
+  // Opening its source reads it too.
+  const visit = (url: string) => {
+    read();
+    void Linking.openURL(url);
   };
 
   const rerun = () => {
@@ -307,7 +357,7 @@ export function ReportRow({
       .finally(() => setBusy(false));
   };
 
-  const event = openableLink(report.eventUrl);
+  const event = openableLink(parts.eventUrl);
   return (
     <View style={[styles.row, styles.reportRow, first && styles.first, last && styles.last]}>
       {first ? null : <View style={styles.rule} />}
@@ -333,6 +383,13 @@ export function ReportRow({
               </Text>
             ) : null}
             <Text style={[styles.stateWord, { color: toneColors(palette, tone).ink }]}>{word}</Text>
+            {fresh ? (
+              <View style={styles.tag}>
+                <Text numberOfLines={1} style={styles.tagText}>
+                  {t('phone.bots.report.new')}
+                </Text>
+              </View>
+            ) : null}
             <View style={styles.spacer} />
             {report.unread ? <UnreadDot label={t('bot.report.unread')} /> : null}
             {age ? <Text style={styles.age}>{age}</Text> : null}
@@ -342,24 +399,41 @@ export function ReportRow({
               {report.summary}
             </Text>
           ) : null}
+          {checked ? <Text style={styles.line}>{checked}</Text> : null}
           {report.repeat > 1 ? <Text style={styles.line}>{t('bot.report.repeat', { count: report.repeat })}</Text> : null}
         </View>
       </Pressable>
+      {/* MC-443: the source opens at once, even folded: its first link (all of them once opened); none, no button. */}
+      {!open && parts.links.length > 0 ? (
+        <View style={[styles.actions, styles.foldedLinks]}>
+          <Button
+            compact
+            label={t('phone.bots.report.view', { name: parts.links[0]!.name })}
+            onPress={() => visit(parts.links[0]!.url)}
+          />
+        </View>
+      ) : null}
       {open ? (
         <View style={styles.reportBody}>
-          {report.items.map((item, index) => {
-            const url = openableLink(item.url);
-            return (
-              <Text
-                key={`${index}:${item.text}`}
-                style={[styles.item, url && styles.link]}
-                onPress={url ? () => void Linking.openURL(url) : undefined}
-                accessibilityRole={url ? 'link' : undefined}
-              >
-                • {item.text}
-              </Text>
-            );
-          })}
+          {parts.links.length > 0 ? (
+            <View style={styles.actions}>
+              {parts.links.map((link) => (
+                <Button
+                  key={link.url}
+                  compact
+                  label={t('phone.bots.report.view', { name: link.name })}
+                  accessibilityHint={link.url}
+                  onPress={() => visit(link.url)}
+                />
+              ))}
+            </View>
+          ) : null}
+          {parts.lines.map((line, index) => (
+            <View key={`${index}:${line.text}`}>
+              <Text style={styles.item}>• {line.text}</Text>
+              {line.onComputer ? <Text style={styles.line}>{t('phone.bots.report.onComputer', where)}</Text> : null}
+            </View>
+          ))}
           {report.job || report.reason ? (
             <Text style={styles.line}>
               {[report.job, report.reason ? t('bot.report.trigger', { reason: report.reason }) : undefined]
@@ -367,14 +441,18 @@ export function ReportRow({
                 .join(' · ')}
             </Text>
           ) : null}
+          {/* MC-443: the full answer and its result files stay in the bot's window on the computer (opened through the pane's own
+              result links, MC-427/428); a window since closed is said, never replaced by another. */}
+          {place === 'open' ? <Text style={styles.line}>{t('phone.bots.report.where', where)}</Text> : null}
+          {place === 'gone' ? <Text style={styles.line}>{t('phone.bots.report.gone', where)}</Text> : null}
           <View style={styles.actions}>
             {report.rerun ? (
               <Button compact label={t('bot.report.rerun')} busy={busy} disabled={!client || busy} onPress={rerun} />
             ) : null}
-            {report.pane ? (
+            {place === 'open' && report.pane ? (
               <Button compact label={t('bot.report.open')} onPress={() => openBotPane(hostId, report.pane!)} />
             ) : null}
-            {event ? <Button compact label={t('bot.report.event')} onPress={() => void Linking.openURL(event)} /> : null}
+            {event ? <Button compact label={t('bot.report.event')} onPress={() => visit(event)} /> : null}
           </View>
         </View>
       ) : null}
@@ -401,6 +479,8 @@ const makeStyles = (palette: Palette) =>
       paddingVertical: spacing.md,
     },
     reportBody: { gap: spacing.sm, paddingBottom: spacing.lg, paddingLeft: spacing.lg + 14 + spacing.lg, paddingRight: spacing.lg },
+    foldedLinks: { marginTop: 0, paddingBottom: spacing.md, paddingLeft: spacing.lg + 14 + spacing.lg, paddingRight: spacing.lg },
+    received: { color: palette.textMuted, fontSize: 12.5, lineHeight: 17 },
     first: { borderTopLeftRadius: LIST_RADIUS, borderTopRightRadius: LIST_RADIUS },
     last: { borderBottomLeftRadius: LIST_RADIUS, borderBottomRightRadius: LIST_RADIUS },
     pressed: { backgroundColor: palette.surfaceRaised },

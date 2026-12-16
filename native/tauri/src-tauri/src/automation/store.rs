@@ -113,6 +113,14 @@ pub struct State {
     /// counts from when the app first saw it. The doctor tells a key older than 90 days.
     #[serde(default, rename = "webhookKeys", skip_serializing_if = "HashMap::is_empty")]
     pub webhook_keys: HashMap<String, String>,
+    /// MC-440: the one coming fire of a schedule (by its key) the person skipped with 이번만 건너뛰기 (RFC 3339): that fire is recorded as
+    /// skipped and the ones after it run as before.
+    #[serde(default, rename = "skipOnce", skip_serializing_if = "HashMap::is_empty")]
+    pub skip_once: HashMap<String, String>,
+    /// MC-441: the version of its job each run used (by record id): a digest of the job's spec, never its words, so 다시 실행 can tell
+    /// the person when the job changed since.
+    #[serde(default, rename = "runVersions", skip_serializing_if = "HashMap::is_empty")]
+    pub run_versions: HashMap<String, String>,
 }
 
 /// MC-64: a bot's spend on one day (local), in US dollars.

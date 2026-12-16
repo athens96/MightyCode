@@ -4,7 +4,7 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { describeError } from '@/api/client';
 import type { BotVerb, MobileBot } from '@/api/types';
 import { BotsPoller } from '@/components/bots-poller';
-import { ReportRow, openBotPane } from '@/components/bots';
+import { ReceivedNote, ReportRow, openBotPane } from '@/components/bots';
 import { StatusDot } from '@/components/status-dot';
 import { BetaBadge, Button, EmptyState, ErrorBanner } from '@/components/ui';
 import { useNow } from '@/hooks/use-now';
@@ -199,6 +199,7 @@ export default function BotScreen() {
               <Text style={styles.line}>{statusLine(bot, next, t)}</Text>
               {next && bot.state !== 'idle' ? <Text style={styles.meta}>{t('bot.sidebar.nextRun', { at: next })}</Text> : null}
               {entry?.error ? <ErrorBanner message={entry.error} /> : null}
+              <ReceivedNote hostId={hostId} hostName={hostName} />
               <BotActions hostId={hostId} bot={bot} />
             </View>
             {/* MC-183: its last runs and its figures over 7 and 30 days. */}

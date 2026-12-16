@@ -88,24 +88,42 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
                 return Ok(response);
             }
             // A refusal is an answer with its reason: a tool error reaches the agent only as the socket's one fixed sentence.
-            let (pane, receipt) = match ask(host, caller, &bot, prompt).await {
+            let (pane, receipt, request) = match ask(host, caller, &bot, prompt).await {
                 Ok(sent) => sent,
                 Err(refusal) => return Ok(json!({ "bot": shown(&bot), "refused": refusal.words(host) })),
             };
             let title = host.view().snapshot.session(&pane).map(|p| p.title().to_string());
-            Ok(json!({ "bot": shown(&bot), "pane": title, "sent": receipt, "next": "bot_answer" }))
+            // MC-444: the request's own id, for `bot_answer` to read this request's answer and no other's.
+            let mut sent = json!({ "bot": shown(&bot), "pane": title, "sent": receipt, "next": "bot_answer" });
+            if let Some(request) = request {
+                sent["request"] = json!(request);
+            }
+            Ok(sent)
         }
         BOT_ANSWER => {
             let Some(pane) = bot_pane_id(host, &bot) else {
                 return Ok(json!({ "bot": shown(&bot), "refused": AskRefusal::NoBot(shown(&bot)).words(host) }));
             };
+            // MC-444: the request read: the one named (the asker's own, to this bot), else the asker's latest to this bot.
+            let named = args.get("request").and_then(Value::as_str);
+            let picked = pick_request(&lock(&REQUESTS), caller, &pane, named);
+            let request = match picked {
+                Ok(request) => request,
+                Err(()) => {
+                    let words = host.locale.get_with("bot.answer.unknownRequest", &[("request", named.unwrap_or_default())]);
+                    return Ok(json!({ "bot": shown(&bot), "refused": words }));
+                }
+            };
             if args.get("wait").and_then(Value::as_bool).unwrap_or(false) {
                 let until = tokio::time::Instant::now() + ANSWER_WAIT;
-                while state(host, &pane) == Some("running") && tokio::time::Instant::now() < until {
+                while working(host, &pane, request.as_deref()) && tokio::time::Instant::now() < until {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
             }
-            let mut answer = answer(host, &pane).await;
+            let mut answer = match &request {
+                Some(request) => answer_to(host, &pane, request).await,
+                None => answer(host, &pane).await,
+            };
             answer["bot"] = json!(shown(&bot));
             if let Some(loop_record) = crate::loops::latest_for_pane(host, &pane) {
                 answer["loopStatus"] = crate::loops::status_for_agent(host, &loop_record);
@@ -647,9 +665,13 @@ pub fn list(host: &Host, caller: &str) -> Vec<Value> {
 /// person's approval (`bot_guard`) aside, since the computer asking already has full access here. The answer `ask_bot` gives.
 pub async fn ask_from_remote(host: &Arc<Host>, handle: &str, prompt: &str) -> Value {
     match ask(host, mighty_remote::remote::mirror::desktop_host::DEVICE, handle, prompt).await {
-        Ok((pane, receipt)) => {
+        Ok((pane, receipt, request)) => {
             let title = host.view().snapshot.session(&pane).map(|p| p.title().to_string());
-            json!({ "bot": shown(handle), "pane": title, "sent": receipt, "next": "bot_answer" })
+            let mut sent = json!({ "bot": shown(handle), "pane": title, "sent": receipt, "next": "bot_answer" });
+            if let Some(request) = request {
+                sent["request"] = json!(request);
+            }
+            sent
         }
         Err(refusal) => json!({ "bot": shown(handle), "refused": refusal.words(host) }),
     }
@@ -679,18 +701,201 @@ fn caller_and_title(host: &Host, caller: &str, target_pane: &str) -> (String, Op
 
 /// Sends `prompt` to the bot `handle` names, for the agent in pane `caller`: refused when the caller is a bot, when it is the bot,
 /// when no pane is that bot and when the day's budget is spent; queued when the bot is busy. The bot's own permission mode and
-/// settings run the request (the caller widens nothing). The bot's pane id on success.
-pub async fn ask(host: &Arc<Host>, caller: &str, handle: &str, prompt: &str) -> Result<(String, String), AskRefusal> {
+/// settings run the request (the caller widens nothing). The bot's pane id, the send's outcome and (MC-444) the request's own id
+/// (none for a note to a loop) on success.
+pub async fn ask(host: &Arc<Host>, caller: &str, handle: &str, prompt: &str) -> Result<(String, String, Option<String>), AskRefusal> {
     let pane = may_ask(host, caller, handle)?;
     // Even after human approval via `bot_guard`, never call `control_send` on an active loop pane (which would kill the loop).
     if let Some(active_loop) = crate::loops::active_for_pane(host, &pane) {
         let (caller_name, _) = caller_and_title(host, caller, &pane);
         crate::loops::post_agent_note(host, &active_loop.id, &caller_name, Some(caller.to_string()), prompt).map_err(AskRefusal::Failed)?;
-        return Ok((pane, "loop-note".to_string()));
+        return Ok((pane, "loop-note".to_string(), None));
     }
-    let receipt = crate::phone::control_send(host, &pane, prompt).await.map_err(|(_, words)| AskRefusal::Failed(words))?;
+    // MC-444: the pane's newest request before this one, so this one's turn is told from those before it.
+    let after = host.view().snapshot.session(&pane).and_then(|p| latest_request_id(p.logs())).map(str::to_string);
+    let receipt = crate::phone::control_send_receipt(host, &pane, prompt).await.map_err(|(_, words)| AskRefusal::Failed(words))?;
     lock(&ASKED).insert(pane.clone(), prompt.trim().to_string());
-    Ok((pane, receipt))
+    // The words it waits as in the queue (wrapped for the bot's "send to" choice), else as sent.
+    let words = receipt
+        .queue_item
+        .as_deref()
+        .and_then(|item| host.view().panes.get(&pane).and_then(|ui| ui.queue.items().iter().find(|q| q.id == item).map(|q| q.text.clone())))
+        .unwrap_or_else(|| prompt.to_string());
+    let request = BotRequest {
+        id: mighty_core::wire::new_id(),
+        caller: caller.to_string(),
+        pane: pane.clone(),
+        entry: receipt.entry_id.clone(),
+        item: receipt.queue_item.clone(),
+        words: words.trim().to_string(),
+        after,
+    };
+    let id = request.id.clone();
+    remember(&mut lock(&REQUESTS), request);
+    Ok((pane, receipt.outcome, Some(id)))
+}
+
+// ── MC-444: each request's own answer ─────────────────────────────────────────────────────────────────────────────────────────
+
+/// One request an agent sent a bot: who asked, which bot pane, and how its turn there is found (the user entry it started as, or
+/// the queue item it waits as, with the pane's newest request before it).
+#[derive(Debug, Clone, PartialEq)]
+struct BotRequest {
+    /// The id handed to the asker (`ask_bot`'s `request`).
+    id: String,
+    caller: String,
+    pane: String,
+    entry: Option<String>,
+    item: Option<String>,
+    words: String,
+    after: Option<String>,
+}
+
+/// The most requests remembered; the oldest go first.
+const REQUESTS_KEPT: usize = 256;
+
+static REQUESTS: std::sync::LazyLock<std::sync::Mutex<Vec<BotRequest>>> = std::sync::LazyLock::new(Default::default);
+
+fn remember(requests: &mut Vec<BotRequest>, request: BotRequest) {
+    requests.push(request);
+    if requests.len() > REQUESTS_KEPT {
+        let over = requests.len() - REQUESTS_KEPT;
+        requests.drain(..over);
+    }
+}
+
+/// The request `bot_answer` reads: the one `named` (only the asker's own, to this bot pane: Err otherwise), else the asker's latest
+/// to this bot pane; None when it asked this bot nothing the app remembers (its last answer, as before).
+fn pick_request(requests: &[BotRequest], caller: &str, pane: &str, named: Option<&str>) -> Result<Option<String>, ()> {
+    let mine = |r: &&BotRequest| r.caller == caller && r.pane == pane;
+    match named.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(named) => requests.iter().filter(mine).find(|r| r.id == named).map(|r| Some(r.id.clone())).ok_or(()),
+        None => Ok(requests.iter().rev().find(mine).map(|r| r.id.clone())),
+    }
+}
+
+/// Where a request's turn is in its bot pane's transcript.
+#[derive(Debug, Clone, PartialEq)]
+enum Turn {
+    /// It still waits in the bot's queue.
+    Queued,
+    /// The app cannot tell which turn is this request's (taken out of the queue, the conversation cleared, or two of the same words):
+    /// no answer is guessed.
+    Unconfirmed,
+    /// Its user entry `entry` at `from`, its turn up to `to` (the next request's user entry, or the end); `latest` when no request
+    /// came after it.
+    Found { entry: String, from: usize, to: usize, latest: bool },
+}
+
+fn locate(logs: &[mighty_core::model::LogEntry], entry: &str) -> Option<Turn> {
+    let from = logs.iter().position(|e| e.kind() == "user" && e.id() == entry)?;
+    let to = logs[from + 1..].iter().position(|e| e.kind() == "user").map_or(logs.len(), |at| from + 1 + at);
+    Some(Turn::Found { entry: entry.to_string(), from, to, latest: to == logs.len() })
+}
+
+/// The turn of `request` in its pane's `logs`: by the user entry it started as (or its queue item became, `item_entry`); while its
+/// queue item is still `queued`, Queued; else the one request after its newest-before of its words that no other request holds
+/// (`claimed`), and only when exactly one is.
+fn turn_of(
+    request: &BotRequest,
+    logs: &[mighty_core::model::LogEntry],
+    queued: bool,
+    item_entry: Option<&str>,
+    claimed: &[String],
+) -> Turn {
+    if let Some(entry) = request.entry.as_deref().or(item_entry) {
+        return locate(logs, entry).unwrap_or(Turn::Unconfirmed);
+    }
+    if queued {
+        return Turn::Queued;
+    }
+    let start = match request.after.as_deref() {
+        Some(after) => match logs.iter().position(|e| e.kind() == "user" && e.id() == after) {
+            Some(at) => at + 1,
+            None => return Turn::Unconfirmed,
+        },
+        None => 0,
+    };
+    let mut same =
+        logs[start..].iter().filter(|e| e.kind() == "user" && e.text().trim() == request.words && !claimed.iter().any(|c| c == e.id()));
+    match (same.next(), same.next()) {
+        (Some(only), None) => locate(logs, only.id()).unwrap_or(Turn::Unconfirmed),
+        _ => Turn::Unconfirmed,
+    }
+}
+
+/// The turn of the remembered request `id` in pane `pane` now (a turn found by its words is kept as the request's from then on).
+fn turn_now(host: &Host, pane: &str, id: &str) -> Option<Turn> {
+    let (request, claimed) = {
+        let requests = lock(&REQUESTS);
+        let request = requests.iter().find(|r| r.id == id)?.clone();
+        let claimed: Vec<String> = requests.iter().filter(|r| r.pane == pane && r.id != id).filter_map(|r| r.entry.clone()).collect();
+        (request, claimed)
+    };
+    let item_entry = request.item.as_deref().and_then(|item| crate::send_dedupe::entry_of_item(pane, item));
+    let turn = {
+        let view = host.view();
+        let queued = request
+            .item
+            .as_deref()
+            .is_some_and(|item| view.panes.get(pane).is_some_and(|ui| ui.queue.items().iter().any(|q| q.id == item)));
+        let session = view.snapshot.session(pane)?;
+        turn_of(&request, session.logs(), queued, item_entry.as_deref(), &claimed)
+    };
+    if let Turn::Found { entry, .. } = &turn
+        && request.entry.is_none()
+        && let Some(kept) = lock(&REQUESTS).iter_mut().find(|r| r.id == id)
+    {
+        kept.entry = Some(entry.clone());
+    }
+    Some(turn)
+}
+
+/// Whether `bot_answer {wait: true}` should wait on: the request waits in the queue, or its turn is the one running now (without a
+/// request: the bot is running, as before).
+fn working(host: &Host, pane: &str, request: Option<&str>) -> bool {
+    let running = || state(host, pane) == Some("running");
+    match request.and_then(|id| turn_now(host, pane, id)) {
+        None => running(),
+        Some(Turn::Queued) => state(host, pane).is_some(),
+        Some(Turn::Found { latest, .. }) => latest && running(),
+        Some(Turn::Unconfirmed) => false,
+    }
+}
+
+/// MC-444: [`answer`] for the request `id` alone: its own turn's answer, never an earlier or later request's; `queued` while it
+/// waits, `unconfirmed` (no answer) when the app cannot tell its turn; a request that a later one followed is `done`.
+async fn answer_to(host: &Arc<Host>, pane: &str, id: &str) -> Value {
+    let Some(status) = state(host, pane) else { return json!({ "status": "gone", "request": id }) };
+    let loader = host.clone();
+    let loading = pane.to_string();
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::bodies::ensure(&loader, &[loading.as_str()])).await;
+    let Some(turn) = turn_now(host, pane, id) else { return json!({ "status": "gone", "request": id }) };
+    let locale = host.locale;
+    let (status, words) = match turn {
+        Turn::Queued => {
+            return json!({ "status": "queued", "answer": "", "cut": false, "request": id, "message": locale.get("bot.answer.queued") });
+        }
+        Turn::Unconfirmed => {
+            return json!({ "status": "unconfirmed", "answer": "", "cut": false, "request": id, "message": locale.get("bot.answer.unconfirmed") });
+        }
+        Turn::Found { entry, .. } => {
+            // Found again under this read of the transcript, which may have grown since.
+            let view = host.view();
+            let logs = view.snapshot.session(pane).map(|s| s.logs()).unwrap_or_default();
+            match locate(logs, &entry) {
+                Some(Turn::Found { from, to, latest, .. }) => (if latest { status } else { "done" }, answer_of(&logs[from..to])),
+                _ => {
+                    let message = locale.get("bot.answer.unconfirmed");
+                    return json!({ "status": "unconfirmed", "answer": "", "cut": false, "request": id, "message": message });
+                }
+            }
+        }
+    };
+    let words = crate::git_workbench::redact_secret_text(&words);
+    let cut = words.chars().count() > ANSWER_LIMIT;
+    let words: String = words.chars().take(ANSWER_LIMIT).collect();
+    json!({ "status": status, "answer": words, "cut": cut, "request": id })
 }
 
 /// The pane of the bot `handle`, when the agent in pane `caller` may ask it now.
@@ -741,6 +946,11 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// The words of the pane's latest request (its last `user` entry), trimmed.
 pub(crate) fn latest_request(logs: &[mighty_core::model::LogEntry]) -> Option<&str> {
     logs.iter().rev().find(|e| e.kind() == "user").map(|e| e.text().trim())
+}
+
+/// MC-444: the id of the pane's latest request (its last `user` entry).
+fn latest_request_id(logs: &[mighty_core::model::LogEntry]) -> Option<&str> {
+    logs.iter().rev().find(|e| e.kind() == "user").map(mighty_core::model::LogEntry::id)
 }
 
 /// Whether `caller` is working on what a bot asked it: its latest request is the one [`ask`] sent it.
@@ -1201,5 +1411,107 @@ mod tests {
     fn the_about_line_is_the_first_line_with_words_cut_to_its_limit() {
         assert_eq!(first_line("\n  Review diffs.\nMore", 160), "Review diffs.");
         assert_eq!(first_line("abcdef", 3), "abc");
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use mighty_core::model::LogEntry;
+
+    use super::*;
+
+    fn entry(id: &str, kind: &str, text: &str) -> LogEntry {
+        LogEntry::new(id.to_string(), kind, text.to_string(), String::new(), None)
+    }
+
+    fn request(id: &str, caller: &str, entry: Option<&str>, item: Option<&str>, words: &str, after: Option<&str>) -> BotRequest {
+        BotRequest {
+            id: id.into(),
+            caller: caller.into(),
+            pane: "bot".into(),
+            entry: entry.map(Into::into),
+            item: item.map(Into::into),
+            words: words.into(),
+            after: after.map(Into::into),
+        }
+    }
+
+    fn answer_in(logs: &[LogEntry], turn: &Turn) -> String {
+        match turn {
+            Turn::Found { from, to, .. } => answer_of(&logs[*from..*to]),
+            other => panic!("no turn: {other:?}"),
+        }
+    }
+
+    /// MC-444 (0.8.5 review): a request's answer stays its own once the next request comes in: neither empty nor the next one's.
+    #[test]
+    fn the_answer_stays_the_requests_own_when_the_next_request_comes() {
+        let a = request("A", "caller", Some("uA"), None, "summary", None);
+        let mut logs = vec![entry("uA", "user", "summary"), entry("a1", "assistant", "A's answer")];
+        let turn = turn_of(&a, &logs, false, None, &[]);
+        assert!(matches!(turn, Turn::Found { latest: true, .. }));
+        assert_eq!(answer_in(&logs, &turn), "A's answer");
+        logs.push(entry("uB", "user", "another request"));
+        let turn = turn_of(&a, &logs, false, None, &[]);
+        assert!(matches!(turn, Turn::Found { latest: false, .. }), "a later request followed: A's turn is over");
+        assert_eq!(answer_in(&logs, &turn), "A's answer", "not empty");
+        logs.push(entry("b1", "assistant", "B's answer"));
+        assert_eq!(answer_in(&logs, &turn_of(&a, &logs, false, None, &[])), "A's answer", "never B's");
+    }
+
+    /// Two requests of the same words to one bot, finished in any order: each reads the turn of its own user entry.
+    #[test]
+    fn two_requests_of_the_same_words_each_get_their_own_answer() {
+        let logs = vec![
+            entry("u1", "user", "check the build"),
+            entry("x1", "assistant", "first: red"),
+            entry("u2", "user", "check the build"),
+            entry("x2", "assistant", "second: green"),
+        ];
+        let a = request("A", "one", Some("u1"), None, "check the build", None);
+        let b = request("B", "two", None, Some("item-b"), "check the build", Some("u1"));
+        assert_eq!(answer_in(&logs, &turn_of(&a, &logs, false, None, &[])), "first: red");
+        assert_eq!(answer_in(&logs, &turn_of(&b, &logs, false, Some("u2"), &[])), "second: green", "its item became u2");
+        // Read before A: B still finds only its own.
+        assert_eq!(answer_in(&logs, &turn_of(&b, &logs, false, None, &["u1".into()])), "second: green", "u1 is A's");
+    }
+
+    /// While its queue item waits it is queued; once out of the queue without a known entry, it is found only when exactly one request
+    /// of its words came after it that no other request holds; otherwise unconfirmed, never guessed.
+    #[test]
+    fn a_queued_request_is_never_guessed_onto_another_answer() {
+        let b = request("B", "caller", None, Some("item"), "summary", Some("u0"));
+        let mut logs = vec![entry("u0", "user", "earlier"), entry("a0", "assistant", "earlier answer")];
+        assert_eq!(turn_of(&b, &logs, true, None, &[]), Turn::Queued);
+        assert_eq!(turn_of(&b, &logs, false, None, &[]), Turn::Unconfirmed, "taken out before it started");
+        logs.extend([entry("u1", "user", "summary"), entry("a1", "assistant", "the summary")]);
+        assert_eq!(answer_in(&logs, &turn_of(&b, &logs, false, None, &[])), "the summary");
+        logs.extend([entry("u2", "user", "summary"), entry("a2", "assistant", "the person's own")]);
+        assert_eq!(turn_of(&b, &logs, false, None, &[]), Turn::Unconfirmed, "two of the same words: not guessed");
+        let gone = request("G", "caller", None, Some("item"), "summary", Some("trimmed"));
+        assert_eq!(turn_of(&gone, &logs, false, None, &[]), Turn::Unconfirmed, "the conversation before it is gone");
+        let lost = request("L", "caller", Some("nowhere"), None, "summary", None);
+        assert_eq!(turn_of(&lost, &logs, false, None, &[]), Turn::Unconfirmed);
+    }
+
+    /// A request is read only by its own asker, for its own bot pane; without a name, the asker's latest to that bot.
+    #[test]
+    fn only_the_asker_reads_its_request() {
+        let mut requests = vec![];
+        remember(&mut requests, request("A", "one", None, None, "x", None));
+        remember(&mut requests, request("B", "two", None, None, "x", None));
+        remember(&mut requests, request("C", "one", None, None, "x", None));
+        assert_eq!(pick_request(&requests, "one", "bot", Some("A")), Ok(Some("A".into())));
+        assert_eq!(pick_request(&requests, "one", "bot", None), Ok(Some("C".into())), "its latest");
+        assert_eq!(pick_request(&requests, "one", "bot", Some("B")), Err(()), "another asker's");
+        assert_eq!(pick_request(&requests, "one", "other-bot", Some("A")), Err(()), "another bot's");
+        assert_eq!(pick_request(&requests, "three", "bot", None), Ok(None), "asked nothing: as before");
+        for n in 0..REQUESTS_KEPT {
+            remember(&mut requests, request(&format!("r{n}"), "one", None, None, "x", None));
+        }
+        assert_eq!(requests.len(), REQUESTS_KEPT);
+        assert_eq!(pick_request(&requests, "one", "bot", Some("A")), Err(()), "the oldest went");
+        let logs = vec![entry("u1", "user", "a"), entry("o", "output", "$ ls"), entry("u2", "user", "b")];
+        assert_eq!(latest_request_id(&logs), Some("u2"));
     }
 }

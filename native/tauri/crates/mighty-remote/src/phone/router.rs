@@ -247,6 +247,11 @@ pub fn mobile_submit_reply(receipt: &SubmitReceipt) -> String {
         o.prop_str("outcome", Some(&receipt.outcome));
         o.prop_str("entryId", receipt.entry_id.as_deref());
         o.prop_str("runId", receipt.run_id.as_deref());
+        // MC-444: the phone's own send id, and whether this answered a send that already arrived (nothing ran again).
+        o.prop_str("sendId", receipt.send_id.as_deref());
+        if receipt.repeat {
+            o.prop_bool("repeat", true);
+        }
     })
 }
 
@@ -2447,5 +2452,22 @@ impl From<mighty_graph::view::mobile::MobileBackgroundRow> for crate::phone::des
             command: row.command,
             output_tail: row.output_tail,
         }
+    }
+}
+
+#[cfg(test)]
+mod mc444_reply_tests {
+    use super::*;
+
+    /// MC-444: a repeat's answer carries the first send's ids and says it was a repeat; an ordinary answer is as before.
+    #[test]
+    fn a_resent_submit_says_it_was_a_repeat() {
+        let first = SubmitReceipt::with_ids("started", Some("e1"), Some("r1"));
+        let plain = mobile_submit_reply(&first);
+        assert!(!plain.contains("repeat") && !plain.contains("sendId"), "{plain}");
+        let again = SubmitReceipt { send_id: Some("s-1".into()), repeat: true, ..first };
+        let reply: serde_json::Value = serde_json::from_str(&mobile_submit_reply(&again)).unwrap();
+        assert_eq!((reply["entryId"].as_str(), reply["runId"].as_str()), (Some("e1"), Some("r1")));
+        assert_eq!((reply["sendId"].as_str(), reply["repeat"].as_bool()), (Some("s-1"), Some(true)));
     }
 }

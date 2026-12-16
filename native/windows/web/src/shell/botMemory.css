@@ -46,3 +46,10 @@
 .bot-skill-findings { margin: 6px 0 0; padding: 0; list-style: none; color: var(--ink2); font-size: var(--type-small); }
 .bot-skill-findings li { display: flex; align-items: center; gap: 6px; margin: 2px 0; overflow-wrap: anywhere; }
 .bot-skill-findings code, .bot-memory-snippet code { font-family: var(--font-mono); font-size: 11.5px; }
+/* MC-448: what the next new conversation is told, a note a line with its kind chip; a chosen note's chip carries a .tone-dot (no
+   coloured edge stripe on the card or the line). */
+.bot-memory-sent { margin: 8px 0 0; padding: 0; list-style: none; font-size: var(--type-small); line-height: 1.45; }
+.bot-memory-sent li { display: flex; align-items: baseline; gap: 6px; margin: 3px 0; overflow-wrap: anywhere; }
+.bot-memory-sent li > span:not(.bot-memory-kind) { flex: 1; min-width: 0; }
+.bot-memory-kind.applied { display: inline-flex; align-items: center; gap: 4px; color: var(--ink); }
+.bot-memory-list .bot-memory-kind { margin-right: 6px; }

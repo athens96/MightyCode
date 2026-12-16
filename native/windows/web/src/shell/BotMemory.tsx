@@ -5,6 +5,8 @@
 // index mighty-workspace's search_bot_memory reads). MC-186: 스킬 lists the skills (SKILL.md) this bot may use — the person's own in
 // the app's data folder and the bot workspace repository's .mighty/skills — with what the static checks found; a repository's is used
 // only once the person approves it as it is now (승인, by its hash), and a changed one asks again (bot_skills.rs).
+// MC-448: 상단 고정 only orders the list; 새 대화에도 적용 chooses a note for every new conversation of this bot (asked once, with
+// the room it takes, before it is saved). The preview card lists what the next new conversation is told, as the host tells it.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices } from '../app/context';
@@ -13,8 +15,8 @@ import { insertDictatedText } from '../composer/voiceModel';
 import { Icon } from '../icons/Icon';
 import { usePageOverlay } from './overlay';
 import {
-  botMemoryTabs, diffCounts, draftApplicable, hitKindKey, openBotMemoryEvent, snippetParts, userTooLong, utf8Bytes,
-  type BotMemoryState, type BotMemoryTab, type MemoryHit, type TidyDraft,
+  applyCheck, botMemoryTabs, bytesOf, diffCounts, draftApplicable, hitKindKey, notSent, openBotMemoryEvent, snippetParts, userTooLong, utf8Bytes,
+  type BotMemoryEditOp, type BotMemoryState, type BotMemoryTab, type MemoryHit, type TidyDraft,
 } from './botMemoryRules';
 import { blocked, findingKey, skillTone, skillToneDots, skillToneKeys, type SkillRow, type SkillsState } from './botSkillsRules';
 import './botMemory.css';
@@ -29,7 +31,7 @@ const tabKeys: Record<BotMemoryTab, string> = {
 export interface BotMemoryActions {
   onTab: (tab: BotMemoryTab) => void;
   onMakeDraft: () => void;
-  onEdit?: (op: 'add' | 'remove' | 'pin' | 'unpin' | 'delete', item: string, body?: string) => void;
+  onEdit?: (op: BotMemoryEditOp, item: string, body?: string) => void;
   onApplyDraft: () => void;
   onDiscardDraft: () => void;
   onUserText: (text: string) => void;
@@ -60,11 +62,94 @@ export interface BotMemoryViewProps {
   skills?: SkillsState | null;
 }
 
+/** MC-448: what the next new conversation is told (the host's list), the chosen notes marked, with 모두 해제. */
+export function SentPreview({ state, busy, onEdit }: { state: BotMemoryState; busy: boolean; onEdit?: BotMemoryActions['onEdit'] }) {
+  const { t } = useServices();
+  const sent = state.sent ?? [];
+  const applied = new Set(state.applied ?? []);
+  const left = notSent(state);
+  return (
+    <div className="bot-memory-card" data-testid="bot-memory-sent">
+      <div className="bot-memory-card-head">
+        <b>{t('bot.memory.sent.title')}</b>
+        <span className="spacer" />
+        <span className="bot-memory-count">{t('bot.memory.sent.count', { count: sent.length, bytes: bytesOf(state.applied ?? []), max: state.appliedMax ?? 3072 })}</span>
+      </div>
+      {sent.length === 0 ? <p className="bot-wizard-muted">{t('bot.memory.sent.empty')}</p> : (
+        <ul className="bot-memory-sent">
+          {sent.map((line, i) => (
+            <li key={i} data-applied={applied.has(line) ? 'true' : 'false'}>
+              <span className={'bot-memory-kind' + (applied.has(line) ? ' applied' : '')}>
+                {applied.has(line) && <span className="tone-dot dot-done" aria-hidden="true" />}
+                {t(applied.has(line) ? 'bot.memory.applied.badge' : 'bot.memory.sent.recent')}
+              </span>
+              <span>{line}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {left > 0 && <p className="bot-memory-hint">{t('bot.memory.sent.left', { count: left })}</p>}
+      <p className="bot-memory-hint">{t('bot.memory.applied.hint')}</p>
+      {applied.size > 0 && (
+        <div className="bot-memory-actions">
+          <button type="button" className="btn" disabled={busy} data-testid="bot-memory-clear-applied" onClick={() => onEdit?.('clearApplied', '')}>{t('bot.memory.applied.clear')}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** MC-448: the question before a note is chosen: what it does, and (before anything is saved) when the chosen notes would not fit,
+ * which of them could be shortened or let go. Choosing never lets another go by itself. */
+export function ApplyConfirm({ state, note, busy, onEdit, onCancel }: {
+  state: BotMemoryState; note: string; busy: boolean; onEdit?: BotMemoryActions['onEdit']; onCancel: () => void;
+}) {
+  const { t } = useServices();
+  const check = applyCheck(state, note);
+  return (
+    <div className="bot-memory-card" data-testid="bot-memory-apply-confirm">
+      <div className="bot-memory-card-head">
+        <span className={'tone-dot ' + (check.fits ? 'dot-done' : 'dot-err')} aria-hidden="true" />
+        <b>{t('bot.memory.apply')}</b>
+        <span className="spacer" />
+        <span className={'bot-memory-count' + (check.fits ? '' : ' over')}>{t('bot.memory.user.bytes', { count: check.bytes, max: check.max })}</span>
+      </div>
+      <p className="bot-memory-snippet">{t('bot.memory.apply.confirm', { note })}</p>
+      {!check.fits && (
+        <>
+          <p className="bot-memory-warn" role="alert">{t('bot.memory.apply.over', { over: check.over, max: check.max })}</p>
+          {check.trim.length > 0 && (
+            <ul className="bot-memory-sent" data-testid="bot-memory-apply-trim">
+              {check.trim.map(({ note: line, bytes }) => (
+                <li key={line}>
+                  <span className="bot-memory-kind">{t('bot.memory.apply.bytes', { bytes })}</span>
+                  <span>{line}</span>
+                  <button type="button" className="btn" disabled={busy} onClick={() => onEdit?.('unapply', line)}>{t('bot.memory.unapply')}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      <div className="bot-memory-actions">
+        <button type="button" className="btn" disabled={busy} onClick={onCancel}>{t('bot.dialog.cancel')}</button>
+        <button type="button" className="btn primary" disabled={busy || !check.fits} data-testid="bot-memory-apply-note" onClick={() => onEdit?.('apply', note)}>{t('bot.memory.apply')}</button>
+      </div>
+    </div>
+  );
+}
+
 /** The panel as drawn from what the host answered (pure, for the tests). */
 export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hits, note, busy, actions, skills = null }: BotMemoryViewProps) {
   const { t } = useServices();
   const [filter, setFilter] = useState('');
   const [fileError, setFileError] = useState(false);
+  // MC-448: the note the person is about to choose for new conversations (asked before it is saved).
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const edit: BotMemoryActions['onEdit'] = (op, item, body) => {
+    if (op === 'apply' || op === 'delete' || (op === 'unapply' && item === choosing)) setChoosing(null);
+    actions.onEdit?.(op, item, body);
+  };
   const reference = async (file?: File) => {
     if (!file || busy) return;
     setFileError(false);
@@ -172,21 +257,32 @@ export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hit
               </div>
             ) : state.notes.length === 0 ? <p className="bot-wizard-muted">{t('bot.memory.empty')}</p> : (
               <>
+                {choosing !== null && state.notes.includes(choosing) && (
+                  <ApplyConfirm state={state} note={choosing} busy={busy} onEdit={edit} onCancel={() => setChoosing(null)} />
+                )}
+                <SentPreview state={state} busy={busy} onEdit={edit} />
                 <input type="search" className="dialog-field" aria-label={t('bot.memory.tab.search')} placeholder={t('bot.memory.tab.search')} value={filter} onChange={e => setFilter(e.target.value)} />
                 <ol className="bot-memory-list">
                   {state.notes.filter(line => line.toLowerCase().includes(filter.toLowerCase()))
                     .sort((a, b) => Number(!!state.pinned?.includes(b)) - Number(!!state.pinned?.includes(a)))
                     .map((line, i) => {
                       const pinned = state.pinned?.includes(line);
-                      return <li key={i}>{line}
-                        <button className="btn" type="button" disabled={busy} onClick={() => actions.onEdit?.(pinned ? 'unpin' : 'pin', line)}>{t(pinned ? 'bot.memory.unpin' : 'bot.memory.pin')}</button>
-                        <button className="btn" type="button" disabled={busy} onClick={() => actions.onEdit?.('delete', line)}>{t('phone.queue.remove')}</button>
+                      const applied = state.applied?.includes(line);
+                      return <li key={i} data-applied={applied ? 'true' : 'false'}>
+                        {applied && <span className="bot-memory-kind applied" title={t('bot.memory.applied.badge')}><span className="tone-dot dot-done" aria-hidden="true" />{t('bot.memory.applied.badge')}</span>}
+                        {line}
+                        <button className="btn" type="button" disabled={busy} onClick={() => edit(pinned ? 'unpin' : 'pin', line)}>{t(pinned ? 'bot.memory.unpin' : 'bot.memory.pin')}</button>
+                        {applied
+                          ? <button className="btn" type="button" disabled={busy} data-testid="bot-memory-unapply" onClick={() => edit('unapply', line)}>{t('bot.memory.unapply')}</button>
+                          : <button className="btn" type="button" disabled={busy} data-testid="bot-memory-choose" onClick={() => setChoosing(line)}>{t('bot.memory.apply')}</button>}
+                        <button className="btn" type="button" disabled={busy} onClick={() => edit('delete', line)}>{t('phone.queue.remove')}</button>
                       </li>;
                     })}
                 </ol>
               </>
             )}
             <p className="bot-memory-hint">{t('bot.memory.notesHint')}</p>
+            <p className="bot-memory-hint" data-testid="bot-memory-effects">{t('bot.memory.applied.effects')}</p>
             <label className="bot-memory-hint" onDragOver={e => e.preventDefault()} onDrop={e => {
               e.preventDefault(); e.stopPropagation(); void reference(e.dataTransfer.files[0]);
             }}>
@@ -200,7 +296,7 @@ export function BotMemoryView({ state, tab, draft, userText, query, thisBot, hit
             {state.references?.map(name => <details key={name}>
               <summary>{name}</summary>
               <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '16rem', overflowY: 'auto' }}>{state.referenceBodies?.[name]}</pre>
-              <button type="button" className="btn" disabled={busy} onClick={() => actions.onEdit?.('remove', name)}>{t('phone.queue.remove')}</button>
+              <button type="button" className="btn" disabled={busy} onClick={() => edit('remove', name)}>{t('phone.queue.remove')}</button>
             </details>)}
           </section>
         ) : tab === 'user' ? (

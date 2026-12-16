@@ -308,8 +308,13 @@ impl TerminalServer {
                         out.end_object();
                     } else if tool.name == tools::ASK_BOT || tool.name == tools::BOT_ANSWER {
                         // MC-58: the bot's @handle and its request, or whether to wait for its answer.
-                        let second = if tool.name == tools::ASK_BOT { ("prompt", "string") } else { ("wait", "boolean") };
-                        for (name, kind) in [("bot", "string"), second] {
+                        // MC-444: bot_answer may name the request ask_bot returned.
+                        let rest: &[(&str, &str)] = if tool.name == tools::ASK_BOT {
+                            &[("prompt", "string")]
+                        } else {
+                            &[("wait", "boolean"), ("request", "string")]
+                        };
+                        for &(name, kind) in std::iter::once(&("bot", "string")).chain(rest) {
                             out.name(name);
                             out.begin_object();
                             out.prop_str("type", Some(kind));

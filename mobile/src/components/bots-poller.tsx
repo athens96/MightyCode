@@ -34,7 +34,8 @@ export function BotsPoller({ hostId, everyMs }: { hostId: string; everyMs?: numb
     client
       .bots(controller.signal)
       .then((raw) => {
-        if (!controller.signal.aborted) apply(hostId, parseBots(raw), asked);
+        // MC-443: stamped with when it came, said while the computer cannot be reached.
+        if (!controller.signal.aborted) apply(hostId, parseBots(raw), asked, Date.now());
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || isAbortError(error)) return;

@@ -101,7 +101,7 @@ pub fn skip(host: &Host, job: &Job, reason: String, scheduled_for: Option<DateTi
 }
 
 /// Whether the run would pass the daily budget: the words saying so.
-fn over_budget(host: &Arc<Host>, job: &Job) -> Option<String> {
+pub(crate) fn over_budget(host: &Arc<Host>, job: &Job) -> Option<String> {
     let action = job.action();
     let (records, spent, budget) = crate::usage_report::budget_reading(host);
     let estimate = estimate_run_cost(&records, action.agent(), action.model.as_deref());
@@ -250,6 +250,8 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     };
     let id = uuid::Uuid::new_v4().simple().to_string();
     let record = with_history(host, |h| engine::begin(h, &job.reference(), start, id.clone(), Utc::now()));
+    // MC-441: the job's version this run used, for a later 다시 실행 to compare.
+    super::note_version(host, &id, &job);
     if record.state == RecordState::Skipped {
         publish(host, "skipped", &record);
         // MC-73: a bot's run skipped over its budget is a ❌ report saying why. MC-84: one skipped because the person put the bot
@@ -410,10 +412,10 @@ fn taken_out(q: &Queued, removed: Option<(&str, &str)>, left: &[(String, String)
 
 /// MC-144: the request of record `id`, which waits in `pane`'s queue, taken out of it and its record stopped (what waited for it may
 /// go on). One that is no longer in the queue is left as it is. MC-440: its own item, never a person's request of the same words.
-pub(crate) fn drop_queued(host: &Arc<Host>, id: &str, pane: &str) {
-    let Some(queued) = super::lock(&QUEUED).get(id).cloned() else { return };
+pub(crate) fn drop_queued(host: &Arc<Host>, id: &str, pane: &str) -> bool {
+    let Some(queued) = super::lock(&QUEUED).get(id).cloned() else { return false };
     if !crate::phone::automation_unqueue(host, pane, &queued.prompt, queued.item.as_deref()) {
-        return;
+        return false;
     }
     super::lock(&QUEUED).remove(id);
     awaiting_start().remove(id);
@@ -422,6 +424,7 @@ pub(crate) fn drop_queued(host: &Arc<Host>, id: &str, pane: &str) {
         publish(host, "finished", &record);
         ended(host, &record);
     }
+    true
 }
 
 /// The prompt sent through the composer's own path; a busy pane queues it (its next run is the record's).

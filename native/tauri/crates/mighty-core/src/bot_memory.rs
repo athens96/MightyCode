@@ -6,6 +6,9 @@
 //! MC-184: beside each bot's notes, one `USER.md` the person writes for every bot (never a bot: no report changes it), told to each
 //! new conversation after the bot's own notes; a tidy draft of a bot's notes (duplicates merged, a note another one holds whole
 //! dropped) shown as a diff and kept only when the person applies it.
+//!
+//! MC-448: the notes the person chose for this bot's new conversations ("새 대화에도 적용", kept by the app beside the display-only
+//! pin): told first and whole within [`APPLIED_BYTES`], never let go for newer notes, never merged away by a tidy.
 
 use crate::automation::outside;
 use crate::shared_memory::sanitize_secrets_in_words;
@@ -18,6 +21,14 @@ pub const NOTE_CHARS: usize = 300;
 pub const MAX_NOTES_A_REPORT: usize = 10;
 /// The most of the notes a new conversation is told, in bytes (the newest ones, in their order).
 pub const PROMPT_BYTES: usize = 6 * 1024;
+
+/// MC-448: the most the chosen notes take of [`PROMPT_BYTES`], as told ([`told_bytes`]); the rest is the newest others'.
+pub const APPLIED_BYTES: usize = 3 * 1024;
+
+/// MC-448: what `note` takes of the told list, in bytes: its line `- note` and the line's end.
+pub fn told_bytes(note: &str) -> usize {
+    note.len() + 3
+}
 
 /// MC-184: the most of `USER.md` kept and told, in bytes.
 pub const USER_BYTES: usize = 4 * 1024;
@@ -129,7 +140,7 @@ impl Notes {
     pub fn parse(text: &str) -> Notes {
         let mut notes = Notes::default();
         for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
-            notes.add(line);
+            notes.add(line, &|_| false);
         }
         notes
     }
@@ -148,19 +159,34 @@ impl Notes {
     }
 
     /// Keeps `text` (one kept already moves to the end), the oldest let go past [`MAX_NOTES`]; whether anything was kept.
-    fn add(&mut self, text: &str) -> bool {
+    /// MC-448: the oldest of those `keep` does not hold go first.
+    fn add(&mut self, text: &str, keep: &dyn Fn(&str) -> bool) -> bool {
         let Some(note) = clean(text) else { return false };
         let same = key(&note);
         self.0.retain(|n| key(n) != same);
         self.0.push(note);
-        let over = self.0.len().saturating_sub(MAX_NOTES);
+        let mut over = self.0.len().saturating_sub(MAX_NOTES);
+        let mut i = 0;
+        while over > 0 && i < self.0.len() {
+            if keep(&self.0[i]) {
+                i += 1;
+            } else {
+                self.0.remove(i);
+                over -= 1;
+            }
+        }
         self.0.drain(..over);
         true
     }
 
     /// Keeps each of `texts`; how many were kept.
     pub fn remember<S: AsRef<str>>(&mut self, texts: &[S]) -> usize {
-        texts.iter().take(MAX_NOTES_A_REPORT).filter(|t| self.add(t.as_ref())).count()
+        self.remember_keeping(texts, &|_| false)
+    }
+
+    /// MC-448: [`Notes::remember`], the notes `keep` holds let go last.
+    pub fn remember_keeping<S: AsRef<str>>(&mut self, texts: &[S], keep: &dyn Fn(&str) -> bool) -> usize {
+        texts.iter().take(MAX_NOTES_A_REPORT).filter(|t| self.add(t.as_ref(), keep)).count()
     }
 
     /// Drops each note that says exactly one of `texts` (case and spaces aside); how many went.
@@ -174,11 +200,19 @@ impl Notes {
     /// MC-184: the tidy draft: notes that say the same (by their letters and digits) kept once, as the newest of them, and a note
     /// whose words another, longer note holds whole left out for that one. Nothing is added or reworded; the order stays.
     pub fn tidy(&self) -> Notes {
+        self.tidy_keeping(&|_| false)
+    }
+
+    /// MC-448: [`Notes::tidy`] that leaves every note `keep` holds as it is: one that says the same as a kept note goes instead.
+    pub fn tidy_keeping(&self, keep: &dyn Fn(&str) -> bool) -> Notes {
         let mut once: Vec<(String, String)> = Vec::new();
         for note in &self.0 {
             let key = tidy_key(note);
             if !key.is_empty() {
-                once.retain(|(k, _)| *k != key);
+                if !keep(note) && once.iter().any(|(k, n)| *k == key && keep(n)) {
+                    continue;
+                }
+                once.retain(|(k, n)| *k != key || keep(n));
             }
             once.push((key, note.clone()));
         }
@@ -186,6 +220,7 @@ impl Notes {
         let held = |i: usize| {
             let me = &padded[i];
             !me.trim().is_empty()
+                && !keep(&once[i].1)
                 && padded.iter().enumerate().any(|(j, other)| j != i && other.len() > me.len() && other.contains(me.as_str()))
         };
         Notes(once.iter().enumerate().filter(|(i, _)| !held(*i)).map(|(_, (_, note))| note.clone()).collect())
@@ -193,18 +228,36 @@ impl Notes {
 
     /// The list a new conversation is told: the newest notes within [`PROMPT_BYTES`], the oldest of them first; None without any.
     pub fn for_prompt(&self) -> Option<String> {
+        self.for_prompt_keeping(&|_| false)
+    }
+
+    /// MC-448: [`Notes::told`] as the list a new conversation is told; None without any.
+    pub fn for_prompt_keeping(&self, applied: &dyn Fn(&str) -> bool) -> Option<String> {
+        let told = self.told(applied);
+        (!told.is_empty()).then(|| told.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// MC-448: the notes a new conversation is told, whole (never cut): first the ones `applied` holds, in their order, within
+    /// [`PROMPT_BYTES`]; then the newest others in the room left, the oldest of them first. The person's preview is this list.
+    pub fn told(&self, applied: &dyn Fn(&str) -> bool) -> Vec<String> {
         let mut bytes = 0;
-        let mut kept: Vec<String> = Vec::new();
-        for note in self.0.iter().rev() {
-            let line = format!("- {note}");
-            bytes += line.len() + 1;
+        let mut first: Vec<&String> = Vec::new();
+        for note in self.0.iter().filter(|n| applied(n)) {
+            if bytes + told_bytes(note) <= PROMPT_BYTES {
+                bytes += told_bytes(note);
+                first.push(note);
+            }
+        }
+        let mut recent: Vec<&String> = Vec::new();
+        for note in self.0.iter().rev().filter(|n| !applied(n)) {
+            bytes += told_bytes(note);
             if bytes > PROMPT_BYTES {
                 break;
             }
-            kept.push(line);
+            recent.push(note);
         }
-        kept.reverse();
-        (!kept.is_empty()).then(|| kept.join("\n"))
+        recent.reverse();
+        first.into_iter().chain(recent).cloned().collect()
     }
 }
 
@@ -314,6 +367,42 @@ mod tests {
             ]
         );
         assert!(diff(&[], &[]).is_empty());
+    }
+
+    /// MC-448: the chosen notes are told first and whole however many newer notes there are; the told list is the preview.
+    #[test]
+    fn chosen_notes_are_told_first_and_never_crowded_out() {
+        let mut notes = Notes::parse("결과는 세 줄로 요약하기 🙂\nold fact");
+        for n in 0..32 {
+            notes.remember(&[format!("{n:03} {}", "가".repeat(80))]);
+        }
+        let chosen = |n: &str| n.starts_with("결과는");
+        let told = notes.told(&chosen);
+        assert_eq!(told[0], "결과는 세 줄로 요약하기 🙂", "the chosen one first");
+        assert!(!notes.told(&|_| false).iter().any(|n| chosen(n)), "without the choice the oldest is crowded out");
+        assert!(told.iter().map(|n| told_bytes(n)).sum::<usize>() <= PROMPT_BYTES);
+        assert!(told.iter().all(|n| notes.list().contains(n)), "whole notes only");
+        let text = notes.for_prompt_keeping(&chosen).unwrap();
+        assert_eq!(text, told.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join("\n"), "the preview is what is told");
+        assert_eq!(notes.for_prompt_keeping(&|_| false), notes.for_prompt(), "nothing chosen is as before");
+    }
+
+    /// MC-448: past [`MAX_NOTES`] the chosen notes are let go last; a tidy leaves them as they are.
+    #[test]
+    fn chosen_notes_outlive_newer_notes_and_a_tidy() {
+        let mut notes = Notes::parse("summarise in three lines\nfirst plain");
+        let chosen = |n: &str| n == "summarise in three lines";
+        for n in 0..MAX_NOTES + 5 {
+            notes.remember_keeping(&[format!("fact {n}")], &chosen);
+        }
+        assert_eq!(notes.list().len(), MAX_NOTES);
+        assert_eq!(notes.list()[0], "summarise in three lines");
+        assert!(!notes.list().contains(&"first plain".to_string()));
+        let notes = Notes::parse("summarise in three lines\nSummarise in three lines.\nthree lines\nsummarise in three lines please");
+        let tidy = notes.tidy_keeping(&chosen);
+        assert!(tidy.list().contains(&"summarise in three lines".to_string()), "{:?}", tidy.list());
+        assert!(!tidy.list().contains(&"Summarise in three lines.".to_string()), "the same words as a chosen note go");
+        assert!(!notes.tidy().list().contains(&"summarise in three lines".to_string()), "without the choice it is merged");
     }
 
     /// MC-184: a note as kept holds no secret any more, so a draft made of kept notes passes the check again.

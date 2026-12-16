@@ -43,6 +43,8 @@ pub fn job_row(l: &Locale, job: &Job, next: Option<DateTime<Utc>>, last: Option<
         "canDryRun": job.approved && job.error.is_none(),
         "why": why,
         "last": last.map(|r| json!({ "state": r.state.name(), "at": r.fired_at })),
+        // MC-440: the coming fire the person skipped with 이번만 건너뛰기 (RFC 3339).
+        "skipped": crate::automation::skipped_fire(&job.key),
     })
 }
 
@@ -285,6 +287,48 @@ pub fn register(methods: &mut Registry) {
         };
         Ok(match ran {
             Ok((job, outcome)) => run_answer(&host.locale, &job.action().bot().unwrap_or_default(), &outcome),
+            Err(error) => json!({ "error": error }),
+        })
+    });
+    // MC-441: what a report's 다시 실행 would start, before it does: the job, where, what it does, what changed and what blocks it.
+    methods.add("botReportRerunPreview", |host: Arc<Host>, args| async move {
+        let report = arg(&args, "id").and_then(|id| crate::bot_report::find(&host, id));
+        let Some((record, job)) = report.and_then(|r| Some((r.record?, r.job))) else {
+            return Ok(json!({ "error": host.locale.get("automation.retry.gone") }));
+        };
+        // MC-439: never another job's run than the one the card names.
+        if let (Some(kept), Some(job)) = (crate::automation::record(&record), job)
+            && kept.name != job
+        {
+            return Ok(json!({ "error": host.locale.get("bot.report.rerunMismatch") }));
+        }
+        Ok(crate::automation::retry_preview(&host, &record).unwrap_or_else(|error| json!({ "error": error })))
+    });
+    // MC-440: 이번만 건너뛰기 (`at`: the coming fire), or with `undo` the skip taken back.
+    methods.add("botHomeSkipOnce", |host: Arc<Host>, args| async move {
+        let Some(job) = job_of(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "key").unwrap_or_default()) else {
+            return Ok(json!({ "error": host.locale.get("automation.retry.gone") }));
+        };
+        if args.get("undo").and_then(Value::as_bool).unwrap_or(false) {
+            crate::automation::unskip_once(&host, &job.key);
+            return Ok(json!({ "ok": true }));
+        }
+        Ok(match crate::automation::skip_once(&host, &job.key, arg(&args, "at").unwrap_or_default()) {
+            Ok(()) => json!({ "ok": true }),
+            Err(error) => json!({ "error": error }),
+        })
+    });
+    // MC-440: 이 요청 취소: one run of the bot's that waits for its turn, taken out alone.
+    methods.add("botHomeCancelWaiting", |host: Arc<Host>, args| async move {
+        let (pane, record) = (arg(&args, "paneId").unwrap_or_default(), arg(&args, "record").unwrap_or_default());
+        let handle = host.view().snapshot.session(pane).and_then(|p| p.bot.as_ref().map(|b| b.handle.clone()));
+        let jobs = handle.map(|h| crate::automation::jobs_of_bot(&h)).unwrap_or_default();
+        let mine = crate::automation::record(record).is_some_and(|r| is_of(&jobs, &r));
+        if !mine {
+            return Ok(json!({ "error": host.locale.get("automation.retry.gone") }));
+        }
+        Ok(match crate::automation::cancel_waiting(&host, record) {
+            Ok(()) => json!({ "ok": true }),
             Err(error) => json!({ "error": error }),
         })
     });

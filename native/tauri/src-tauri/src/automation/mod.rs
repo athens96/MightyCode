@@ -518,7 +518,7 @@ pub async fn set_paused(host: &Arc<Host>, on: bool, stop: bool) -> usize {
         pause::plan(&records, &awaiting_start())
     };
     for (id, pane) in plan().queued {
-        fire::drop_queued(host, &id, &pane);
+        let _ = fire::drop_queued(host, &id, &pane);
     }
     let mut stopped = 0;
     // Planned again: one that started meanwhile is a run now.
@@ -597,6 +597,161 @@ fn slots(jobs: &[Job]) -> Vec<Slot> {
         .collect()
 }
 
+/// MC-441: a job's version: a short digest of its spec (what it does, where and when), never its words.
+pub fn job_version(job: &Job) -> String {
+    use sha2::{Digest, Sha256};
+    let spec = match &job.item {
+        Item::Schedule(s) => serde_json::to_vec(s),
+        Item::Trigger(t) => serde_json::to_vec(t),
+    }
+    .unwrap_or_default();
+    let digest = Sha256::new().chain_update(job.workspace_path.as_bytes()).chain_update(&spec).finalize();
+    digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+/// MC-441: keeps the version of the job record `id` ran; versions of records no longer kept go when the list grows.
+pub(crate) fn note_version(host: &Host, id: &str, job: &Job) {
+    let version = job_version(job);
+    let kept: Option<HashSet<String>> = with_state(|state| state.run_versions.len() >= 2 * mighty_core::automation::records::MAX_RECORDS)
+        .then(|| lock(&automation().history).records.iter().map(|r| r.id.clone()).collect());
+    with_state(|state| {
+        if let Some(kept) = &kept {
+            state.run_versions.retain(|id, _| kept.contains(id));
+        }
+        state.run_versions.insert(id.to_string(), version);
+    });
+    save_state(host);
+}
+
+/// MC-441: what a 다시 실행 of `record` would start, said before it does: the job, where, what it does, what changed since that run
+/// (`changes`: it may still run) and what stops it now (`blocked`: it must not run until that is fixed). Nothing starts here.
+pub fn retry_preview(host: &Arc<Host>, record_id: &str) -> Result<serde_json::Value, String> {
+    let l = host.locale;
+    let runnable: Vec<Job> = jobs().into_iter().filter(Job::runnable).collect();
+    let references: Vec<mighty_core::automation::engine::JobRef> = runnable.iter().map(Job::reference).collect();
+    let found = {
+        let history = lock(&automation().history);
+        mighty_core::automation::engine::retry_target(&history, record_id, &references).map(|(job, record)| (job.key.clone(), record))
+    };
+    let (key, record) = found.map_err(|_| l.get("automation.retry.gone"))?;
+    let job = runnable.into_iter().find(|j| j.key == key).ok_or_else(|| l.get("automation.retry.gone"))?;
+    let used = with_state(|state| state.run_versions.get(record_id).cloned());
+    let pane_gone = record.pane.as_deref().is_some_and(|p| host.view().snapshot.session(p).is_none());
+    let folder_gone = !job.workspace_path.is_empty() && !std::path::Path::new(&job.workspace_path).is_dir();
+    let (changes, blocked) = retry_changes(
+        &l,
+        RetryLook {
+            used: used.as_deref(),
+            now: &job_version(&job),
+            pane_gone,
+            folder_gone,
+            held: held_words(&l, &job, paused()),
+            budget: fire::over_budget(host, &job),
+        },
+    );
+    let event = (record.kind != "schedule").then(|| mighty_core::automation::watch::TriggerEvent {
+        title: record.reason.clone(),
+        url: record.event_url.clone(),
+        ..Default::default()
+    });
+    Ok(serde_json::json!({
+        "name": job.name(),
+        "workspace": job.workspace_name,
+        "folder": job.workspace_path,
+        "what": policy::what_words(&l, &job, event.as_ref()),
+        "subject": (record.kind != "schedule").then(|| record.reason.clone()),
+        "firedAt": record.fired_at,
+        "same": changes.is_empty(),
+        "changes": changes,
+        "blocked": blocked,
+    }))
+}
+
+/// MC-441: what a 다시 실행 looks at.
+pub(crate) struct RetryLook<'a> {
+    /// The version the earlier run used (none for a run from before versions were kept).
+    pub used: Option<&'a str>,
+    pub now: &'a str,
+    pub pane_gone: bool,
+    pub folder_gone: bool,
+    /// Why the job does not run now (off, not approved, paused, …).
+    pub held: Option<String>,
+    /// The budget it would pass.
+    pub budget: Option<String>,
+}
+
+/// MC-441: the changes a 다시 실행 tells (it runs the job as it is now) and what blocks it.
+pub(crate) fn retry_changes(l: &Locale, look: RetryLook<'_>) -> (Vec<String>, Vec<String>) {
+    let mut changes = vec![];
+    match look.used {
+        Some(used) if used != look.now => changes.push(l.get("automation.retryPreview.changedJob")),
+        None => changes.push(l.get("automation.retryPreview.unknownVersion")),
+        _ => {}
+    }
+    if look.pane_gone {
+        changes.push(l.get("automation.retryPreview.paneGone"));
+    }
+    let mut blocked = vec![];
+    if look.folder_gone {
+        blocked.push(l.get("automation.retryPreview.folderGone"));
+    }
+    blocked.extend(look.held);
+    blocked.extend(look.budget);
+    (changes, blocked)
+}
+
+/// MC-440: whether the fire of `key` at `at` is the one the person skipped (once: the mark goes with it). A mark for a fire that
+/// already went by (the app was closed, or the time moved) is dropped without skipping a later one.
+pub(crate) fn skipped_once(marks: &mut HashMap<String, String>, key: &str, at: DateTime<Utc>) -> bool {
+    let Some(mark) = marks.get(key).and_then(|m| DateTime::parse_from_rfc3339(m).ok()).map(|m| m.with_timezone(&Utc)) else {
+        marks.remove(key);
+        return false;
+    };
+    if mark > at {
+        return false;
+    }
+    marks.remove(key);
+    mark == at
+}
+
+/// MC-440: 이번만 건너뛰기: the coming fire `at` of the schedule `key` is skipped, the ones after it stay. Refused (the words why) when it
+/// is not that schedule's next fire any more (it started, or the schedule moved).
+pub fn skip_once(host: &Host, key: &str, at: &str) -> Result<(), String> {
+    let next = next_fires().get(key).copied();
+    let asked = DateTime::parse_from_rfc3339(at).ok().map(|a| a.with_timezone(&Utc));
+    if next.is_none() || next != asked {
+        return Err(host.locale.get("botHome.skipOnce.gone"));
+    }
+    with_state(|state| state.skip_once.insert(key.to_string(), at.to_string()));
+    save_state(host);
+    redraw(host);
+    Ok(())
+}
+
+/// MC-440: 건너뛰기 취소: the skipped fire of `key` runs after all.
+pub fn unskip_once(host: &Host, key: &str) {
+    with_state(|state| state.skip_once.remove(key));
+    save_state(host);
+    redraw(host);
+}
+
+/// MC-440: 이 요청 취소: the run `record` that waits for its turn in its pane's queue, taken out alone (a person's request of the same
+/// words stays). Refused, with words saying what to do instead, once it has started or is gone: it is never shown as cancelled then.
+pub fn cancel_waiting(host: &Arc<Host>, record: &str) -> Result<(), String> {
+    let pane = lock(&automation().history).get(record).filter(|r| !r.state.finished()).and_then(|r| r.pane.clone());
+    let waiting = awaiting_start().contains(record);
+    match pane {
+        Some(pane) if waiting && fire::drop_queued(host, record, &pane) => Ok(()),
+        Some(_) => Err(host.locale.get("botHome.cancel.started")),
+        None => Err(host.locale.get("automation.retry.gone")),
+    }
+}
+
+/// MC-440: the fire of `key` the person skipped, if one is marked.
+pub fn skipped_fire(key: &str) -> Option<String> {
+    with_state(|state| state.skip_once.get(key).cloned())
+}
+
 /// The earliest next fire across all schedules (MC-39's OS wake-up).
 pub fn next_wake() -> Option<DateTime<Utc>> {
     let jobs = jobs();
@@ -655,6 +810,11 @@ async fn scheduler(weak: Weak<Host>) {
             let Some(job) = jobs.iter().find(|j| j.key == found.key()).cloned() else { continue };
             let l = host.locale;
             match found {
+                Due::Fire { at, .. } if with_state(|state| skipped_once(&mut state.skip_once, &job.key, at)) => {
+                    // MC-440: the person skipped this fire alone: a record says so, the next fire runs.
+                    save_state(&host);
+                    fire::skip(&host, &job, l.get("automation.reason.skippedOnce"), Some(at));
+                }
                 Due::Fire { at, late, .. } => {
                     let reason = l.get(if late { "automation.reason.catchUp" } else { "automation.reason.schedule" });
                     let host = host.clone();
@@ -1243,5 +1403,67 @@ mod started_tests {
             started(FireOutcome::OverBudget("오늘 정한 사용 한도에 도달했어요.".into())),
             Err("오늘 정한 사용 한도에 도달했어요.".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod skip_once_tests {
+    use super::skipped_once;
+    use chrono::{DateTime, Utc};
+    use std::collections::HashMap;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&Utc)
+    }
+
+    /// MC-440: 이번만 건너뛰기 skips today's 09:00 fire alone: tomorrow's runs, and another schedule's fire at the same time.
+    #[test]
+    fn a_skipped_fire_is_that_one_alone() {
+        let mut marks: HashMap<String, String> = [("summary".to_string(), "2026-12-16T00:00:00+00:00".to_string())].into();
+        assert!(!skipped_once(&mut marks, "notices", at("2026-12-16T00:00:00Z")), "another schedule runs");
+        assert!(!skipped_once(&mut marks, "summary", at("2026-12-15T00:00:00Z")), "an earlier fire runs, the mark waits");
+        assert!(skipped_once(&mut marks, "summary", at("2026-12-16T00:00:00Z")));
+        assert!(!skipped_once(&mut marks, "summary", at("2026-12-17T00:00:00Z")), "tomorrow runs");
+        assert!(marks.is_empty());
+    }
+
+    /// MC-440: a mark for a fire that went by while the app was closed never skips a later one.
+    #[test]
+    fn a_mark_for_a_fire_gone_by_skips_nothing_later() {
+        let mut marks: HashMap<String, String> = [("summary".to_string(), "2026-12-16T00:00:00Z".to_string())].into();
+        assert!(!skipped_once(&mut marks, "summary", at("2026-12-17T00:00:00Z")));
+        assert!(marks.is_empty());
+        let mut broken: HashMap<String, String> = [("summary".to_string(), "not a time".to_string())].into();
+        assert!(!skipped_once(&mut broken, "summary", at("2026-12-17T00:00:00Z")));
+        assert!(broken.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod retry_preview_tests {
+    use super::{RetryLook, retry_changes};
+    use mighty_core::locale::Locale;
+
+    fn look<'a>() -> RetryLook<'a> {
+        RetryLook { used: Some("v1"), now: "v1", pane_gone: false, folder_gone: false, held: None, budget: None }
+    }
+
+    /// MC-441: a 다시 실행 with nothing changed says so; a changed job, a run from before versions were kept and a pane gone are told
+    /// before it runs; a folder gone, a job held back or a budget passed block it.
+    #[test]
+    fn a_rerun_tells_what_changed_and_what_blocks_it() {
+        let l = Locale::new("ko");
+        assert_eq!(retry_changes(&l, look()), (vec![], vec![]));
+        let (changes, blocked) = retry_changes(&l, RetryLook { now: "v2", ..look() });
+        assert_eq!((changes, blocked), (vec![l.get("automation.retryPreview.changedJob")], vec![]));
+        let (changes, _) = retry_changes(&l, RetryLook { used: None, pane_gone: true, ..look() });
+        assert_eq!(changes, vec![l.get("automation.retryPreview.unknownVersion"), l.get("automation.retryPreview.paneGone")]);
+        let (_, blocked) =
+            retry_changes(&l, RetryLook { folder_gone: true, held: Some("off".into()), budget: Some("over".into()), ..look() });
+        assert_eq!(blocked, vec![l.get("automation.retryPreview.folderGone"), "off".to_string(), "over".to_string()]);
+        for key in ["changedJob", "unknownVersion", "paneGone", "folderGone"] {
+            let words = l.get(&format!("automation.retryPreview.{key}"));
+            assert!(!words.starts_with("automation."), "{key} has words");
+        }
     }
 }
