@@ -75,6 +75,16 @@ pub fn run_row(l: &Locale, record: &RunRecord) -> Value {
     })
 }
 
+/// MC-442: marks the rows of `runs` whose request waits in its pane's queue (`waiting` holds their record ids), so the bot home says
+/// 순서를 기다리는 중 instead of 진행 중.
+pub fn mark_queued(runs: &mut [Value], waiting: &std::collections::HashSet<String>) {
+    for run in runs.iter_mut() {
+        let queued = run.get("id").and_then(Value::as_str).is_some_and(|id| waiting.contains(id))
+            && run.get("state").and_then(Value::as_str) == Some("running");
+        run["queued"] = json!(queued);
+    }
+}
+
 /// Whether `record` is a run of one of `jobs`.
 fn is_of(jobs: &[Job], record: &RunRecord) -> bool {
     jobs.iter().any(|j| j.workspace == record.workspace && j.origin.name() == record.origin && j.name() == record.name)
@@ -227,6 +237,8 @@ fn model(host: &Arc<Host>, pane: &str) -> Value {
     }
     runs.sort_by(|a, b| b.get("at").and_then(Value::as_str).unwrap_or("").cmp(a.get("at").and_then(Value::as_str).unwrap_or("")));
     runs.truncate(MAX_RUNS);
+    // MC-442: a run whose request still waits for its turn in the pane's queue (taken, not started).
+    mark_queued(&mut runs, &crate::automation::awaiting_start());
     json!({
         "pane": pane,
         "handle": bot.handle,
@@ -420,5 +432,19 @@ mod tests {
         assert_eq!(figures[0]["successPercent"], 100);
         assert_eq!(figures[1]["days"], 30);
         assert_eq!(run_row(&l, &mine)["steps"][0]["id"], "check");
+    }
+
+    /// MC-442: a run whose request still waits in its pane's queue says so; a running one, or one that has ended, does not.
+    #[test]
+    fn a_run_waiting_in_its_queue_is_marked_queued() {
+        let mut runs = vec![
+            serde_json::json!({ "id": "r1", "state": "running" }),
+            serde_json::json!({ "id": "r2", "state": "running" }),
+            serde_json::json!({ "id": "r3", "state": "done" }),
+        ];
+        let waiting: std::collections::HashSet<String> = ["r1".to_string(), "r3".to_string()].into();
+        mark_queued(&mut runs, &waiting);
+        let marks: Vec<bool> = runs.iter().map(|r| r["queued"].as_bool().unwrap()).collect();
+        assert_eq!(marks, [true, false, false]);
     }
 }

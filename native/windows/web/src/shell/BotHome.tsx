@@ -5,7 +5,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
-import { headLine, isHome, jobLine, lastWords, metricsLine, runDots, runLine, spentWords, stepsLine, type BotHomeModel, type DryRunResult } from './botHomeRules';
+import {
+  exampleKeys, headLine, isHome, jobLine, lastWords, metricsLine, nowCards, phaseKeys, runDots, runLine, runPhase, spentWords, stepsLine,
+  type BotHomeModel, type DryRunResult,
+} from './botHomeRules';
 import { DryRunResultCard, SnapshotChangesBox } from './botSafetyParts';
 import { scheduleWords } from './botTime';
 import { usePageOverlay } from './overlay';
@@ -42,6 +45,8 @@ export interface BotHomeActions {
   onExportRecipe?: () => void;
   onOpenPane: (pane: string) => void;
   onOpenUrl: (url: string) => void;
+  /** MC-442: put an example sentence in the bot's input (nothing is sent). */
+  onExample?: (text: string) => void;
   onClose: () => void;
 }
 
@@ -64,6 +69,7 @@ export function BotHomeView({
   onDismissDryRun?: () => void;
 }) {
   const { t } = useServices();
+  const now = nowCards(home);
   return (
     <>
       <header className="report-box-head bot-home-head">
@@ -109,7 +115,43 @@ export function BotHomeView({
             ))}
           </section>
         )}
+        {/* MC-442: what stands now: the request, where it is and why, and the one thing to do (none while waiting is all). */}
+        {now.length > 0 && (
+          <section data-testid="bot-home-now">
+            <h3 className="report-day">{t('botHome.now.title')}</h3>
+            {now.map(({ run, phase, action, jobKey }) => (
+              <article key={run.id} className="report-card" data-testid="bot-home-now-card" data-phase={phase}>
+                <div className="report-card-head">
+                  <span className={'tone-dot ' + runDots[run.state]} aria-hidden="true" />
+                  <b>{run.name}</b>
+                  <span className="spacer" />
+                  <span className="report-status" data-testid="bot-home-now-phase">{t(phaseKeys[phase])}</span>
+                </div>
+                {run.why && <p className="bot-home-line">{t('botHome.now.why', { why: run.why })}</p>}
+                {action && (
+                  <div className="report-actions">
+                    {action === 'answer' && run.pane && <button type="button" className="btn primary" data-testid="bot-home-now-answer" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.answer')}</button>}
+                    {action === 'open' && run.pane && <button type="button" className="btn" data-testid="bot-home-now-open" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.open')}</button>}
+                    {action === 'runAgain' && jobKey && <button type="button" className="btn" disabled={busy === jobKey || home.paused} data-testid="bot-home-now-run" onClick={() => actions.onRun(jobKey)}>{t('bot.report.rerun')}</button>}
+                  </div>
+                )}
+              </article>
+            ))}
+          </section>
+        )}
         {thread}
+        {/* MC-442: nothing asked yet: sentences to pick and change before sending. */}
+        {!home.onboarding && home.runs.length === 0 && actions.onExample && (
+          <section data-testid="bot-home-examples">
+            <h3 className="report-day">{t('botHome.examples.title')}</h3>
+            <p className="bot-home-line">{t('botHome.examples.hint')}</p>
+            <div className="report-actions">
+              {exampleKeys.map((key) => (
+                <button key={key} type="button" className="btn" data-testid="bot-home-example" onClick={() => actions.onExample!(t(key))}>{t(key)}</button>
+              ))}
+            </div>
+          </section>
+        )}
         {/* MC-188: a bot just made (every job off, nothing run yet): what it saw where it works, and whether to turn its jobs on. */}
         {home.onboarding && (
           <section data-testid="bot-home-onboarding">
@@ -204,6 +246,7 @@ export function BotHomeView({
               <div className="report-card-head">
                 <span className={'tone-dot ' + runDots[run.state]} aria-hidden="true" />
                 <b>{run.name}</b>
+                <span className="report-card-job" data-testid="bot-home-run-phase">{t(phaseKeys[runPhase(run)])}</span>
                 <span className="spacer" />
                 {run.url && <button type="button" className="link-button" title={run.url} onClick={() => actions.onOpenUrl(run.url!)}>{t('botHome.result')}</button>}
                 {run.pane && <button type="button" className="link-button" onClick={() => actions.onOpenPane(run.pane!)}>{t('notice.go')}</button>}
@@ -347,6 +390,12 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
         },
         onOpenPane: openPane,
         onOpenUrl: (url) => { void bridge.call('openUrl', { url }).catch(() => {}); },
+        onExample: (text) => {
+          store.dispatch({ kind: 'choose', paneId: pane });
+          void bridge.call('selectSession', { id: pane }).catch(() => {});
+          store.dispatch({ kind: 'fill', paneId: pane, text });
+          onClose();
+        },
         onClose,
       }} />
     </aside>

@@ -288,3 +288,20 @@ pub mod scroll {
         Decision { scroll: if near_bottom { Target::Follow } else { Target::None }, reset_board: false }
     }
 }
+
+#[cfg(test)]
+mod queued_receipt_tests {
+    use super::*;
+
+    /// MC-440: a request that waits in a queue keeps the queue item it became, for the host to take out or start that one alone; the
+    /// phone's answer never carries it.
+    #[test]
+    fn a_queued_receipt_keeps_its_item_for_the_host_only() {
+        let receipt = SubmitReceipt::queued("item-7");
+        assert_eq!((receipt.outcome.as_str(), receipt.queue_item.as_deref()), ("queued", Some("item-7")));
+        assert!(receipt.accepted());
+        let reply = serde_json::to_value(receipt.mobile_reply()).unwrap();
+        assert!(!reply.to_string().contains("item-7"), "{reply}");
+        assert_eq!(SubmitReceipt::new("started").queue_item, None);
+    }
+}
