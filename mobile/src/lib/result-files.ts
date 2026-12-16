@@ -3,7 +3,7 @@ import { MAX_RUN_RESULT_FILES, type MobileResultFile } from '@/api/types';
 /**
  * The files a Mighty run's final result names (`MobileMightyRun.resultFiles`). The host
  * finds them with the very rule the desktop's 결과에 나온 파일 panel uses and sends only
- * real files inside the workspace; the phone never reads a path out of the text itself.
+ * real files inside the workspace. Only those entries can be passed to the preview.
  */
 
 /** Rows the list shows before it asks to show the rest. */
@@ -49,6 +49,48 @@ export function parseResultFiles(raw: unknown): MobileResultFile[] | undefined {
     files.push(file);
   }
   return files.length > 0 ? files : undefined;
+}
+
+/**
+ * The text of a local destination and, only on an exact match, the host's file.
+ * A host path may be absolute in the answer but is always relative in resultFiles.
+ * Without its workspace root we cannot tell two absolute paths with the same tail apart.
+ */
+export function resultReference(
+  destination: string,
+  files?: readonly MobileResultFile[],
+  workspacePath?: string,
+): { path: string; file?: MobileResultFile } | undefined {
+  if (!destination || destination.length > MAX_RESULT_FILE_PATH_BYTES * 3 || destination.startsWith('#')) return undefined;
+  // Classify schemes before decoding. An invalid percent escape in a web image
+  // must not turn its URL into a file label or leak an otherwise hidden source.
+  const fileUrl = /^file:\/\/\/(?!\/)/i.test(destination);
+  const drive = /^[a-z]:(?:[/\\]|%5c)/i.test(destination);
+  if (!fileUrl && !drive && /^[a-z][a-z0-9.+-]*:/i.test(destination)) return undefined;
+  let path: string;
+  try {
+    path = decodeURIComponent(fileUrl ? destination.slice('file://'.length) : destination).replace(/\\/g, '/');
+  } catch {
+    return { path: destination };
+  }
+  if (/[\u0000-\u001f\u007f]/.test(path)) return { path: destination };
+  if (fileUrl) path = path.replace(/^\/([A-Za-z]:\/)/, '$1');
+  if (path.startsWith('//')) return undefined;
+  if (path.startsWith('/') || /^[A-Za-z]:\//.test(path)) {
+    if (!workspacePath) return { path };
+    const root = workspacePath.replace(/\\/g, '/').replace(/\/$/, '') + '/';
+    const prefix = path.slice(0, root.length);
+    const matches = /^[A-Za-z]:\//.test(root) ? prefix.toLowerCase() === root.toLowerCase() : prefix === root;
+    if (!matches) return { path };
+    path = path.slice(root.length);
+  }
+  path = path.replace(/^\.\//, '');
+  if (!files?.length || !previewablePath(path)) return { path };
+  // A literal filename ending in a line marker takes precedence, just as on the host.
+  const file = files.find((entry) => entry.path === path);
+  if (file) return { path, file };
+  const withoutLine = path.replace(/(?::|#L)[1-9]\d{0,5}$/, '');
+  return { path, file: withoutLine === path ? undefined : files.find((entry) => entry.path === withoutLine) };
 }
 
 /**
