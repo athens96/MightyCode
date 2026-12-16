@@ -156,3 +156,4 @@ details[open] > summary { margin-bottom:1rem }
  .attention {padding:.75rem 1rem}
  .account input, .listing input,textarea {font-size:16px}
 }
+.inset {padding:1rem;border-radius:10px;background:var(--bg)}

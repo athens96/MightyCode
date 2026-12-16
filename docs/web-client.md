@@ -31,6 +31,7 @@ MC-378 · MC-379 · 검토 기준 0.8.4 (9dc06521). 웹은 기기에 연결하�
 | 대화 | POST sessions/{id}/submit, stop | 실행 · text 또는 빈 객체 | `{accepted:"queued"}`, `{stopped:true}` | 409 대기열·상태 |
 | 봇 | GET bots | 조회 | `{bots:[],reports:[],approvals:[]}` | 404 미지원 |
 | 봇 | POST bots/{handle}/run, sleep, wake, enable, disable | 실행 · run은 예약명, enable·disable은 예약 키, 나머지는 빈 객체. 대화는 해당 창 submit | `{ok:true}` | 404 대상, 409 예약 |
+| 봇 보고 | GET sessions/{id}/runs/{runId} | 조회 · 공개된 창의 실행 ID만 | `{id,sessionId,input,status,result}` | 404 이력 없음 |
 | 봇 승인 | POST bot-approvals/{id}/approve, skip | 응답 · 빈 객체 | `{ok:true}` | 404/409 처리됨 |
 | 루프 | GET loops, loops/{id}/rounds | 조회 · loops | `{enabled:true,loops:[]}` | 404 미지원 |
 | 루프 | POST loops/draft, start | 실행 · loopControl, workspaceId, goal. 시작에 agent, 호스트가 제시한 criteria와 limits | `{id:"l",criteria:[],limits:{}}` | 400 기준·한도, 409 꺼짐 |

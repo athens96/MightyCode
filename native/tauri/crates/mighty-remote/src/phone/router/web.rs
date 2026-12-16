@@ -164,6 +164,22 @@ impl WebRouter {
             ("GET", ["m1", "sessions", id] | ["m1", "sessions", id, "entries"]) => {
                 session(id)?;
             }
+            ("GET", ["m1", "sessions", id, "runs", run]) => {
+                session(id)?;
+                let (inner, id, run) = (inner.clone(), (*id).to_owned(), (*run).to_owned());
+                return blocking(move || {
+                    let pane = inner.session(&id)?;
+                    let row = pane.graph_runs().iter().find(|row| row.id() == run).ok_or_else(not_found)?;
+                    let output =
+                        row.final_output.as_deref().or_else(|| mighty_core::model::answer_entry(row.result_entries()).map(|e| e.text()));
+                    Ok(value_reply(
+                        200,
+                        &json!({"id":row.id(),"sessionId":pane.id(),"status":row.status(),
+                        "input":wire::clean(row.input(),32768),"result":output.map(|text|wire::clean(text,32768))}),
+                    ))
+                })
+                .await;
+            }
             ("POST", ["m1", "workspaces", id, "sessions"]) => {
                 workspace(id)?;
                 check_fields(&input, &["kind", "provider"])?;

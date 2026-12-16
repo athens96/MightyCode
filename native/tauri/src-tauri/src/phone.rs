@@ -1849,6 +1849,23 @@ impl PhoneDesk for Desk {
                 .map_err(|_| MobileError::Failed("the disk cleanup stopped".into()))
         })
     }
+    fn web_bots(&self, scope: &mighty_remote::web::Scope) -> Option<Value> {
+        let host = self.host().ok()?;
+        Some(crate::phone_bots::web::read(&host, &Desk::snapshot_of(&host), scope))
+    }
+    fn web_bot_action(
+        &self,
+        scope: mighty_remote::web::Scope,
+        request: mighty_remote::phone::desk::MobileBotRequest,
+    ) -> BoxFuture<'_, Result<Value, MobileError>> {
+        Box::pin(async move {
+            let host = self.host()?;
+            if host.closing() {
+                return Err(cancelled());
+            }
+            crate::phone_bots::web::act(&host, &Desk::snapshot_of(&host), &scope, request).await
+        })
+    }
     fn bots(&self, allowed: Option<&[String]>) -> Option<Value> {
         let host = self.host().ok()?;
         Some(crate::phone_bots::read(&host, &Desk::snapshot_of(&host), allowed))

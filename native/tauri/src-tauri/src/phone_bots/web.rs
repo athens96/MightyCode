@@ -1,0 +1,170 @@
+//! Browser bot access is narrower than phone access. Reconstruct the allowed rows on every call.
+use super::*;
+use crate::automation::{self, Item, Job, Origin, fire::FireOutcome};
+use mighty_remote::web::Scope;
+
+struct Visible {
+    bot: SidebarBot,
+    workspace: String,
+    jobs: Vec<Job>,
+}
+
+impl Visible {
+    fn scheduled(&self) -> impl Iterator<Item = &Job> {
+        self.jobs.iter().filter(|j| matches!(j.item, Item::Schedule(_)))
+    }
+    fn unique(&self, name: &str) -> Option<&Job> {
+        let mut matches = self.scheduled().filter(|job| job.name() == name);
+        let one = matches.next()?;
+        matches.next().is_none().then_some(one)
+    }
+    fn report(&self, r: &Report) -> bool {
+        r.pane.as_ref() == Some(&self.bot.id) && PaneBot::key(&r.handle) == PaneBot::key(&self.bot.handle)
+    }
+    fn owns(&self, key: &str) -> bool {
+        self.jobs.iter().any(|j| j.key == key)
+    }
+}
+
+fn visible(snapshot: &AppSnapshot, scope: &Scope, jobs: &[Job]) -> Vec<Visible> {
+    sidebar_bots(snapshot)
+        .into_iter()
+        .filter_map(|bot| {
+            let pane = snapshot.bot_pane(&bot.handle)?;
+            if pane.id() != bot.id || !scope.allows_pane(snapshot, pane) {
+                return None;
+            }
+            let workspace = pane.workspace_id().to_owned();
+            let jobs = jobs
+                .iter()
+                .filter(|job| {
+                    let target = job.action().bot();
+                    target.as_ref().is_some_and(|handle| PaneBot::key(handle) == PaneBot::key(&bot.handle))
+                        && (job.workspace == workspace || snapshot.workspace(&job.workspace).is_some_and(|w| scope.allows_workspace(w)))
+                })
+                .cloned()
+                .collect();
+            Some(Visible { bot, workspace, jobs })
+        })
+        .collect()
+}
+
+fn fire_time(
+    job: &Job,
+    times: &std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>,
+    paused: bool,
+) -> Option<chrono::DateTime<chrono::Local>> {
+    times.get(&job.key).filter(|_| job.runnable() && !paused).map(|t| t.with_timezone(&chrono::Local))
+}
+
+pub(crate) fn read(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope) -> Value {
+    let shown = visible(snapshot, scope, &automation::jobs());
+    let now = DateTimeOffset::now();
+    let times = automation::next_fires();
+    let paused = automation::paused();
+    let bots: Vec<_> = shown
+        .iter()
+        .map(|row| {
+            let mut bot = row.bot.clone();
+            let next = row.scheduled().filter_map(|j| Some((fire_time(j, &times, paused)?, j.name()))).min_by_key(|(t, _)| *t);
+            bot.next_run = next.as_ref().map(|(at, _)| at.to_rfc3339());
+            bot.next_job = next.map(|(_, name)| name.into());
+            let jobs = row
+                .scheduled()
+                .map(|job| {
+                    let next = fire_time(job, &times, paused);
+                    json!({"key":job.key,"name":job.name(),"enabled":job.enabled(),"own":job.origin==Origin::App,
+                "next":next.map(|at|at.to_rfc3339()),"runnable":job.runnable()&&!paused&&!bot.asleep&&row.unique(job.name()).is_some()})
+                })
+                .collect::<Vec<_>>();
+            let mut value = bot_value(&PhoneBot {
+                facts: facts(host, snapshot, &bot.id, now),
+                bot,
+                jobs: row.scheduled().map(|j| j.name().to_owned()).collect(),
+                muted: automation::is_muted(&row.bot.id),
+                home: None,
+            });
+            value["schedules"] = Value::Array(jobs);
+            value
+        })
+        .collect();
+    let records = automation::recent(None, mighty_core::automation::records::MAX_RECORDS);
+    let reports: Vec<_> =
+        crate::bot_report::newest(host, usize::MAX, |handle| shown.iter().any(|b| PaneBot::key(&b.bot.handle) == PaneBot::key(handle)))
+            .into_iter()
+            .filter_map(|report| {
+                let row = shown.iter().find(|b| b.report(&report))?;
+                let mut value = report_value(&report);
+                if let Some(run) = &report.run {
+                    value["runId"] = json!(run);
+                }
+                if let Some(id) = &report.record {
+                    let run = records.iter().find(|r| {
+                        &r.id == id
+                            && r.pane.as_ref() == Some(&row.bot.id)
+                            && (r.workspace == row.workspace || snapshot.workspace(&r.workspace).is_some_and(|w| scope.allows_workspace(w)))
+                    })?;
+                    value["run"] = json!({"id":run.id,"name":run.name,"at":run.fired_at,"state":run.state.name()});
+                }
+                Some(value)
+            })
+            .take(MAX_REPORTS)
+            .collect();
+    let approvals = automation::policy::approvals(host)
+        .into_iter()
+        .filter_map(|approval| {
+            let row = shown.iter().find(|b| b.owns(&approval.key))?;
+            let mut value = approval_value(&approval);
+            value["paneId"] = json!(row.bot.id);
+            value["handle"] = json!(row.bot.handle);
+            Some(value)
+        })
+        .collect::<Vec<_>>();
+    json!({"bots":bots,"reports":reports,"approvals":approvals,"paused":paused,
+        "timeZone":chrono::Local::now().format("UTC%:z").to_string()})
+}
+
+pub(crate) async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope, request: MobileBotRequest) -> Result<Value, MobileError> {
+    let action = parse(&request.route, &request.body)?;
+    let shown = visible(snapshot, scope, &automation::jobs());
+    let bot = |handle: &str| shown.iter().find(|b| b.bot.handle == handle).ok_or_else(unknown);
+    let changed = |_why: String| MobileError::Changed;
+    let mut result = json!({"ok":true});
+    match action {
+        BotAction::Sleep { handle, asleep } if scope.execute => {
+            let row = bot(&handle)?;
+            crate::bot::set_asleep(host, &row.bot.id, asleep).await;
+        }
+        BotAction::SetJob { handle, key, on } if scope.execute => {
+            let job = bot(&handle)?.scheduled().find(|j| j.key == key && j.origin == Origin::App).ok_or_else(unknown)?;
+            if job.enabled() != on {
+                automation::set_enabled(host, &job.workspace, false, job.name(), on);
+            }
+        }
+        BotAction::Run { handle, job: Some(name) } if scope.execute => {
+            let row = bot(&handle)?;
+            let job = row.unique(&name).filter(|j| j.runnable() && !row.bot.asleep && !automation::paused()).ok_or(MobileError::Changed)?;
+            // The host's manual path supplies no scheduled_for and leaves the scheduler's clock alone.
+            let outcome = automation::run_now_outcome(host, &job.key).await.map_err(changed)?;
+            result["outcome"] = json!(match outcome {
+                FireOutcome::Started => "started",
+                FireOutcome::Completed(_) | FireOutcome::Emitted(_) => "completed",
+                FireOutcome::Asleep(_) | FireOutcome::OverBudget(_) | FireOutcome::Quiet(_) => "skipped",
+                FireOutcome::Failed(_) => "failed",
+            });
+        }
+        BotAction::Decide { id, run } if scope.respond => {
+            let pending = automation::policy::approvals(host).into_iter().find(|a| a.id == id).ok_or(MobileError::Changed)?;
+            if !shown.iter().any(|b| b.owns(&pending.key)) {
+                return Err(unknown());
+            }
+            automation::policy::decide(host, &id, run).map_err(changed)?;
+        }
+        _ => return Err(unknown()),
+    }
+    host.schedule();
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests;
