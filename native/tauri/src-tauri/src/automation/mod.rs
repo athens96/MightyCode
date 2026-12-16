@@ -933,7 +933,7 @@ pub fn kind_word(locale: &Locale, kind: &str) -> String {
 
 /// The jobs sent to the bot `handle` (heartbeats to `@handle`, of any workspace), in the list's order.
 /// MC-425: every bot name a schedule or trigger calls (as [`PaneBot::key`]), the names a new pane's own name keeps off.
-pub fn called_bots() -> std::collections::HashSet<String> {
+pub fn called_bots() -> HashSet<String> {
     lock(&automation().defs).jobs.iter().filter_map(|j| j.action().bot()).map(|b| PaneBot::key(&b)).collect()
 }
 
@@ -1138,6 +1138,40 @@ mod turn_tests {
         lock(&automation().settings).workspaces.remove(workspace);
         assert_eq!(seen, (Some(false), Some(true)), "a .mighty.yaml job of the same name is its file's");
         assert_eq!(back, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod called_bots_tests {
+    use super::*;
+    use mighty_core::automation::spec::FireMode;
+
+    /// MC-425: the names a heartbeat job calls are the ones a new bot keeps off, as keys (case and `@` aside); a job that opens a
+    /// new pane calls no bot.
+    #[test]
+    fn the_names_heartbeat_jobs_call_are_listed() {
+        let workspace = "called-bots-tests";
+        let job = |name: &str, mode: FireMode, pane: &str| {
+            let action = Action { mode, pane: Some(pane.into()), ..Action::default() };
+            let schedule = ScheduleSpec { name: name.into(), cron: Some("0 9 * * *".into()), action, ..ScheduleSpec::default() };
+            Job {
+                key: Job::key_of(workspace, Origin::App, false, name),
+                workspace: workspace.into(),
+                workspace_name: String::new(),
+                workspace_path: String::new(),
+                origin: Origin::App,
+                approved: true,
+                item: Item::Schedule(schedule),
+                error: None,
+            }
+        };
+        lock(&automation().defs)
+            .jobs
+            .extend([job("latte", FireMode::Heartbeat, "@Latte-Called"), job("fresh", FireMode::New, "@Not-Called")]);
+        let called = called_bots();
+        lock(&automation().defs).jobs.retain(|j| j.workspace != workspace);
+        assert!(called.contains("latte-called"), "{called:?}");
+        assert!(!called.contains("not-called"), "{called:?}");
     }
 }
 

@@ -23,7 +23,9 @@ use crate::methods::text as arg;
 /// Generates a handle not yet taken by any bot on `host`, starting from `base` (e.g. `base-2`, `base-3`).
 pub fn free_handle(host: &Host, base: &str) -> String {
     let view = host.view();
-    let taken = |cand: &str| view.snapshot.bot_pane(cand).is_some();
+    // MC-425: a name a schedule or trigger still calls is taken too (its jobs would become the new bot's).
+    let called = crate::automation::called_bots();
+    let taken = |cand: &str| view.snapshot.bot_pane(cand).is_some() || called.contains(&PaneBot::key(cand));
     let clean = PaneBot::handle_of(base).unwrap_or_else(|| "bot".into());
     if !taken(&clean) {
         return clean;

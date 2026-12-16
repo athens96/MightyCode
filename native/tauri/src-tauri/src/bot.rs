@@ -818,8 +818,10 @@ fn folder_path(text: &str) -> std::path::PathBuf {
 /// A friendly name in the app's language, not taken.
 pub(crate) fn friendly_name(host: &Host) -> String {
     let view = host.view();
-    let taken: std::collections::HashSet<String> =
+    let mut taken: std::collections::HashSet<String> =
         view.snapshot.bots().filter_map(|p| p.bot.as_ref()).map(|b| PaneBot::key(&b.handle)).collect();
+    // MC-425: nor a name a schedule or trigger still calls (a closed bot's jobs are not the new bot's).
+    taken.extend(crate::automation::called_bots());
     let language = crate::methods::chosen_language(view.snapshot.language_preference());
     mighty_core::bot_names::pick(&uuid::Uuid::new_v4().simple().to_string(), language, &taken)
 }
