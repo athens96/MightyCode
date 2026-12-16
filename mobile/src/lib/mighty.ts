@@ -327,7 +327,13 @@ export function runFold(run: MobileMightyRun, newest: boolean): { open: boolean;
  * anything was left out, so the card offers the rest only when there is a rest.
  */
 export function resultPreview(text: string): { preview: string; folded: boolean } {
-  const head = text.split('\n').slice(0, RESULT_PREVIEW_LINES).join('\n').slice(0, RESULT_PREVIEW_CHARS);
+  let head = text.split('\n', RESULT_PREVIEW_LINES).join('\n').slice(0, RESULT_PREVIEW_CHARS);
+  // Cutting inside a destination turns a signed link into raw text or a tappable, partial URL.
+  // Leave the whole link to the folded card's list and the expanded answer.
+  if (head.length === RESULT_PREVIEW_CHARS && text.length > head.length) {
+    head = head.replace(/!?\[[^\]\n]*\]\([^\n)]*$/u, '');
+    if (!/\s/.test(text[RESULT_PREVIEW_CHARS]!)) head = head.replace(/(?:https?:\/\/|www\.)[^\s<>`]*$/i, '');
+  }
   // A cut through an emoji would leave half of it behind as a broken glyph.
   const preview = head.replace(/[\uD800-\uDBFF]$/, '').trimEnd();
   return preview.length < text.trimEnd().length ? { preview: `${preview}…`, folded: true } : { preview: text, folded: false };
@@ -407,7 +413,17 @@ function parseRun(raw: unknown, filtering: boolean): MobileMightyRun | undefined
   const result = blockText(raw.result, MAX_RUN_RESULT);
   if (result.trim().length > 0) run.result = result;
   const resultFiles = parseResultFiles(raw.resultFiles);
-  if (resultFiles) run.resultFiles = resultFiles;
+  if (resultFiles) {
+    run.resultFiles = resultFiles;
+    // An older answer only travels in the main block. Keep it with its links even if that step was trimmed.
+    if (run.omittedBlocks && run.status === 'completed' && !run.result) {
+      const main = parsed.find((block) => block.kind === 'main');
+      if (main?.output?.trim()) run.result = main.output;
+    }
+    if (run.status === 'completed' && typeof raw.resultEntryId === 'string' && raw.resultEntryId.trim()) {
+      run.resultEntryId = raw.resultEntryId;
+    }
+  }
   const returning = parseReturning(raw.returning);
   if (returning) run.returning = returning;
   const progress = notice ? undefined : parseProgress(raw.progress);
@@ -415,6 +431,16 @@ function parseRun(raw: unknown, filtering: boolean): MobileMightyRun | undefined
   const advisor = parseAdvisor(raw.advisor);
   if (advisor) run.advisor = advisor;
   return run;
+}
+
+/** Several turns can contain identical prose. Only a unique host-supplied entry ID connects an answer to its files. */
+export function resultsByEntry(runs: readonly MobileMightyRun[]): ReadonlyMap<string, MobileMightyRun | undefined> {
+  const byEntry = new Map<string, MobileMightyRun | undefined>();
+  for (const run of runs) {
+    const id = run.resultEntryId;
+    if (id) byEntry.set(id, byEntry.has(id) ? undefined : run);
+  }
+  return byEntry;
 }
 
 /**

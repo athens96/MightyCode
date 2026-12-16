@@ -3,7 +3,9 @@ import { Image, Linking, Text } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { AssistantMarkdown } from '@/components/assistant-markdown';
 import { MightyRunList } from '@/components/mighty-blocks';
-import { normalizeMighty, RESULT_PREVIEW_LINES } from '@/lib/mighty';
+import { t } from '@/lib/i18n';
+import { normalizeMighty, RESULT_PREVIEW_CHARS, RESULT_PREVIEW_LINES } from '@/lib/mighty';
+import { RESULT_FILES_FOLDED } from '@/lib/result-files';
 
 function words(node: ReactTestInstance): string {
   return node.children.map((child) => typeof child === 'string' ? child : words(child)).join('');
@@ -212,6 +214,53 @@ describe('result links in the real phone Markdown renderer', () => {
     act(() => renderer.update(createElement(AssistantMarkdown, props)));
     expect(links()).toHaveLength(0);
     expect(words(renderer.root)).toContain('read.md');
+  });
+
+  it('shows hidden web and read-only artifacts below a preview without re-listing visible links or code', () => {
+    const result = [
+      '[이미 보임](https://example.org/first)', ...Array(RESULT_PREVIEW_LINES).fill('줄'),
+      '[문서](https://example.org/doc?sig=42)', '[같은 주소](https://example.org/doc?sig=42)',
+      '[사진](out/photo.png)', '![](sandbox:/mnt/data/첫%20시안.html)', '![](https://cdn.example.org/img?secret=1)',
+      '[![썸네일](https://cdn.example.org/tracker)](https://example.org/design)', '[또](https://example.org/first)',
+      '~~~', '[명령](https://example.org/code)', '~~~',
+    ].join('\n');
+    const runs = normalizeMighty({ style: 'cli', runs: [{ id: 'r1', status: 'completed', blocks: [], result }] })!.runs;
+    act(() => { renderer = TestRenderer.create(createElement(MightyRunList, { runs })); });
+    const shown = words(renderer.root);
+    expect(shown).toMatch(/문서.*photo\.png.*첫 시안\.html.*cdn\.example\.org.*썸네일/s);
+    expect(shown).not.toMatch(/같은 주소|sig=|secret=|tracker|명령/);
+    expect(renderer.root.findAllByType(Image)).toHaveLength(0);
+    expect(openURL).not.toHaveBeenCalled();
+    act(() => links().forEach((item) => item.props.onPress()));
+    expect(openURL.mock.calls).toEqual([
+      ['https://example.org/first'], ['https://example.org/doc?sig=42'],
+      ['https://cdn.example.org/img?secret=1'], ['https://example.org/design'],
+    ]);
+  });
+
+  it('never turns a cut through a signed link into a partial URL or exposes its query in the preview', () => {
+    const url = 'https://example.org/product?sig=' + 'very-long'.repeat(60);
+    const result = '가'.repeat(RESULT_PREVIEW_CHARS - 84) + ' [시안](' + url + ')';
+    const runs = normalizeMighty({ style: 'cli', runs: [{ id: 'r1', status: 'completed', result }] })!.runs;
+    act(() => { renderer = TestRenderer.create(createElement(MightyRunList, { runs })); });
+    expect(words(renderer.root)).not.toContain('sig=');
+    expect(links().map(words)).toEqual(['시안 (example.org)']);
+    act(() => links()[0]!.props.onPress());
+    expect(openURL.mock.calls).toEqual([[url]]);
+  });
+
+  it('caps the hidden links and hands them back to the body on expansion', () => {
+    const paths = Array.from({ length: RESULT_FILES_FOLDED + 2 }, (_, n) => `[시안 ${n}](https://example.org/${n})`);
+    const result = [...Array(RESULT_PREVIEW_LINES).fill('줄'), ...paths].join('\n');
+    const runs = normalizeMighty({ style: 'cli', runs: [{ id: 'r', status: 'completed', result }] })!.runs;
+    act(() => { renderer = TestRenderer.create(createElement(MightyRunList, { runs })); });
+    expect(links()).toHaveLength(RESULT_FILES_FOLDED);
+    expect(links().map(words)).not.toContain(`시안 ${RESULT_FILES_FOLDED} (example.org)`);
+    const more = renderer.root.findAll((item) => typeof item.props.onPress === 'function' && words(item) === t('phone.blocks.resultMore'));
+    act(() => more[0]!.props.onPress());
+    expect(links()).toHaveLength(paths.length);
+    expect(links().map(words)).toEqual(paths.map((_, n) => `시안 ${n}`));
+    expect(openURL).not.toHaveBeenCalled();
   });
 
   it('routes a folded result’s inline link and the file below its fold to the same run', () => {

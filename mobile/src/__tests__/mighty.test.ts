@@ -30,6 +30,7 @@ import {
   requestOrdinals,
   resultCardHeading,
   resultPreview,
+  resultsByEntry,
   resultTitle,
   runHeading,
   runPreview,
@@ -209,6 +210,25 @@ describe('normalizeMighty', () => {
     expect(run?.blocks[0]?.id).toBe('b60');
     expect(run?.blocks.at(-1)?.id).toBe('b259');
     expect(run?.omittedBlocks).toBe(60);
+  });
+
+  it('keeps an older answer and its files visible when the block limit hides its main step', () => {
+    const answer = '[보고서](out/보고서.md)';
+    const blocks = [
+      { id: 'main', kind: 'main', output: answer },
+      ...Array.from({ length: MAX_BLOCKS_PER_RUN }, (_, i) => ({ id: `agent-${i}`, kind: 'agent' })),
+    ];
+    const resultFiles = [{ path: 'out/보고서.md' }];
+    const runs = normalizeMighty({ style: 'cli', runs: [
+      { id: 'previous', blocks, status: 'completed', resultFiles },
+      { id: 'new', blocks, status: 'completed', resultFiles, result: 'full answer' },
+    ] })!.runs;
+    expect(runs[0]!.omittedBlocks).toBe(1);
+    expect(runs[0]!.blocks).toHaveLength(MAX_BLOCKS_PER_RUN);
+    expect(runResult(runs[0]!)).toBe(answer);
+    expect(runs[0]!.resultFiles).toEqual(resultFiles);
+    expect(runFold(runs[0]!, false)).toEqual({ open: true, stepsOpen: false });
+    expect(runResult(runs[1]!)).toBe('full answer');
   });
 
   it('says nothing about omitted blocks when every one of them is there', () => {
@@ -523,6 +543,28 @@ describe('how a request opens in the Mighty view', () => {
 });
 
 describe('the final result of a run', () => {
+  it('only binds verified files to a unique, completed assistant entry', () => {
+    const base = { status: 'completed', input: '시안', blocks: [], resultFiles: [{ path: 'out/card.png' }] };
+    const { runs } = normalizeMighty({
+      runs: [
+        { ...base, id: 'one', resultEntryId: 'answer' },
+        { ...base, id: 'old-host' },
+        { ...base, id: 'two', resultEntryId: 'conflict' },
+        { ...base, id: 'three', resultEntryId: 'conflict' },
+        { ...base, id: 'ongoing', resultEntryId: 'early', status: 'running' },
+        { ...base, id: 'bad-path', resultEntryId: 'outside', resultFiles: [{ path: '../file' }] },
+        { ...base, id: 'bad-id', resultEntryId: ['answer'] },
+      ],
+    })!;
+    const results = resultsByEntry(runs);
+    expect(results.get('answer')?.id).toBe('one');
+    expect(results.get('conflict')).toBeUndefined();
+    expect(results.get('early')).toBeUndefined();
+    expect(results.get('outside')).toBeUndefined();
+    expect(runs[1]?.resultFiles).toEqual(base.resultFiles);
+    expect(runs[6]?.resultEntryId).toBeUndefined();
+  });
+
   const main = (output?: string) => block({ id: 'm', kind: 'main', status: 'completed', output });
 
   it('prefers the full result, then falls back to the request block output', () => {

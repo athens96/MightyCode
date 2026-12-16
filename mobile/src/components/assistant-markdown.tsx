@@ -1,13 +1,13 @@
 import { Component, useMemo, useState, type ReactNode } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import Markdown, { MarkdownIt, renderRules, type ASTNode, type RenderRules } from 'react-native-markdown-display';
+import Markdown, { MarkdownIt, renderRules, stringToTokens, tokensToAST, type ASTNode, type RenderRules } from 'react-native-markdown-display';
 import type { MobileResultFile } from '@/api/types';
 import { fenceLanguage, MAX_FENCE_HIGHLIGHT } from '@/lib/code-fence';
 import { highlight, splitLines, type TokenKind } from '@/lib/highlight';
 import { t } from '@/lib/i18n';
 import { isOpenableLink, prepareMarkdown } from '@/lib/markdown';
-import { resultReference } from '@/lib/result-files';
+import { RESULT_FILES_FOLDED, resultReference } from '@/lib/result-files';
 import { headingFontFamily, monoFontFamily, radius, spacing, usePalette, useStyles, type Palette } from '@/theme';
 
 /**
@@ -272,8 +272,8 @@ function referenceLabel(node: ASTNode): string {
   return node.children.length ? node.children.map(referenceLabel).join('') : node.content;
 }
 
-/** A remote image is a link labelled with its host. It is never loaded in the reply. */
-function remoteImageHost(url: string): string | undefined {
+/** Show a host name without exposing an image's signed query, or following it. */
+function webHost(url: string): string | undefined {
   if (!/^https?:\/\//i.test(url)) return undefined;
   try {
     const target = new URL(url);
@@ -289,17 +289,62 @@ interface ResultLinks {
   onOpenFile?: (file: MobileResultFile) => void;
 }
 
+const external = (url: string) => () => void Linking.openURL(url).catch(() => undefined);
+
+/** Use the answer's own parser to skip fenced examples and keep a linked thumbnail's outer destination. */
+function answerLinks(text: string): Map<string, string> {
+  const links = new Map<string, string>();
+  const collect = (nodes: ASTNode[]) => {
+    for (const node of nodes) {
+      let url: string | undefined;
+      if (node.type === 'link') url = node.attributes.href;
+      if (node.type === 'image') url = node.attributes.src;
+      if (node.type === 'code_inline' && /^https?:\/\/\S+$/i.test(node.content)) url = node.content;
+      if (url) {
+        // An inferred site can be a filename. Only surface explicit web destinations in this list.
+        const label = referenceLabel(node).trim();
+        if (node.markup === 'linkify' && !/^https?:\/\//i.test(label)) continue;
+        if (!links.has(url)) links.set(url, label);
+      } else if (node.children.length) collect(node.children);
+    }
+  };
+  collect(tokensToAST(stringToTokens(prepareMarkdown(text), answerParser)));
+  return links;
+}
+
+/** Verified files already have a row below the card. Keep other links discoverable above "Show all". */
+function hiddenLinks(text: string, preview: string) {
+  if (!/https?:\/\/|\]/i.test(text)) return undefined;
+  const shown = answerLinks(preview);
+  const all = answerLinks(text);
+  for (const url of shown.keys()) all.delete(url);
+  return all;
+}
+
+function foldedLinks(hidden: ReadonlyMap<string, string>, files?: readonly MobileResultFile[], root?: string) {
+  const links = [];
+  for (const [url, label] of hidden) {
+    const host = webHost(url);
+    const local = resultReference(url, files, root);
+    const path = host ?? local?.path;
+    if (local?.file || !path) continue;
+    const title = label && label !== path && !/^https?:\/\//i.test(label) ? label + ' (' + path + ')' : path;
+    links.push({ url, title, onPress: host ? external(url) : undefined });
+    if (links.length === RESULT_FILES_FOLDED) break;
+  }
+  return links;
+}
+
 function referenceRules({ resultFiles, workspacePath, onOpenFile }: ResultLinks): RenderRules {
   const lookup = (target: string) => resultReference(target, resultFiles, workspacePath);
   const insideLink = (parents: ASTNode[]) => parents.some((node) => node.type === 'link' || node.type === 'blocklink');
   const open = (file?: MobileResultFile) => file && onOpenFile ? () => onOpenFile(file) : undefined;
-  const external = (url: string) => () => void Linking.openURL(url).catch(() => undefined);
 
   const reference: NonNullable<RenderRules[string]> = (node, children, parents, styles) => {
     const image = node.type === 'image';
     if (image && insideLink(parents)) return imageRule(node, children, parents, styles);
     const url: string = image ? node.attributes.src : node.attributes.href;
-    const host = image ? remoteImageHost(url) : undefined;
+    const host = image ? webHost(url) : undefined;
     const label = referenceLabel(node).trim() || (host ? t('images.remote') : '');
     // An exact file wins over an inferred domain. An explicit link always uses its destination.
     const inferred = node.markup === 'linkify' && resultFiles?.length ? lookup(label) : undefined;
@@ -405,6 +450,7 @@ export function AssistantMarkdown({
   compact = false,
   selectable = false,
   answer = false,
+  foldedAnswer,
   resultFiles,
   workspacePath,
   onOpenFile,
@@ -414,9 +460,13 @@ export function AssistantMarkdown({
   selectable?: boolean;
   /** A reply can offer remote images as links and open files verified for this run. */
   answer?: boolean;
+  /** Full answer when this is just the head of a result card. */
+  foldedAnswer?: string;
 }) {
   const markdownStyles = useStyles(compact ? compactStyles : regularStyles);
   const prepared = useMemo(() => prepareMarkdown(text), [text]);
+  const hidden = useMemo(() => answer && foldedAnswer ? hiddenLinks(foldedAnswer, text) : undefined, [answer, foldedAnswer, text]);
+  const extraLinks = hidden ? foldedLinks(hidden, resultFiles, workspacePath) : [];
   const displayRules = useMemo(() => {
     const base = selectable ? selectableRules : rules;
     return answer ? { ...base, ...referenceRules({ resultFiles, workspacePath, onOpenFile }) } : base;
@@ -431,6 +481,18 @@ export function AssistantMarkdown({
       >
         {prepared}
       </Markdown>
+      {extraLinks.map(({ url, title, onPress }) => (
+        <Text
+          key={url}
+          numberOfLines={2}
+          ellipsizeMode="middle"
+          accessibilityRole={onPress ? 'link' : undefined}
+          onPress={onPress}
+          style={[markdownStyles.body, onPress && markdownStyles.link]}
+        >
+          {title}
+        </Text>
+      ))}
     </MarkdownBoundary>
   );
 }

@@ -412,6 +412,7 @@ function ResultCard({ run, text, workspacePath, onOpenFile }: {
           answer
           selectable
           text={full ? text : preview}
+          foldedAnswer={folded && !full ? text : undefined}
           resultFiles={run.resultFiles}
           workspacePath={workspacePath}
           onOpenFile={onOpenFile}

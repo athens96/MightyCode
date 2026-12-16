@@ -1,13 +1,16 @@
 import { createElement, type ReactNode } from 'react';
+import { router } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import type { MobileClient } from '@/api/client';
 import type { MobileSavedPrompt, MobileSessionDetail } from '@/api/types';
+import { AssistantMarkdown } from '@/components/assistant-markdown';
 import { resetLanguage, t } from '@/lib/i18n';
 
 let mockParams: Record<string, string> = {};
 let mockClient: Partial<MobileClient> | undefined;
 let mockPanelExpanded = false;
+let mockFileCapabilities: string[] = [];
 let mockSetPanelExpanded: (next: boolean) => void = () => undefined;
 
 jest.mock('expo-secure-store', () => ({
@@ -53,6 +56,7 @@ jest.mock('react-native-gesture-handler', () => {
 jest.mock('@/hooks/use-capabilities', () => ({
   useCapabilities: () => [
     'mighty',
+    ...mockFileCapabilities,
     'roles',
     'settings',
     'status',
@@ -244,6 +248,8 @@ describe('mobile agent session screen layout and tight composer', () => {
   beforeEach(() => {
     mockParams = { hostId: HOST_ID, sessionId: SESSION_ID };
     mockPanelExpanded = false;
+    mockFileCapabilities = [];
+    jest.mocked(router.push).mockClear();
     mockClient = {
       commands: jest.fn(async () => ({ protocol: 1 as const, commands: [] })),
       savedPrompts: jest.fn(async () => SAVED_PROMPTS),
@@ -268,6 +274,85 @@ describe('mobile agent session screen layout and tight composer', () => {
     });
     return renderer!;
   }
+
+  it('opens each final answer in its own workspace and run in both the blocks and log views', async () => {
+    mockFileCapabilities = ['files'];
+    const detail = makeDetail();
+    const text = '[시안](/project/out/화면%20A.html)';
+    const path = 'out/화면 A.html';
+    const ids = ['previous', 'latest'];
+    detail.session.status = 'completed';
+    detail.entries = ['unrelated', ...ids].map((id) => ({
+      id: `answer-${id}`, kind: 'assistant', text, timestamp: detail.session.updatedAt, provider: 'codex',
+    }));
+    detail.mighty!.runs = ids.map((id) => ({
+      id, status: 'completed', input: id,
+      blocks: [{ id: `${id}:main`, kind: 'main', title: id, status: 'completed', output: text }],
+      result: id === 'latest' ? text : undefined,
+      resultEntryId: `answer-${id}`,
+      resultFiles: [{ path }],
+    }));
+    useLiveStore.getState().applyState(HOST_ID, {
+      protocol: 1, revision: 7, hostName: 'Mac', sessions: [detail.session],
+      workspaces: [{ id: 'another', name: 'Other', path: '/other' }, { id: 'ws-1', name: 'Project', path: '/project' }],
+    }, true);
+    useLiveStore.getState().applyDetail(HOST_ID, SESSION_ID, detail, true);
+    const view = await mountScreen();
+    const links = () => view.root.findAllByType(AssistantMarkdown).flatMap((body) =>
+      body.findAllByType(Text).filter((node) => node.props.accessibilityRole === 'link' && node.props.onPress),
+    );
+    function verifyDestinations() {
+      const buttons = links();
+      expect(buttons).toHaveLength(2);
+      jest.mocked(router.push).mockClear();
+      for (const button of buttons) act(() => button.props.onPress());
+      expect(jest.mocked(router.push).mock.calls).toEqual(ids.map((run) => [{
+        pathname: '/host/[hostId]/workspace/[workspaceId]/file',
+        params: { hostId: HOST_ID, workspaceId: 'ws-1', session: SESSION_ID, run, path },
+      }]));
+    }
+    verifyDestinations();
+    const log = view.root.find((node) => node.props.accessibilityLabel === t('phone.session.view.log') && node.props.onPress);
+    act(() => log.props.onPress());
+    expect(view.root.findAllByType(AssistantMarkdown)).toHaveLength(3);
+    verifyDestinations();
+
+    // The same transcript can outlive a host's verification of its files.
+    act(() => useLiveStore.getState().applyDetail(HOST_ID, SESSION_ID, {
+      ...detail, revision: 8, mighty: { ...detail.mighty!, runs: [] },
+    }, true));
+    expect(links()).toHaveLength(0);
+    expect(allTexts(view).join(' ')).toContain('시안');
+  });
+
+  it('never uses the parent folder to guess an absolute link in a child checkout', async () => {
+    mockFileCapabilities = ['files'];
+    const detail = makeDetail();
+    detail.session.parentSessionId = 'parent';
+    const result = '[원본](/project/out/view.html) [작업본](out/view.html)';
+    detail.mighty!.runs = [{
+      id: 'child-run', input: '시안', status: 'completed', result,
+      blocks: [{ id: 'main', kind: 'main', title: '시안', status: 'completed' }],
+      resultFiles: [{ path: 'out/view.html' }],
+    }];
+    useLiveStore.getState().applyState(HOST_ID, {
+      protocol: 1, revision: 1, hostName: 'Mac', sessions: [detail.session],
+      workspaces: [{ id: 'ws-1', name: 'Project', path: '/project' }],
+    }, true);
+    useLiveStore.getState().applyDetail(HOST_ID, SESSION_ID, detail, true);
+    const view = await mountScreen();
+    const links = () => view.root.findAllByType(Text).filter((node) => node.props.accessibilityRole === 'link' && node.props.onPress);
+    expect(links()).toHaveLength(0);
+    expect(allTexts(view)).toContain('view.html');
+    mockFileCapabilities = ['files', 'fileChanges'];
+    act(() => useLiveStore.getState().applyDetail(HOST_ID, SESSION_ID, { ...detail, revision: 8 }));
+    expect(links()).toHaveLength(1);
+    expect(links()[0]!.props.children).toContain('작업본');
+    act(() => links()[0]!.props.onPress());
+    expect(router.push).toHaveBeenCalledWith(expect.objectContaining({
+      params: { hostId: HOST_ID, workspaceId: 'ws-1', session: SESSION_ID, run: 'child-run', path: 'out/view.html' },
+    }));
+  });
 
   it('hides the top background work and session log strips, keeping progress, workflow, and input only', async () => {
     const view = await mountScreen(false);

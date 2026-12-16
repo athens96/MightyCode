@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
-import type { LogActivity, LogEntry } from '@/api/types';
+import type { LogActivity, LogEntry, MobileResultFile } from '@/api/types';
 import { AssistantMarkdown } from '@/components/assistant-markdown';
 import { ProviderMark } from '@/components/provider-mark';
 import { t } from '@/lib/i18n';
@@ -126,7 +126,19 @@ function Speaker({ provider, antigravity }: { provider: string; antigravity: boo
 }
 
 /** `antigravity`: the host runs Antigravity for `gemini` (`hostRunsAntigravity`); else it is named Gemini. */
-export function LogEntryView({ entry, antigravity = true }: { entry: LogEntry; antigravity?: boolean }) {
+export function LogEntryView({
+  entry,
+  antigravity = true,
+  workspacePath,
+  resultFiles,
+  onOpenFile,
+}: {
+  entry: LogEntry;
+  antigravity?: boolean;
+  workspacePath?: string;
+  resultFiles?: readonly MobileResultFile[];
+  onOpenFile?: (file: MobileResultFile) => void;
+}) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
 
@@ -148,7 +160,7 @@ export function LogEntryView({ entry, antigravity = true }: { entry: LogEntry; a
     return (
       <View style={styles.assistant}>
         {entry.provider ? <Speaker provider={entry.provider} antigravity={antigravity} /> : null}
-        <AssistantMarkdown text={entry.text} />
+        <AssistantMarkdown answer text={entry.text} workspacePath={workspacePath} resultFiles={resultFiles} onOpenFile={onOpenFile} />
       </View>
     );
   }

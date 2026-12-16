@@ -106,7 +106,7 @@ import { answeredToast, isPlanRequest, pendingPlan, planAnswerBody } from '@/lib
 import { terminalPromptBody } from '@/lib/terminal-prompt';
 import { PREPEND_HOLD_MS, blocksProgressKey, entriesProgressKey, keyboardEvents } from '@/lib/follow';
 import { hostFiltersBackground } from '@/lib/background-work';
-import { defaultView, isQuietNotice, normalizeMighty } from '@/lib/mighty';
+import { defaultView, isQuietNotice, normalizeMighty, resultsByEntry } from '@/lib/mighty';
 import { resultFileRoute } from '@/lib/result-files';
 import { fillDraft, latestNextActions } from '@/lib/next-actions';
 import { composerRunning, stopVerdict, type StopVerdict } from '@/lib/resync';
@@ -1277,8 +1277,13 @@ export default function SessionScreen() {
     const held = blockHeld ? blockHeld.split('\n') : [];
     return mighty && held.length > 0 ? mighty.runs.filter((run) => !held.includes(run.id)) : (mighty?.runs ?? []);
   }, [mighty, blockHeld]);
-  // A file a result names opens in the workspace's file preview, as a tap in the files browser does.
-  const resultFilesWorkspace = hasCapability(capabilities, 'files') ? session?.workspaceId : undefined;
+  // A worktree or delegated pane can have a different, private root. Only a session-scoped
+  // preview can open its files, and the parent workspace path cannot verify an absolute link.
+  const paneFolder = Boolean(session?.worktree || session?.parentSessionId);
+  const canPreview = hasCapability(capabilities, 'files') && (!paneFolder || hasCapability(capabilities, 'fileChanges'));
+  const resultFilesWorkspace = canPreview ? session?.workspaceId : undefined;
+  const workspacePath = paneFolder ? undefined : hostState?.workspaces.find((workspace) => workspace.id === resultFilesWorkspace)?.path;
+  const logResults = useMemo(() => (blocksShown || !mighty ? undefined : resultsByEntry(mighty.runs)), [blocksShown, mighty]);
   // The run the list belongs to rides along, so the preview's 변경사항 compare with that request's originals.
   const openResultFile = useCallback(
     (file: MobileResultFile, runId: string) => {
@@ -1326,8 +1331,11 @@ export default function SessionScreen() {
     () => (running || terminalPane ? undefined : latestNextActions(entries)),
     [entries, running, terminalPane],
   );
-  // The rows redraw when the next actions move or the host's name for `gemini` arrives.
-  const entriesExtra = useMemo(() => ({ nextActions, antigravity, logStandIns }), [nextActions, antigravity, logStandIns]);
+  // The transcript can stay unchanged while the host verifies the files in a completed answer.
+  const entriesExtra = useMemo(
+    () => ({ nextActions, antigravity, logStandIns, logResults, workspacePath, openResultFile }),
+    [nextActions, antigravity, logStandIns, logResults, workspacePath, openResultFile],
+  );
   /** A fresh object per fill, so filling the same text twice still moves the caret. */
   const [filled, setFilled] = useState<{ end: number } | undefined>(undefined);
   const fillComposer = useCallback(
@@ -1573,6 +1581,7 @@ export default function SessionScreen() {
           {view === 'blocks' && mighty ? (
             <MightyRunList
               runs={shownRuns}
+              workspacePath={workspacePath}
               contentContainerStyle={styles.list}
               headerStyle={styles.listHeader}
               header={headerNode}
@@ -1588,18 +1597,26 @@ export default function SessionScreen() {
               data={entries}
               keyExtractor={(entry) => entry.id}
               extraData={entriesExtra}
-              renderItem={({ item }) =>
-                logStandIns.has(item.id) ? (
-                  <PendingRequestView request={logStandIns.get(item.id)!} look="bubble" />
-                ) : nextActions?.entryId === item.id ? (
+              renderItem={({ item }) => {
+                const pending = logStandIns.get(item.id);
+                if (pending) return <PendingRequestView request={pending} look="bubble" />;
+                const result = logResults?.get(item.id);
+                const entry = (
+                  <LogEntryView
+                    entry={item}
+                    antigravity={antigravity}
+                    workspacePath={workspacePath}
+                    resultFiles={result?.resultFiles}
+                    onOpenFile={result && resultFilesWorkspace ? (file) => openResultFile(file, result.id) : undefined}
+                  />
+                );
+                return nextActions?.entryId === item.id ? (
                   <View>
-                    <LogEntryView entry={item} antigravity={antigravity} />
+                    {entry}
                     <NextActionChips actions={nextActions.actions} onFill={fillComposer} />
                   </View>
-                ) : (
-                  <LogEntryView entry={item} antigravity={antigravity} />
-                )
-              }
+                ) : entry;
+              }}
               contentContainerStyle={styles.list}
               keyboardShouldPersistTaps="handled"
               maintainVisibleContentPosition={holdingPosition || logFollow.detached ? HOLD_FIRST_ROW : undefined}

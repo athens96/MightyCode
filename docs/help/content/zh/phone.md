@@ -75,7 +75,11 @@ Windows 电脑也一样，只是需要一条 Windows 防火墙规则，以免连
 
 在{{ui:phone.session.view.blocks}}视图中，已完成的请求会直接显示请求和{{ui:phone.blocks.finalResult}}。过程步骤折叠为一行，点击即可展开。仍在运行的请求会显示所有步骤。
 
-当结果提到工作区中的文件时，{{ui:phone.blocks.finalResult}}下方会附上{{ui:graph.resultFiles.title}}列表。其中的文件与桌面应用结果旁的列表相同，文件名下方以浅色显示其所在的文件夹。文件较多时只显示前五个，其余的用下方的按钮展开。点击文件即可在工作区文件查看中打开它。该列表只随成功的结果出现；其他电脑上的工作区，或不发送此列表的旧版桌面应用，不会显示它。 如果该文件是此请求更改过的源代码或 Markdown，顶部会出现 {{ui:files.changes.show}} | {{ui:files.changes.full}} 标签，并先显示{{ui:files.changes.show}}：只显示更改的行，附有旧行号和新行号，添加的行为绿色背景，删除的行为红色背景。只有支持此功能的桌面应用才会提供这个视图。
+在{{ui:phone.blocks.finalResult}}中，点按带下划线的文件名或图片即可预览该请求的文件。如果桌面应用发送了回复和文件的对应关系，在{{ui:phone.session.view.log}}中也能使用相同的链接。无法验证的文件只显示名称或路径。只有点按外部图片的链接时，浏览器才会打开图片。折叠长回复时，仍会显示隐藏内容中的网页链接和文件名，最多五项。点按{{ui:phone.blocks.resultMore}}即可查看其余内容。
+
+即使长回复已折叠，你也可以在卡片下方的{{ui:graph.resultFiles.title}}中找到文件。文件名下方显示所在文件夹。列表先显示前五个文件，点按下方按钮可展开其余文件。桌面应用只发送成功请求的文件，优先保留最近请求的文件。其他电脑上的工作区或不发送文件列表的旧版本不会显示此列表。
+
+如果桌面应用支持显示更改，而且这次请求修改了源代码或 Markdown 文件，预览顶部会显示{{ui:files.changes.show}}和{{ui:files.changes.full}}。默认显示更改的行以及新旧行号。新增行显示为绿色，删除行显示为红色。
 
 在桌面应用（Mac 和 Windows）中通过 [Mighty 编排](delegation.md)创建的子窗格，会在会话列表中缩进一级显示在父窗格下方，右侧显示其状态（{{ui:delegation.child.state.reported}}、{{ui:delegation.child.state.merged}} 等）。不发送这些信息的旧版应用中的子窗格，在列表中与普通窗格一样显示。合并或丢弃子窗格无法在手机上进行，只能在桌面应用（Mac 或 Windows）中进行。只有对比运行的子窗格可以在下文的对比结果中合并或丢弃。使用 Antigravity 的桌面应用（Mac 0.4.23 及以上、Windows 0.4.28 及以上）中的 Gemini 窗格显示为 Antigravity（{{ui:badge.beta}}），更旧版本应用中的窗格显示为 Gemini。
 
