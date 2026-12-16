@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { date, w } from './i18n'
 import { Failure, label, pathId, type Session } from './protocol'
@@ -39,6 +39,25 @@ function timeline(entries: Page['entries'], hasMore: boolean): Page {
   const unique = [...new Map(entries.map((entry) => [entry.id, entry])).values()]
   return { entries: unique.slice(-historyLimit), hasMore: hasMore && unique.length < historyLimit }
 }
+
+// Each host snapshot contains fresh objects. Pass the individual fields so unchanged turns compare equal.
+const Turn = memo(function Turn({ kind, text, timestamp, provider }: Page['entries'][number] & { provider: string }) {
+  const speaker =
+    kind === 'user' ? w('you') : kind === 'assistant' ? provider : kind === 'error' ? w('error') : w('system')
+  return (
+    <section className={'turn ' + (kind === 'user' ? 'mine' : kind === 'error' ? 'danger' : '')}>
+      <header className="row">
+        <strong>{speaker}</strong>
+        <small>{date(timestamp)}</small>
+      </header>
+      <Text>{text}</Text>
+    </section>
+  )
+})
+
+const Turns = memo(function Turns({ entries, provider }: { entries: Page['entries']; provider: string }) {
+  return entries.map((entry) => <Turn key={entry.id} {...entry} provider={provider} />)
+})
 
 function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path: string }) {
   const { view, desk, go } = screen
@@ -119,26 +138,7 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
             {task.notice}
           </div>
         )}
-        {entries.map((entry) => (
-          <section
-            key={entry.id}
-            className={'turn ' + (entry.kind === 'user' ? 'mine' : entry.kind === 'error' ? 'danger' : '')}
-          >
-            <header className="row">
-              <strong>
-                {entry.kind === 'user'
-                  ? w('you')
-                  : entry.kind === 'assistant'
-                    ? data.session.provider
-                    : entry.kind === 'error'
-                      ? w('error')
-                      : w('system')}
-              </strong>
-              <small>{date(entry.timestamp)}</small>
-            </header>
-            <Text>{entry.text}</Text>
-          </section>
-        ))}
+        <Turns entries={entries} provider={data.session.provider} />
         {!entries.length && <p className="muted">{w('noResults')}</p>}
         {data.changes.length > 0 && (
           <details className="files">

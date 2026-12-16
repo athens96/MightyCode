@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { Conversation } from './Conversation'
 import { date, w, t } from './i18n'
@@ -86,21 +86,26 @@ export function Workspaces({ screen }: { screen: Screen }) {
   const { view, go, route } = screen
   const { workspaces, sessions } = view.data
   const { sessionId, createIn } = route.section === 'workspaces' ? route : {}
-  const selected = sessions.find((s) => s.id === sessionId)
-  const workspace = workspaces.find((ws) => ws.id === (createIn ?? selected?.workspaceId))
+  const selected = sessionId === undefined ? undefined : sessions.find((s) => s.id === sessionId)
+  const workspaceId = createIn ?? selected?.workspaceId
+  const workspace = workspaceId === undefined ? undefined : workspaces.find((ws) => ws.id === workspaceId)
   const home = () => go({ section: 'workspaces' })
   const query = search.trim().toLocaleLowerCase()
-  const groups = workspaces
-    .map((ws) => ({
-      ws,
-      panes: sessions
-        .filter(
-          (p) =>
-            p.workspaceId === ws.id && [ws.name, p.title, p.provider].join(' ').toLocaleLowerCase().includes(query),
-        )
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    }))
-    .filter(({ ws, panes }) => panes.length || ws.name.toLocaleLowerCase().includes(query))
+  const orderedGroups = useMemo(() => {
+    const rows: { ws: Workspace; panes: State['sessions'] }[] = workspaces.map((ws) => ({ ws, panes: [] }))
+    const byWorkspace = new Map(rows.map(({ ws, panes }) => [ws.id, panes]))
+    for (const pane of sessions) byWorkspace.get(pane.workspaceId)?.push(pane)
+    for (const { panes } of rows) panes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    return rows
+  }, [workspaces, sessions])
+  const groups = query
+    ? orderedGroups
+        .map(({ ws, panes }) => ({
+          ws,
+          panes: panes.filter((p) => [ws.name, p.title, p.provider].join(' ').toLocaleLowerCase().includes(query)),
+        }))
+        .filter(({ ws, panes }) => panes.length || ws.name.toLocaleLowerCase().includes(query))
+    : orderedGroups
   const active = !!(sessionId || createIn)
   if (!workspaces.length && !selected)
     return (
