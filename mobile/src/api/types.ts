@@ -1432,11 +1432,12 @@ export interface MobileMightyRun {
    */
   backgroundWaiting?: number;
   /**
-   * The verified workspace files in a completed answer. Each full `result` can carry `MAX_RUN_RESULT_FILES`;
-   * earlier cards using the main block output share that many more, newest first. Absent when empty.
+   * Each full `result` can carry up to `MAX_RUN_RESULT_FILES` verified files from its own checkout.
+   * Earlier cards share one additional list of that size, newest first, when the reply fits.
+   * Omitted when no files were found or the host predates file lists.
    */
   resultFiles?: MobileResultFile[];
-  /** The matching assistant log entry for these files, when known. Older hosts omit it. */
+  /** The matching final assistant log entry ID, when known and the reply fits. Older hosts omit it. */
   resultEntryId?: string;
   /**
    * The request awaits the notices of background work it started (the host's `BackgroundNoticeRuns.awaitingNotice`):
