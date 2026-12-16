@@ -9,6 +9,7 @@ type Props = { screen: Screen; session: Session; source: string; back: () => voi
 export function Conversation({ screen, session, source, back }: Props) {
   const path = '/m1/sessions/' + pathId(session.id)
   const read = useRead(screen, path, session.revision, detail)
+  const data = read.data?.session.id === session.id ? read.data : undefined
   const { view } = screen
   return (
     <article className="conversation">
@@ -22,45 +23,60 @@ export function Conversation({ screen, session, source, back }: Props) {
         </div>
         <Status session={session} />
       </header>
-      {read.data && read.data.session.id === session.id ? (
-        <>
-          <Transcript screen={screen} path={path} data={read.data} key={view.refresh} />
-          <Composer screen={screen} session={read.data.session} path={path} />
-        </>
+      {data ? (
+        <Transcript screen={screen} path={path} data={data} key={view.refresh} />
       ) : (
         <Loading error={read.error ?? (read.data ? 'protocol' : undefined)} retry={read.retry} />
       )}
+      <Composer screen={screen} session={data?.session} path={path} />
     </article>
   )
 }
 
+// The host keeps 400 entries but sends only the latest 80 in a detail update.
+const historyLimit = 400
+function timeline(entries: Page['entries'], hasMore: boolean): Page {
+  const unique = [...new Map(entries.map((entry) => [entry.id, entry])).values()]
+  return { entries: unique.slice(-historyLimit), hasMore: hasMore && unique.length < historyLimit }
+}
+
 function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path: string }) {
   const { view, desk, go } = screen
-  const [history, show] = useState<Page>()
+  const [history, show] = useState(() => timeline(data.entries, data.hasOlder))
+  const { entries, hasMore } = history
+  const before = hasMore ? entries[0]?.id : undefined
+  const cursor = useRef(before)
   const scroll = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const shift = useRef<number | undefined>(undefined)
   const task = useTask()
-  const entries = [...new Map([...(history?.entries ?? []), ...data.entries].map((e) => [e.id, e])).values()]
-  const before = entries[0]?.id
   useLayoutEffect(() => {
+    show((current) => {
+      // Only join windows that overlap. A complete or disjoint snapshot starts fresh.
+      const start = data.hasOlder ? current.entries.findIndex((entry) => entry.id === data.entries[0]?.id) : -1
+      if (start < 0) return timeline(data.entries, data.hasOlder)
+      return timeline([...current.entries.slice(0, start), ...data.entries], current.hasMore)
+    })
+  }, [data])
+  useLayoutEffect(() => {
+    cursor.current = before
     const element = scroll.current
     if (!element) return
     if (shift.current !== undefined) {
       element.scrollTop = element.scrollHeight - shift.current
       shift.current = undefined
     } else if (follow.current) element.scrollTop = element.scrollHeight
-  }, [history, data])
+  }, [history, before])
   function earlier() {
     if (!before) return
     void task.run(async () => {
       const pageData = await desk.read(view, path + '/entries?before=' + pathId(before) + '&limit=50', page)
+      if (cursor.current !== before) return
       const element = scroll.current
       if (element) shift.current = element.scrollHeight - element.scrollTop
-      show({
-        entries: [...pageData.entries, ...(history?.entries ?? [])],
-        hasMore: pageData.hasMore && pageData.entries.length > 0,
-      })
+      show((current) =>
+        timeline([...pageData.entries, ...current.entries], pageData.hasMore && pageData.entries.length > 0),
+      )
     })
   }
   return (
@@ -95,7 +111,7 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
           follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 70
         }}
       >
-        {(history?.hasMore ?? data.hasOlder) && before && (
+        {before && (
           <div className="center">
             <button onClick={earlier} disabled={task.busy}>
               {w('older')}
@@ -157,17 +173,19 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
   )
 }
 
-function Composer({ screen, session, path }: { screen: Screen; session: Session; path: string }) {
+function Composer({ screen, session, path }: { screen: Screen; session?: Session; path: string }) {
   const [text, setText] = useState('')
   const [confirm, setConfirm] = useState(false)
   const task = useTask()
   const { view, desk } = screen
-  const running = session.status === 'running'
+  const running = session?.status === 'running'
   const large = bytes(text) > 32768
   const allowed = view.info.access.execute
   useEffect(() => {
     if (!running) setConfirm(false)
   }, [running])
+  // Keep the draft and submission lock in this window while a failed read is retried.
+  if (!session) return null
   if (!allowed)
     return (
       <footer className="strip">

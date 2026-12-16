@@ -240,29 +240,39 @@ export class Desk {
     const view = this.view
     if (view.kind !== 'online' || !this.pipe) return Promise.resolve()
     const key = this.receipts.key(view.host, this.pipe)
-    const unresolved = view.receipts.filter((item) => item.state === 'unknown' || item.state === 'pending')
-    this.checking = (async () => {
-      for (const { actionId } of unresolved) {
-        if (!this.active(view.epoch)) return
-        let result: Result
-        try {
-          const checked = await this.read(view, '/m1/requests/' + actionId, receipt)
-          result = { actionId, ...checked }
-        } catch {
-          result = { actionId, state: 'unknown' }
+    this.checking = Promise.resolve().then(async () => {
+      // Another command can lose its reply during a lookup. Check each ID once per pass.
+      const seen = new Set<string>()
+      try {
+        for (;;) {
+          const next = this.active(view.epoch)?.receipts.find(
+            (item) => (item.state === 'unknown' || item.state === 'pending') && !seen.has(item.actionId),
+          )
+          if (!next) return
+          seen.add(next.actionId)
+          await this.checkReceipt(view, key, next.actionId)
         }
-        const active = this.active(view.epoch)
-        if (!active) return
-        if (result.state === 'accepted' || result.state === 'rejected') {
-          this.receipts.forget(key, actionId)
-          void this.refresh(false)
-        }
-        this.show({ ...active, receipts: active.receipts.map((old) => (old.actionId === actionId ? result : old)) })
+      } finally {
+        if (this.active(view.epoch)) this.checking = undefined
       }
-    })().finally(() => {
-      if (this.active(view.epoch)) this.checking = undefined
     })
     return this.checking
+  }
+  private async checkReceipt(view: Connected, key: string, actionId: string) {
+    let result: Result
+    try {
+      const checked = await this.read(view, '/m1/requests/' + actionId, receipt)
+      result = { actionId, ...checked }
+    } catch {
+      result = { actionId, state: 'unknown' }
+    }
+    const active = this.active(view.epoch)
+    if (!active) return
+    if (result.state === 'accepted' || result.state === 'rejected') {
+      this.receipts.forget(key, actionId)
+      void this.refresh(false)
+    }
+    this.show({ ...active, receipts: active.receipts.map((old) => (old.actionId === actionId ? result : old)) })
   }
   dismiss = (view: Connected, id: string) => {
     const active = this.active(view.epoch)
