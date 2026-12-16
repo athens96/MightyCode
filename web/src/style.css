@@ -81,3 +81,6 @@ nav button { justify-content:flex-start; color:var(--muted); gap:.75rem }
  .status { font-size:.78rem; white-space:normal; max-width:42% }
  nav button { padding:.32rem; font-size:.8rem }
 }
+
+.stack { display:grid; gap:1rem; min-width:0 }
+details[open] > summary { margin-bottom:1rem }
