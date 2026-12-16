@@ -11,7 +11,33 @@ section: remote
 
 如果另一台电脑无法运行 Mighty Code，可以把它作为 [SSH 主机](#ssh)在其文件夹中工作。
 
-这些都在 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} 标签中进行。标签顶部有一行说明，下方有 {{ui:settings.remote.shareTitle}} | {{ui:settings.remote.connectTitle}} | {{ui:settings.remote.phoneTab}} 三个标签。内部标签只在应用运行期间被记住。连接手机请参阅[手机远程](phone.md)。
+这些都在 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} 标签中进行。标签顶部有一行说明，下方有 {{ui:settings.remote.shareTitle}} | {{ui:settings.remote.connectTitle}} | {{ui:settings.remote.phoneTab}} | {{ui:settings.web.tab}} 四个标签。内部标签只在应用运行期间被记住。连接手机请参阅[手机远程](phone.md)。
+
+## 在浏览器中使用自己的电脑 {#web}
+
+执行任务的 Mac 或 Windows 电脑需要安装 Mighty Code 0.9.0 或更高版本。Mac 支持 Claude 和 Codex，Windows 支持 Claude。请先在这台电脑上登录所用的智能体。
+
+1. 在应用中打开 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}}，开启 {{ui:settings.web.toggle}}。
+2. 在 {{ui:settings.web.new}} 下选择要共享的工作区和独立机器人。默认只有 {{ui:settings.web.read}} 权限。按需添加 {{ui:settings.web.execute}} 或 {{ui:settings.web.respond}} 权限。
+3. 核实服务运营方提供的 HTTPS 地址。在应用的 {{ui:settings.web.origin}} 中输入相同地址，选择 {{ui:settings.web.account}}。
+4. 在浏览器中直接打开相同地址，使用通行密钥登录。首次注册时，请将恢复码保存在安全的地方。
+5. 在 5 分钟内将应用显示的 12 位代码输入网页。仅当电脑名称和公钥指纹都与应用一致时才确认连接。
+6. 在网页中选择电脑。在应用中核对浏览器名称和共享范围，60 秒内批准。每个新浏览器只需批准一次。
+
+如果只想在当前标签页使用，请在应用中选择 {{ui:settings.web.copy}}。在 5 分钟内粘贴到网页的一次性连接输入框中，然后在应用中批准。刷新或关闭标签页后，这些连接信息会消失。
+
+### 重新连接或撤销访问 {#web-reconnect}
+
+- 发送请求前，请查看顶部的电脑名称和操作系统。所选电脑负责执行任务。关闭标签页后，应用仍会继续已接收的任务。需要回答问题或审批时，应用会等待回复。
+- 电脑休眠或应用退出后无法发送新请求。请唤醒电脑，打开应用并重新连接同一台电脑。如果不确定请求是否已被接收，请在重发前查看运行记录。
+- 在应用中调整各浏览器的共享范围，或选择 {{ui:settings.web.revoke}} 撤销单个浏览器的访问权限。关闭 {{ui:settings.web.toggle}} 会撤销所有浏览器的访问权限。要停止正在执行的任务，请在应用中另行停止。
+- 如需从账号中移除电脑，请在应用中选择 {{ui:settings.web.unlink}}。如果设备丢失，请在另一台设备登录并撤销丢失设备的权限。电脑无法连接认证服务器时，现有证书自签发起最长有效 12 小时。要立即阻止访问，请在电脑上关闭网页连接。
+
+### 账号保存的信息 {#web-data}
+
+认证服务器保存账号标识、通行密钥的公开信息、恢复码的哈希值、会话和设备信息。设备信息包括名称、操作系统、标识、公钥和最后联系时间。认证记录保存 30 天。浏览器和电脑之间的任务内容采用端到端加密。
+
+在网页上删除账号会一并删除服务器上的相关设备、会话和认证记录。备份会在 7 天内销毁。电脑上的工作记录会保留。请求支持时，只需提供网页构建版本、应用和浏览器版本、连接阶段与错误类型。请勿发送连接信息、恢复码或对话。
 
 ## 准备 {#prepare}
 - 在两台电脑上安装 Mighty Code。

@@ -35,6 +35,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use zeroize::Zeroizing;
 
+mod web;
 use crate::identity::{AuthDecision, AuthPolicy, AuthRefusal, AuthRequest, Identity, PendingRegistration};
 use crate::relay::cipher::{self, MAXIMUM_FRAME, MAXIMUM_PLAINTEXT, RelayCipher};
 
@@ -121,6 +122,7 @@ pub const GENERIC_REFUSAL: &str = "unauthorized";
 /// What a connection reads of its host (the relay host's shared half).
 pub(crate) trait ConnectionHost: Send + Sync + 'static {
     fn identity(&self) -> &Identity;
+    fn web(&self) -> Option<Arc<crate::web::Service>>;
     fn allow_legacy(&self) -> bool;
     /// Computers may register now (this PC shares with paired computers: "페어링한 컴퓨터의 연결 받기" on while sharing).
     fn desktops_allowed(&self) -> bool;
@@ -166,6 +168,7 @@ pub(crate) struct Connection {
     pub peer: Option<IpAddr>,
     authenticated: AtomicBool,
     device: Mutex<Option<MobileDevice>>,
+    web: Mutex<Option<Arc<web::Peer>>>,
     cancel: watch::Sender<bool>,
     done: watch::Sender<bool>,
     outbox: Mutex<Option<mpsc::Sender<Outgoing>>>,
@@ -189,6 +192,7 @@ impl Connection {
             peer,
             authenticated: AtomicBool::new(false),
             device: Mutex::new(None),
+            web: Mutex::new(None),
             cancel: watch::channel(false).0,
             done: watch::channel(false).0,
             outbox: Mutex::new(None),
@@ -317,6 +321,7 @@ impl Connection {
         if hello.get("type").and_then(serde_json::Value::as_str) != Some("hello") || version != Some(1) {
             return Err(Ended);
         }
+        let wants_web = hello.get("web").and_then(serde_json::Value::as_i64) == Some(1);
         let wants_fs = hello.get("fs").and_then(serde_json::Value::as_i64) == Some(1);
         let b64 = base64::engine::general_purpose::STANDARD;
         let text = |name: &str| hello.get(name).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
@@ -349,6 +354,9 @@ impl Connection {
         ready.begin_object();
         ready.prop_str("type", Some("ready"));
         ready.prop_int("v", 1);
+        if wants_web && wants_fs && !self.direct {
+            ready.prop_int("web", 1);
+        }
         ready.prop_str("serverKey", Some(&host.identity().public_key()));
         ready.prop_str("nonce", Some(&b64.encode(nonce)));
         if let Some(eph) = &host_eph_pub {
@@ -361,9 +369,11 @@ impl Connection {
         let plaintext = cipher.open(&auth).map_err(|_| Ended)?;
         // A frame that is not JSON reads as an empty object, so it is refused as malformed (generically and counted on the direct
         // path) rather than ending the connection unanswered.
+        let auth_value = serde_json::from_slice::<serde_json::Value>(&plaintext).unwrap_or_default();
+        let web = wants_web || auth_value["role"] == "web";
         let request = AuthRequest::from_bytes(&plaintext);
         // A phone while the phone remote is off is turned away before its auth is read, so nothing is registered or touched.
-        if !request.desktop && !host.phones_allowed() {
+        if !web && !request.desktop && !host.phones_allowed() {
             let close = tokio_tungstenite::tungstenite::protocol::CloseFrame {
                 code: PHONES_OFF_CLOSE.into(),
                 reason: tokio_tungstenite::tungstenite::Utf8Bytes::from_static("host offline"),
@@ -371,53 +381,79 @@ impl Connection {
             let _ = tokio::time::timeout_at(deadline, sink.send(Message::Close(Some(close)))).await;
             return Err(Ended);
         }
-        let desktop = request.desktop;
-        let policy = AuthPolicy { allow_legacy: host.allow_legacy(), allow_desktops: host.desktops_allowed() };
-        let decision = host.identity().authorize(&request, policy).map_err(|_| Ended)?;
-
         // From here every frame is sealed by the one writer.
         let (outbox, inbox) = mpsc::channel(OUTBOX);
         *lock(&self.outbox) = Some(outbox);
         tasks.spawn(writer(sink, cipher.clone(), inbox, self.clone()));
-        let decision = match decision {
-            AuthDecision::Pending(pending) => self.approval(&*host, &pending, &mut stream).await?,
-            decided => decided,
-        };
-
-        let device_id = match decision {
-            AuthDecision::Refused(refusal) => {
-                if self.direct
-                    && let Some(peer) = self.peer
-                {
-                    host.record_direct_failure(peer);
+        let device_id = if web {
+            let admitted = if self.direct || !wants_web || !wants_fs || auth_value["role"] != "web" || auth_value["type"] != "auth" {
+                Err(crate::web::Refusal::Invalid)
+            } else if let Some(service) = host.web() {
+                let (challenge, key) = (b64.encode(nonce), b64.encode(&client_key));
+                let result = self.web_auth(&service, &auth_value, &challenge, &key);
+                tokio::select! {
+                    result = result => result,
+                    () = async { while next(&mut stream).await.is_ok() {} } => return Err(Ended),
                 }
-                let reason = if self.direct { GENERIC_REFUSAL } else { refusal.reason() };
-                let mut out = JsonOut::new();
-                out.begin_object();
-                out.prop_str("type", Some("auth_error"));
-                out.prop_str("reason", Some(reason));
-                out.end_object();
-                self.send_and_wait(out.finish().into_bytes()).await;
-                return Err(Ended);
+            } else {
+                Err(crate::web::Refusal::Disabled)
+            };
+            match admitted {
+                Ok(id) => {
+                    tasks.spawn(self.clone().watch_web());
+                    id
+                }
+                Err(error) => {
+                    let reason = if self.direct { GENERIC_REFUSAL } else { error.reason() };
+                    self.send_and_wait(serde_json::json!({"type":"auth_error","reason":reason}).to_string().into_bytes()).await;
+                    return Err(Ended);
+                }
             }
-            // Settled above: a pending registration comes back allowed or refused.
-            AuthDecision::Pending(_) => return Err(Ended),
-            AuthDecision::Accepted { device_id, device_token } => {
-                let name = host.identity().devices().into_iter().find(|d| d.id == device_id).map(|d| d.name).unwrap_or_default();
-                *lock(&self.device) = Some(MobileDevice { client_id: device_id.clone(), name, direct: self.direct, desktop });
-                self.authenticated.store(true, Ordering::SeqCst);
-                let mut out = JsonOut::new();
-                out.begin_object();
-                out.prop_str("type", Some("auth_ok"));
-                out.prop_str("hostName", Some(&host.host_name()));
-                out.prop_str("hostId", Some(&host.identity().host_id()));
-                out.prop_str("appVersion", Some(&host.app_version()));
-                out.prop_strings("capabilities", Some(&host.capabilities()));
-                out.prop_strings("direct", Some(&host.direct_endpoints()));
-                out.prop_str("deviceToken", device_token.as_deref());
-                out.end_object();
-                self.send(out.finish().into_bytes()).await;
-                device_id
+        } else {
+            let desktop = request.desktop;
+            let policy = AuthPolicy { allow_legacy: host.allow_legacy(), allow_desktops: host.desktops_allowed() };
+            let decision = host.identity().authorize(&request, policy).map_err(|_| Ended)?;
+
+            let decision = match decision {
+                AuthDecision::Pending(pending) => self.approval(&*host, &pending, &mut stream).await?,
+                decided => decided,
+            };
+
+            match decision {
+                AuthDecision::Refused(refusal) => {
+                    if self.direct
+                        && let Some(peer) = self.peer
+                    {
+                        host.record_direct_failure(peer);
+                    }
+                    let reason = if self.direct { GENERIC_REFUSAL } else { refusal.reason() };
+                    let mut out = JsonOut::new();
+                    out.begin_object();
+                    out.prop_str("type", Some("auth_error"));
+                    out.prop_str("reason", Some(reason));
+                    out.end_object();
+                    self.send_and_wait(out.finish().into_bytes()).await;
+                    return Err(Ended);
+                }
+                // Settled above: a pending registration comes back allowed or refused.
+                AuthDecision::Pending(_) => return Err(Ended),
+                AuthDecision::Accepted { device_id, device_token } => {
+                    let name = host.identity().devices().into_iter().find(|d| d.id == device_id).map(|d| d.name).unwrap_or_default();
+                    *lock(&self.device) = Some(MobileDevice { client_id: device_id.clone(), name, direct: self.direct, desktop });
+                    self.authenticated.store(true, Ordering::SeqCst);
+                    let mut out = JsonOut::new();
+                    out.begin_object();
+                    out.prop_str("type", Some("auth_ok"));
+                    out.prop_str("hostName", Some(&host.host_name()));
+                    out.prop_str("hostId", Some(&host.identity().host_id()));
+                    out.prop_str("appVersion", Some(&host.app_version()));
+                    out.prop_strings("capabilities", Some(&host.capabilities()));
+                    out.prop_strings("direct", Some(&host.direct_endpoints()));
+                    out.prop_str("deviceToken", device_token.as_deref());
+                    out.end_object();
+                    self.send(out.finish().into_bytes()).await;
+                    device_id
+                }
             }
         };
         host.authenticated();
@@ -533,11 +569,19 @@ async fn handle<H: ConnectionHost>(
         }
     }
     let _slot = Slot(connection.clone(), id.clone());
-    if connection.cancelled() || !host.identity().contains(&device_id, host.allow_legacy()) {
+    if connection.cancelled() {
         return;
     }
-    let Some(device) = lock(&connection.device).clone() else { return };
-    let route = host.handler().handle(device, method, path, body);
+    let browser = lock(&connection.web).clone();
+    let route = if let Some(peer) = browser {
+        peer.request(method, path, body)
+    } else {
+        if !host.identity().contains(&device_id, host.allow_legacy()) {
+            return;
+        }
+        let Some(device) = lock(&connection.device).clone() else { return };
+        host.handler().handle(device, method, path, body)
+    };
     // The route on a task of its own: a panic is a 500, never the connection's end; dropping this request (the connection ended)
     // aborts it.
     struct Abort(tokio::task::AbortHandle);
@@ -556,6 +600,10 @@ async fn handle<H: ConnectionHost>(
             return;
         }
     };
+    if connection.web_revoked() {
+        connection.close_web().await;
+        return;
+    }
     let frame = reply_frame(&id, &reply);
     // A reply the relay would close the connection for is refused instead, so the phone is told and keeps its tunnel.
     if frame.len() > MAXIMUM_PLAINTEXT {
@@ -597,7 +645,10 @@ async fn writer<S>(
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     while let Some(outgoing) = inbox.recv().await {
-        let sealed = (outgoing.plaintext.len() <= MAXIMUM_PLAINTEXT).then(|| cipher.seal(&outgoing.plaintext).ok()).flatten();
+        // A decision may have been withdrawn while the reply waited in the bounded outbox.
+        let revoked = connection.web_revoked();
+        let plaintext = if revoked { br#"{"type":"revoked"}"#.as_slice() } else { outgoing.plaintext.as_slice() };
+        let sealed = (plaintext.len() <= MAXIMUM_PLAINTEXT).then(|| cipher.seal(plaintext).ok()).flatten();
         let written = match sealed {
             Some(frame) => sink.send(Message::binary(frame)).await.is_ok(),
             None => false,
@@ -605,7 +656,7 @@ async fn writer<S>(
         if let Some(sent) = outgoing.sent {
             let _ = sent.send(written);
         }
-        if !written {
+        if revoked || !written {
             connection.cancel();
             break;
         }

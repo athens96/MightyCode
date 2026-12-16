@@ -1,0 +1,124 @@
+{
+  "computers": [
+    {
+      "serverId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "Studio",
+      "platform": "darwin",
+      "publicKey": "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=",
+      "lastSeen": 1797400800000
+    },
+    {
+      "serverId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "Studio",
+      "platform": "win32",
+      "publicKey": "pX2lOPj9BhRZVfIdJI38CZ7GKOAIWtA90x+jxb8JBj0=",
+      "lastSeen": 1797400800000
+    }
+  ],
+  "info": {
+    "protocol": 1,
+    "web": 1,
+    "capabilities": [
+      "bots",
+      "loops",
+      "loopControl"
+    ],
+    "agents": [
+      "claude",
+      "codex"
+    ],
+    "access": {
+      "read": true,
+      "execute": true,
+      "respond": true
+    }
+  },
+  "state": {
+    "protocol": 1,
+    "revision": 4,
+    "botsRevision": 1,
+    "loopsRevision": 2,
+    "workspaces": [
+      {
+        "id": "w1",
+        "name": "Atlas"
+      }
+    ],
+    "sessions": [
+      {
+        "id": "s1",
+        "workspaceId": "w1",
+        "title": "Review",
+        "kind": "claude",
+        "provider": "codex",
+        "model": "default",
+        "status": "running",
+        "revision": 1,
+        "pendingPermissions": 0,
+        "pendingQuestions": 1,
+        "queued": 0,
+        "terminal": false,
+        "updatedAt": "2026-12-16T06:00:00Z"
+      },
+      {
+        "id": "s2",
+        "workspaceId": "w1",
+        "title": "Check",
+        "kind": "claude",
+        "provider": "codex",
+        "model": "default",
+        "status": "error",
+        "revision": 2,
+        "pendingPermissions": 0,
+        "pendingQuestions": 0,
+        "queued": 0,
+        "terminal": false,
+        "updatedAt": "2026-12-16T06:00:00Z"
+      },
+      {
+        "id": "s3",
+        "workspaceId": "w1",
+        "title": "Build",
+        "kind": "claude",
+        "provider": "codex",
+        "model": "default",
+        "status": "completed",
+        "revision": 3,
+        "pendingPermissions": 0,
+        "pendingQuestions": 0,
+        "queued": 0,
+        "terminal": false,
+        "updatedAt": "2026-12-16T06:00:00Z"
+      }
+    ]
+  },
+  "empty": {
+    "protocol": 1,
+    "revision": 1,
+    "workspaces": [],
+    "sessions": []
+  },
+  "actions": [
+    {
+      "actionId": "00112233-4455-4677-8899-aabbccddeeff",
+      "input": {
+        "text": "Check Atlas"
+      }
+    }
+  ],
+  "outcomes": [
+    {
+      "state": "pending"
+    },
+    {
+      "state": "rejected",
+      "status": 409
+    },
+    {
+      "state": "accepted",
+      "status": 202,
+      "runId": "r1",
+      "entryId": "e1"
+    }
+  ]
+}

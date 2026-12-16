@@ -1,0 +1,109 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import fixture from '../../native/contracts/fixtures/web-0.9.json'
+import { Desk } from '../src/desk'
+import { computer, Failure, type ConnectionEvents, type Pipe } from '../src/protocol'
+import { z } from 'zod'
+
+afterEach(() => vi.unstubAllGlobals())
+const mac = computer.parse(fixture.computers[0])
+const win = computer.parse(fixture.computers[1])
+function online(desk: Desk) {
+  const view = desk.snapshot()
+  if (view.kind !== 'online') throw new Error('not online')
+  return view
+}
+
+test('a dropped reply stores only an opaque lookup, reload queries this device on this computer and never retries work', async () => {
+  const storage = new Map<string, string>()
+  vi.stubGlobal('sessionStorage', {
+    getItem: (key: string) => storage.get(key),
+    setItem: (key: string, v: string) => storage.set(key, v),
+    removeItem: (key: string) => storage.delete(key),
+  })
+  const paths: string[] = []
+  let current = 'device-a',
+    id = ''
+  const connect = async (_: unknown, events: ConnectionEvents): Promise<Pipe> => ({
+    device: current,
+    close() {},
+    async request(method, path, body) {
+      paths.push(method + ' ' + path)
+      if (method === 'POST') {
+        id = z.object({ actionId: z.uuidv4() }).parse(body).actionId
+        events.closed(new Failure('offline'))
+        throw new Failure('offline')
+      }
+      if (path.endsWith('/info')) return fixture.info
+      if (path.endsWith('/state')) return fixture.state
+      expect(path).toBe('/m1/requests/' + id)
+      return { state: 'accepted', runId: 'run-1', status: 202 }
+    },
+  })
+  const desk = new Desk(connect)
+  await desk.select(mac)
+  const old = online(desk)
+  await expect(desk.command(old, '/m1/sessions/s1/submit', { text: 'private message' })).rejects.toMatchObject({
+    reason: 'unknown',
+  })
+  expect(desk.snapshot()).toMatchObject({ kind: 'error', unconfirmed: true })
+  expect(storage.size).toBe(1)
+  expect([...storage.values()].join()).not.toContain('private message')
+  const reloaded = new Desk(connect)
+  await reloaded.select(win)
+  expect(online(reloaded).receipts).toEqual([])
+  current = 'device-b'
+  await reloaded.select(mac)
+  expect(online(reloaded).receipts).toEqual([])
+  current = 'device-a'
+  await reloaded.select(mac)
+  expect(online(reloaded).receipts).toMatchObject([{ actionId: id, state: 'accepted', runId: 'run-1' }])
+  await expect(desk.command(old, '/m1/sessions/s1/submit', {})).rejects.toMatchObject({ reason: 'offline' })
+  expect(paths.filter((p) => p.includes('/requests/'))).toHaveLength(1)
+  expect(paths.filter((p) => p.startsWith('POST'))).toHaveLength(1)
+  expect(storage.size).toBe(0)
+})
+
+test('revision reversal rechecks capabilities and invalidates details while equal notifications do no work', async () => {
+  let notify: ConnectionEvents['notify'] = () => {}
+  let version = 4
+  const paths: string[] = []
+  const desk = new Desk(async (_, events) => {
+    notify = events.notify
+    return {
+      close() {},
+      request: async (_, path) => {
+        paths.push(path)
+        if (path.endsWith('/info')) return { ...fixture.info, access: { read: true, execute: false, respond: false } }
+        return { ...fixture.state, revision: version }
+      },
+    }
+  })
+  await desk.select(mac)
+  notify({ scope: 'state', revision: 4 })
+  expect(paths).toHaveLength(2)
+  version = 6
+  notify({ scope: 'state', revision: 6 })
+  await vi.waitFor(() => expect(online(desk).data.revision).toBe(6))
+  expect(online(desk).refresh).toBe(0)
+  version = 1
+  notify({ scope: 'state', revision: 1 })
+  await vi.waitFor(() => expect(online(desk).refresh).toBe(1))
+  await expect(desk.command(online(desk), '/m1/sessions/s1/stop', {})).rejects.toMatchObject({ reason: 'denied' })
+  expect(paths).toEqual(['/m1/info', '/m1/state', '/m1/state', '/m1/info', '/m1/state'])
+})
+test('an old selection can neither send a command nor update a detail during A → B → A', async () => {
+  const answer = Promise.withResolvers<unknown>()
+  const desk = new Desk(async () => ({
+    close() {},
+    request: async (_, path) =>
+      path.endsWith('/info') ? fixture.info : path.endsWith('/state') ? fixture.state : answer.promise,
+  }))
+  await desk.select(mac)
+  const original = online(desk)
+  const read = desk.read(original, '/m1/sessions/s1', z.string())
+  await desk.select(win)
+  await desk.select(mac)
+  answer.resolve('old secret')
+  await expect(read).rejects.toMatchObject({ reason: 'gone' })
+  await expect(desk.command(original, '/m1/sessions/s1/stop', {})).rejects.toMatchObject({ reason: 'offline' })
+})

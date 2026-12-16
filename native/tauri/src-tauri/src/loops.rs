@@ -2703,6 +2703,18 @@ pub async fn start_in_workspace(
     limits: Limits,
     after: After,
 ) -> Result<LoopRecord, String> {
+    start_from(host, workspace_id, (agent, model, false), goal, criteria, limits, after).await
+}
+
+pub(crate) async fn start_from(
+    host: &Arc<Host>,
+    workspace_id: &str,
+    (agent, model, web): (&str, Option<String>, bool),
+    goal: &str,
+    criteria: Vec<Criterion>,
+    limits: Limits,
+    after: After,
+) -> Result<LoopRecord, String> {
     let l = host.locale;
     if !enabled(host) {
         return Err(l.get("loop.host.error.off"));
@@ -2719,10 +2731,21 @@ pub async fn start_in_workspace(
     if criteria.iter().any(|c| c.check.kind == CheckKind::VerifyConfig) && !ctx.approved {
         return Err(l.get("loop.host.check.notApproved"));
     }
+    if web {
+        if !ctx.workspace.is_local() || ctx.workspace.is_bot_home() {
+            return Err(l.get("loop.host.error.workspace"));
+        }
+        let current = ctx.clone();
+        let fresh = tauri::async_runtime::spawn_blocking(move || proposed(&current, &l)).await.unwrap_or_default();
+        // Match every field, including the command, directory, level and approved config name.
+        if !criteria.iter().all(|c| fresh.contains(c)) {
+            return Err(l.get("loop.host.error.criteriaChanged"));
+        }
+    }
     let agent = if agent.trim().is_empty() { "claude" } else { agent.trim() };
     let title = l.get_with("loop.host.bot.title", &[("title", &loops::title_from_goal(goal.trim()))]);
     // MC-136: its own worktree or no loop: it never falls back to the folder the person works in.
-    let (pane, task) = crate::phone::loop_create(host.clone(), workspace_id.to_string(), agent, model, title)
+    let (pane, task) = crate::phone::loop_create(host.clone(), workspace_id.to_string(), agent, model, title, web)
         .await
         .map_err(|(_, reason)| l.get_with("loop.host.error.worktree", &[("reason", &reason)]))?;
     let handle = crate::bot::friendly_name(host);
@@ -3349,6 +3372,10 @@ pub async fn pause(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
 }
 
 pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
+    resume_from(host, id, false).await
+}
+
+pub(crate) async fn resume_from(host: &Arc<Host>, id: &str, web: bool) -> Result<LoopRecord, String> {
     let l = host.locale;
     // MC-246: refusing resume when the Loops switch is off ensures phone and desktop callers
     // cannot restart agent work while the feature is disabled.
@@ -3356,6 +3383,9 @@ pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
         return Err(l.get("loop.host.error.off"));
     }
     let mut record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
+    if web && record.state != LoopState::Paused {
+        return Err(l.get("loop.host.error.notPaused"));
+    }
     let driven = match lock(&LIVE).get_mut(id) {
         Some(live) => {
             live.control = Control::Go;
@@ -3372,7 +3402,7 @@ pub async fn resume(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
         return Ok(record);
     }
     // MC-208: one the person stopped (or whose turn ended badly) goes on too: the person fixed it in the bot's pane meanwhile.
-    let ended = resumable_end(&record);
+    let ended = !web && resumable_end(&record);
     if record.state != LoopState::Paused && !ended {
         return Err(l.get("loop.host.error.notPaused"));
     }

@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -214,6 +214,7 @@ pub(crate) struct Shared {
     disposed: AtomicBool,
     /// This PC shares with paired computers: the link runs even while the phone remote is off.
     desktops: AtomicBool,
+    web: OnceLock<Arc<crate::web::Service>>,
     /// Set when a pre-`host-auth` relay refuses query-less sockets with 4400/4401, falling back to query-string `hostToken`.
     query_auth: AtomicBool,
     table: Mutex<Table>,
@@ -281,6 +282,7 @@ impl RelayHost {
                 generation: AtomicU64::new(0),
                 disposed: AtomicBool::new(false),
                 desktops: AtomicBool::new(false),
+                web: OnceLock::new(),
                 query_auth: AtomicBool::new(false),
                 table: Mutex::new(Table { clients: HashMap::new(), reserved: vec![], next_reservation: 1 }),
                 failures: crate::direct::admit::DirectAuthFailures::default(),
@@ -330,10 +332,52 @@ impl RelayHost {
         let before = shared.desktops.swap(on, Ordering::SeqCst);
         let settings = shared.settings();
         // The phone remote's link runs (and stays) either way.
-        if before == on || settings.enabled {
+        if before == on || settings.enabled || shared.web_enabled() {
             return Ok(());
         }
         shared.clone().restart(settings, lifecycle).await
+    }
+
+    /// Installed once at startup, before applying the saved switches.
+    pub fn install_web(&self, service: crate::web::Service) {
+        let _ = self.shared.web.set(Arc::new(service));
+    }
+
+    pub fn web(&self) -> Option<Arc<crate::web::Service>> {
+        self.shared.web.get().cloned()
+    }
+
+    pub fn close_revoked_browsers(&self) {
+        for client in self.shared.clients() {
+            if client.web_revoked() {
+                self.shared.spawn(async move {
+                    client.close_web().await;
+                });
+            }
+        }
+    }
+
+    pub async fn set_web(&self, on: bool) -> Result<(), RelayError> {
+        let shared = &self.shared;
+        let guard = shared.lifecycle.lock().await;
+        if shared.disposed.load(Ordering::SeqCst) {
+            return Err(RelayError::Disposed);
+        }
+        let settings = shared.settings();
+        let before = shared.link_on(&settings);
+        let web = shared.web.get().ok_or(RelayError::Unsaved)?;
+        if on && !shared.web_relay() {
+            return Err(RelayError::InvalidRelay);
+        }
+        web.access.set_enabled(on).map_err(|_| RelayError::Unsaved)?;
+        if !on {
+            let clients = shared.clients();
+            futures_util::future::join_all(clients.iter().filter(|c| c.web_revoked()).map(|c| c.close_web())).await;
+        }
+        if before != shared.link_on(&settings) {
+            shared.clone().restart(settings, guard).await?;
+        }
+        Ok(())
     }
 
     /// Whether paired computers keep the link up ([`RelayHost::set_desktops`]).
@@ -386,7 +430,13 @@ impl RelayHost {
             if shared.disposed.load(Ordering::SeqCst) {
                 return Err(RelayError::Disposed);
             }
+            if let Some(web) = shared.web.get() {
+                web.access.reset().map_err(|_| RelayError::Unsaved)?;
+            }
             shared.identity.rotate().map_err(|_| RelayError::Unsaved)?;
+            if let Some(web) = shared.web.get() {
+                web.access.rebind(shared.identity.server_id());
+            }
             lock(&shared.approvals).clear();
             for client in shared.clients() {
                 client.cancel();
@@ -461,7 +511,7 @@ impl RelayHost {
         out.prop_int("revision", revision);
         out.end_object();
         let frame = out.finish().into_bytes();
-        let clients: Vec<Arc<Connection>> = self.shared.clients().into_iter().filter(|c| c.authenticated()).collect();
+        let clients: Vec<Arc<Connection>> = self.shared.clients().into_iter().filter(|c| c.authenticated() && !c.is_web()).collect();
         futures_util::future::join_all(clients.iter().map(|client| client.send(frame.clone()))).await;
     }
 
@@ -624,7 +674,17 @@ impl Shared {
 
     /// The link runs while the phone remote is on or while paired computers are shared with.
     fn link_on(&self, settings: &MobileRemoteSettings) -> bool {
-        settings.enabled || self.desktops.load(Ordering::SeqCst)
+        settings.enabled || self.desktops.load(Ordering::SeqCst) || self.web_enabled()
+    }
+
+    fn web_enabled(&self) -> bool {
+        self.web.get().is_some_and(|s| s.access.enabled()) && self.web_relay()
+    }
+
+    // The desktop offers the shipped relay only. A loopback relay remains available to local integration harnesses.
+    fn web_relay(&self) -> bool {
+        let relay = self.relay_for_push();
+        relay == DEFAULT_RELAY || relay.strip_prefix("ws://127.0.0.1:").is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p > 0))
     }
 
     fn direct_endpoints(&self) -> Vec<String> {
@@ -1106,6 +1166,9 @@ impl Shared {
 }
 
 impl ConnectionHost for Shared {
+    fn web(&self) -> Option<Arc<crate::web::Service>> {
+        self.web.get().filter(|_| self.web_relay()).cloned()
+    }
     fn identity(&self) -> &Identity {
         &self.identity
     }

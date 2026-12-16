@@ -1,0 +1,96 @@
+use super::*;
+use crate::phone::router::{MAXIMUM_BODY, WebRouter};
+use crate::web::{Access, Admission, Lease, Refusal, Service};
+use serde_json::{Value, json};
+
+pub(super) struct Peer {
+    access: Arc<Access>,
+    router: WebRouter,
+    lease: Lease,
+}
+
+impl Peer {
+    fn valid(&self) -> bool {
+        self.access.valid(&self.lease)
+    }
+
+    pub(super) fn request(self: Arc<Self>, method: String, path: String, body: Option<Box<RawValue>>) -> BoxFuture<'static, MobileReply> {
+        Box::pin(async move {
+            if !self.valid() {
+                return MobileReply::error(403, "Access revoked.", Some("revoked"));
+            }
+            if body.as_ref().is_some_and(|b| b.get().len() > MAXIMUM_BODY) {
+                return MobileReply::error(413, "Request too large.", None);
+            }
+            let Ok(body) = body.map(|raw| serde_json::from_str::<Value>(raw.get())).transpose() else {
+                return MobileReply::error(400, "Invalid browser request.", None);
+            };
+            self.access.request(&self.lease, &self.router, &method, &path, body).await
+        })
+    }
+}
+
+impl Connection {
+    pub(crate) fn is_web(&self) -> bool {
+        lock(&self.web).is_some()
+    }
+
+    pub(crate) fn web_revoked(&self) -> bool {
+        lock(&self.web).as_ref().is_some_and(|p| !p.valid())
+    }
+
+    pub(crate) async fn close_web(&self) {
+        if !self.web_revoked() {
+            return;
+        }
+        let notice = self.send_and_wait(br#"{"type":"revoked"}"#.to_vec());
+        let _ = tokio::time::timeout(Duration::from_millis(500), notice).await;
+        self.cancel();
+    }
+
+    pub(super) async fn web_auth(&self, service: &Arc<Service>, auth: &Value, nonce: &str, client_key: &str) -> Result<String, Refusal> {
+        let credentials = &auth["credentials"];
+        let admission = if credentials["kind"] == "certificate" {
+            service.access.certificate(credentials, nonce, client_key)?
+        } else {
+            service.access.admit(serde_json::from_value(credentials.clone()).map_err(|_| Refusal::Invalid)?)?
+        };
+        let (lease, token) = match admission {
+            Admission::Ready(lease) => (lease, None),
+            Admission::Pending(pending) => {
+                self.send(br#"{"type":"auth_pending","timeout":60}"#.to_vec()).await;
+                service.access.approve(pending, &service.approve).await?
+            }
+        };
+        if !service.access.valid(&lease) {
+            return Err(Refusal::Revoked);
+        }
+        let id = lease.id.clone();
+        let message = json!({
+            "type":"auth_ok","role":"web","id":id,"expires":lease.expires,
+            "token":token.as_ref().map(|s|s.as_str())
+        });
+        let router = WebRouter::new(&service.router, lease.scope.clone());
+        *lock(&self.web) = Some(Arc::new(Peer { access: service.access.clone(), router, lease }));
+        self.authenticated.store(true, Ordering::SeqCst);
+        self.send(message.to_string().into_bytes()).await;
+        Ok(id)
+    }
+
+    pub(super) async fn watch_web(self: Arc<Self>) {
+        let Some(peer) = lock(&self.web).clone() else { return };
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if !peer.valid() {
+                self.close_web().await;
+                return;
+            }
+            let router = peer.router.clone();
+            if let Ok(Some(revision)) = tokio::task::spawn_blocking(move || router.observe()).await
+                && peer.valid()
+            {
+                self.send(json!({"type":"notify","scope":"state","revision":revision}).to_string().into_bytes()).await;
+            }
+        }
+    }
+}

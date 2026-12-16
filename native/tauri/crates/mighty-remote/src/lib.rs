@@ -39,3 +39,4 @@ pub mod relay;
 pub mod remote;
 pub mod screen;
 pub mod tailscale;
+pub mod web;

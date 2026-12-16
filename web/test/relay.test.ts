@@ -1,0 +1,164 @@
+import { once } from 'node:events'
+import { createHash, hkdfSync } from 'node:crypto'
+import { WebSocketServer } from 'ws'
+import { x25519 } from '@noble/curves/ed25519'
+import { afterEach, expect, test } from 'vitest'
+import { deriveForwardSecretSessionKey, RelayCipher } from '../../mobile/src/api/relay/crypto'
+import { relay } from '../src/protocol'
+import { openTunnel, parseInvitation } from '../src/relay'
+
+const fill = (n: number, value: number) => new Uint8Array(n).fill(value)
+const secret = fill(32, 0x11)
+const ephemeral = fill(32, 0x22)
+const publicKey = x25519.getPublicKey(secret)
+const ephemeralKey = x25519.getPublicKey(ephemeral)
+const serverNonce = fill(16, 0x55)
+const encode = (b: Uint8Array) => Buffer.from(b).toString('base64')
+const invitation = {
+  web: 1,
+  name: 'Studio',
+  serverId: 'a'.repeat(64),
+  platform: 'darwin',
+  publicKey: encode(publicKey),
+  relay,
+  code: 'X'.repeat(43),
+}
+const token = 's'.repeat(43)
+
+test('the browser build matches the mobile and host fs:1 vector', () => {
+  const key = deriveForwardSecretSessionKey({
+    clientSecretKey: fill(32, 0x33),
+    hostStaticPublicKey: publicKey,
+    hostEphemeralPublicKey: ephemeralKey,
+    clientNonce: fill(16, 0x44),
+    serverNonce,
+  })
+  expect(Buffer.from(key).toString('hex')).toBe('49e1f5131039cdaaf2d57605b329b5c034a2aca27343150760e556da99ad9690')
+})
+test('pasted invitations cannot override the relay or inject query parameters', () => {
+  for (const extra of [
+    { relay: relay + '.invalid' },
+    { serverId: 'a&role=server' },
+    { web: 0 },
+    { url: 'https://example.org' },
+  ]) {
+    expect(() => parseInvitation(JSON.stringify({ ...invitation, ...extra }), 'browser')).toThrow('invalid')
+  }
+})
+
+const servers = new Set<WebSocketServer>()
+afterEach(async () => {
+  for (const server of servers) {
+    for (const client of server.clients) client.terminate()
+    await new Promise<void>((done) => server.close(() => done()))
+  }
+  servers.clear()
+})
+
+async function local(mode: 'ok' | 'unsupported' | 'keyChanged' | 'denied') {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  servers.add(server)
+  await once(server, 'listening')
+  const address = server.address()
+  if (typeof address !== 'object' || !address) throw new Error('no address')
+  const wire: string[] = []
+  const kinds: string[] = []
+  server.on('connection', (socket) => {
+    let host: RelayCipher | undefined
+    socket.on('message', (raw, binary) => {
+      wire.push(raw.toString())
+      if (!binary) {
+        const hello = JSON.parse(raw.toString())
+        const client = Buffer.from(hello.clientKey, 'base64')
+        const nonce = Buffer.from(hello.nonce, 'base64')
+        const transcript = createHash('sha256')
+          .update('mighty-relay-fs-v1')
+          .update(client)
+          .update(publicKey)
+          .update(ephemeralKey)
+          .update(nonce)
+          .update(serverNonce)
+          .digest()
+        const shared = Buffer.concat([
+          x25519.getSharedSecret(secret, client),
+          x25519.getSharedSecret(ephemeral, client),
+        ])
+        const key = hkdfSync(
+          'sha256',
+          shared,
+          Buffer.concat([nonce, serverNonce]),
+          Buffer.concat([Buffer.from('mightyclaude-relay-fs-v1'), transcript]),
+          32,
+        )
+        host = new RelayCipher(new Uint8Array(key), 2, 1, true)
+        socket.send(
+          JSON.stringify({
+            type: 'ready',
+            v: 1,
+            web: mode === 'unsupported' ? undefined : 1,
+            serverKey: encode(mode === 'keyChanged' ? ephemeralKey : publicKey),
+            ephemeralKey: encode(ephemeralKey),
+            nonce: encode(serverNonce),
+          }),
+        )
+      } else if (host) {
+        const value = JSON.parse(
+          Buffer.from(host.open(new Uint8Array(Buffer.from(raw.toString('base64'), 'base64')))).toString(),
+        )
+        if (value.type === 'auth') {
+          kinds.push(value.role + '.' + value.credentials.kind)
+          if (mode === 'denied') return socket.send(host.sealJson({ type: 'auth_error', reason: 'denied' }))
+          if (value.credentials.code === invitation.code) socket.send(host.sealJson({ type: 'auth_pending' }))
+          socket.send(
+            host.sealJson({
+              type: 'auth_ok',
+              role: 'web',
+              id: 'Y'.repeat(43),
+              token,
+              expires: Math.floor(Date.now() / 1000) + 300,
+            }),
+          )
+        } else socket.send(host.sealJson({ id: value.id, status: 200, body: { received: value.body } }))
+      }
+    })
+  })
+  const events = {
+    pendingCount: 0,
+    pending() {
+      this.pendingCount++
+    },
+    closed() {},
+    notify() {},
+  }
+  const target = parseInvitation(JSON.stringify(invitation), 'Web test')
+  const connect = () =>
+    openTunnel({
+      ...target,
+      events,
+      signal: new AbortController().signal,
+      open: (url) => {
+        wire.push(url)
+        return new WebSocket(url.replace(relay, 'ws://127.0.0.1:' + address.port))
+      },
+    })
+  return { connect, wire, kinds, events }
+}
+
+test('only ciphertext crosses the relay, reconnect presents a web token', async () => {
+  const { connect, wire, kinds, events } = await local('ok')
+  const pipe = await connect()
+  const body = { text: 'private contents of a task' }
+  expect(await pipe.request('POST', '/m1/sessions/s1/submit', body)).toEqual({ received: body })
+  pipe.close()
+  const second = await connect()
+  second.close()
+  expect(events.pendingCount).toBe(1)
+  expect(kinds).toEqual(['web.pair', 'web.token'])
+  for (const sensitive of [token, invitation.code, body.text, '/m1/sessions', 'Web test'])
+    expect(wire.join('')).not.toContain(sensitive)
+})
+test.each(['keyChanged', 'unsupported', 'denied'] as const)('stops on %s without a role fallback', async (mode) => {
+  const { connect, kinds } = await local(mode)
+  await expect(connect()).rejects.toThrow(mode)
+  expect(kinds).toEqual(mode === 'denied' ? ['web.pair'] : [])
+})

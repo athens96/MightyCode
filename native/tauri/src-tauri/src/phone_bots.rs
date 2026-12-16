@@ -12,6 +12,8 @@
 //! - What starts work (지금 실행, 다시 실행, 실행 on an approval) is refused to a phone paired before device ids (the app update's
 //!   rule); an approval is decided only from inside the app (its push has no buttons), so never from a locked phone's shade.
 
+pub(crate) mod web;
+
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;

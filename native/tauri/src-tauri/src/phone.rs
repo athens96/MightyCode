@@ -607,8 +607,16 @@ pub(crate) async fn loop_create(
     provider: &str,
     model: Option<String>,
     title: String,
+    web: bool,
 ) -> Result<(String, tauri::async_runtime::JoinHandle<()>), (u16, String)> {
-    let created = automation_pane(&host, &workspace_id, provider, model, Some(title));
+    let mut created = automation_pane(&host, &workspace_id, provider, model, Some(title));
+    if web {
+        if !host.view().snapshot.workspace(&workspace_id).is_some_and(|w| w.is_local() && !w.is_bot_home()) {
+            return Err((404, host.locale.get("loop.host.error.workspace")));
+        }
+        created.settings.get_or_insert_with(Default::default).permission_mode = "manual".into();
+        created.ask_target = None;
+    }
     let making = tauri::async_runtime::spawn(crate::pane_worktree::create_in_worktree(host, workspace_id, created));
     making.await.map_err(|error| (500, error.to_string()))?
 }
@@ -1269,7 +1277,7 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
     let body = request_.body.as_object().cloned().unwrap_or_default();
     let text = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_string);
     let id = request_.session_id.clone();
-    if request_.action == "create" {
+    if matches!(request_.action.as_str(), "create" | "web-create") {
         let provider = text("provider").unwrap_or_else(|| "claude".into());
         let created = {
             let view = host.view();
@@ -1282,7 +1290,17 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
                 created_at: Some(time::now_o()),
                 ..RunSession::default()
             };
-            mighty_core::add_pane::inherit(template, view.snapshot.sessions())
+            let mut created = mighty_core::add_pane::inherit(template, view.snapshot.sessions());
+            if request_.action == "web-create" {
+                if !mighty_remote::web::Scope::allows_agent(&provider, m1_platform())
+                    || !view.snapshot.workspace(&id).is_some_and(|w| w.is_local() && !w.is_bot_home())
+                {
+                    return Err(not_found_session());
+                }
+                created.settings.get_or_insert_with(Default::default).permission_mode = "manual".into();
+                created.ask_target = None;
+            }
+            created
         };
         // The phone cannot be asked: the workspace's mode alone decides whether the pane gets its own worktree (W9-I, C#
         // `PaneWorktreePolicy.DecideWithoutAsking`). On a task of its own, so a dropped request never leaves a worktree without its pane.
@@ -1295,8 +1313,17 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
         return Ok(ActionAnswer::Value(json!(made)));
     }
     let pane = mobile_pane(&host, &id)?;
+    if request_.action == "web-submit"
+        && (!mighty_remote::web::Scope::allows_agent(pane.provider(), m1_platform())
+            || pane.settings.as_ref().is_some_and(|s| s.permission_mode == "fullAccess")
+            || pane.mirror.is_some()
+            || pane.ask_target.is_some()
+            || !host.view().snapshot.workspace(pane.workspace_id()).is_some_and(|w| w.is_local()))
+    {
+        return Err(not_found_session());
+    }
     let answer = match request_.action.as_str() {
-        "submit" => ActionAnswer::Receipt(
+        "submit" | "web-submit" => ActionAnswer::Receipt(
             Box::pin(submit(&host, &id, &text("text").unwrap_or_default(), request_.attachments.unwrap_or_default(), false, None)).await?,
         ),
         "prompt-send" => {
@@ -1511,6 +1538,36 @@ fn image_preview(host: &Host, name: &str, bytes: &[u8]) -> MobileImageResult {
 }
 
 impl PhoneDesk for Desk {
+    fn web_changes(&self, pane: &RunSession) -> Vec<String> {
+        let Ok(host) = self.host() else { return Vec::new() };
+        let Some(files) = host.app.try_state::<Arc<crate::files::Files>>() else { return Vec::new() };
+        let Some(root) = self.run_folder(pane.id()) else { return Vec::new() };
+        let mut paths = Vec::new();
+        // Use the same captured edits as the desktop review. A git status in a shared checkout
+        // could mix in a different pane's edits or untracked files from a sibling folder.
+        for run in files.originals.runs(pane.id()).into_iter().take(10) {
+            for path in files.originals.files(pane.id(), &run, &root) {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+                if paths.len() == 100 {
+                    return paths;
+                }
+            }
+        }
+        paths
+    }
+    fn web_host_only(&self, id: &str) -> bool {
+        self.host().ok().and_then(|host| crate::terminal::terminals(&host).ok().and_then(|t| t.prompt(id))).is_some()
+    }
+    fn web_agents(&self) -> Vec<String> {
+        let Ok(host) = self.host() else { return vec![] };
+        wire::PROVIDERS
+            .iter()
+            .filter(|p| host.runs().and_then(|runs| runs.runtime(p)).is_some_and(|r| r.available))
+            .map(|p| p.to_string())
+            .collect()
+    }
     fn snapshot(&self) -> AppSnapshot {
         self.host().map(|h| Desk::snapshot_of(&h)).unwrap_or_default()
     }
@@ -1806,6 +1863,23 @@ impl PhoneDesk for Desk {
                 .map_err(|_| MobileError::Failed("the disk cleanup stopped".into()))
         })
     }
+    fn web_bots(&self, scope: &mighty_remote::web::Scope) -> Option<Value> {
+        let host = self.host().ok()?;
+        Some(crate::phone_bots::web::read(&host, &Desk::snapshot_of(&host), scope))
+    }
+    fn web_bot_action(
+        &self,
+        scope: mighty_remote::web::Scope,
+        request: mighty_remote::phone::desk::MobileBotRequest,
+    ) -> BoxFuture<'_, Result<Value, MobileError>> {
+        Box::pin(async move {
+            let host = self.host()?;
+            if host.closing() {
+                return Err(cancelled());
+            }
+            crate::phone_bots::web::act(&host, &Desk::snapshot_of(&host), &scope, request).await
+        })
+    }
     fn bots(&self, allowed: Option<&[String]>) -> Option<Value> {
         let host = self.host().ok()?;
         Some(crate::phone_bots::read(&host, &Desk::snapshot_of(&host), allowed))
@@ -1838,6 +1912,18 @@ impl PhoneDesk for Desk {
     fn loop_rounds(&self, id: &str, allowed: Option<&[String]>) -> Option<Result<Value, MobileError>> {
         let host = self.host().ok()?;
         Some(crate::phone_loops::rounds(&host, &Desk::snapshot_of(&host), id, allowed))
+    }
+    fn web_loop_action(&self, request: mighty_remote::phone::desk::MobileLoopRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
+        Box::pin(async move {
+            let host = self.host()?;
+            if host.closing() {
+                return Err(cancelled());
+            }
+            let snapshot = Desk::snapshot_of(&host);
+            tauri::async_runtime::spawn(async move { crate::phone_loops::act_from(&host, &snapshot, request, true).await })
+                .await
+                .map_err(|_| MobileError::Failed("the loop action stopped".into()))?
+        })
     }
     fn loop_action(&self, request: mighty_remote::phone::desk::MobileLoopRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
         Box::pin(async move {

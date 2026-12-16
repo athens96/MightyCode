@@ -1,0 +1,58 @@
+# 웹 0.9 인증 서버 운영
+
+[연결 계약](web-client.md) · [배포 도구](../auth/deploy/oracle) · [예전 릴레이 운영 기록](relay-oracle.md)
+
+웹과 인증 API는 하나의 전용 HTTPS 호스트에 둔다. 호스트명이 패스키 RP ID다. 운영팀이 장기 소유한 도메인으로 고정하고, 시험용과 운영용은 도메인·컴파트먼트·키·DB를 각각 분리한다. 예시의 `web.example.org`는 실제 서비스 주소가 아니다. 도메인을 바꾸면 기존 패스키를 그대로 쓸 수 없다. 웹에 배포한 코드가 기기 키로 서명을 요청할 수 있으므로 배포 권한을 서명 키만큼 엄격히 관리한다. Caddy만 외부에서 접속할 수 있다. 릴레이는 기존 Cloudflare 서비스 그대로다.
+
+## 1. 서버 한 대 준비
+
+1. 운영자가 홈 리전·비용·공개 주소·SSH 관리자 한 명의 공인 IP를 확인한다. 별도 컴파트먼트와 최소 권한 프로필로 OCI CLI에 로그인한다. 소스와 명령 인자에 세션 토큰이나 개인 키를 넣지 않는다.
+2. 아래 예시는 계획만 표시한다. 같은 인자에 `--apply`를 붙여 승인한 환경에서만 실행한다. VCN, 인터넷 게이트웨이, 전용 라우팅과 보안 목록, 서브넷, Ubuntu 24.04 A1 한 대와 예약 IP를 생성한다. SSH는 관리자 /32, 인터넷은 TCP 80과 443만 연다. 같은 이름과 태그의 자원을 찾아 재사용한다. 기존 자원이나 다른 VM의 IP를 가져오지 않는다. 용량이 부족하면 다른 가용 도메인을 확인하고 다시 실행한다.
+3. 출력된 IP로 A 레코드를 지정하고 잘못된 AAAA가 없는지 확인한다. 미리 확인한 SSH 호스트 키와 대조한 뒤 접속한다. 검토한 릴리스의 소스를 VM에 준비한다. 웹 릴리스는 데스크톱 앱 업데이트와 따로 올린다.
+
+```sh
+bash auth/deploy/oracle/provision.sh --profile mighty --name mc-web-stage \
+  --compartment "$COMPARTMENT" --ad "$AD" --admin 192.0.2.10/32 --public-key "$HOME/.ssh/mighty-web.pub"
+```
+
+[Oracle의 무료 자원 기준](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)에 따르면 홈 리전 A1 무료분은 월 1,500 OCPU 시간과 9,000 GB 시간, 부트·블록 볼륨은 합계 200 GB다. 이 구성 한 대를 31일 내내 켜면 744 OCPU 시간과 4,464 GB 시간이다. 시험·운영 두 대와 다른 VM의 합계를 확인한다. 무료 범위 안의 해당 연산 비용은 0이며, 초과분과 IP·도메인·백업·전송·감시는 별도 요율을 확인한다. 7일 동안 유휴인 무료 인스턴스는 회수될 수 있다. 운영은 소유자가 Pay As You Go 전환과 가용성 요구를 검토하고 회수가 허용되지 않으면 유료 용량을 선택한다. 무의미한 부하로 회수를 피하지 않는다. [예산 알림](https://docs.oracle.com/en-us/iaas/Content/Billing/Concepts/budgetsoverview.htm)은 예를 들어 월 1달러 예상·실제 지출에 각각 설정한다. 평가 주기는 24시간이고 지출을 강제로 멈추지 않는다.
+
+## 2. 시험 배포와 승격
+
+```sh
+export WEB_HOST=web.example.org RELEASE="$(git rev-parse --short=12 HEAD)"
+sudo env WEB_HOST="$WEB_HOST" RELEASE="$RELEASE" bash auth/deploy/oracle/setup.sh deploy
+node auth/deploy/oracle/verify.mjs "https://$WEB_HOST" "$RELEASE"
+```
+
+- 첫 실행은 Docker Compose, 최초 서명 키, 방화벽, Caddy 자동 TLS와 두 컨테이너를 준비한다. `/var/lib/mighty-web/domain`과 키를 재사용한다. 이미 DB가 있는데 키가 없거나 도메인이 바뀌면 중단한다. 소스가 달라지면 새 릴리스 ID를 쓴다. 컨테이너에 원격 개발 도구나 앱 자격 증명을 넣지 않는다.
+- 시험 환경에서 새 프로필로 패스키 생성·로그인·저장한 복구 코드·해제, Mac과 Windows에서 최초 승인·재접속·철회를 확인한다. 같은 커밋의 검증된 두 이미지를 다이제스트로 대조한 뒤 운영 VM에서 같은 태그로 로드하고 배포한다. 계정·패스키·인증 키를 시험에서 운영으로 복사하지 않는다. 앱에는 운영 주소를 `MIGHTY_WEB_ORIGIN`으로 빌드하거나 앱의 웹 연결 탭에서 직접 지정한다.
+- 운영자는 외부 HTTPS 감시에 `/healthz`의 200과 `{"ok":true}`, 인증서 만료일, `/` 빌드 번호를 등록한다. 1분 간격 3회 실패나 인증서 잔여 14일 미만, 디스크 80% 초과, 백업 24시간 이상 지연 시 담당자에게 알린다. SQLite와 외부 TLS를 둘 다 확인한다. 쿠키, IP, 폼, 응답, 대화, URL 쿼리를 기록하지 않는다. 서버의 이벤트 종류·시간·계정 ID 기록은 30일 뒤 정리한다.
+
+## 3. 복원과 키 교체
+
+- 매일과 배포 직전에 `setup.sh backup`을 실행한다. 실행 중인 SQLite를 스냅샷 API로 읽고 무결성과 외래 키를 검사한다. 파일을 그대로 복사하면 WAL 변경을 잃을 수 있다. 백업은 시간별 이름으로 새로 만들고 기존 파일을 덮어쓰지 않는다. `backups` 볼륨은 일회성 백업 프로세스만 연다. 백업은 운영자 전용 암호화 저장소에 보관하고 7일 후 폐기한다. 삭제·폐기 기록이 복원으로 되살아나지 않도록 복원 전 대조한다.
+- 복원 예행은 격리된 디렉터리에서 Node 24.12 이상으로 `node auth/src/snapshot.ts restore backup.sqlite new.sqlite`를 실행한다. 이 명령은 새 경로에서 세션과 브라우저 키를 폐기하고 연결 중인 코드를 지운다. 기존 파일이나 SQLite 저널이 있으면 덮어쓰지 않는다. `PRAGMA integrity_check`, 계정 수와 연결한 컴퓨터 목록을 확인한다. 실제 장애에는 외부 접근과 앱 웹 연결을 먼저 차단하고 컨테이너를 멈춘 뒤 DB 디렉터리 전체를 따로 보존한다. 빈 디렉터리에 복원하고 오래된 WAL을 섞지 않는다. 패스키로 다시 로그인하고 컴퓨터에서 브라우저를 다시 승인한다. 백업 이후의 계정 삭제, 복구 코드 교체와 컴퓨터 해제 이력을 대조할 수 없으면 계정 데이터를 재공개하지 않는다. 폐기된 인증서가 유효할 가능성이 있으면 키를 교체하고 호스트를 다시 연결한다.
+- `signing.pem`은 P-256 개인 키다. VM의 전용 디렉터리와 별도 암호화 금고만 허용하고 DB와 같은 매체에 백업하지 않는다. 이미지·Git·환경변수·로그에 키 내용을 넣지 않는다. 의심 시 앱 웹 접근과 API를 차단하고 새 키를 만든 뒤 승인된 운영자가 공개키 지문을 대조한다. 호스트는 서명 키가 달라지면 거부한다. 연결 해제와 재연결을 거쳐 새 브라우저를 승인한다. 기존 인증서는 최대 12시간 동안 오프라인 호스트에서 검증될 수 있다. 사고 시 그 기간까지 호스트 웹 접근을 차단한다. 로그아웃이나 계정 기기 해제만으로 네트워크가 끊긴 호스트가 즉시 알 수는 없다.
+
+## 4. 되돌리기
+
+직전 빌드의 두 이미지와 호환되는 DB를 확인한다. `RELEASE`를 이전 태그로 지정해 `setup.sh rollback`을 실행한다. 이 명령은 먼저 백업하고 로컬 이미지만 사용한다. 이전 태그의 `verify.mjs` 결과와 기존 세션의 재인증·조회 전용 제한을 확인한다. DB 스키마가 다르면 먼저 위 복원 절차를 따른다. 웹만 멈추려면 앱의 설정 → 원격 연결 → 웹을 끄고 Caddy의 웹 사이트를 내린다. 폰·컴퓨터 간 기존 릴레이와 로컬 작업을 정지하지 않는다.
+
+## 로컬 검증
+
+```sh
+node scripts/install-web.mjs web
+node scripts/install-web.mjs auth
+(cd web && node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build && node_modules/.bin/vitest run)
+(cd auth && node_modules/.bin/tsc --noEmit && node --test test/*.test.ts)
+python3 -B -m unittest discover -s auth/deploy/oracle/tests
+node auth/deploy/oracle/runtime-check.mjs
+CADDY=/absolute/path/to/caddy node auth/deploy/oracle/local-check.mjs
+```
+
+`runtime-check.mjs`는 임시 DB와 소프트웨어 패스키를 사용해 로그인, 실행 중 백업, 정상 종료와 재시작, 세션 갱신과 복원 후 재로그인을 확인한다. 배포용 인증 서버를 별도로 준비했다면 `CANDIDATE_AUTH`에 그 경로를 지정한다. 두 로컬 검사기는 같은 포트(`PORT`, 기본 4256)를 쓰므로 차례로 실행한다.
+
+이전 릴리스의 빌드 결과가 있으면 `PREVIOUS_WEB=/absolute/previous/dist`를 마지막 명령에 함께 지정한다. 검사기는 같은 인증 서버와 DB를 유지하면서 현재 → 이전 → 현재 순으로 로컬 사이트를 교체한다. 매번 빌드 헤더와 보안 정책을 검사하고, 돌아온 정적 파일 목록이 최초와 일치하는지 확인한다. 공용 라이브러리와 화면 코드는 해시가 붙은 별도 파일로 배포한다. `/licenses.txt`와 `/icons-license.txt`에 사용된 라이브러리와 아이콘의 고지 내용을 제공한다.
+
+마지막 검사는 임시 TLS 인증서와 실제 정적 빌드, 임시 인증 DB를 루프백으로 검증한다. 공개 DNS, 운영 인증서, 결제나 실기 검증은 포함하지 않는다.

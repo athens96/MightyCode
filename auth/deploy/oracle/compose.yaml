@@ -1,0 +1,56 @@
+name: mighty-web
+services:
+  auth:
+    image: mighty-auth:${RELEASE:?set RELEASE}
+    build:
+      context: ../../..
+      dockerfile: auth/deploy/oracle/Dockerfile
+      target: auth
+    environment:
+      WEB_ORIGIN: https://${WEB_HOST:?set WEB_HOST}
+      MC_SIGNING_KEY: /run/signing.pem
+      MC_DATABASE: /data/account.sqlite
+      MC_BEHIND_CADDY: "1"
+      PORT: "8080"
+    volumes:
+      - /var/lib/mighty-web/db:/data
+      - /var/lib/mighty-web/signing.pem:/run/signing.pem:ro
+    networks: [private]
+    restart: unless-stopped
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  site:
+    image: mighty-web:${RELEASE:?set RELEASE}
+    build:
+      context: ../../..
+      dockerfile: auth/deploy/oracle/Dockerfile
+      target: site
+      args:
+        MIGHTY_WEB_BUILD: ${RELEASE}
+    restart: unless-stopped
+    environment:
+      WEB_HOST: ${WEB_HOST:?set WEB_HOST}
+      RELEASE: ${RELEASE}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [public, private]
+    depends_on:
+      auth:
+        condition: service_healthy
+networks:
+  public:
+  private:
+    internal: true
+volumes:
+  caddy_data:
+  caddy_config:

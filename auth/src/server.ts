@@ -1,0 +1,227 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { KeyObject } from 'node:crypto'
+import { z } from 'zod'
+import { Devices, linkCode } from './devices.ts'
+import { Passkeys } from './passkeys.ts'
+import { accessLife, digest, id, minute, refreshLife, Refusal, serverId, Store } from './store.ts'
+
+function cookie(name: string, value: string, seconds: number) {
+  return `__Host-mc-${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${seconds}`
+}
+function tokens(res: ServerResponse, pair?: { access: string; refresh: string }) {
+  res.setHeader('Set-Cookie', [
+    cookie('access', pair?.access ?? '', pair ? accessLife : 0),
+    cookie('refresh', pair?.refresh ?? '', pair ? refreshLife : 0),
+    cookie('flow', '', 0),
+  ])
+}
+function readCookie(req: IncomingMessage, name: string) {
+  const prefix = '__Host-mc-' + name + '='
+  return (
+    req.headers.cookie
+      ?.split(';')
+      .map((s) => s.trim())
+      .find((c) => c.startsWith(prefix))
+      ?.slice(prefix.length) ?? ''
+  )
+}
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  if (req.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') throw new Refusal(415)
+  const buffers: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    const bytes = Buffer.from(chunk)
+    size += bytes.length
+    if (size > 32768) throw new Refusal(413)
+    buffers.push(bytes)
+  }
+  try {
+    return JSON.parse(Buffer.concat(buffers).toString('utf8'))
+  } catch {
+    throw new Refusal(400)
+  }
+}
+
+class Attempts {
+  private entries = new Map<string, { count: number; end: number }>()
+  take(key: string, limit: number, now: number) {
+    const bucket = this.entries.get(key)
+    if (bucket && bucket.end > now) {
+      if (++bucket.count > limit) throw new Refusal(429)
+      return
+    }
+    if (this.entries.size >= 4096) {
+      for (const [k, b] of this.entries) if (b.end <= now) this.entries.delete(k)
+      if (this.entries.size >= 4096) throw new Refusal(429)
+    }
+    this.entries.set(key, { count: 1, end: now + minute })
+  }
+}
+const empty = z.strictObject({})
+const machine = z.strictObject({ serverId })
+const device = z.strictObject({ id })
+const sensitive = z.strictObject({ confirm: z.literal(true) })
+const loginRoutes = new Set([
+  'register/options',
+  'register',
+  'login/options',
+  'login',
+  'recover/options',
+  'link/inspect',
+  'link/confirm',
+  'host/begin',
+])
+
+export function accountServer({
+  store,
+  origin,
+  key,
+  behindCaddy = false,
+}: {
+  store: Store
+  origin: string
+  key: KeyObject
+  behindCaddy?: boolean
+}) {
+  const url = new URL(origin)
+  if (url.protocol !== 'https:' || url.origin !== origin || url.hostname.split('.').length < 2)
+    throw new Error('Set a dedicated HTTPS origin')
+  const passkeys = new Passkeys(store, origin)
+  const devices = new Devices(store, key)
+  const limiter = new Attempts()
+  let pruned = 0
+  async function dispatch(req: IncomingMessage, res: ServerResponse) {
+    if (req.url === '/healthz' && req.method === 'GET') {
+      store.one('SELECT 1 FROM accounts LIMIT 1')
+      return { ok: true }
+    }
+    if (!req.url?.startsWith('/api/') || req.method !== 'POST' || req.url.includes('?')) throw new Refusal(404)
+    const path = req.url.slice(5)
+    const fromHost = path.startsWith('host/')
+    if (fromHost) {
+      if (req.headers.origin || req.headers.cookie || req.headers['sec-fetch-site']) throw new Refusal(403)
+    } else {
+      if (
+        req.headers.origin !== origin ||
+        req.headers['x-mighty-web'] !== '1' ||
+        (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')
+      )
+        throw new Refusal(403)
+      res.setHeader('Access-Control-Allow-Origin', origin)
+      res.setHeader('Vary', 'Origin')
+    }
+    const address = behindCaddy ? req.headers['x-real-ip'] : req.socket.remoteAddress
+    if (typeof address !== 'string') throw new Refusal(400)
+    const now = store.now()
+    const limited = loginRoutes.has(path)
+    limiter.take(digest(address) + (limited ? 'login' : 'other'), limited ? 20 : 240, now)
+    if (pruned + minute < now) {
+      store.prune()
+      pruned = now
+    }
+    const input = await readBody(req)
+    if (fromHost) {
+      const match = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')
+      if (!match?.[1]) throw new Refusal()
+      const secretHash = digest(match[1])
+      if (path === 'host/begin') return devices.begin(input, secretHash)
+      if (path === 'host/poll') return devices.poll(z.strictObject({ attempt: id }).parse(input).attempt, secretHash)
+      if (path === 'host/sync' || path === 'host/unlink')
+        return devices.sync(machine.parse(input).serverId, secretHash, path === 'host/unlink')
+      throw new Refusal(404)
+    }
+    const flow = readCookie(req, 'flow')
+    const access = readCookie(req, 'access'),
+      refresh = readCookie(req, 'refresh')
+    switch (path) {
+      case 'register/options':
+      case 'recover/options':
+      case 'login/options': {
+        const code =
+          path === 'recover/options'
+            ? z.strictObject({ code: z.string().regex(/^[A-Za-z0-9_-]{32}$/) }).parse(input).code
+            : undefined
+        if (!code) empty.parse(input)
+        const { ticket, options } =
+          path === 'login/options' ? await passkeys.beginLogin() : await passkeys.beginRegistration(code)
+        res.setHeader('Set-Cookie', cookie('flow', ticket, 5 * minute))
+        return options
+      }
+      case 'register': {
+        const result = await passkeys.register(flow, input)
+        store.logout(access, refresh)
+        tokens(res, result.tokens)
+        return { recovery: result.recovery }
+      }
+      case 'login': {
+        const pair = await passkeys.login(flow, input)
+        store.logout(access, refresh)
+        tokens(res, pair)
+        return { ok: true }
+      }
+      case 'refresh':
+        empty.parse(input)
+        tokens(res, store.rotate(refresh))
+        return { ok: true }
+      case 'logout':
+        empty.parse(input)
+        store.logout(access, refresh)
+        tokens(res)
+        return { ok: true }
+    }
+    const session = store.authenticate(access)
+    const expectedAccount = req.headers['x-mighty-account']
+    if (expectedAccount !== undefined && expectedAccount !== session.account) throw new Refusal(403)
+    switch (path) {
+      case 'profile':
+        empty.parse(input)
+        return devices.profile(session)
+      case 'device/register':
+        return devices.register(session, input)
+      case 'device/revoke':
+        store.revoke(session.account, device.parse(input).id)
+        return { ok: true }
+      case 'certificate':
+        return devices.certificate(session, machine.parse(input).serverId)
+      case 'link/inspect':
+        return devices.inspect(z.strictObject({ code: linkCode }).parse(input).code)
+      case 'link/confirm': {
+        const { code, fingerprint } = z.strictObject({ code: linkCode, fingerprint: id }).parse(input)
+        devices.confirm(session, code, fingerprint)
+        return { ok: true }
+      }
+      case 'unlink':
+        store.run('DELETE FROM hosts WHERE account=? AND serverId=?', session.account, machine.parse(input).serverId)
+        store.log(session.account, 'unlink')
+        return { ok: true }
+      case 'delete':
+        sensitive.parse(input)
+        if (session.fresh + 5 * minute < now) throw new Refusal(403)
+        store.run('DELETE FROM accounts WHERE id=?', session.account)
+        tokens(res)
+        return { ok: true }
+      default:
+        throw new Refusal(404)
+    }
+  }
+  return createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, (req, res) => {
+    res.setHeader('Content-Type', 'application/json')
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    void dispatch(req, res)
+      .then((value) => res.end(JSON.stringify(value)))
+      .catch((error: unknown) => {
+        const status = error instanceof Refusal ? error.status : error instanceof z.ZodError ? 400 : 500
+        res.statusCode = status
+        if (status === 429) res.setHeader('Retry-After', '60')
+        if (status === 401 || status === 429) {
+          try {
+            store.log(null, status === 429 ? 'rate-limit' : 'denied')
+          } catch {
+            /* preserve the original status */
+          }
+        }
+        res.end(JSON.stringify({ error: status }))
+      })
+  })
+}

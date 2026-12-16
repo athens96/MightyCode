@@ -1,0 +1,145 @@
+//! Public browser API boundaries with the real m1 router and temporary profile.
+mod support;
+use mighty_core::model::{PaneBot, RunSettings};
+use mighty_remote::phone::router::WebRouter;
+use mighty_remote::web::{Access, Admission, Approve, Credentials, Lease, Refusal, Scope};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use support::desk::{Temp, World, pane, workspace};
+
+fn join(code: &str) -> Credentials {
+    Credentials::Pair { code: code.into(), name: "Browser".into() }
+}
+fn reconnect(id: &str, token: &str) -> Credentials {
+    Credentials::Token { id: id.into(), token: token.into() }
+}
+fn decision(ok: bool) -> Approve {
+    Arc::new(move |_| Box::pin(async move { ok }))
+}
+async fn pair(store: &Access) -> (Lease, String) {
+    let code = store.issue().unwrap();
+    let Admission::Pending(question) = store.admit(join(&code)).unwrap() else { panic!() };
+    assert!(store.admit(join(&code)).is_err(), "another tab cannot use a claimed invitation");
+    let (lease, token) = store.approve(question, &decision(true)).await.unwrap();
+    (lease, token.unwrap().to_string())
+}
+
+#[tokio::test(start_paused = true)]
+async fn web_pairing_is_opt_in_one_use_and_expires_during_approval() {
+    let temp = Temp::new("web-pair");
+    let store = Access::open(temp.path().join("web.json"), "computer").unwrap();
+    assert!(!store.enabled());
+    assert!(store.issue().is_err());
+    store.set_enabled(true).unwrap();
+    assert_eq!(store.initial(), Scope::read_only());
+    let old = store.issue().unwrap();
+    let current = store.issue().unwrap();
+    assert!(store.admit(join(&old)).is_err());
+    let Admission::Pending(pending) = store.admit(join(&current)).unwrap() else { panic!() };
+    assert!(matches!(store.approve(pending, &decision(false)).await, Err(Refusal::Denied)));
+    assert!(store.admit(join(&current)).is_err());
+    let expiring = store.issue().unwrap();
+    let Admission::Pending(pending) = store.admit(join(&expiring)).unwrap() else { panic!() };
+    let never: Approve = Arc::new(|_| Box::pin(std::future::pending()));
+    assert!(matches!(store.approve(pending, &never).await, Err(Refusal::Timeout)));
+    assert!(store.admit(join(&expiring)).is_err());
+    assert!(store.browsers().is_empty());
+    let Admission::Pending(pending) = store.admit(join(&store.issue().unwrap())).unwrap() else { panic!() };
+    store.set_enabled(false).unwrap();
+    store.set_enabled(true).unwrap();
+    assert!(matches!(store.approve(pending, &decision(true)).await, Err(Refusal::Revoked)));
+}
+
+#[tokio::test]
+async fn browser_tokens_survive_host_restart_but_not_revocation_or_key_rotation() {
+    let temp = Temp::new("web-grants");
+    let path = temp.path().join("web.json");
+    let store = Access::open(path.clone(), "computer").unwrap();
+    store.set_enabled(true).unwrap();
+    let (one, token) = pair(&store).await;
+    let (two, other) = pair(&store).await;
+    assert!(!std::fs::read_to_string(&path).unwrap().contains(&token));
+    assert!(store.admit(reconnect(&one.id, &other)).is_err());
+    let restarted = Access::open(path.clone(), "computer").unwrap();
+    assert!(matches!(restarted.admit(reconnect(&one.id, &token)), Ok(Admission::Ready(_))));
+    assert!(!Access::open(path.clone(), "different").unwrap().enabled());
+    restarted.set_scope(Some(&one.id), Scope { workspaces: vec!["w".into()], ..Scope::read_only() }).unwrap();
+    assert!(!restarted.valid(&one));
+    assert!(restarted.valid(&two));
+    let Admission::Ready(new) = restarted.admit(reconnect(&one.id, &token)).unwrap() else { panic!() };
+    assert_eq!(new.scope.workspaces, ["w"]);
+    restarted.revoke(&one.id).unwrap();
+    assert!(!restarted.valid(&new));
+    assert!(restarted.admit(reconnect(&one.id, &token)).is_err());
+    assert!(restarted.valid(&two));
+    restarted.set_enabled(false).unwrap();
+    restarted.set_enabled(true).unwrap();
+    assert!(restarted.admit(reconnect(&two.id, &other)).is_err());
+    assert!(restarted.browsers().is_empty());
+}
+
+async fn request(router: &WebRouter, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let reply = router.request("browser", method, path, body.as_object().unwrap().clone()).await;
+    (reply.status, serde_json::from_str(&reply.body).unwrap())
+}
+
+#[tokio::test]
+async fn browser_lists_details_actions_and_notifications_share_the_same_scope() {
+    let world = World::new("web-scope");
+    world.desk.update(|s| {
+        s.workspaces_mut().push(workspace("private", world.temp.path()));
+        let mut bots = workspace("home", world.temp.path());
+        bots.bot_home = Some(true);
+        s.workspaces_mut().push(bots);
+    });
+    let mut shell = pane("terminal", "w");
+    shell.kind = Some("shell".into());
+    let mut full = pane("full", "w");
+    full.settings = Some(RunSettings { permission_mode: "fullAccess".into(), ..RunSettings::default() });
+    let bot = |name: &str| {
+        let mut p = pane(name, "home");
+        p.bot = Some(PaneBot { handle: name.into(), ..Default::default() });
+        p
+    };
+    world.desk.set_sessions(vec![pane("visible", "w"), pane("secret", "private"), shell, full, bot("one"), bot("two")]);
+    let scope = Scope { workspaces: vec!["w".into(), "home".into()], bots: vec!["one".into()], ..Scope::read_only() };
+    let web = WebRouter::new(&world.router, scope.clone());
+    let (status, data) = request(&web, "GET", "/m1/state", json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(data["workspaces"].as_array().unwrap().len(), 1);
+    assert!(data["workspaces"][0].get("path").is_none());
+    let ids: Vec<_> = data["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["visible", "one"]);
+    assert_eq!(request(&web, "GET", "/m1/sessions/visible", json!({})).await.0, 200);
+    for id in ["secret", "terminal", "two", "full"] {
+        assert_eq!(request(&web, "GET", &format!("/m1/sessions/{id}"), json!({})).await.0, 404);
+    }
+    assert_eq!(request(&web, "POST", "/m1/sessions/visible/submit", json!({"text":"x"})).await.0, 403);
+    let _ = web.observe();
+    world.desk.update(|s| {
+        let secret = Arc::make_mut(&mut s.sessions.as_mut().unwrap()[1]);
+        secret.title = Some("different".into());
+    });
+    assert!(web.observe().is_none());
+    let run = WebRouter::new(&world.router, Scope { execute: true, ..scope });
+    for path in [
+        "/m1/app-update",
+        "/m1/sessions/secret/submit",
+        "/m1/sessions/visible/worktree",
+        "/m1/sessions/visible/permission",
+        "/m1/sessions/visible/settings",
+        "/m1/sessions/visible/terminal-prompt",
+        "/m1/loops/a/merge",
+        "/m1/loops/a/forget",
+        "/m1/push/register",
+        "/m1/sessions/visible/%2e%2e/submit",
+        "/m1/sessions/visible%2fsubmit",
+        "/m1/workspaces/home/sessions",
+    ] {
+        assert!(request(&run, "POST", path, json!({})).await.0 >= 400, "{path}");
+    }
+    assert!(request(&run, "POST", "/m1/sessions/visible/submit", json!({"text":"x","attachments":["no"]})).await.0 >= 400);
+    assert!(request(&run, "GET", "/m1/workspaces/w/file?path=notes", json!({})).await.0 >= 400);
+    assert!(world.desk.actions().is_empty());
+    assert_eq!(world.route("GET", "/m1/sessions/secret", None).await.0, 200, "phone grants stay independent");
+}

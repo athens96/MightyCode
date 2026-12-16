@@ -1,0 +1,360 @@
+//! Account trust is local. Only device metadata and signed identity claims cross the account API.
+use super::*;
+use crate::identity::Identity;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL64};
+use mighty_platform::http::{HttpsRequest, HttpsSend};
+use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Link {
+    origin: String,
+    issuer: String,
+    account: String,
+    devices: BTreeSet<String>,
+    sessions: BTreeSet<String>,
+    blocked: bool,
+    pub(super) cutoff: i64,
+    pub(super) withdrawn: BTreeMap<String, i64>,
+}
+
+impl Link {
+    pub(super) fn accepts(&self, device: &str, session: &str) -> bool {
+        !self.blocked && !self.devices.contains(device) && !self.sessions.contains(session)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Claims {
+    v: u8,
+    account: String,
+    device: String,
+    session: String,
+    server_id: String,
+    key: String,
+    iat: i64,
+    exp: i64,
+}
+
+fn bytes(value: &str) -> Result<Vec<u8>, Refusal> {
+    URL64.decode(value).map_err(|_| Refusal::Invalid)
+}
+fn key(value: &str) -> Result<VerifyingKey, Refusal> {
+    let raw = bytes(value)?;
+    if raw.len() != 65 || raw[0] != 4 {
+        return Err(Refusal::Invalid);
+    }
+    VerifyingKey::from_sec1_bytes(&raw).map_err(|_| Refusal::Invalid)
+}
+fn verify(point: &str, message: &str, signature: &str) -> Result<(), Refusal> {
+    let sig = Signature::from_slice(&bytes(signature)?).map_err(|_| Refusal::Invalid)?;
+    key(point)?.verify(message.as_bytes(), &sig).map_err(|_| Refusal::Invalid)
+}
+
+impl Access {
+    pub fn certificate(&self, input: &Value, nonce: &str, client_key: &str) -> Result<Admission, Refusal> {
+        let field = |k: &str| input[k].as_str().ok_or(Refusal::Invalid);
+        let certificate = field("certificate")?;
+        if certificate.len() > 4096 || nonce.is_empty() || client_key.is_empty() {
+            return Err(Refusal::Invalid);
+        }
+        let (payload, signature) = certificate.split_once('.').ok_or(Refusal::Invalid)?;
+        let (server, link) = {
+            let state = self.lock();
+            if !state.saved.enabled {
+                return Err(Refusal::Disabled);
+            }
+            (state.saved.server.clone(), state.saved.link.clone().ok_or(Refusal::Revoked)?)
+        };
+        if link.blocked {
+            return Err(Refusal::KeyChanged);
+        }
+        verify(&link.issuer, &format!("mighty-web-cert-v1.{payload}"), signature)?;
+        let c: Claims = serde_json::from_slice(&bytes(payload)?).map_err(|_| Refusal::Invalid)?;
+        let time = now();
+        if c.v != 1
+            || c.server_id != server
+            || c.account != link.account
+            || c.exp <= time
+            || c.iat > time + 60
+            || c.exp <= c.iat
+            || c.exp.saturating_sub(c.iat) > LEASE_SECONDS
+            || c.iat <= link.cutoff
+            || link.withdrawn.get(&c.device).is_some_and(|cutoff| c.iat <= *cutoff)
+            || !link.accepts(&c.device, &c.session)
+            || bytes(&c.session)?.len() != 32
+            || c.device != URL64.encode(Sha256::digest(bytes(&c.key)?))
+        {
+            return Err(Refusal::Revoked);
+        }
+        let proof = format!("mighty-web-proof-v1\n{server}\n{nonce}\n{client_key}\n{certificate}");
+        verify(&c.key, &proof, field("proof")?)?;
+        let state = self.lock();
+        if !state.saved.enabled || state.saved.link.as_ref() != Some(&link) {
+            return Err(Refusal::Revoked);
+        }
+        if let Some(browser) = state.saved.browsers.get(&c.device) {
+            if browser.token_hash.is_some() || !browser.scope.read {
+                return Err(Refusal::Revoked);
+            }
+            let mut lease = browser.lease(c.exp);
+            lease.session = Some(c.session);
+            return Ok(Admission::Ready(lease));
+        }
+        let browser = Browser {
+            id: c.device,
+            name: browser_name(field("name")?)?,
+            scope: state.saved.initial.clone(),
+            generation: random_token(),
+            token_hash: None,
+            expires: None,
+        };
+        Ok(Admission::Pending(Pending { browser, token: None, session: Some(c.session), expires: c.exp, revision: state.revision }))
+    }
+
+    fn link(&self) -> Option<Link> {
+        self.lock().saved.link.clone()
+    }
+
+    fn update_link(&self, expected: Option<&Link>, new: Option<Link>) -> Result<(), Refusal> {
+        let mut state = self.lock();
+        if state.saved.link.as_ref() != expected {
+            return Err(Refusal::Revoked);
+        }
+        if state.saved.link == new {
+            return Ok(());
+        }
+        let mut next = state.saved.clone();
+        next.browsers.retain(|id, b| b.token_hash.is_some() || new.as_ref().is_some_and(|l| !l.devices.contains(id)));
+        next.link = new;
+        self.save(&mut state, next)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Pairing {
+    origin: String,
+    issuer: String,
+    attempt: String,
+    code: String,
+    server: String,
+    expires: i64,
+}
+
+pub struct AccountClient {
+    identity: Arc<Identity>,
+    access: Arc<Access>,
+    https: Arc<dyn HttpsSend>,
+    busy: tokio::sync::Mutex<()>,
+}
+
+fn validate_origin(text: &str) -> Result<String, Refusal> {
+    let url = url::Url::parse(text).map_err(|_| Refusal::Invalid)?;
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || url.domain().is_none_or(|d| !d.contains('.'))
+        || url.origin().ascii_serialization() != text.trim_end_matches('/')
+    {
+        return Err(Refusal::Invalid);
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+#[derive(Deserialize)]
+struct Sync {
+    account: String,
+    issuer: String,
+    devices: BTreeSet<String>,
+    sessions: BTreeSet<String>,
+}
+
+impl AccountClient {
+    pub fn new(identity: Arc<Identity>, access: Arc<Access>, https: Arc<dyn HttpsSend>) -> Self {
+        Self { identity, access, https, busy: tokio::sync::Mutex::new(()) }
+    }
+
+    pub fn linked(&self) -> Option<(String, bool)> {
+        self.access.link().map(|l| (l.origin, l.blocked))
+    }
+
+    pub fn code(&self) -> Option<(String, String)> {
+        self.access.lock().pairing.as_ref().filter(|p| p.expires > now()).map(|p| (p.origin.clone(), p.code.clone()))
+    }
+
+    pub fn awaiting_answer(&self) -> bool {
+        self.access.lock().pairing.is_some()
+    }
+
+    pub fn link_error(&self) -> Option<Refusal> {
+        self.access.lock().pairing_error
+    }
+
+    pub fn fingerprint(&self) -> String {
+        let point = crate::relay::cipher::public_key(&self.identity.secret());
+        URL64.encode(Sha256::digest(point))
+    }
+
+    async fn post(&self, origin: &str, route: &str, input: Value) -> Result<Value, Refusal> {
+        let origin = validate_origin(origin)?;
+        let mut secret = Zeroizing::new([0u8; 32]);
+        hkdf::Hkdf::<Sha256>::new(Some(origin.as_bytes()), self.identity.secret().as_slice())
+            .expand(b"mighty-account-host-v1", secret.as_mut())
+            .map_err(|_| Refusal::Invalid)?;
+        let request = HttpsRequest {
+            url: format!("{origin}/api/host/{route}"),
+            headers: vec![
+                ("Authorization".into(), format!("Bearer {}", URL64.encode(secret.as_slice()))),
+                ("Content-Type".into(), "application/json".into()),
+            ],
+            timeout: Duration::from_secs(10),
+        };
+        let (result, _) = self.https.post_json(request, input.to_string().into_bytes(), 256 * 1024).await.map_err(|_| Refusal::Timeout)?;
+        match result.status {
+            200 => serde_json::from_str(&result.body).map_err(|_| Refusal::Invalid),
+            401 | 403 | 404 => Err(Refusal::Revoked),
+            _ => Err(Refusal::Busy),
+        }
+    }
+
+    pub async fn begin(&self, address: &str, name: &str, platform: &str) -> Result<(), Refusal> {
+        let _guard = self.busy.lock().await;
+        let origin = validate_origin(address)?;
+        let revision = {
+            let state = self.access.lock();
+            if !state.saved.enabled || state.saved.link.is_some() {
+                return Err(Refusal::Disabled);
+            }
+            state.revision
+        };
+        let server = self.identity.server_id();
+        let result = self
+            .post(
+                &origin,
+                "begin",
+                json!({"serverId":server,"publicKey":self.identity.public_key(),
+            "name":name,"platform":platform}),
+            )
+            .await?;
+        let text = |k: &str| result[k].as_str().map(String::from).ok_or(Refusal::Invalid);
+        let issuer = text("issuer")?;
+        key(&issuer)?;
+        let code = text("code")?;
+        if code.len() != 12 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Refusal::Invalid);
+        }
+        let attempt = text("attempt")?;
+        if bytes(&attempt)?.len() != 32 {
+            return Err(Refusal::Invalid);
+        }
+        let mut state = self.access.lock();
+        if revision != state.revision {
+            return Err(Refusal::Revoked);
+        }
+        state.pairing_error = None;
+        state.pairing = Some(Pairing { origin, issuer, server, attempt, code, expires: now() + CODE_SECONDS });
+        Ok(())
+    }
+
+    pub async fn poll(&self) -> Result<bool, Refusal> {
+        let _guard = self.busy.lock().await;
+        let pairing = self.access.lock().pairing.clone().ok_or(Refusal::Revoked)?;
+        let response = self.poll_pairing(&pairing).await;
+        // Switching off invalidates the code, even across off → on while the server replies.
+        let mut state = self.access.lock();
+        if !state.saved.enabled || state.pairing.as_ref().is_none_or(|p| p.attempt != pairing.attempt) {
+            return Err(Refusal::Revoked);
+        }
+        if pairing.expires <= now() {
+            state.pairing = None;
+            state.pairing_error = Some(Refusal::Timeout);
+            return Err(Refusal::Timeout);
+        }
+        match response {
+            Ok(Some(link)) => {
+                let mut next = state.saved.clone();
+                next.link = Some(link);
+                self.access.save(&mut state, next)?;
+                state.pairing = None;
+                state.pairing_error = None;
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(e @ (Refusal::Busy | Refusal::Timeout | Refusal::Unsaved)) => Err(e),
+            Err(e) => {
+                state.pairing = None;
+                state.pairing_error = Some(e);
+                Err(e)
+            }
+        }
+    }
+
+    async fn poll_pairing(&self, pairing: &Pairing) -> Result<Option<Link>, Refusal> {
+        if pairing.expires <= now() || pairing.server != self.identity.server_id() || !self.access.enabled() {
+            return Err(Refusal::Revoked);
+        }
+        // A successful poll consumes the code. If its reply was lost, sync requires
+        // the same host secret and its pinned issuer before we can finish linking.
+        let result = match self.post(&pairing.origin, "poll", json!({"attempt":pairing.attempt})).await {
+            Err(Refusal::Revoked) => self.post(&pairing.origin, "sync", json!({"serverId":pairing.server})).await?,
+            other => other?,
+        };
+        if result["pending"] == true {
+            return Ok(None);
+        }
+        if result["issuer"] != pairing.issuer {
+            return Err(Refusal::KeyChanged);
+        }
+        // Both the normal poll and a recovered poll must include the current revocations.
+        let sync: Sync = serde_json::from_value(result).map_err(|_| Refusal::Invalid)?;
+        if bytes(&sync.account)?.len() != 32 || !self.access.enabled() || pairing.server != self.identity.server_id() {
+            return Err(Refusal::Invalid);
+        }
+        Ok(Some(Link {
+            origin: pairing.origin.clone(),
+            issuer: sync.issuer,
+            account: sync.account,
+            blocked: false,
+            devices: sync.devices,
+            sessions: sync.sessions,
+            cutoff: 0,
+            withdrawn: BTreeMap::new(),
+        }))
+    }
+
+    pub async fn sync(&self) -> Result<(), Refusal> {
+        let _guard = self.busy.lock().await;
+        let Some(link) = self.access.link() else { return Ok(()) };
+        if link.blocked {
+            return Err(Refusal::KeyChanged);
+        }
+        let data = self.post(&link.origin, "sync", json!({"serverId":self.identity.server_id()})).await;
+        if matches!(data, Err(Refusal::Revoked)) {
+            self.access.update_link(Some(&link), None)?;
+            return Err(Refusal::Revoked);
+        }
+        let sync: Sync = serde_json::from_value(data?).map_err(|_| Refusal::Invalid)?;
+        let mut next = link.clone();
+        if sync.account != link.account || sync.issuer != link.issuer {
+            next.blocked = true;
+            self.access.update_link(Some(&link), Some(next))?;
+            return Err(Refusal::KeyChanged);
+        }
+        next.sessions = sync.sessions;
+        next.devices = sync.devices;
+        next.withdrawn.retain(|_, when| *when > now() - LEASE_SECONDS);
+        self.access.update_link(Some(&link), Some(next))
+    }
+
+    pub async fn unlink(&self) -> Result<(), Refusal> {
+        let _guard = self.busy.lock().await;
+        let Some(link) = self.access.link() else { return Ok(()) };
+        self.access.update_link(Some(&link), None)?;
+        match self.post(&link.origin, "unlink", json!({"serverId":self.identity.server_id()})).await {
+            Ok(_) | Err(Refusal::Revoked) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}

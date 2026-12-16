@@ -62,6 +62,8 @@ pub struct MobileState {
     /// Bumped when a push note arrives or remote settings/devices change so the 250 ms tick skips idle `push.observe` passes.
     note_epoch: AtomicU64,
     pub ui: Mutex<BoxState>,
+    pub web_account: std::sync::OnceLock<Arc<mighty_remote::web::AccountClient>>,
+    pub web_offline: AtomicBool,
 }
 
 fn state(host: &Host) -> Arc<MobileState> {
@@ -163,6 +165,30 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
     relay_platform.network = ports.network.clone();
     relay_platform.proxy = ports.proxy.clone();
     let relay = Arc::new(RelayHost::with_options(identity.clone(), saved.clone(), handler, relay_platform, options));
+    let folder = platform.paths.data_dir().join(mighty_platform::pairing::identity_file::FOLDER);
+    match mighty_remote::web::Access::open(folder.join("web-browsers.json"), &identity.server_id()) {
+        Ok(access) => {
+            let access = Arc::new(access);
+            let client = Arc::new(mighty_remote::web::AccountClient::new(identity.clone(), access.clone(), ports.https.clone()));
+            let _ = state(host).web_account.set(client.clone());
+            tauri::async_runtime::spawn(watch_account(Arc::downgrade(host), Arc::downgrade(&relay), client));
+            let weak = Arc::downgrade(host);
+            relay.install_web(mighty_remote::web::Service {
+                access,
+                router: crate::phone::router(host),
+                approve: Arc::new(move |approval| {
+                    let weak = weak.clone();
+                    Box::pin(async move {
+                        let Some(host) = weak.upgrade().filter(|h| !h.closing() && h.smoke.is_none()) else { return false };
+                        let (title, text) = crate::settings::web::approval_text(&host, &approval);
+                        crate::server::bring_forward(&host);
+                        confirm_device(&host, title, text).await
+                    })
+                }),
+            });
+        }
+        Err(_) => host.log.line("web remote: browser grants unavailable"),
+    }
     let (for_push, for_switch) = (Arc::downgrade(&relay), Arc::downgrade(&relay));
     let seams = PushSeams::new(
         ports.https.clone(),
@@ -198,6 +224,35 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
     });
 }
 
+/// Account outages never stall the mobile notification tick or the relay handshakes.
+async fn watch_account(weak: std::sync::Weak<Host>, relay: std::sync::Weak<RelayHost>, client: Arc<mighty_remote::web::AccountClient>) {
+    let mut sync_at = std::time::Instant::now();
+    loop {
+        {
+            let (Some(host), Some(relay)) = (weak.upgrade(), relay.upgrade()) else { return };
+            if host.closing() {
+                return;
+            }
+            if relay.web().is_some_and(|s| s.access.enabled()) {
+                if client.awaiting_answer() {
+                    let connected = client.poll().await;
+                    if !matches!(connected, Ok(false)) {
+                        touch(&host);
+                    }
+                } else if client.linked().is_some() && std::time::Instant::now() >= sync_at {
+                    sync_at = std::time::Instant::now() + Duration::from_secs(60);
+                    let offline =
+                        matches!(client.sync().await, Err(mighty_remote::web::Refusal::Timeout | mighty_remote::web::Refusal::Busy));
+                    state(&host).web_offline.store(offline, Ordering::Relaxed);
+                    relay.close_revoked_browsers();
+                    touch(&host);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
 /// Asks the person at this computer about a device that registers with a pairing code: the window brought forward, an OS notification
 /// ("새 기기 '<name>'(휴대폰)가 연결하려 합니다") and a dialog whose default button refuses. The relay host gives it its time (60 s) and
 /// drops it after, which closes the dialog; a quitting app refuses.
@@ -216,8 +271,6 @@ fn approver(host: &Arc<Host>) -> Approver {
 
 /// [`approver`]'s question; true when allowed.
 async fn ask(host: &Arc<Host>, request: ApprovalRequest) -> bool {
-    use mighty_native::surface::{DefaultButton, DialogButton, DialogResult, DialogSpec};
-    use mighty_native::ui::Content;
     let locale = host.locale;
     let kind = locale.get(if request.desktop { "settings.mobileRemote.approval.computer" } else { "settings.mobileRemote.approval.phone" });
     let line = locale.get_with("settings.mobileRemote.approval.body", &[("name", &request.name), ("kind", &kind)]);
@@ -236,6 +289,13 @@ async fn ask(host: &Arc<Host>, request: ApprovalRequest) -> bool {
         text.push_str("\n\n");
         text.push_str(&locale.get("settings.mobileRemote.approval.replaces"));
     }
+    confirm_device(host, title, text).await
+}
+
+async fn confirm_device(host: &Arc<Host>, title: String, text: String) -> bool {
+    use mighty_native::surface::{DefaultButton, DialogButton, DialogResult, DialogSpec};
+    use mighty_native::ui::Content;
+    let locale = host.locale;
     let mut spec = DialogSpec::new(title, move |_| Content::Text(text.clone())).styled(None, None);
     spec.primary = Some(DialogButton::new(locale.get("settings.mobileRemote.approval.allow")));
     spec.close = Some(locale.get("settings.mobileRemote.approval.refuse"));

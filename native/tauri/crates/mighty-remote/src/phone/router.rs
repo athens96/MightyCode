@@ -131,7 +131,11 @@ struct Notes {
 /// MC-107: the first segment of the bot routes (`/m1/bots`, `/m1/bot-reports/{id}/{verb}`, `/m1/bot-approvals/{id}/{verb}`).
 const BOT_ROUTES: [&str; 3] = ["bots", "bot-reports", "bot-approvals"];
 
+mod web;
+pub use web::WebRouter;
+
 struct Inner {
+    web: Option<crate::web::Scope>,
     desk: Arc<dyn PhoneDesk>,
     options: RouterOptions,
     uploads: Arc<MobileUploads>,
@@ -425,9 +429,14 @@ impl Router {
     }
 
     pub fn new(desk: Arc<dyn PhoneDesk>, options: RouterOptions) -> Router {
+        Self::build(desk, options, None)
+    }
+
+    fn build(desk: Arc<dyn PhoneDesk>, options: RouterOptions, web: Option<crate::web::Scope>) -> Router {
         let uploads = Arc::new(MobileUploads::new(&options.uploads));
         Router {
             inner: Arc::new(Inner {
+                web,
                 desk,
                 options,
                 uploads,
@@ -583,7 +592,7 @@ impl Inner {
         let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let snapshot = self.desk.snapshot();
             let allowed = self.allowed(&snapshot);
-            let panes = phone_panes(&snapshot, allowed.as_deref());
+            let panes = self.panes(&snapshot, allowed.as_deref());
             let children = self.desk.child_rows();
             let summaries: Vec<(MobilePaneDigest, String, String)> = panes
                 .iter()
@@ -609,18 +618,25 @@ impl Inner {
                 .collect();
             let mut update = self.app_update_phone(&snapshot).map(|u| u.to_json()).unwrap_or_else(|| "null".into());
             // MC-107: the bots moved the list's revision too, so a phone's state poll wakes and reads the new `botsRevision`.
-            let bots = self.desk.bots_digest(allowed.as_deref());
+            let bots = match &self.web {
+                Some(scope) => self.desk.web_bots(scope).map(|v| crate::identity::hash(&v.to_string())),
+                None => self.desk.bots_digest(allowed.as_deref()),
+            };
             if let Some(bots) = &bots {
                 update.push('\u{1}');
                 update.push_str(bots);
             }
             // MC-158: loops move the list's revision too, so a phone's state poll wakes and reads the new `loopsRevision`.
-            let loops = self.desk.loops_digest(allowed.as_deref());
+            let loops = match &self.web {
+                Some(scope) => web::loop_list(self.desk.as_ref(), scope, &snapshot, self.options.platform)
+                    .map(|v| crate::identity::hash(&v.to_string())),
+                None => self.desk.loops_digest(allowed.as_deref()),
+            };
             if let Some(loops) = &loops {
                 update.push('\u{2}');
                 update.push_str(loops);
             }
-            let glance = self.desk.extra_capabilities().iter().any(|c| c == "glance").then(|| {
+            let glance = (self.web.is_none() && self.desk.extra_capabilities().iter().any(|c| c == "glance")).then(|| {
                 let settings = snapshot.mobile_remote.as_ref();
                 let mut ids: Vec<_> = local_workspaces(&snapshot, allowed.as_deref()).iter().map(|w| w.id()).collect();
                 ids.sort_unstable();
@@ -665,6 +681,9 @@ impl Inner {
 
     /// The app update as the phone sees it, with the requests running now; None when there is none.
     fn app_update_phone(&self, snapshot: &AppSnapshot) -> Option<MobileAppUpdate> {
+        if self.web.is_some() {
+            return None;
+        }
         let state = self.desk.app_update_read()?;
         // Every running request of this PC counts, also one in a workspace the phone does not see: an update would end it.
         let running =
@@ -674,7 +693,22 @@ impl Inner {
 
     /// The workspaces a paired phone is held to (None: every local one), by the saved choice and what is shared now.
     fn allowed(&self, snapshot: &AppSnapshot) -> Option<Vec<String>> {
+        if let Some(scope) = &self.web {
+            return Some(scope.workspace_ids(snapshot));
+        }
         crate::phone::desk::phone_workspace_ids(snapshot.mobile_remote.as_ref(), || self.desk.shared_workspace_ids())
+    }
+
+    fn panes(&self, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> Vec<Arc<RunSession>> {
+        match &self.web {
+            None => phone_panes(snapshot, allowed),
+            Some(scope) => snapshot
+                .sessions()
+                .iter()
+                .filter(|pane| scope.allows_pane(snapshot, pane, self.options.platform) && !self.desk.is_remote_session(pane.id()))
+                .cloned()
+                .collect(),
+        }
     }
 
     /// `Pending(id)`: the pane's waiting tool permissions (never a remote pane's).
@@ -689,7 +723,7 @@ impl Inner {
     fn session(&self, id: &str) -> Result<Arc<RunSession>, MobileError> {
         self.desk.ensure_body(id);
         let snapshot = self.desk.snapshot();
-        phone_panes(&snapshot, self.allowed(&snapshot).as_deref())
+        self.panes(&snapshot, self.allowed(&snapshot).as_deref())
             .into_iter()
             .find(|p| p.id() == id)
             .ok_or_else(|| request(404, "Session not found."))
@@ -746,6 +780,11 @@ impl Inner {
             out.value(&on.to_json());
         }
         out.prop_int("queued", queued);
+        if self.web.is_some() {
+            out.prop_bool("hostOnly", self.desk.web_host_only(pane.id()));
+            out.end_object();
+            return out.finish();
+        }
         out.prop_str("resumeId", pane.resume_id.as_deref());
         out.prop_bool("terminal", !agent);
         if agent {
@@ -874,14 +913,16 @@ impl Inner {
             out.begin_object();
             out.prop_str("id", Some(w.id()));
             out.prop_str("name", Some(w.name()));
-            out.prop_str("path", Some(w.path()));
+            if self.web.is_none() {
+                out.prop_str("path", Some(w.path()));
+            }
             out.end_object();
         }
         out.end_array();
         out.name("sessions");
         out.begin_array();
         let children = self.desk.child_rows();
-        for pane in phone_panes(&snapshot, allowed.as_deref()) {
+        for pane in self.panes(&snapshot, allowed.as_deref()) {
             let summary = self.summary(&pane, self.revision(pane.id()), &snapshot, &children);
             out.raw(&summary);
         }
@@ -949,6 +990,26 @@ impl Inner {
         permissions.write(&mut out);
         out.name("queued");
         write_queued(&mut out, &detail.queued);
+        if self.web.is_some() {
+            out.prop_bool("hostOnly", detail.terminal_prompt.is_some());
+            out.name("changes");
+            let paths: Vec<_> = self
+                .desk
+                .web_changes(pane)
+                .into_iter()
+                .filter(|path| {
+                    !path.is_empty()
+                        && path.len() <= 1024
+                        && !path.contains([':', '\\'])
+                        && !path.chars().any(char::is_control)
+                        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                })
+                .take(100)
+                .collect();
+            out.strings(&paths);
+            out.end_object();
+            return out.finish();
+        }
         if let Some(usage) = usage {
             out.name("usage");
             out.begin_object();
@@ -1510,7 +1571,7 @@ impl Inner {
                 .desk
                 .action(MobileDesktopAction {
                     session_id: workspace.id().into(),
-                    action: "create".into(),
+                    action: if self.web.is_some() { "web-create".into() } else { "create".into() },
                     body: Value::Object(value.clone()),
                     attachments: None,
                 })
@@ -1971,7 +2032,7 @@ impl Inner {
                         .desk
                         .action(MobileDesktopAction {
                             session_id: id,
-                            action: "submit".into(),
+                            action: if inner.web.is_some() { "web-submit".into() } else { "submit".into() },
                             body: Value::Object(value),
                             attachments: Some(claim.attachments.clone()),
                         })

@@ -1,0 +1,108 @@
+import { z } from 'zod'
+import type { MobileWorkspace, MobileSessionSummary } from '../../mobile/src/api/types'
+
+export const relay = 'wss://mighty-relay.athens96.workers.dev'
+export const serverId = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/)
+  .brand<'ServerId'>()
+export const publicKey = z.string().regex(/^[a-zA-Z0-9+/]{43}=$/)
+export const computer = z.object({
+  serverId,
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .regex(/^[^\p{Cc}\u202a-\u202e\u2066-\u2069]+$/u),
+  platform: z.enum(['darwin', 'win32']),
+  publicKey,
+  lastSeen: z.number().int().nonnegative(),
+})
+export type Computer = z.infer<typeof computer>
+export function label(host: Computer) {
+  return `${host.name} · ${host.platform === 'darwin' ? 'Mac' : 'Windows'} · ${host.serverId.slice(0, 6)}`
+}
+
+export const info = z.object({
+  protocol: z.literal(1),
+  web: z.literal(1),
+  capabilities: z.array(z.string()),
+  agents: z.array(z.string()),
+  access: z.object({ read: z.literal(true), execute: z.boolean(), respond: z.boolean() }),
+})
+export type Info = z.infer<typeof info>
+const workspace = z.object({ id: z.string(), name: z.string() }) satisfies z.ZodType<
+  Pick<MobileWorkspace, 'id' | 'name'>
+>
+export const session = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  title: z.string(),
+  provider: z.string(),
+  status: z.enum(['idle', 'running', 'completed', 'error', 'stopped']),
+  revision: z.number(),
+  pendingPermissions: z.number(),
+  pendingQuestions: z.number(),
+  queued: z.number(),
+  updatedAt: z.string(),
+  hostOnly: z.boolean().optional(),
+  waiting: z.object({ total: z.number() }).optional(),
+  preview: z.object({ kind: z.string(), text: z.string() }).optional(),
+}) satisfies z.ZodType<Pick<MobileSessionSummary, 'id' | 'workspaceId' | 'status' | 'title' | 'revision'>>
+export type Session = z.infer<typeof session>
+export const state = z.object({
+  protocol: z.literal(1),
+  revision: z.number(),
+  botsRevision: z.number().optional(),
+  loopsRevision: z.number().optional(),
+  workspaces: z.array(workspace),
+  sessions: z.array(session),
+})
+export type State = z.infer<typeof state>
+export type Problem =
+  | 'invalid'
+  | 'unsupported'
+  | 'timeout'
+  | 'keyChanged'
+  | 'offline'
+  | 'revoked'
+  | 'denied'
+  | 'busy'
+  | 'protocol'
+  | 'failed'
+  | 'gone'
+  | 'unknown'
+  | 'large'
+  | 'disabled'
+  | 'storage'
+  | 'authOffline'
+  | 'signInAgain'
+  | 'passkeyError'
+  | 'badRequest'
+export class Failure extends Error {
+  constructor(
+    readonly reason: Problem,
+    readonly status?: number,
+  ) {
+    super(reason)
+  }
+}
+export function reason(error: unknown): Problem {
+  return error instanceof Failure ? error.reason : 'failed'
+}
+export type Notice = { scope: string; revision: number }
+export interface Pipe {
+  readonly device?: string
+  request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown>
+  close(): void
+}
+export type Stage = 'account' | 'relay' | 'handshake' | 'approval' | 'capabilities' | 'state' | 'session'
+export interface ConnectionEvents {
+  stage?(step: Stage): void
+  pending(): void
+  notify(event: Notice): void
+  closed(error: Failure): void
+}
+export type Connect = (host: Computer, events: ConnectionEvents, signal: AbortSignal) => Promise<Pipe>
+export const pathId = (id: string) => encodeURIComponent(id)
