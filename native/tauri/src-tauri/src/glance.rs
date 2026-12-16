@@ -18,6 +18,10 @@ use crate::host::Host;
 const MAX_MODELS: usize = 128;
 const MAX_QUOTAS: usize = 48;
 const MAX_TOKENS: i64 = 9_007_199_254_740_991;
+/// MC-431: the most a day's or a model's cost may read on the wire (a bad peer never paints a nonsense figure).
+const MAX_USD: f64 = 1_000_000_000.0;
+/// MC-431: the widget's cost bars: this many days, the oldest first and today last.
+pub(crate) const WEEK_DAYS: usize = 7;
 
 /// The application's in-memory ledger is append-only. Pruning happens on the copy written to disk.
 /// The one-second mirror and pet refreshes should not rescan that history. Cache separately for
@@ -53,11 +57,27 @@ impl DailyTokens {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub(crate) struct ModelUsage {
     pub provider: String,
     pub model: String,
     pub tokens: i64,
+    /// MC-431: what the model's runs cost today in USD, as the agents reported it (left out at zero, as an older host sends it).
+    #[serde(rename = "costUsd", default, skip_serializing_if = "zero")]
+    pub cost_usd: f64,
+}
+
+fn zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+/// Whole cents, so the wire carries no float noise.
+pub(crate) fn cents(usd: f64) -> f64 {
+    if usd.is_finite() && usd > 0.0 { ((usd * 100.0).round() / 100.0).min(MAX_USD) } else { 0.0 }
+}
+
+fn valid_usd(usd: f64) -> bool {
+    usd.is_finite() && (0.0..=MAX_USD).contains(&usd)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -83,6 +103,9 @@ pub(crate) struct GlanceUsage {
     pub models: Vec<ModelUsage>,
     pub quota_state: String,
     pub quotas: Vec<Quota>,
+    /// MC-431: each of the last [`WEEK_DAYS`] days' cost in USD, the oldest first and today last (empty from an older host).
+    #[serde(rename = "weekCostUsd", default, skip_serializing_if = "Vec::is_empty")]
+    pub week_cost_usd: Vec<f64>,
 }
 
 /// Model slugs can be namespaced (e.g. openai/gpt-...). User-defined aliases can contain paths or
@@ -105,23 +128,33 @@ fn model_label(value: &str) -> bool {
 }
 
 fn grouped_tokens(records: &[UsageRecord], day: &str, allowed: &HashSet<&str>) -> Vec<ModelUsage> {
-    let mut totals: BTreeMap<(&str, &str), i64> = BTreeMap::new();
+    let mut totals: BTreeMap<(&str, &str), (i64, f64)> = BTreeMap::new();
     // The label policy is the same for every row. Check each distinct alias once per ledger scan.
     let mut labels = BTreeMap::new();
     for row in records {
-        if row.day != day || row.tokens <= 0 || !allowed.contains(row.workspace_id.as_str()) || !PROVIDERS.contains(&row.provider.as_str())
+        let cost = if row.cost_usd.is_finite() && row.cost_usd > 0.0 { row.cost_usd } else { 0.0 };
+        if row.day != day
+            || (row.tokens <= 0 && cost == 0.0)
+            || !allowed.contains(row.workspace_id.as_str())
+            || !PROVIDERS.contains(&row.provider.as_str())
         {
             continue;
         }
         let model = row.model.trim();
         let safe = *labels.entry(model).or_insert_with(|| model_label(model));
         let key = (row.provider.as_str(), if safe { model } else { &row.provider });
-        let sum = totals.entry(key).or_default();
-        *sum = sum.saturating_add(row.tokens).min(MAX_TOKENS);
+        let (tokens, usd) = totals.entry(key).or_default();
+        *tokens = tokens.saturating_add(row.tokens.max(0)).min(MAX_TOKENS);
+        *usd += cost;
     }
     let mut rows: Vec<_> = totals
         .into_iter()
-        .map(|((provider, model), tokens)| ModelUsage { provider: provider.into(), model: model.into(), tokens })
+        .map(|((provider, model), (tokens, usd))| ModelUsage {
+            provider: provider.into(),
+            model: model.into(),
+            tokens,
+            cost_usd: cents(usd),
+        })
         .collect();
     rows.sort_by_key(|row| std::cmp::Reverse(row.tokens));
     // Keep the total exact even for a large ledger full of custom aliases. Fold the long tail by provider.
@@ -130,6 +163,7 @@ fn grouped_tokens(records: &[UsageRecord], day: &str, allowed: &HashSet<&str>) -
         for row in tail {
             if let Some(bucket) = rows.iter_mut().find(|x| x.provider == row.provider && x.model == row.provider) {
                 bucket.tokens = bucket.tokens.saturating_add(row.tokens).min(MAX_TOKENS);
+                bucket.cost_usd = cents(bucket.cost_usd + row.cost_usd);
             } else {
                 rows.push(ModelUsage { model: row.provider.clone(), ..row });
             }
@@ -226,6 +260,7 @@ fn read(host: &Host, workspace_ids: &HashSet<&str>, allow_limits: bool) -> Glanc
     let now = Local::now();
     let day = now.date_naive().to_string();
     let models = crate::usage_report::daily_tokens(host, &day, workspace_ids);
+    let week_cost_usd = crate::usage_report::week_cost(host, now.date_naive(), workspace_ids);
     let quotas = if allow_limits {
         host.app
             .try_state::<Arc<crate::usage::Usage>>()
@@ -250,6 +285,7 @@ fn read(host: &Host, workspace_ids: &HashSet<&str>, allow_limits: bool) -> Glanc
         }
         .into(),
         quotas,
+        week_cost_usd,
     }
 }
 
@@ -287,6 +323,8 @@ fn peer(value: serde_json::Value, now: i64) -> Option<GlanceUsage> {
         || data.quotas.len() > MAX_QUOTAS
         || !matches!(data.quota_state.as_str(), "private" | "unavailable" | "shared")
         || (data.quota_state != "shared" && !data.quotas.is_empty())
+        || !(data.week_cost_usd.is_empty() || data.week_cost_usd.len() == WEEK_DAYS)
+        || !data.week_cost_usd.iter().all(|usd| valid_usd(*usd))
     {
         return None;
     }
@@ -295,6 +333,7 @@ fn peer(value: serde_json::Value, now: i64) -> Option<GlanceUsage> {
         if !PROVIDERS.contains(&row.provider.as_str())
             || !model_label(&row.model)
             || !(0..=MAX_TOKENS).contains(&row.tokens)
+            || !valid_usd(row.cost_usd)
             || !seen.insert((&row.provider, &row.model))
         {
             return None;
@@ -370,6 +409,36 @@ mod tests {
             assert!(peer(raw.clone(), usage.today_until).is_none());
         }
         assert_eq!(total, 128_000);
+    }
+
+    #[test]
+    fn glance_sums_each_models_cost_and_the_last_seven_days_in_whole_cents() {
+        let allowed = HashSet::from(["shared"]);
+        let mut rows = vec![record("shared", "claude", "Opus", 100), record("shared", "claude", "Opus", 50)];
+        rows[0].cost_usd = 1.234;
+        rows[1].cost_usd = 2.0;
+        // A run the agent priced but counted no tokens for still costs money.
+        let mut priced = record("shared", "codex", "gpt-6.3", 0);
+        priced.cost_usd = 0.5;
+        rows.push(priced);
+        let mut hidden = record("hidden", "claude", "Opus", 10);
+        hidden.cost_usd = 99.0;
+        rows.push(hidden);
+        let mut earlier = record("shared", "claude", "Opus", 10);
+        earlier.day = "2026-12-10".into();
+        earlier.cost_usd = 4.0;
+        rows.push(earlier);
+        let mut too_old = record("shared", "claude", "Opus", 10);
+        too_old.day = "2026-12-08".into();
+        too_old.cost_usd = 7.0;
+        rows.push(too_old);
+        let models = grouped_tokens(&rows, "2026-12-15", &allowed);
+        assert_eq!(models[0], ModelUsage { provider: "claude".into(), model: "Opus".into(), tokens: 150, cost_usd: 3.23 });
+        assert_eq!(models[1].cost_usd, 0.5);
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let week = crate::usage_report::week_cost_of(&rows, today, &allowed);
+        assert_eq!(week, vec![0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 3.73]);
+        assert!(crate::usage_report::week_cost_of(&rows, today, &HashSet::new()).iter().all(|usd| *usd == 0.0));
     }
 
     #[test]
@@ -450,7 +519,10 @@ mod tests {
         assert!(!valid_period("05h"));
         let mut rows: Vec<_> = bad.iter().map(|name| record("shared", "codex", name, 50)).collect();
         let totals = grouped_tokens(&rows, "2026-12-15", &allowed);
-        assert_eq!(totals, vec![ModelUsage { provider: "codex".into(), model: "codex".into(), tokens: bad.len() as i64 * 50 }]);
+        assert_eq!(
+            totals,
+            vec![ModelUsage { provider: "codex".into(), model: "codex".into(), tokens: bad.len() as i64 * 50, cost_usd: 0.0 }]
+        );
         rows.extend((0..300).map(|idx| record("shared", "codex", &format!("test-{idx}"), 2)));
         let projected = grouped_tokens(&rows, "2026-12-15", &allowed);
         assert!(projected.len() <= MAX_MODELS);
@@ -508,6 +580,9 @@ mod tests {
             ("todayUntil", json!(i64::MAX)),
             ("timeZone", json!("bogus\nzone")),
             ("models", json!([data["models"][0], data["models"][0]])),
+            ("models", json!([{"provider":"codex","model":"GPT-6.3","tokens":1,"costUsd":-1.0}])),
+            ("weekCostUsd", json!([1.0, 2.0])),
+            ("weekCostUsd", json!([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1e12])),
         ] {
             let mut invalid = data.clone();
             invalid[field] = bad;

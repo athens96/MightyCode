@@ -6,16 +6,20 @@
   "active": 5,
   "needsAttention": 1,
   "tokens": 128000,
+  "cost": 25.68,
+  "week": [11.1, 15.7, 6.4, 15.1, 25.6, 9.3, 25.68],
   "todayUntil": 1700007200000,
   "modelCount": 3,
   "models": [
     {
-      "label": "GPT-6.3",
-      "tokens": 72000
+      "label": "Sonnet",
+      "tokens": 39000,
+      "cost": 23.5
     },
     {
-      "label": "Sonnet",
-      "tokens": 39000
+      "label": "GPT-6.3",
+      "tokens": 72000,
+      "cost": 1.32
     }
   ],
   "quotas": [

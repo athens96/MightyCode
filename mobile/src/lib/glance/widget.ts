@@ -12,9 +12,13 @@ export interface WidgetSnapshot {
   active: number;
   needsAttention: number;
   tokens: number | null;
+  /** MC-431: today's cost in USD, shown before tokens; null when a computer sent none (an older host). */
+  cost: number | null;
+  /** MC-431: the last seven days' cost in USD, the oldest first and today last. */
+  week: number[] | null;
   todayUntil?: number;
   modelCount: number;
-  models: { label: string; tokens: number }[];
+  models: { label: string; tokens: number; cost?: number }[];
   quotas: { label: string; period: string; usedPercent: number; measuredAt: number; resetsAt?: number }[];
   quotaState: 'shared' | 'private' | 'unavailable' | 'expired';
   /** `kind` names a row whose title is hidden ("Chat 1", "Bot 1"); it says nothing about the task itself. */
@@ -23,6 +27,11 @@ export interface WidgetSnapshot {
 
 /** The most task rows a widget snapshot carries (a tall Android widget shows up to this many). */
 export const WIDGET_TASKS = 5;
+
+/** Whole cents, so the widget never shows float noise. */
+function cents(usd: number): number {
+  return Math.round(usd * 100) / 100;
+}
 
 function label(value: string | undefined, max = 64): string | null {
   if (!value || value.length > 256 || /[\/\\@:=\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)) return null;
@@ -68,12 +77,14 @@ export function widgetSnapshot(
   for (const model of counts?.models ?? []) {
     const slug = model.model.split('/').pop();
     const name = (slug && label(modelLabel(slug))) || label(providerLabel(model.provider));
-    if (name) models.push({ label: name, tokens: model.tokens });
+    if (name) models.push({ label: name, tokens: model.tokens, ...(model.costUsd ? { cost: cents(model.costUsd) } : {}) });
     if (models.length === 2) break;
   }
   return {
     version: 1, updatedAt, connected, totalHosts: hosts.length, active: tasks.length, needsAttention,
     tokens: counts?.tokens ?? null, todayUntil: counts?.todayUntil,
+    cost: counts && counts.cost !== null ? cents(counts.cost) : null,
+    week: counts?.week ? counts.week.map(cents) : null,
     modelCount: counts?.models.length ?? 0, models,
     quotas: rows,
     quotaState: rows.length ? 'shared' : quotas.length && !current.length ? 'expired' :

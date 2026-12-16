@@ -468,7 +468,7 @@ mod tests {
     fn source(id: &str, rows: &[(&str, i64)], limit: f64) -> Source {
         let models = rows
             .iter()
-            .map(|(model, tokens)| glance::ModelUsage { provider: "claude".into(), model: (*model).into(), tokens: *tokens })
+            .map(|(model, tokens)| glance::ModelUsage { provider: "claude".into(), model: (*model).into(), tokens: *tokens, cost_usd: 0.0 })
             .collect();
         let provider = if id == "one" { "codex" } else { "claude" };
         Source {
@@ -490,6 +490,7 @@ mod tests {
                     measured_at: NOW,
                     resets_at: Some(NOW + 3_000_000),
                 }],
+                week_cost_usd: vec![],
             }),
         }
     }

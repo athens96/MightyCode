@@ -66,6 +66,36 @@ fn with_ledger<T>(host: &Host, run: impl FnOnce(&mut UsageLedger) -> T) -> T {
     with_book(host, |book| run(&mut book.ledger))
 }
 
+/// MC-431: the cost of each of the last [`crate::glance::WEEK_DAYS`] days in the visible workspaces, the oldest first and
+/// `today` last. Empty when nothing is visible, so a computer that shares no workspace sends no figure.
+pub(crate) fn week_cost(host: &Host, today: chrono::NaiveDate, visible: &HashSet<&str>) -> Vec<f64> {
+    if visible.is_empty() {
+        return Vec::new();
+    }
+    with_book(host, |book| week_cost_of(&book.ledger.records, today, visible))
+}
+
+pub(crate) fn week_cost_of(
+    records: &[mighty_core::usage_ledger::UsageRecord],
+    today: chrono::NaiveDate,
+    visible: &HashSet<&str>,
+) -> Vec<f64> {
+    let days: Vec<String> = (0..crate::glance::WEEK_DAYS as u64)
+        .rev()
+        .map(|back| today.checked_sub_days(chrono::Days::new(back)).unwrap_or(today).to_string())
+        .collect();
+    let mut sums = vec![0.0; days.len()];
+    for row in records {
+        if !visible.contains(row.workspace_id.as_str()) || !row.cost_usd.is_finite() || row.cost_usd <= 0.0 {
+            continue;
+        }
+        if let Some(slot) = days.iter().position(|day| *day == row.day) {
+            sums[slot] += row.cost_usd;
+        }
+    }
+    sums.into_iter().map(crate::glance::cents).collect()
+}
+
 /// Project under the ledger lock so an appended delta cannot race a previously cached answer.
 pub(crate) fn daily_tokens(host: &Host, day: &str, visible: &HashSet<&str>) -> Vec<crate::glance::ModelUsage> {
     with_book(host, |book| book.today.for_scope(&book.ledger.records, day, visible))

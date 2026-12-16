@@ -28,7 +28,7 @@ describe('activity across paired computers (MC-418)', () => {
     const snapshot = widgetSnapshot(all, salt, false, now);
     expect(snapshot).toMatchObject({
       active: 5, needsAttention: 1, connected: 2, totalHosts: 2, tokens: 128_000, modelCount: 3,
-      models: native.models, quotaState: 'shared', todayUntil,
+      models: native.models, quotaState: 'shared', todayUntil, cost: native.cost, week: native.week,
     });
     expect(snapshot?.tasks).toHaveLength(5);
     expect(snapshot?.tasks.every((t) => t.kind === 'session')).toBe(true);
@@ -41,7 +41,16 @@ describe('activity across paired computers (MC-418)', () => {
     expect(snapshot?.tasks.every((t) => !t.title && !t.host && t.key.length === 43)).toBe(true);
     const offline = { ...second, state: undefined, usage: undefined };
     const partial = widgetSnapshot(summarize([first, offline], now), salt, false, now);
-    expect(partial).toMatchObject({ active: 3, connected: 1, totalHosts: 2, tokens: 100_000 });
+    expect(partial).toMatchObject({ active: 3, connected: 1, totalHosts: 2, tokens: 100_000, cost: 18.42 });
+    // MC-431: an older host sends no cost; its share is unknown, so the widget shows tokens, not a wrong total.
+    const older = { ...second, usage: second.usage && { ...second.usage, weekCostUsd: undefined } };
+    expect(widgetSnapshot(summarize([first, older], now), salt, false, now)).toMatchObject({ cost: null, week: null });
+    for (const bad of [{ weekCostUsd: [1, 2] }, { weekCostUsd: [1, 2, 3, 4, 5, 6, -1] }, { weekCostUsd: 'x' }]) {
+      expect(parseGlanceUsage({ ...(wire.sources[0] as object), ...bad }, now)).toBeUndefined();
+    }
+    const negative = structuredClone(wire.sources[0]) as { models: { costUsd: number }[] };
+    negative.models[0]!.costUsd = -1;
+    expect(parseGlanceUsage(negative, now)).toBeUndefined();
     expect(widgetSnapshot(summarize([offline], now), salt, false, now)).toMatchObject({
       connected: 0, totalHosts: 1, tokens: null, tasks: [], quotas: [], updatedAt: now,
     });

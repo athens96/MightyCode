@@ -17,6 +17,11 @@ function dateMs(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 253402300799999;
 }
 
+/** MC-431: a cost in USD the phone will show: finite, not negative and below a billion. */
+function usd(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 1e9;
+}
+
 function text(value: unknown, max = 128): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
 }
@@ -30,7 +35,7 @@ export function safeLabel(value: string): boolean {
 /** Only the fields explicitly listed here reach the UI. A malformed count is unknown, never a made-up zero. */
 export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | undefined {
   if (!raw || typeof raw !== 'object') return;
-  const { version, day, timeZone, measuredAt, todayUntil, models, quotaState, quotas } = raw as Partial<GlanceUsage>;
+  const { version, day, timeZone, measuredAt, todayUntil, models, quotaState, quotas, weekCostUsd } = raw as Partial<GlanceUsage>;
   if (version !== 1 || !text(day, 10) || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !text(timeZone, 80) ||
       !/^[a-zA-Z0-9_+/:-]+$/.test(timeZone) || !Number.isFinite(Date.parse(day)) ||
       new Date(day).toISOString().slice(0, 10) !== day ||
@@ -39,10 +44,14 @@ export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | 
       !Array.isArray(quotas) || quotas.length > 48 ||
       (quotaState !== 'private' && quotaState !== 'unavailable' && quotaState !== 'shared')) return;
 
+  if (weekCostUsd !== undefined && (!Array.isArray(weekCostUsd) || weekCostUsd.length !== 7 || !weekCostUsd.every(usd))) return;
   const clean: GlanceUsage = { version, day, timeZone, measuredAt, todayUntil, models: [], quotaState, quotas: [] };
+  if (weekCostUsd) clean.weekCostUsd = [...weekCostUsd];
   const seen = new Set<string>();
   for (const row of models) {
-    if (!row || !PROVIDERS.has(row.provider) || !Number.isSafeInteger(row.tokens) || row.tokens < 0) return;
+    if (!row || !PROVIDERS.has(row.provider) || !Number.isSafeInteger(row.tokens) || row.tokens < 0 ||
+        (row.costUsd !== undefined && !usd(row.costUsd))) return;
+    const cost = row.costUsd ?? 0;
     // An alias the host let through but this phone would not show is counted under its provider, as the host
     // folds the labels it rejects itself, so one odd alias never drops every computer's total.
     const shown = text(row.model, 80) && safeLabel(row.model) &&
@@ -54,10 +63,11 @@ export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | 
       if (shown && row.model !== row.provider) return;
       const into = clean.models.find((m) => m.provider === row.provider && m.model === model)!;
       into.tokens = Math.min(Number.MAX_SAFE_INTEGER, into.tokens + row.tokens);
+      if (cost) into.costUsd = (into.costUsd ?? 0) + cost;
       continue;
     }
     seen.add(key);
-    clean.models.push({ provider: row.provider, model, tokens: row.tokens });
+    clean.models.push({ provider: row.provider, model, tokens: row.tokens, ...(cost ? { costUsd: cost } : {}) });
   }
   if (quotaState === 'shared') {
     for (const row of quotas) {
@@ -182,18 +192,30 @@ export function combinedTokens(hosts: GlanceHost[], now: number) {
   if (!first) return;
   const models = new Map<string, Model>();
   let tokens = 0;
+  // MC-431: a cost is known only when every computer sent one; an older host's missing figure is not a zero.
+  let cost: number | null = 0;
+  let week: number[] | null = [0, 0, 0, 0, 0, 0, 0];
   let todayUntil = first.todayUntil;
   for (const { usage } of hosts) {
     if (!usage || usage.day !== first.day || usage.timeZone !== first.timeZone || usage.todayUntil <= now) return;
     todayUntil = Math.min(todayUntil, usage.todayUntil);
+    const days = usage.weekCostUsd;
+    if (!days) cost = week = null;
+    else if (week) week = week.map((sum, i) => sum + (days[i] ?? 0));
     for (const row of usage.models) {
       const key = JSON.stringify([row.provider, row.model]);
       tokens += row.tokens;
       if (!Number.isSafeInteger(tokens)) return;
-      models.set(key, { ...row, tokens: row.tokens + (models.get(key)?.tokens ?? 0) });
+      if (cost !== null) cost += row.costUsd ?? 0;
+      const before = models.get(key);
+      const spent = (row.costUsd ?? 0) + (before?.costUsd ?? 0);
+      models.set(key, { ...row, tokens: row.tokens + (before?.tokens ?? 0), ...(spent ? { costUsd: spent } : {}) });
     }
   }
-  return { tokens, todayUntil, models: [...models.values()].sort((a, b) => b.tokens - a.tokens) };
+  return {
+    tokens, todayUntil, cost, week,
+    models: [...models.values()].sort((a, b) => (b.costUsd ?? 0) - (a.costUsd ?? 0) || b.tokens - a.tokens),
+  };
 }
 
 /** There is no cross-host account identifier. Preserve the source of each account limit and its own observation time. */

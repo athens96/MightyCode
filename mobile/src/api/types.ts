@@ -510,7 +510,8 @@ export interface GlanceUsage {
   timeZone: string;
   measuredAt: number;
   todayUntil: number;
-  models: { provider: string; model: string; tokens: number }[];
+  /** MC-431: `costUsd` is the model's cost today as its agent reported it (missing from an older host). */
+  models: { provider: string; model: string; tokens: number; costUsd?: number }[];
   quotaState: 'shared' | 'private' | 'unavailable';
   quotas: {
     provider: string;
@@ -520,6 +521,8 @@ export interface GlanceUsage {
     measuredAt: number;
     resetsAt?: number;
   }[];
+  /** MC-431: the last seven days' cost in USD, the oldest first and today last (missing from an older host). */
+  weekCostUsd?: number[];
 }
 
 export interface MobileState {
