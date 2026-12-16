@@ -96,10 +96,11 @@ try {
   await desk.select(b.host)
   assert.equal(await log(desk), 'only the second test folder')
   assert.deepEqual(approvals, ['darwin', 'win32'])
-  assert.deepEqual(await command('counts'), [
+  const expectedCounts = [
     { actions: 0, answers: 0, marker: false },
     { actions: 1, answers: 1, marker: true },
-  ])
+  ]
+  assert.deepEqual(await command('counts'), expectedCounts)
   // The same public keys now come from an actual account with account-specific browser grants.
   api = await startAccounts()
   const { register, signIn, signOut, loadAccount } = await vite.ssrLoadModule('/src/account.ts')
@@ -169,6 +170,7 @@ try {
     sessions.forEach((c) => c.disconnect())
   }
   await command('off')
+  assert.deepEqual(await command('counts'), expectedCounts)
   for (let n = 0; n < 100 && [desk, other].some((client) => client.snapshot().kind !== 'error'); n++) await wait(30)
   for (const client of [desk, other]) assert.equal(client.snapshot().problem, 'revoked')
   await desk.select(a.host)

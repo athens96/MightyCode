@@ -6,7 +6,7 @@
 
 ## 로컬에서 확인한 결과
 
-개발 환경은 macOS 27.3 (26C62), Node 26.13.0, Cargo 1.100.0이다. 앱은 0.8.4 소스에 웹 계약 1을 추가한 개발 빌드다. 웹은 0.9.0이다. 시험 빌드 `1d0f5c2ea755`에서 실제 Rust 호스트에 모의 OS와 임시 폴더를 연결했다. 화면 테스트는 jsdom에서 실행했다.
+개발 환경은 macOS 27.3 (26C62), Node 26.13.0, Cargo 1.100.0이다. 앱은 0.8.4 소스에 웹 계약 1을 추가한 개발 빌드다. 웹은 0.9.0이다. 시험 빌드 `1d0f5c2ea755`에서 실제 Rust 호스트에 모의 OS와 임시 폴더를 연결했다. 후속 빌드 `56d97f41e4af`에서 두 호스트 연결과 HTTPS 복구를 다시 검사했다. 화면 테스트는 jsdom에서 실행했다.
 
 | 시나리오 | 판정과 근거 |
 |---|---|
@@ -26,10 +26,13 @@
 ```sh
 (cd auth && npm ci && npm run typecheck && npm test)
 (cd web && npm ci && npm run build && npm test)
+node web/qa/bundle.mjs
 node web/qa/loopback.mjs
 (cd native/tauri && cargo test)
 python3 -B -m unittest discover -s auth/deploy/oracle/tests
 ```
+
+[번들 검사기](../web/qa/bundle.mjs)는 빌드한 진입점을 네 언어로 실행한다. 로그인 화면과 인증 장애 안내, 잘못된 연결 정보 제출 후 입력란, 주소, 방문 기록과 저장소를 검사한다. 이 검사는 브라우저 실기 판정에 포함하지 않았다.
 
 [연결 검사기](../web/qa/loopback.mjs)는 웹 클라이언트와 [Rust 호스트](../native/tauri/crates/mighty-remote/examples/web_qa.rs)를 로컬 소켓으로 연결한다. 소프트웨어 패스키, 임시 SQLite, 가상 브라우저 저장소를 쓴다. [동시 연결 검사](../native/tauri/crates/mighty-remote/tests/web_coexistence.rs)는 폰과 컴퓨터의 실제 프로토콜을 쓴다. HTTPS 검사와 두 빌드 복원은 [운영 절차](web-oracle.md#로컬-검증)를 따른다.
 
