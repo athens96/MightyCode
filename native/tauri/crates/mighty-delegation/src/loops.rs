@@ -1251,6 +1251,15 @@ impl LoopRecord {
         self
     }
 
+    /// MC-462: paused by the quit between two turns: the agent's turn had ended and the app was checking the criteria or asking the judge.
+    /// No run of its pane is left to take back (MC-237), so it goes on by itself when the app is back, checking the folder as it is.
+    pub fn quit_between_turns(&self) -> bool {
+        self.state == LoopState::Paused
+            && self.pause_reason.as_deref() == Some(APP_CLOSED)
+            && !self.iterations.is_empty()
+            && matches!(self.phase, LoopPhase::Verify | LoopPhase::Judge)
+    }
+
     /// MC-136: where a paused loop goes on: one stopped before its first turn (a restart while it was being prepared or its criteria
     /// first ran) still sends its goal; checking the folder as it is could pass a loop that never worked on it.
     pub fn resume_start(&self, words: &PromptWords) -> Start {
@@ -4864,6 +4873,47 @@ mod tests {
         assert_eq!(back.state, LoopState::Paused);
         assert_eq!(back.stop_reason, None);
         assert_eq!(back.iterations[0].outcome, IterationOutcome::Stopped);
+    }
+
+    #[test]
+    fn a_loop_the_quit_caught_between_turns_goes_on_by_itself() {
+        let mut record = LoopRecord::draft("l".into(), "p", "w", "goal", vec![command("c1", "true")]);
+        record.state = LoopState::Running;
+        record.iterations.push(Iteration {
+            n: 1,
+            kind: IterationKind::Repair,
+            run_id: None,
+            earlier_runs: Vec::new(),
+            started_at: "t".into(),
+            finished_at: None,
+            outcome: IterationOutcome::Running,
+            failed: vec![],
+            changed_files: 0,
+            added: 0,
+            removed: 0,
+            cost_usd: 0.0,
+            flaky: vec![],
+        });
+        for (phase, by_itself) in [
+            (LoopPhase::Verify, true),
+            (LoopPhase::Judge, true),
+            (LoopPhase::Repair, false),
+            (LoopPhase::Build, false),
+            (LoopPhase::Improve, false),
+        ] {
+            let mut quit = record.clone();
+            quit.phase = phase;
+            assert_eq!(quit.after_restart().quit_between_turns(), by_itself, "{phase:?}");
+        }
+        // One the person had asked to pause, or one before its first turn, waits as before.
+        let mut asked = record.clone();
+        asked.phase = LoopPhase::Verify;
+        asked.pausing = true;
+        assert!(!asked.after_restart().quit_between_turns());
+        let mut first = record.clone();
+        first.phase = LoopPhase::Verify;
+        first.iterations.clear();
+        assert!(!first.after_restart().quit_between_turns());
     }
 
     #[test]

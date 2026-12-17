@@ -3591,6 +3591,30 @@ pub async fn take_back(host: &Arc<Host>, pane: &str) -> Option<String> {
     Some(id)
 }
 
+/// MC-462: a loop that the quit caught between two turns goes on once the app is back. The agent's turn had already ended, and the app
+/// was checking the criteria or asking the judge. No run is left for [`take_back`] to adopt, so without this the loop would stay
+/// paused ("앱 종료") until someone presses 계속. It goes on the way 계속 does: it checks the folder as it is first. A loop that cannot go
+/// on (the switch is off, the criteria were edited, the worktree is gone) stays paused and says why in the log.
+pub fn go_on_after_restart(host: &Arc<Host>) {
+    if host.smoke.is_some() {
+        return;
+    }
+    let host = host.clone();
+    tauri::async_runtime::spawn(async move {
+        let ids: Vec<String> =
+            with_store(&host, |s| (s.loops.iter().filter(|r| r.quit_between_turns()).map(|r| r.id.clone()).collect(), false));
+        for id in ids {
+            if host.closing() {
+                return;
+            }
+            match resume(&host, &id).await {
+                Ok(_) => host.log.line(&format!("loops: {id} goes on after the restart")),
+                Err(error) => host.log.line(&format!("loops: {id} stays paused after the restart: {error}")),
+            }
+        }
+    });
+}
+
 /// MC-237: the run of the loop `id` could not be taken back: the loop is paused as the quit left it.
 pub fn not_taken_back(id: &str) {
     let waiting = lock(&LIVE).get_mut(id).and_then(|l| l.waiting.take());

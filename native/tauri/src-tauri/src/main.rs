@@ -855,6 +855,8 @@ fn main() {
             automation::start(&host, &platform);
             // MC-3: the background daemon, when the person keeps work running after the app closes; not in a smoke.
             daemon::start(&host);
+            // MC-462: a loop the quit caught between two turns (checking or judging) goes on by itself.
+            loops::go_on_after_restart(&host);
             let dispatcher = host.clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(message) = calls.recv().await {
