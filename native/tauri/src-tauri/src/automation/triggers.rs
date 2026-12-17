@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, Utc};
+use mighty_core::automation::checks::CheckKind;
 use mighty_core::automation::condition;
 use mighty_core::automation::mapping::{self, WebhookMap, WebhookPreset};
 use mighty_core::automation::mcp_watch::{self, McpItem};
@@ -201,7 +202,7 @@ async fn watch(weak: Weak<Host>, job: Job) {
             // MC-445: each look that came due meanwhile is noted as one it could not take (paused), never left out of the log.
             TriggerSource::Standing { .. } | TriggerSource::Mcp { .. } | TriggerSource::Web { .. } if super::paused() => {
                 if paused_looks.came_due(std::time::Instant::now(), paused_pace(&trigger.on)) {
-                    super::checks::note_job(&host, &job, mighty_core::automation::checks::CheckKind::Paused, None, false);
+                    super::checks::note_job(&host, &job, CheckKind::Paused, None, false);
                 }
                 PAUSED_LOOK
             }
@@ -332,9 +333,29 @@ pub async fn replay(host: &Arc<Host>, id: &str, key: &str) -> Result<String, Str
 
 // ── a standing order ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/// MC-445: what a standing order's look comes to in its check log: a check that could not run (`None`) could not look; an output the
+/// same as before (or the first) is nothing new; a change is something found, woken or held by its daily cap.
+fn standing_check(observed: Option<Observed>) -> CheckKind {
+    match observed {
+        None => CheckKind::Unreachable,
+        Some(Observed::First | Observed::Same) => CheckKind::NothingNew,
+        Some(Observed::Wake | Observed::Capped) => CheckKind::Found,
+    }
+}
+
+/// MC-445: what an MCP watch's look comes to in its check log: a call that failed (`None`) could not look; no change is nothing new.
+fn mcp_check(changes: Option<usize>) -> CheckKind {
+    match changes {
+        None => CheckKind::Unreachable,
+        Some(0) => CheckKind::NothingNew,
+        Some(_) => CheckKind::Found,
+    }
+}
+
 async fn standing(host: &Arc<Host>, job: &Job, command: &str, cap: u32) {
     let folder = std::path::Path::new(&job.workspace_path);
     if !folder.is_dir() {
+        super::checks::note_job(host, job, standing_check(None), None, false);
         return;
     }
     let mut request = crate::repo_tasks::shell_request(command, folder);
@@ -344,12 +365,15 @@ async fn standing(host: &Arc<Host>, job: &Job, command: &str, cap: u32) {
     let outcome = mighty_delegation::run_actions::run_bounded(host.processes.as_ref(), request, CHECK_TIMEOUT).await;
     if let Some(error) = &outcome.error {
         host.log.line(&format!("automation: standing order '{}' did not start: {error}", job.name()));
+        super::checks::note_job(host, job, standing_check(None), None, false);
         return;
     }
     let output = format!("{}\n[exit {}]", outcome.output.trim_end(), outcome.exit_code.map_or("-".into(), |c| c.to_string()));
     let today = Local::now().format("%Y-%m-%d").to_string();
     let observed = super::with_state(|state| state.standing.entry(job.key.clone()).or_default().observe(&output, &today, cap));
     super::save_state(host);
+    // MC-445: each look in the job's check log, so a check that ran and found nothing is told from one that could not run.
+    super::checks::note_job(host, job, standing_check(Some(observed)), None, false);
     match observed {
         Observed::Wake => {
             let tail: String = {
@@ -558,12 +582,15 @@ async fn mcp(
         Ok(items) => items,
         Err(error) => {
             set_problem(host, job, &source, Some(error.words(&host.locale, server, tool)));
+            super::checks::note_job(host, job, mcp_check(None), None, false);
             return PollOutcome::Failed;
         }
     };
     set_problem(host, job, &source, None);
     let found = super::with_state(|state| state.mcp.entry(job.key.clone()).or_default().look(&items, item));
     super::save_state(host);
+    // MC-445: each look in the job's check log: nothing new, or what it found.
+    super::checks::note_job(host, job, mcp_check(Some(found.len())), None, false);
     // In the list's order; each reaches the inbox, the ones the trigger's `where` takes fire, a few a look.
     let mut passed = 0;
     for change in &found {
@@ -929,5 +956,25 @@ mod paused_looks_tests {
             ),
             Duration::from_secs(1800)
         );
+    }
+}
+
+#[cfg(test)]
+mod look_checks_tests {
+    use mighty_core::automation::checks::CheckKind;
+    use mighty_core::automation::watch::Observed;
+
+    /// MC-445: a standing order's and an MCP watch's looks reach the check log as the web watch's do: one that could not run or call
+    /// could not look; one that ran and saw no change is nothing new; a change is something found.
+    #[test]
+    fn a_standing_order_and_an_mcp_watch_tell_a_look_that_failed_from_one_with_nothing_new() {
+        assert_eq!(super::standing_check(None), CheckKind::Unreachable);
+        assert_eq!(super::standing_check(Some(Observed::First)), CheckKind::NothingNew);
+        assert_eq!(super::standing_check(Some(Observed::Same)), CheckKind::NothingNew);
+        assert_eq!(super::standing_check(Some(Observed::Wake)), CheckKind::Found);
+        assert_eq!(super::standing_check(Some(Observed::Capped)), CheckKind::Found);
+        assert_eq!(super::mcp_check(None), CheckKind::Unreachable);
+        assert_eq!(super::mcp_check(Some(0)), CheckKind::NothingNew);
+        assert_eq!(super::mcp_check(Some(2)), CheckKind::Found);
     }
 }

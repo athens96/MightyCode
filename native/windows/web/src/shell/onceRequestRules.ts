@@ -136,9 +136,10 @@ export function onceAnswers(card: OnceDraftCard, form: { url: string; until: str
   if ((asked('until') || asked('confirmUntil')) && form.until) answers.until = form.until;
   if (asked('confirmUntil') && form.confirm) answers.confirmUntil = true;
   if (asked('condition')) {
+    // MC-446: 새 글이면 모두, once ticked, is the answer: words typed before it (the box greys them out) are not sent.
     const words = form.words.split(/[,，、]/).map((w) => w.trim()).filter(Boolean);
-    if (words.length > 0) answers.keywords = words;
-    else if (form.anyNew) answers.anyNew = true;
+    if (form.anyNew) answers.anyNew = true;
+    else if (words.length > 0) answers.keywords = words;
   }
   return answers;
 }

@@ -668,14 +668,15 @@ impl OnceDraft {
         } else if answers.confirm_until && self.until.is_some() {
             self.until_sure = true;
         }
-        if let Some(words) = &answers.keywords {
+        // MC-446: 새 글이면 모두, chosen where the request had no words, is the condition: words sent with it are not. Never where
+        // the request already had words (that would widen it beyond what the person asked).
+        if answers.any_new && self.keywords.is_empty() {
+            self.any_new = true;
+        } else if let Some(words) = &answers.keywords {
             let words: Vec<String> = words.iter().map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
             if !words.is_empty() {
                 self.keywords = words;
             }
-        }
-        if answers.any_new && self.keywords.is_empty() {
-            self.any_new = true;
         }
         Ok(())
     }
@@ -1192,6 +1193,24 @@ mod tests {
         let mut looked = r;
         looked.looked(before, 60);
         assert_eq!(looked.next_check.as_deref(), Some("2026-12-17T03:00:00+00:00"));
+    }
+
+    /// MC-446: 새 글이면 모두, chosen with words still sent beside it, is the condition registered: no words. A request that had words
+    /// of its own is never widened by it.
+    #[test]
+    fn any_new_post_chosen_is_what_is_registered_not_the_words_beside_it() {
+        let bare = trigger(
+            r#"{"on":{"type":"web","url":"https://swim.example.com/notice"},"prompt":"","policy":{"maxRuns":1,"until":"2026-12-18 18:00"}}"#,
+        );
+        let mut draft = OnceDraft::from_trigger("a", "kong", "p1", None, "12월 18일 오후 6시까지 새 글 알려줘", &bare, now(), &Seoul);
+        assert_eq!(draft.gaps(), vec![Gap::Condition]);
+        let answers = Answers { keywords: Some(vec!["신청".into()]), any_new: true, ..Answers::default() };
+        draft.answer(&answers, now(), &Seoul).unwrap();
+        assert!(draft.gaps().is_empty());
+        assert!(draft.keywords.is_empty() && draft.terms().keywords.is_empty(), "any new post, as chosen");
+        let mut worded = OnceDraft::from_trigger("b", "kong", "p1", None, "금요일 저녁", &trigger(POOL), now(), &Seoul);
+        worded.answer(&Answers { any_new: true, ..Answers::default() }, now(), &Seoul).unwrap();
+        assert_eq!(worded.keywords, vec!["신청".to_string()], "never widened past the words it had");
     }
 
     /// MC-447: a request whose watch is off (turned off, its bot asleep, 모두 멈춤) is not shown as watching; a problem while it is off
