@@ -1,0 +1,114 @@
+# v0.8 봇 일감 (MC-438 묶음, MC-439~448) 구현 위치와 검증
+
+> 기준일: 2026-12-17. 기준 커밋 `5869b5db5` 이후 이 브랜치의 커밋 `b6036a46a`, `6e615b270`, `018ec63e7`, `566f8ce2e`, `dcb777b19`.
+> 각 일감의 체크리스트 항목마다 그 일을 하는 코드와 그것을 확인하는 테스트를 적었다. 경로는 저장소 루트 기준이다.
+> Rust 테스트는 `cd native/tauri && cargo nextest run --workspace`, 웹은 `cd native/windows/web && npx vitest run`, 휴대폰은 `cd mobile && npm test`로 돈다.
+
+줄여 쓴 경로:
+
+| 약칭 | 경로 |
+|---|---|
+| `host/` | `native/tauri/src-tauri/src/` |
+| `core/` | `native/tauri/crates/mighty-core/src/` |
+| `web/` | `native/windows/web/src/` |
+| `mobile/` | `mobile/` |
+
+## MC-439 다른 작업의 같은 결과를 따로 보관하기
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 같은 내용이라도 다른 작업·다른 실행의 보고는 합치지 않는다 | `host/bot_report.rs` `same_run`(268행). `repeats`는 같은 기록일 때만 묶는다 | `bot_report` `two_jobs_saying_the_same_stay_two_reports_each_with_its_own_rerun` |
+| 다시 실행은 그 카드의 작업만 실행한다 | `host/bot_report.rs` `rerun_record`(750행). 기록의 작업 이름이 카드와 다르면 `bot.report.rerunMismatch`로 거절한다 | `a_rerun_fires_the_card_s_own_job_or_says_why_it_cannot` |
+| 같은 이름의 다른 종류 작업을 고르지 않는다 | `core/automation/engine.rs` `retry_target`(234행). `kind`까지 비교한다 | `a_retry_never_fires_another_kind_of_job_with_the_same_name` |
+| 화면에서만 묶어 보여 준다 | `web/shell/reportRules.ts` `foldSameResults`(163행), `web/shell/ReportBox.tsx` `SameResultsLine`(185행) | `web/shell/reportSameResults.test.ts`, `reportSameResultsView.test.ts` |
+
+## MC-440 기다리는 일 중 고른 한 건만 취소하기
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 같은 문구의 직접 요청과 예약이 섞여도 고른 한 건만 빠진다 | 대기열 항목 번호로 기억한다. `host/automation/fire.rs` `drop_queued`(433행), `STARTING_ITEM`(401행). `host/composer.rs` 623행이 어느 항목이 시작되는지 알린다 | `automation::fire` `taking_out_one_of_two_same_requests_is_that_one_alone`, `a_queue_start_is_the_record_whose_item_it_is` |
+| 이번만 건너뛰기: 다음 예약 한 번만, 되돌리기 가능, 재시작 후에도 유지 | `host/automation/mod.rs` `skip_once`(720행), `skipped_once`(706행). 스케줄러 분기는 `state.skipOnce`에 저장한다. 화면은 `web/shell/BotHome.tsx` `bot-home-skip`·`bot-home-skip-confirm`·`bot-home-skip-undo` | `skip_once_tests` `a_skipped_fire_is_that_one_alone`, `a_mark_for_a_fire_gone_by_skips_nothing_later`. `web/shell/botHomeSkipCancel.test.ts` |
+| 이 요청 취소. 취소 직전에 시작됐으면 취소됐다고 하지 않는다 | `host/automation/mod.rs` `cancel_waiting`(741행). 이미 시작됐으면 `botHome.cancel.started`. 호스트 메서드는 `host/bot_home.rs` `botHomeCancelWaiting`, 화면은 `BotHome.tsx` `bot-home-now-cancel` | `botHomeSkipCancel.test.ts` |
+| 번호를 못 찾으면 다른 항목을 대신 고르지 않는다 | `skip_once`는 다음 실행 시각이 다르면 `botHome.skipOnce.gone`. `cancel_waiting`은 그 봇의 기록인지 `is_of`로 확인한다 | 위와 같음 |
+
+## MC-441 다시 실행 전에 대상과 달라진 조건 확인하기
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 실행할 때의 작업 버전만 보관한다(원본·비밀은 저장하지 않음) | `host/automation/mod.rs` `job_version`(602행): 작업 명세와 폴더의 sha256 앞 12자리. `state.runVersions`에 기록마다 저장한다 | `retry_preview_tests` `a_rerun_tells_what_changed_and_what_blocks_it` |
+| 바뀐 점·막는 이유를 누르기 전에 보여 준다 | `host/automation/mod.rs` `retry_preview`(629행), `retry_changes`(685행): 작업 변경, 버전 모름, 창 없음, 폴더 없음 | 위와 같음 |
+| 확인한 뒤에만 실행한다 | `web/shell/ReportBox.tsx`가 `botReportRerunPreview`(605행)를 먼저 부르고, `RerunConfirm`에서 확인해야 `botReportRerun`을 부른다 | `web/shell/rerunConfirm.test.ts` |
+| 다시 실행할 때 예산·잠듦·모두 멈춤을 다시 확인한다 | `host/automation/mod.rs` `started`(933행). 시작하지 못하면 성공 대신 이유를 돌려준다 | `started_tests` `a_run_asked_for_is_a_success_only_when_it_started` |
+
+## MC-442 봇 홈에서 지금 상황과 다음 행동 바로 알기
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 접수·순서 대기·진행 중·내 확인 필요·완료·시작 실패·진행 중 실패·중지를 구분한다 | `web/shell/botHomeRules.ts` `runPhase`(306행), `nowCards`(333행). 호스트 `host/bot_home.rs` `mark_queued`(84행) | `web/shell/botHomeNow.test.ts`, `bot_home` `a_run_waiting_in_its_queue_is_marked_queued` |
+| 예산 초과·시작 실패를 성공으로 알리지 않는다 | `host/automation/mod.rs` `started`(933행) | `started_tests` |
+| 휴대폰도 같은 문구 | `host/phone_bots.rs` `run_phase`(443행)가 `phase`를 보낸다. `mobile/src/lib/bots.ts` `runWord`, `mobile/app/host/[hostId]/bot/[botId].tsx` | `mc442_phase_tests` `a_run_s_phase_is_the_desktop_s`, `mobile/src/__tests__/bot-run-phase.test.ts` |
+| 고칠 수 있는 예문. 눌러도 보내지 않는다 | `web/shell/BotHome.tsx` `bot-home-examples`(176행), `onExample`은 입력창만 채운다 | `botHomeNow.test.ts` |
+
+## MC-443 휴대폰에서 방금 받은 결과와 원문 바로 열기
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 다른 보고 50개 뒤에 같은 결과가 와도 최신에 보인다. 늦게 온 비용·시간도 반영한다 | `host/bot_report.rs` `newest_of`(696행): 범위를 거른 뒤 시각순으로 정렬하고 자른다. `digest`(704행)는 모든 보고를 해시한다 | `bot_report` `mc443_tests` `a_result_counted_again_after_fifty_others_is_still_the_newest`, `the_newest_are_ordered_by_activity_not_by_place`, `the_scope_is_applied_before_the_limit`, `a_late_cost_or_time_moves_the_digest` |
+| 제목 있는 링크와 맨 주소가 모두 열리고 중복되지 않는다 | `host/bot_report.rs` `from_answer`(169행) | `titled_and_bare_links_both_open_and_none_twice`, `at_most_three_links_in_their_order` |
+| 컴퓨터에서만 열리는 결과는 그렇다고 알린다 | `host/phone_bots.rs` `onComputer`(139행), `mobile/src/components/bots.tsx` 434행 | `phone_bots` `mc443_tests` `an_item_only_the_computer_opens_says_so_without_its_path`, `the_phone_gets_its_own_bots_newest_activity_first` |
+| 휴대폰 목록은 활동 시각순, 새 보고 표시 | `mobile/src/lib/bot-report-view.ts` | `mobile/src/__tests__/bot-report-view.test.ts` |
+
+## MC-444 연결이 끊겨도 같은 부탁이 두 번 실행되지 않게
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 같은 전송을 동시에·늦게 다시 보내도 실행은 한 번. 같은 문구의 새 일은 따로 | `host/send_dedupe.rs` `Sends::claim`(78행). 휴대폰 경로는 `host/phone.rs` `submit_once`(669행) | `send_dedupe` `the_same_send_twice_at_once_runs_once_and_both_get_its_answer`, `a_late_retransmission_repeats_the_answer_until_it_is_forgotten`, `a_new_send_of_the_same_words_is_its_own`, `a_send_id_reused_with_other_words_is_a_conflict`, `a_refused_or_abandoned_send_may_come_again` |
+| 휴대폰이 실제로 전송 번호를 붙이고, 다시 보낼 때 같은 번호를 쓴다 | `mobile/src/lib/send.ts` `SendIds`(92행). `[sessionId].tsx` 649행. 호스트가 `sendOnce`를 알릴 때만 붙인다 | `mobile/src/__tests__/send-once.test.ts`, `capability_tests` `the_host_says_it_takes_a_send_id` |
+| 되보낸 전송에는 첫 실행의 번호와 `repeat`로 답한다 | `native/tauri/crates/mighty-remote/src/phone/router.rs` `mobile_submit_reply` | `mc444_reply_tests` `a_resent_submit_says_it_was_a_repeat`, `send_receipt_tests` |
+| 두 요청의 답이 섞이지 않는다(봇 요청별 답) | `host/bot.rs` `ask`가 `request`를 돌려주고, `bot_answer`가 `request`로 그 답을 고른다(`pick_request` 775행). 대기열에서 시작된 요청은 `host/composer.rs` 634행 `item_started` | `bot.rs` `request_tests` `the_answer_stays_the_requests_own_when_the_next_request_comes`, `two_requests_of_the_same_words_each_get_their_own_answer`, `a_queued_request_is_never_guessed_onto_another_answer`, `only_the_asker_reads_its_request` |
+
+## MC-445 새 소식이 없던 날과 확인하지 못한 날 구분하기
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 새 소식 없음·접근 불가·예산 초과·멈춤·답 없음을 구분한다. 빈 답을 정상으로 보지 않는다 | `core/automation/checks.rs` `CheckKind`(27행), `of_answer`(73행) | `core` `automation::checks::tests` `an_empty_answer_is_no_answer_and_only_a_said_nothing_is_nothing_new`, `every_reason_a_look_did_not_go_through_is_its_own_kind` |
+| 각 확인의 결과를 실제 기록으로 남긴다 | 스케줄러 `host/automation/mod.rs` 838행(놓침), `fire.rs`(멈춤·사전 점검·예산), `web.rs`(접근 불가·304·답 없음) | `host` `automation::checks::tests` `a_report_says_what_its_look_came_to` |
+| 마지막 정상 확인과 놓친 구간을 보여 준다. 확인 기록은 보기 전용이다 | `host/bot_home.rs` `"checks"`(49행). 화면은 `web/shell/BotHome.tsx` 238행 `JobChecksView` | `the_bot_home_reads_a_job_s_looks`, `web/shell/botHomeChecks.test.ts` |
+| 놓친 구간은 다음 보고에 한 번만 알린다. 횟수를 모르면 시간 범위만 | `CheckLog::take_untold`(210행), `host/bot_report.rs` `checked_report`(539행) | `a_missed_window_is_told_once_with_its_range_and_no_guessed_count`, `a_window_says_its_range_and_a_count_only_when_known` |
+| 재시작 때 이전 실행을 먼저 대조해 되풀이하지 않는다 | `core/automation/checks.rs` `already_covered`(240행), 스케줄러 822행 | `a_catch_up_after_a_restart_does_not_repeat_the_previous_run` |
+
+## MC-446 평소 말로 딱 한 번 부탁하고 시작 전에 조건 확인하기
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 분명한 시각은 다시 묻지 않고, "금요일 저녁"은 날짜·시간을 확인받는다 | `core/automation/once.rs` `read_when`(186행), `OnceDraft::gaps`(605행) | `core` `automation::once::tests` `a_time_said_exactly_needs_no_asking`, `a_vague_time_is_proposed_for_confirming_and_no_time_is_unknown`, `a_once_draft_asks_only_what_it_does_not_know` |
+| 승인 전에는 감시하지 않는다. 취소·닫기는 아무것도 등록하지 않는다 | `host/bot.rs` 36행이 봇의 한 번짜리 웹 감시 제안을 `host/bot_once.rs` `propose`(77행)로 보내 카드로 띄운다. 등록은 `start`(252행)에서만 | `bot_once` `only_a_bot_s_own_one_time_web_wait_becomes_a_chat_draft` |
+| 처음 볼 때 있던 글과 새 글을 구분한다. 옛 단어로 알리지 않는다 | `core/automation/web_watch.rs` `fresh_lines`(1113행): 처음 본 줄을 기준으로 삼고 새로 생긴 줄에만 키워드를 맞춘다 | `only_posts_added_since_the_first_look_count_and_old_words_never_do`, `a_feed_counts_only_items_after_the_first_look` |
+| 로그인 필요·새 글 구분 불가면 이유를 알리고 시작을 막는다 | `core/automation/once.rs` `assess`(379행) | `a_look_tells_a_list_from_a_sign_in_or_an_empty_page`, `a_draft_card_asks_only_what_is_open_and_warns_before_the_start` |
+| 화면과 실제 등록 내용이 같다. 컴퓨터가 꺼지면 늦을 수 있다고 알린다 | `start`가 등록 뒤 `OnceTerms`를 카드와 비교하고, 다르면 지우고 실패한다. 경고는 `botOnce.warn.computer`. 화면은 `web/shell/OnceRequests.tsx` | `what_the_card_says_is_what_is_registered`, `web/shell/onceRequests.test.ts` |
+
+## MC-447 기다리는 일을 찾아 취소하고 부탁한 대화에서 답 받기
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 봇 홈과 원래 대화에 같은 대기 카드. 원래 질문으로 이동 | `host/bot_home.rs` `"once"`, `web/shell/BotHome.tsx` `bot-home-once`(163행), `web/pane/PaneView.tsx` 166행 `OnceRequests` | `web/shell/onceRequests.test.ts`, `bot_once` `a_waiting_card_says_how_its_request_stands` |
+| 조건 충족·취소·기한 지남·확인 못 함을 구분한다. 등록 안 된 부탁을 감시 중으로 보이지 않는다 | `core/automation/once.rs` `OnceRecord::status`(801행) | `a_request_tells_how_it_stands` |
+| 같은 공지가 여러 번 와도 결과는 한 번. 하나를 취소해도 다른 부탁과 예약은 유지 | `OnceRecord::arrive`(826행)가 찾은 항목의 해시로 중복을 거른다. `host/automation/triggers.rs` 218행. 취소는 `host/bot_once.rs` `cancel`(307행)이 그 트리거만 지운다 | `the_same_notice_is_one_result_and_a_gone_chat_keeps_it_in_the_reports` |
+| 원래 대화가 없으면 같은 봇의 보고함에 둔다. 다른 대화로 보내지 않는다 | `host/bot_once.rs` `arrived`(345행) | 위와 같음, `ended_requests_are_kept_a_week` |
+
+## MC-448 새 대화에서도 지킬 취향을 직접 고르고 해제하기
+
+| 체크리스트 | 구현 | 테스트 |
+|---|---|---|
+| 기존 고정 메모를 자동으로 쓰지 않는다. 봇별로 구분하고 끌 수 있다 | `core/bot_memory.rs` `applied`(고정과 별개), `host/bot_memory.rs` `apply`·`unapply`·`clearApplied`(627행) | `choosing_a_note_for_new_conversations_is_separate_from_the_pin` |
+| 메모가 많아도 고른 규칙이 밀려나지 않는다. 미리보기가 실제 전달과 같다 | `core/bot_memory.rs` `for_prompt`(230행): 고른 메모를 먼저, 3KB(`APPLIED_BYTES`) 안에서 | `chosen_notes_are_told_first_and_never_crowded_out`, `chosen_notes_outlive_newer_notes_and_a_tidy`, `a_tidy_draft_keeps_the_chosen_notes` |
+| 한도를 넘으면 저장 전에 알린다 | `web/shell/BotMemory.tsx` 136행(`check.fits`가 아니면 적용 버튼이 꺼진다) | `web/shell/botMemoryApplied.test.ts` |
+
+## 남은 일 (이번 범위 밖)
+
+- 휴대폰에는 한 번만 부탁하기·대기 카드·확인 기록 화면이 없다. 놓친 구간 안내는 보고 항목으로 휴대폰에 간다.
+- MC-442: 예산 초과 카드에 "사용 내역 보기" 버튼이 없다.
+- MC-444: 웹 원격(`web.rs`), 미러 봇, 첨부를 다시 보낼 때, 요청별 비용은 아직이다.
+- MC-441: 사라진 폴더를 그 자리에서 다시 고르지 못하고, 봇 설정에서 고르라고 안내한다.
+- MC-445: 끝나지 않은 이전 실행이 놓친 예약을 기한 없이 보류한다. 지운 작업의 확인 기록이 정리되지 않는다.
+- MC-446·447: 실제 앱을 띄운 통합 테스트는 없고, 순수 로직과 화면 렌더 테스트만 있다.
