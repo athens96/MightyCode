@@ -96,7 +96,7 @@ Pair a computer, then open {{ui:glanceMobile.short}} on the {{ui:phone.tabs.dash
 - {{ui:glanceMobile.usage}} shows tokens by model and separate account limits. The app adds today's tokens across computers only when their dates and time zones match. Turn on sharing for account limits under {{ui:settings.remote.phoneTab}} on each computer. A shared account may show the same limit on several computers.
 - The widget shows the last check by the phone app. It marks information as old after 15 minutes and hides activity after an hour. Open {{ui:glanceMobile.short}} in the app and pull down to refresh.
 
-Names are hidden by default. On your phone, go to {{ui:phone.settings.title}} → {{ui:glanceMobile.widget}} and enable {{ui:glanceMobile.showNames}} to display computer names, custom task titles and bot names. Automatically generated conversation titles stay hidden.
+Names are hidden by default. On your phone, go to {{ui:phone.settings.title}} → {{ui:glanceMobile.widget}} and enable {{ui:glanceMobile.showNames}} to title each task row with what the task does (its request or loop title), with the custom task, bot or workspace name and the computer name on the line below. Text that looks like a path, an address or a secret is not shown; the name becomes the title instead.
 
 ## Bots {#bots}
 

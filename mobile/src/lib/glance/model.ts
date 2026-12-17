@@ -106,8 +106,10 @@ export interface GlanceTask {
   kind: 'session' | 'bot' | 'loop';
   id: string;
   title: string;
-  /** No text inferred from a chat prompt, command or loop goal on the home screen. */
+  /** Who does the task on the home screen: a name the user chose (pane, bot or workspace), never a prompt's words. */
   widgetTitle?: string;
+  /** MC-458: what the task does (its request title or loop title), shown only after opting in and through `label()`. */
+  doing?: string;
   waiting: boolean;
   at: number;
 }
@@ -152,6 +154,7 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     rows.set(session.id, {
       ...source, kind: 'session', id: session.id, title: session.title, waiting,
       widgetTitle: namedTitle(session) ?? workspaceName.get(session.workspaceId),
+      doing: namedTitle(session) === session.title ? undefined : session.title,
       at: time(waiting ? session.attention?.at : undefined) || time(session.updatedAt),
     });
   }
@@ -162,6 +165,7 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     if (!waiting && bot.state !== 'working' && !pane) continue;
     rows.set(bot.id, {
       ...source, kind: 'bot', id: bot.id, title: bot.handle, widgetTitle: bot.handle, waiting,
+      doing: pane?.doing,
       at: pane?.at || time(bot.home?.recent[0]?.at) || time(bot.report?.at),
     });
   }
@@ -173,6 +177,7 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     rows.set(loop.paneId || 'loop|' + loop.id, {
       ...source, kind: 'loop', id: loop.id, title: loop.title,
       widgetTitle: workspaceName.get(loop.workspaceId),
+      doing: loop.title,
       waiting: loop.state === 'paused' || !!pane?.waiting,
       at: pane?.at || time(loop.activeAt) || time(loop.startedAt),
     });

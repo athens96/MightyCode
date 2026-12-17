@@ -70,6 +70,23 @@ export function widgetShouldWrite(
     written.hosts.length !== scope.hosts.length || written.hosts.some((id, i) => id !== scope.hosts[i]));
 }
 
+/**
+ * MC-458: a row reads as what its task does (its request or loop title), and who does it (the pane's, bot's or
+ * workspace's name) moves to the line under it with the computer. Both only after opting in, each through `label()`;
+ * a filtered or missing "what" leaves the name as the title, as before.
+ */
+function widgetTask(salt: string, task: GlanceSummary['tasks'][number], showNames: boolean): WidgetSnapshot['tasks'][number] {
+  const name = showNames && task.widgetTitle !== task.id ? label(task.widgetTitle) : null;
+  const host = showNames && task.hostName !== task.hostId ? label(task.hostName) : null;
+  const doing = showNames && task.doing !== task.id ? label(task.doing) : null;
+  const what = doing && doing !== name ? doing : null;
+  return {
+    key: taskKey(salt, task), kind: task.kind, waiting: task.waiting,
+    title: what ?? name,
+    host: what && name ? label(host ? `${name} · ${host}` : name) ?? host : host,
+  };
+}
+
 export function widgetSnapshot(
   summary: GlanceSummary,
   salt: string,
@@ -110,11 +127,7 @@ export function widgetSnapshot(
     quotas: rows,
     quotaState: rows.length ? 'shared' : quotas.length && !current.length ? 'expired' :
       hosts.some((h) => h.usage?.quotaState === 'private') ? 'private' : 'unavailable',
-    tasks: salt ? tasks.slice(0, WIDGET_TASKS).map((task) => ({
-      key: taskKey(salt, task), kind: task.kind, waiting: task.waiting,
-      title: showNames && task.widgetTitle !== task.id ? label(task.widgetTitle) : null,
-      host: showNames && task.hostName !== task.hostId ? label(task.hostName) : null,
-    })) : [],
+    tasks: salt ? tasks.slice(0, WIDGET_TASKS).map((task) => widgetTask(salt, task, showNames)) : [],
   };
 }
 
