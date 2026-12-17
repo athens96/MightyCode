@@ -348,7 +348,8 @@ pub fn register(methods: &mut Registry) {
         let Some(record) = own_record(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "record").unwrap_or_default()) else {
             return Ok(json!({ "error": host.locale.get("automation.retry.gone") }));
         };
-        Ok(match crate::automation::retry(&host, &record, arg(&args, "version")).await {
+        // MC-441: the bot home always sends the version its check showed: a yes without one is no yes to a check.
+        Ok(match crate::automation::retry(&host, &record, Some(arg(&args, "version").unwrap_or_default())).await {
             Ok(()) => json!({ "ok": true }),
             Err(error) => json!({ "error": error }),
         })

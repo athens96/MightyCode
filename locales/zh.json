@@ -6391,6 +6391,7 @@
   "botOnce.error.gaps": "还有未确定的内容，请回答上面的问题。",
   "botOnce.error.blocked": "这个地址无法检查。请用“修改”提供其他地址。",
   "botOnce.error.looking": "仍在检查该地址。检查完成后即可开始。",
+  "botOnce.error.ended": "结束时间已经过了。请重新设定截止时间。",
   "botOnce.error.mismatch": "注册内容与卡片不一致，已撤销。请重试。",
   "botOnce.error.gone": "这个请求已不存在。",
   "botOnce.wait.title": "等待中的请求",

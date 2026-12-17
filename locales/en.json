@@ -6391,6 +6391,7 @@
   "botOnce.error.gaps": "Some things are still open. Answer the questions above.",
   "botOnce.error.blocked": "This address can't be checked. Use “Change” to give another one.",
   "botOnce.error.looking": "The address is still being checked. You can start once the check is done.",
+  "botOnce.error.ended": "The end time has already passed. Please choose a new one.",
   "botOnce.error.mismatch": "What was registered differed from the card, so it was undone. Try again.",
   "botOnce.error.gone": "This request is no longer here.",
   "botOnce.wait.title": "Waiting requests",

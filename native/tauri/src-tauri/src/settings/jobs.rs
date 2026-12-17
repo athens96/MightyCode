@@ -24,7 +24,8 @@ use mighty_core::automation::web_watch::{self, WebMode};
 use mighty_core::design_tokens::{Token, metrics};
 use mighty_core::wire::PROVIDERS;
 use mighty_native::kit::{ControlSize, TextStyle};
-use mighty_native::ui::{El, Kind, Ui};
+use mighty_native::surface::{DefaultButton, DialogButton, DialogResult, DialogSpec};
+use mighty_native::ui::{Content, El, Kind, Ui};
 
 use super::{caption, folded, sub_heading};
 use crate::automation::{self, Item, Job, Origin, store, triggers};
@@ -768,6 +769,47 @@ pub fn jobs(host: &Arc<Host>, ui: &mut Ui) -> El {
     rows.finish()
 }
 
+/// MC-441: what the history's 다시 실행 check says, from the preview ([`automation::retry_preview`]): its words, the run button's words
+/// (none while something blocks it: then the words say why and nothing can run) and the version it showed.
+struct RerunCheck {
+    text: String,
+    run: Option<String>,
+    version: Option<String>,
+}
+
+fn rerun_check(l: &mighty_core::locale::Locale, preview: &serde_json::Value) -> RerunCheck {
+    let text_of = |key: &str| preview.get(key).and_then(serde_json::Value::as_str).filter(|v| !v.is_empty());
+    let list = |key: &str| -> Vec<String> {
+        preview
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
+    };
+    let mut lines = vec![];
+    let job = [text_of("name"), text_of("workspace")].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    lines.push(format!("{}: {job}", l.get("bot.report.rerunJob")));
+    if let Some(subject) = text_of("subject") {
+        lines.push(format!("{}: {subject}", l.get("bot.report.rerunSubject")));
+    }
+    if let Some(what) = text_of("what") {
+        lines.push(what.to_string());
+    }
+    if let Some(folder) = text_of("folder") {
+        lines.push(format!("{}: {folder}", l.get("bot.report.rerunFolder")));
+    }
+    let (changes, blocked) = (list("changes"), list("blocked"));
+    if changes.is_empty() && blocked.is_empty() {
+        lines.push(l.get("bot.report.rerunUnchanged"));
+    }
+    lines.extend(changes.iter().map(|c| format!("{}: {c}", l.get("bot.report.rerunChanged"))));
+    lines.extend(blocked.iter().map(|b| format!("{}: {b}", l.get("bot.report.rerunBlocked"))));
+    let run = blocked.is_empty().then(|| l.get(if changes.is_empty() { "bot.report.rerunSame" } else { "bot.report.rerunNow" }));
+    RerunCheck { text: lines.join("\n"), run, version: text_of("version").map(str::to_string) }
+}
+
 fn job_row(
     host: &Arc<Host>,
     ui: &mut Ui,
@@ -968,7 +1010,30 @@ fn history_row(host: &Arc<Host>, ui: &mut Ui, record: &RunRecord, index: usize) 
             Box::new(move || {
                 let (host, id) = (to.clone(), id.clone());
                 crate::native::act(&to, async move {
-                    let said = automation::retry(&host, &id, None).await.err();
+                    // MC-441: the history's 다시 실행 asks first, as the report box's and the bot home's do: what it starts, what changed and
+                    // what blocks it; it runs on a yes, with the version the check showed (a job changed meanwhile is refused).
+                    let preview = match automation::retry_preview(&host, &id) {
+                        Ok(preview) => preview,
+                        Err(said) => {
+                            automation::say(&host, Some(said));
+                            return Ok(());
+                        }
+                    };
+                    let check = rerun_check(&host.locale, &preview);
+                    let Some(run) = check.run.clone() else {
+                        automation::say(&host, Some(check.text));
+                        return Ok(());
+                    };
+                    let text = check.text.clone();
+                    let mut spec =
+                        DialogSpec::new(host.locale.get("bot.report.rerunCheck"), move |_| Content::Text(text.clone())).styled(None, None);
+                    spec.primary = Some(DialogButton::new(run));
+                    spec.close = Some(host.locale.get("common.cancel"));
+                    spec.default_button = DefaultButton::Close;
+                    if crate::native::show_dialog(&host, spec).await != DialogResult::Primary {
+                        return Ok(());
+                    }
+                    let said = automation::retry(&host, &id, check.version.as_deref()).await.err();
                     automation::say(&host, said);
                     Ok(())
                 });
@@ -1821,5 +1886,33 @@ mod tests {
             (w.web_url.as_str(), w.web_mode, w.web_every.as_str(), w.web_selector.as_str(), w.web_keywords.as_str()),
             ("https://example.com/feed.xml", 2, "30", "main", "grant")
         );
+    }
+}
+
+#[cfg(test)]
+mod rerun_check_tests {
+    use mighty_core::locale::Locale;
+    use serde_json::json;
+
+    /// MC-441: the history's 다시 실행 says what it starts and what changed before it runs, offers no run while something blocks it,
+    /// and carries the version the check showed.
+    #[test]
+    fn the_history_s_rerun_asks_first_and_carries_the_version_it_showed() {
+        let l = Locale::new("ko");
+        let changed = super::rerun_check(
+            &l,
+            &json!({"name": "Receipts", "workspace": "books", "what": "영수증 정리", "folder": "/b", "changes": ["작업 내용이 바뀌었어요."], "blocked": [], "version": "a1b2c3"}),
+        );
+        assert!(changed.text.contains("Receipts · books") && changed.text.contains("영수증 정리") && changed.text.contains("/b"));
+        assert!(changed.text.contains("작업 내용이 바뀌었어요."));
+        assert_eq!(changed.run, Some(l.get("bot.report.rerunNow")));
+        assert_eq!(changed.version.as_deref(), Some("a1b2c3"));
+        let same =
+            super::rerun_check(&l, &json!({"name": "Receipts", "what": "영수증 정리", "changes": [], "blocked": [], "version": "a1b2c3"}));
+        assert_eq!(same.run, Some(l.get("bot.report.rerunSame")));
+        assert!(same.text.contains(&l.get("bot.report.rerunUnchanged")));
+        let blocked = super::rerun_check(&l, &json!({"name": "Receipts", "what": "x", "changes": [], "blocked": ["모두 멈춤 중이에요."]}));
+        assert_eq!(blocked.run, None, "nothing can run while something blocks it");
+        assert!(blocked.text.contains("모두 멈춤 중이에요."));
     }
 }

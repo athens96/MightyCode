@@ -961,7 +961,8 @@ pub fn digest_today() -> mighty_core::automation::records::Digest {
 }
 
 /// 다시 실행: the record's job fired again (a trigger's with the event it had). MC-441: `shown` is the version of the job the preview
-/// showed; a job changed since is refused with words asking to look again.
+/// showed; a job changed since is refused with words asking to look again. The desktop's screens always send it (an empty one is
+/// refused); None only from a phone app too old to send it.
 pub async fn retry(host: &Arc<Host>, record_id: &str, shown: Option<&str>) -> Result<(), String> {
     let l = host.locale;
     let runnable: Vec<Job> = jobs().into_iter().filter(Job::runnable).collect();

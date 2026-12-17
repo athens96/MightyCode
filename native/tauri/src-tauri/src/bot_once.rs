@@ -317,6 +317,10 @@ pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) ->
         let draft = all.get_mut(pane).filter(|d| d.id == id).ok_or_else(|| l.get("botOnce.error.gone"))?;
         let before = draft.url.clone();
         draft.answer(answers, LocalZone.wall(now), &LocalZone)?;
+        // MC-446: an end that went by while the card was open is asked again, never registered.
+        if draft.drop_past_end(LocalZone.wall(now), &LocalZone) {
+            return Err(l.get("botOnce.error.ended"));
+        }
         if draft.url != before {
             // A new address is looked at anew: the old one's look says nothing of it.
             draft.look = None;

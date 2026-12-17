@@ -6391,6 +6391,7 @@
   "botOnce.error.gaps": "まだ決まっていないことがあります。上の質問に答えてください。",
   "botOnce.error.blocked": "このアドレスでは確認できません。「直す」で別のアドレスを教えてください。",
   "botOnce.error.looking": "アドレスをまだ確認しています。確認が終わると開始できます。",
+  "botOnce.error.ended": "終了時刻はもう過ぎています。新しい期限を決めてください。",
   "botOnce.error.mismatch": "登録内容がカードと異なったため、取り消しました。もう一度試してください。",
   "botOnce.error.gone": "この依頼はもうありません。",
   "botOnce.wait.title": "待っている依頼",

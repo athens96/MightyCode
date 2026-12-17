@@ -16,9 +16,10 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
+use mighty_core::automation::checks::CheckKind;
 use mighty_core::automation::folder_watch::{
     self, DebounceQueue, FolderEventKind, HeldEvidence, HeldFile, LoopGuard, fingerprint_file, is_ignored_path, is_within_root,
     matches_patterns, resolve_folder,
@@ -399,11 +400,26 @@ fn seed_baseline(root: &Path, recursive: bool, guard: &mut LoopGuard) {
     }
 }
 
+/// MC-445: what a folder watch's start comes to in its check log: one that could not watch (no folder, the OS refused) could not
+/// look; one that started notes nothing (an event-driven watch has no looks of its own; what it sees fires and is noted as a run).
+fn watch_check(problem: Option<&str>) -> Option<CheckKind> {
+    problem.map(|_| CheckKind::Unreachable)
+}
+
+/// The folder watch's state: its problem kept for its row and the event inbox, and (MC-445) a watch that could not start noted in
+/// its check log, so the bot home tells it from a quiet folder.
+fn watch_state(host: &Arc<Host>, job: &Job, source: &str, event_type: &str, problem: Option<String>) {
+    if let Some(kind) = watch_check(problem.as_deref()) {
+        super::checks::note_job(host, job, kind, None, false);
+    }
+    super::triggers::set_problem_for(host, job, source, event_type, problem);
+}
+
 /// Runs the OS-event folder watcher task for `job` until aborted or the host closes.
 pub(crate) async fn watch(weak: Weak<Host>, job: Job, path: Option<String>, patterns: Vec<String>, debounce_secs: u32, recursive: bool) {
     let Some(host) = weak.upgrade() else { return };
     let Some(root) = target_folder(&host, &job, path.as_deref()) else {
-        super::triggers::set_problem_for(&host, &job, "folder", "folder.watch.failed", Some(host.locale.get("automation.folder.missing")));
+        watch_state(&host, &job, "folder", "folder.watch.failed", Some(host.locale.get("automation.folder.missing")));
         return;
     };
 
@@ -415,7 +431,7 @@ pub(crate) async fn watch(weak: Weak<Host>, job: Job, path: Option<String>, patt
 
     if !root.is_dir() {
         let reason = host.locale.get_with("automation.folder.notFound", &[("path", &root.display().to_string())]);
-        super::triggers::set_problem_for(&host, &job, "folder", "folder.watch.failed", Some(reason));
+        watch_state(&host, &job, "folder", "folder.watch.failed", Some(reason));
         return;
     }
 
@@ -440,16 +456,16 @@ pub(crate) async fn watch(weak: Weak<Host>, job: Job, path: Option<String>, patt
     let mut watcher = match watcher_res {
         Ok(w) => w,
         Err(error) => {
-            super::triggers::set_problem_for(&host, &job, &source_name, "folder.watch.failed", Some(error.to_string()));
+            watch_state(&host, &job, &source_name, "folder.watch.failed", Some(error.to_string()));
             return;
         }
     };
     let mode = if recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
     if let Err(error) = watcher.watch(&canon_root, mode) {
-        super::triggers::set_problem_for(&host, &job, &source_name, "folder.watch.failed", Some(error.to_string()));
+        watch_state(&host, &job, &source_name, "folder.watch.failed", Some(error.to_string()));
         return;
     }
-    super::triggers::set_problem_for(&host, &job, &source_name, "folder.watch.failed", None);
+    watch_state(&host, &job, &source_name, "folder.watch.failed", None);
     host.log.line(&format!("automation: folder trigger '{}' watching {}", job.name(), canon_root.display()));
     drop(host);
 
@@ -1003,5 +1019,18 @@ mod watch_goes_on_tests {
         assert!(!super::watch_goes_on(Some(true), true), "asleep: no look");
         assert!(!super::watch_goes_on(None, false), "an ordinary watch ends with its bot");
         assert!(super::watch_goes_on(None, true), "a request waits on");
+    }
+}
+
+#[cfg(test)]
+mod watch_check_tests {
+    use mighty_core::automation::checks::CheckKind;
+
+    /// MC-445: a folder watch that could not start (no folder, the OS refused) reaches the check log as one that could not look; one
+    /// that started notes nothing of its own.
+    #[test]
+    fn a_folder_watch_that_could_not_start_is_noted_as_unreachable() {
+        assert_eq!(super::watch_check(Some("폴더가 없어요")), Some(CheckKind::Unreachable));
+        assert_eq!(super::watch_check(None), None);
     }
 }

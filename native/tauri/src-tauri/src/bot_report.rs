@@ -992,7 +992,8 @@ pub fn register(methods: &mut Registry) {
     });
     // 다시 실행: the run the report came from, fired again.
     methods.add("botReportRerun", |host: Arc<Host>, args| async move {
-        Ok(match rerun(&host, arg(&args, "id").unwrap_or_default(), arg(&args, "version")).await {
+        // MC-441: the desktop's screens always send the version their check showed: a yes without one is no yes to a check.
+        Ok(match rerun(&host, arg(&args, "id").unwrap_or_default(), Some(arg(&args, "version").unwrap_or_default())).await {
             Ok(()) => json!({ "ok": true }),
             Err(words) => json!({ "error": words }),
         })

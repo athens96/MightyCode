@@ -636,6 +636,17 @@ impl OnceDraft {
         }
     }
 
+    /// MC-446: an end that went by while the card was open (kept from before, never re-asked) is dropped, so the card asks for a new
+    /// one and nothing registers past it. Whether it was.
+    pub fn drop_past_end(&mut self, now: NaiveDateTime, zone: &dyn Zone) -> bool {
+        let past = self.until.as_deref().is_some_and(|until| wall_of(until, zone).is_none_or(|at| at <= now));
+        if past {
+            self.until = None;
+            self.until_sure = false;
+        }
+        past
+    }
+
     /// What it still needs from the person, and only that.
     pub fn gaps(&self) -> Vec<Gap> {
         let mut gaps = vec![];
@@ -1010,6 +1021,19 @@ mod tests {
         for said in ["", "새 글이 올라오면 알려줘", "오늘 아침", "a saturated market", "25시"] {
             assert_eq!(read_when(said, now()), Said::Unknown, "{said}");
         }
+    }
+
+    /// MC-446: an end kept on the card that went by while it was open is dropped and asked for again, never registered.
+    #[test]
+    fn an_end_that_went_by_while_the_card_was_open_is_asked_again() {
+        let mut draft = OnceDraft::from_trigger("a", "kong", "p1", None, "12월 18일 오후 6시까지", &trigger(POOL), now(), &Seoul);
+        assert_eq!(draft.until.as_deref(), Some("2026-12-18 18:00"));
+        assert!(!draft.drop_past_end(now(), &Seoul), "still ahead");
+        assert_eq!(draft.until.as_deref(), Some("2026-12-18 18:00"));
+        let later = wall("2026-12-18 18:00");
+        assert!(draft.drop_past_end(later, &Seoul));
+        assert_eq!(draft.until, None);
+        assert!(draft.gaps().contains(&Gap::Until), "the card asks for a new end");
     }
 
     /// MC-446: 오전 12시 (12 a.m.) is the midnight that starts that day, never its noon, and as people say it both ways it is proposed
