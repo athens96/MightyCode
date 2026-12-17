@@ -859,13 +859,63 @@ pub fn next_fires() -> HashMap<String, DateTime<Utc>> {
     plan::next_fires(&slots(&jobs), &state.slots, Utc::now(), &LocalZone).into_iter().collect()
 }
 
+/// Writes the automation state. MC-445: saves asked while one waits to start are that one save (it reads the state as it starts), and
+/// the saves of a folder are written one at a time, so an older state never lands after a newer one.
 pub(crate) fn save_state(host: &Host) {
     if !host.writes() {
         return;
     }
-    let state = lock(&automation().state).clone();
     let dir = host.data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || store::save_state(&dir, &state));
+    if !SAVES.ask(&dir) {
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _one_at_a_time = lock(&WRITING);
+        SAVES.begin(&dir);
+        let state = lock(&automation().state).clone();
+        store::save_state(&dir, &state)
+    });
+}
+
+static SAVES: std::sync::LazyLock<SaveQueue> = std::sync::LazyLock::new(SaveQueue::default);
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// MC-445: the folders whose state save waits to start.
+#[derive(Default)]
+pub(crate) struct SaveQueue(Mutex<HashSet<std::path::PathBuf>>);
+
+impl SaveQueue {
+    /// Whether a save of `dir` is to be started: false when one already waits (it will hold this change too).
+    pub(crate) fn ask(&self, dir: &std::path::Path) -> bool {
+        lock(&self.0).insert(dir.to_path_buf())
+    }
+
+    /// The waiting save of `dir` starts: a change after this asks for a save of its own.
+    pub(crate) fn begin(&self, dir: &std::path::Path) {
+        lock(&self.0).remove(dir);
+    }
+}
+
+#[cfg(test)]
+mod save_queue_tests {
+    use std::path::Path;
+
+    use super::SaveQueue;
+
+    /// MC-445: every look notes its check and saves its watch: the state was written whole twice a look, for every watch. Saves asked
+    /// while one waits to start are that one save (it reads the state when it starts, so it holds every change asked before); one asked
+    /// once it started is a save of its own, so no change is left unwritten. Each folder is its own.
+    #[test]
+    fn saves_asked_while_one_waits_are_one_write() {
+        let queue = SaveQueue::default();
+        let (dir, other) = (Path::new("/tmp/mc-a"), Path::new("/tmp/mc-b"));
+        assert!(queue.ask(dir), "the first save is started");
+        assert!(!queue.ask(dir), "asked again before it started: the same save");
+        assert!(!queue.ask(dir));
+        assert!(queue.ask(other), "another folder's save is its own");
+        queue.begin(dir);
+        assert!(queue.ask(dir), "a change after the save started is saved again");
+    }
 }
 
 pub(crate) fn with_state<T>(change: impl FnOnce(&mut store::State) -> T) -> T {
