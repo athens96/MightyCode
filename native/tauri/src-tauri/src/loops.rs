@@ -3603,17 +3603,41 @@ pub fn go_on_after_restart(host: &Arc<Host>) {
     tauri::async_runtime::spawn(async move {
         let ids: Vec<String> =
             with_store(&host, |s| (s.loops.iter().filter(|r| r.quit_between_turns()).map(|r| r.id.clone()).collect(), false));
-        for id in ids {
-            if host.closing() {
+        let busy = host.locale.get("loop.host.error.busy");
+        let mut waits = 0;
+        let mut pending = ids;
+        while !pending.is_empty() {
+            let mut busy_ids = Vec::new();
+            for id in pending {
+                if host.closing() {
+                    return;
+                }
+                // Pressed 계속, stopped or deleted meanwhile: the person decides.
+                if !find(&host, &id).is_some_and(|r| r.quit_between_turns()) {
+                    continue;
+                }
+                match resume(&host, &id).await {
+                    Ok(_) => host.log.line(&format!("loops: {id} goes on after the restart")),
+                    // MC-464: right after the start the pane can read busy for a while (its CLI's automatic update holds it, or
+                    // it is still starting). The loop waits for it rather than staying paused.
+                    Err(error) if error == busy && waits < RESTART_BUSY_WAITS => busy_ids.push(id),
+                    Err(error) => host.log.line(&format!("loops: {id} stays paused after the restart: {error}")),
+                }
+            }
+            if busy_ids.is_empty() {
                 return;
             }
-            match resume(&host, &id).await {
-                Ok(_) => host.log.line(&format!("loops: {id} goes on after the restart")),
-                Err(error) => host.log.line(&format!("loops: {id} stays paused after the restart: {error}")),
-            }
+            waits += 1;
+            tokio::time::sleep(RESTART_BUSY_WAIT).await;
+            pending = busy_ids;
         }
     });
 }
+
+/// MC-464: how long a loop the quit caught between turns waits, after the start, for its pane to stop reading busy: 40 tries 15 s
+/// apart, ten minutes (a CLI's automatic update can take minutes).
+const RESTART_BUSY_WAIT: Duration = Duration::from_secs(15);
+const RESTART_BUSY_WAITS: u32 = 40;
 
 /// MC-237: the run of the loop `id` could not be taken back: the loop is paused as the quit left it.
 pub fn not_taken_back(id: &str) {
