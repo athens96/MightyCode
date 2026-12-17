@@ -13,6 +13,13 @@
 | `web/` | `native/windows/web/src/` |
 | `mobile/` | `mobile/` |
 
+## 개선 2(정확성 관점)
+
+| 일감 | 문제 | 수정 | 테스트 |
+|---|---|---|---|
+| MC-446 | 한 번에 읽는 줄 수(500줄)를 넘는 긴 페이지에서 끝에 붙는 새 글(글타래, 기록 페이지)을 읽지 못해, 새 글이 올라와도 계속 "새 글 없음"이었다. 모든 웹 감시에 해당한다 | 긴 페이지는 앞쪽 250줄과 끝쪽 250줄을 읽는다. 위에 붙는 글도 끝에 붙는 글도 잡히고, 기억하는 줄 수는 그대로다(`web_watch::fresh_lines`) | `web_watch::long_page_tests::a_post_added_at_the_end_of_a_long_page_is_new` |
+| MC-446 | 개선 1에서, 사람이 한글 질의(`?q=수영`)나 한글 도메인으로 직접 쓴 주소를 봇이 고른 주소로 잘못 보아 시작을 두 번 눌러야 했다 | 질문에 쓴 주소를 주소로 읽어(인코딩된 형태로 바꿔) 사이트와 질의가 같으면 사람이 쓴 주소로 본다(`host/bot_once.rs` `written_as_address`) | `bot_once::tests::an_address_the_person_never_wrote_is_not_opened_before_they_start` |
+
 ## 개선 1(보안 관점)
 
 | 일감 | 문제 | 수정 | 테스트 |

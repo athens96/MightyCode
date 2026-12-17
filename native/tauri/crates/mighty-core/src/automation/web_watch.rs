@@ -1120,7 +1120,7 @@ fn added_text(previous: &str, current: &str) -> String {
     if added.is_empty() { current.to_string() } else { added.join("\n") }
 }
 
-/// MC-446: the most lines of a page one look reads.
+/// MC-446: the most lines of a page one look reads (its first half and its last half when it is longer).
 pub const MAX_PAGE_LINES: usize = 500;
 /// MC-446: the most line fingerprints a page watch remembers: this look's first, then the ones seen before that left the page.
 pub const MAX_LINE_HASHES: usize = 2_000;
@@ -1131,16 +1131,25 @@ pub const MAX_LINE_HASHES: usize = 2_000;
 /// truly added is matched against a trigger's keywords.
 pub fn fresh_lines(known: &mut Vec<String>, text: &str) -> Vec<String> {
     let before: std::collections::HashSet<&str> = known.iter().map(String::as_str).collect();
-    let (mut now, mut fresh) = (Vec::new(), Vec::new());
     let mut this_look = std::collections::HashSet::new();
-    for line in text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()) {
-        if now.len() >= MAX_PAGE_LINES {
-            break;
-        }
-        let hash = short_hash(&line);
-        if !this_look.insert(hash.clone()) {
-            continue;
-        }
+    let mut lines: Vec<(String, String)> = text
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .filter_map(|line| {
+            let hash = short_hash(&line);
+            this_look.insert(hash.clone()).then_some((line, hash))
+        })
+        .collect();
+    // A page longer than a look reads: its first lines and its last, so a post added at its top (a board) or at its end (a thread,
+    // a log) is read either way.
+    if lines.len() > MAX_PAGE_LINES {
+        let head = MAX_PAGE_LINES / 2;
+        lines.drain(head..lines.len() - (MAX_PAGE_LINES - head));
+        this_look = lines.iter().map(|(_, hash)| hash.clone()).collect();
+    }
+    let (mut now, mut fresh) = (Vec::new(), Vec::new());
+    for (line, hash) in lines {
         if !before.contains(hash.as_str()) {
             fresh.push(line);
         }
@@ -1752,5 +1761,25 @@ mod judged_tenth_tests {
         );
         let feed = "<rss><channel><item><title>a</title></item></channel></rss><input type=password>";
         assert!(!asks_to_sign_in(feed, &parse_response(WebMode::Feed, None, Some("application/rss+xml"), feed.as_bytes())));
+    }
+}
+
+#[cfg(test)]
+mod long_page_tests {
+    use super::*;
+
+    /// MC-446: a long page (more lines than one look reads) where posts are added at its end, as a thread or a log is: the post added
+    /// at the end is new; one added at the top still is; nothing that stayed is.
+    #[test]
+    fn a_post_added_at_the_end_of_a_long_page_is_new() {
+        let page: Vec<String> = (0..MAX_PAGE_LINES * 2).map(|n| format!("old post {n}")).collect();
+        let mut known = vec![];
+        fresh_lines(&mut known, &page.join("\n"));
+        let at_end = format!("{}\nnew post at the end", page.join("\n"));
+        assert_eq!(fresh_lines(&mut known, &at_end), vec!["new post at the end"]);
+        assert!(fresh_lines(&mut known, &at_end).is_empty(), "seen again: nothing new");
+        let at_top = format!("new post at the top\n{at_end}");
+        assert_eq!(fresh_lines(&mut known, &at_top), vec!["new post at the top"]);
+        assert!(known.len() <= MAX_LINE_HASHES);
     }
 }

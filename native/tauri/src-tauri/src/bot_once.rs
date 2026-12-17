@@ -64,6 +64,9 @@ pub(crate) fn named_by_person(question: &str, url: &str) -> bool {
     let Some(site) = parsed.host_str().map(|h| h.to_lowercase()) else { return false };
     let site = site.trim_start_matches("www.");
     let said = question.to_lowercase();
+    if written_as_address(question, &parsed) {
+        return true;
+    }
     let name_char = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_');
     let whole_name = said.match_indices(site).any(|(at, _)| {
         let (head, tail) = (&said[..at], &said[at + site.len()..]);
@@ -75,6 +78,21 @@ pub(crate) fn named_by_person(question: &str, url: &str) -> bool {
         before_ok && after_ok
     });
     whole_name && parsed.query().is_none_or(|q| said.contains(&q.to_lowercase()))
+}
+
+/// Whether `question` has an address the person wrote that is `url` once read as an address is (a site name in its own letters and a
+/// query in plain words are sent encoded): the same site and the same query.
+fn written_as_address(question: &str, url: &url::Url) -> bool {
+    let site = |u: &url::Url| u.host_str().map(|h| h.trim_start_matches("www.").to_string());
+    question.split_whitespace().any(|word| {
+        let word = word.trim_end_matches(['.', ',', ')', '>', '"', '\'', '!', '」', '』']);
+        let written = if word.starts_with("http://") || word.starts_with("https://") {
+            url::Url::parse(word)
+        } else {
+            url::Url::parse(&format!("https://{word}"))
+        };
+        written.is_ok_and(|w| site(&w).is_some() && site(&w) == site(url) && w.query() == url.query())
+    })
 }
 
 /// The bot handle of `pane`, when it is a bot's.
@@ -651,6 +669,13 @@ mod tests {
         assert!(named_by_person("swim.example.com/notice?page=2", "https://swim.example.com/notice?page=2"));
         assert!(!named_by_person("myswim.example.com 알려줘", "https://swim.example.com/notice"), "another site's name");
         assert!(!named_by_person("example.com", "https://evil-example.com/x"));
+        // An address the person wrote as it reads: a query or a site name in their own letters (sent encoded) is still theirs.
+        assert!(named_by_person(
+            "https://cafe.example.com/board?q=수영 에 신청 글 나오면 알려줘",
+            "https://cafe.example.com/board?q=%EC%88%98%EC%98%81"
+        ));
+        assert!(named_by_person("https://수영장.kr/공지 확인해 줘", "https://xn--9p4bo5e99a.kr/%EA%B3%B5%EC%A7%80"));
+        assert!(!named_by_person("https://cafe.example.com/board?q=수영", "https://cafe.example.com/board?q=%EC%88%98%EC%98%81&k=x"));
 
         let l = Locale::new("en");
         let mut d = draft("2026-12-18 18:00");
