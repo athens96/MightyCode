@@ -6382,6 +6382,8 @@
   "botOnce.warn.noItems": "이 페이지에서는 글 목록을 찾지 못해 새 글을 따로 알아볼 수 없어요. 글 목록이 보이는 주소나 RSS 주소를 알려 주세요.",
   "botOnce.warn.unreachable": "지금은 이 주소를 열지 못했어요({reason}). 시작하면 다시 시도해요.",
   "botOnce.warn.computer": "이 컴퓨터가 꺼져 있거나 잠자기 중이면 확인이 늦어질 수 있어요.",
+  "botOnce.warn.opensOnStart": "이대로 시작을 누르면 이 주소를 먼저 열어 확인하고, 문제가 없으면 바로 시작해요.",
+  "botOnce.startsAfterLook": "주소를 먼저 열어 확인하고 있어요. 문제가 없으면 바로 시작할게요.",
   "botOnce.checking": "주소를 미리 열어 보는 중…",
   "botOnce.start": "이대로 시작",
   "botOnce.fix": "고치기",

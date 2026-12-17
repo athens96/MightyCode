@@ -6382,6 +6382,8 @@
   "botOnce.warn.noItems": "No list of posts was found on this page, so new posts can't be told apart. Give an address that shows the list, or an RSS address.",
   "botOnce.warn.unreachable": "This address didn't open just now ({reason}). It is tried again once started.",
   "botOnce.warn.computer": "If this computer is off or asleep, the check may be late.",
+  "botOnce.warn.opensOnStart": "Pressing Start as is opens this address first to check it, then starts right away if nothing is wrong.",
+  "botOnce.startsAfterLook": "Opening the address to check it first. If nothing is wrong, it starts right away.",
   "botOnce.checking": "Opening the address to check it…",
   "botOnce.start": "Start as is",
   "botOnce.fix": "Change",

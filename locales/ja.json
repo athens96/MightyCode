@@ -6382,6 +6382,8 @@
   "botOnce.warn.noItems": "このページに投稿の一覧が見つからず、新しい投稿を見分けられません。一覧が見えるアドレスか RSS のアドレスを教えてください。",
   "botOnce.warn.unreachable": "今はこのアドレスを開けませんでした（{reason}）。開始すると再度試します。",
   "botOnce.warn.computer": "このコンピューターの電源が切れているかスリープ中だと、確認が遅れることがあります。",
+  "botOnce.warn.opensOnStart": "「このまま開始」を押すと、まずこのアドレスを開いて確認し、問題がなければすぐに開始します。",
+  "botOnce.startsAfterLook": "まずアドレスを開いて確認しています。問題がなければすぐに開始します。",
   "botOnce.checking": "アドレスを開いて確認しています…",
   "botOnce.start": "このまま開始",
   "botOnce.fix": "直す",

@@ -52,6 +52,19 @@ fn hold(id: &str) {
     held().insert(id.to_string());
 }
 
+/// MC-446 (usability): the drafts whose 이대로 시작 was pressed while their look waited: they start once the look comes back clear.
+static STARTING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+fn starting() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// MC-446 (usability): whether `draft`, its look just back, starts on the press made while it was looked at (`asked`): nothing open on
+/// its card and nothing in its look that holds it (a sign-in or no posts, which its card then says).
+fn starts_once_looked(asked: bool, draft: &OnceDraft) -> bool {
+    asked && start_refusal(draft).is_none()
+}
+
 /// Whether the draft `id`'s look still waits for the person.
 fn holds(id: &str) -> bool {
     held().contains(id)
@@ -171,9 +184,18 @@ fn look_later(host: &Arc<Host>, pane: &str, id: &str, url: &str, mode: WebMode, 
     let (host, pane, id, url) = (host.clone(), pane.to_string(), id.to_string(), url.to_string());
     tauri::async_runtime::spawn(async move {
         let (look, baseline) = look_at(&url, mode, selector.as_deref()).await;
-        if let Some(draft) = drafts().get_mut(&pane).filter(|d| d.id == id && d.url == url && d.mode == mode && d.selector == selector) {
-            draft.look = Some(look);
-            draft.baseline = baseline;
+        let starts = {
+            let mut all = drafts();
+            let draft = all.get_mut(&pane).filter(|d| d.id == id && d.url == url && d.mode == mode && d.selector == selector);
+            draft.is_some_and(|draft| {
+                draft.look = Some(look);
+                draft.baseline = baseline;
+                starts_once_looked(starting().remove(&id), draft)
+            })
+        };
+        // MC-446 (usability): pressed while its look waited: it starts now, on that one press.
+        if starts && let Err(error) = start(&host, &pane, &id, &Answers::default()).await {
+            host.log.line(&format!("bot once: the request pressed while its address was looked at did not start: {error}"));
         }
         host.schedule();
     });
@@ -252,6 +274,10 @@ pub fn draft_card(l: &Locale, draft: &OnceDraft, computer: &str) -> Value {
         Some(Look::NoItems) => warnings.push(l.get("botOnce.warn.noItems")),
         Some(Look::Failed { reason }) => warnings.push(l.get_with("botOnce.warn.unreachable", &[("reason", reason)])),
         _ => {}
+    }
+    // MC-446 (usability): what 이대로 시작 does first, said before it is pressed.
+    if holds(&draft.id) {
+        warnings.insert(0, l.get("botOnce.warn.opensOnStart"));
     }
     warnings.push(l.get("botOnce.warn.computer"));
     let facts = if draft.gaps().iter().any(|g| matches!(g, Gap::Url)) { vec![] } else { terms.facts(l, computer) };
@@ -406,8 +432,9 @@ pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) ->
         }
         // MC-446 (security): the address the bot chose is opened now, the person having seen it on the card; the start waits for it.
         if draft.look.is_none() && holds(id) && web_watch::validate_url(&draft.url).is_ok() {
+            starting().insert(id.to_string());
             look_later(host, pane, id, &draft.url.clone(), draft.mode, draft.selector.clone());
-            return Err(l.get("botOnce.error.looking"));
+            return Ok(l.get("botOnce.startsAfterLook"));
         }
         draft.clone()
     };
@@ -592,6 +619,7 @@ pub fn register(methods: &mut Registry) {
         }
         drop(all);
         held().remove(id);
+        starting().remove(id);
         host.schedule();
         Ok(json!({ "ok": true, "note": host.locale.get("botOnce.dismissed") }))
     });
@@ -684,6 +712,30 @@ mod tests {
         let card = draft_card(&l, &d, "Mac");
         assert_eq!(card["looking"], false, "nothing is being looked at: the start can be pressed");
         assert!(holds(&d.id));
+    }
+
+    /// MC-446 (usability): a card whose address the bot chose says before the press that 이대로 시작 opens it first, and once that look
+    /// comes back with nothing in the way the request starts on that one press; a look that finds a sign-in or no posts starts nothing.
+    #[test]
+    fn one_press_starts_a_request_whose_address_the_bot_chose() {
+        let l = Locale::new("en");
+        let mut d = draft("2026-12-18 18:00");
+        d.id = "held-one-press".into();
+        hold(&d.id);
+        let card = draft_card(&l, &d, "Mac");
+        let warnings: Vec<&str> = card["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(warnings[0], l.get("botOnce.warn.opensOnStart"), "{warnings:?}");
+        assert!(warnings[0].contains("start"), "{warnings:?}");
+        held().remove(&d.id);
+
+        d.look = Some(Look::Items { items: 3, feed: false });
+        assert!(starts_once_looked(true, &d), "pressed, and the look found posts: it starts");
+        assert!(!starts_once_looked(false, &d), "never pressed: nothing starts");
+        d.look = Some(Look::Login);
+        assert!(!starts_once_looked(true, &d), "a sign-in page: the card says why and nothing starts");
+        d.look = Some(Look::Items { items: 3, feed: false });
+        d.until = None;
+        assert!(!starts_once_looked(true, &d), "something still open on the card: nothing starts");
     }
 
     #[test]

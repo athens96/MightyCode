@@ -6382,6 +6382,8 @@
   "botOnce.warn.noItems": "此页面上找不到帖子列表，无法分辨新帖子。请提供能看到列表的地址或 RSS 地址。",
   "botOnce.warn.unreachable": "暂时无法打开这个地址（{reason}）。开始后会再次尝试。",
   "botOnce.warn.computer": "如果这台电脑关机或睡眠，检查可能会延迟。",
+  "botOnce.warn.opensOnStart": "点击“按此开始”后，会先打开这个地址进行确认，没有问题就立即开始。",
+  "botOnce.startsAfterLook": "正在先打开地址进行确认。没有问题就会立即开始。",
   "botOnce.checking": "正在打开地址检查…",
   "botOnce.start": "按此开始",
   "botOnce.fix": "修改",
