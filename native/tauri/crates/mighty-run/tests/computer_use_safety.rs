@@ -422,17 +422,43 @@ fn guidance_block_appends_only_when_enabled_and_covers_all_safety_rules() {
 #[test]
 fn classifier_handles_large_pathological_input_in_linear_time() {
     // 200 KiB padded command ending with cua-driver must still be detected rapidly (no ReDoS, no bypass).
-    let mut huge = "echo ".to_string();
-    huge.push_str(&"a ".repeat(100_000));
-    huge.push_str("; cua-driver screenshot");
+    // MC-424: a fixed wall-clock limit swung with CI runner load (239 ms against 200 ms on a busy macOS host), so the check
+    // compares sizes instead: 4x the input should take about 4x the time when the scan is linear and about 16x when it is
+    // quadratic. The fastest of several runs per size keeps scheduler noise out of the ratio.
+    fn padded(pairs: usize) -> String {
+        let mut cmd = "echo ".to_string();
+        cmd.push_str(&"a ".repeat(pairs));
+        cmd.push_str("; cua-driver screenshot");
+        cmd
+    }
+    fn fastest(cmd: &str) -> std::time::Duration {
+        (0..5)
+            .map(|_| {
+                let start = Instant::now();
+                let matched = computer_use::classify_command(cmd);
+                let elapsed = start.elapsed();
+                assert!(matched.is_some(), "padding must never bypass computer-use detection");
+                assert_eq!(matched.unwrap().role, ComputerUseRole::ScreenHand);
+                elapsed
+            })
+            .min()
+            .unwrap()
+    }
 
-    let start = Instant::now();
-    let matched = computer_use::classify_command(&huge);
-    let elapsed = start.elapsed();
+    let small = padded(100_000);
+    let large = padded(400_000);
+    fastest(&small); // warm up allocations and caches before timing
+    let small_time = fastest(&small);
+    let large_time = fastest(&large);
+    let ratio = large_time.as_secs_f64() / small_time.as_secs_f64().max(1e-6);
 
-    assert!(matched.is_some(), "padding must never bypass computer-use detection");
-    assert_eq!(matched.unwrap().role, ComputerUseRole::ScreenHand);
-    assert!(elapsed.as_millis() < 200, "classification took too long: {elapsed:?}");
+    // Below a few milliseconds the ratio is timer noise, and a quadratic scan of 800 KiB could never finish that fast.
+    assert!(
+        ratio < 10.0 || large_time.as_millis() < 5,
+        "classification grew faster than linear: {small_time:?} for 200 KiB, {large_time:?} for 800 KiB (x{ratio:.1})"
+    );
+    // A backstop a quadratic scan would blow through even on an idle machine, and a loaded runner stays well inside.
+    assert!(large_time.as_secs() < 2, "classification of 800 KiB took too long: {large_time:?}");
 }
 
 #[test]
