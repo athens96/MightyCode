@@ -308,6 +308,27 @@ pub(crate) fn start_refusal(draft: &OnceDraft) -> Option<&'static str> {
     }
 }
 
+/// MC-446: what taking the person's answers did to a draft.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Taken {
+    /// Its address changed: it is to be looked at anew (its old look dropped), whatever else is refused.
+    pub new_address: bool,
+    /// Its end went by while the card was open: dropped, asked again, nothing registers.
+    pub ended: bool,
+}
+
+/// MC-446: the person's answers taken into `draft` (refused whole when one is no time or no address). A new address is always looked
+/// at, even when its end went by meanwhile, so the card never waits for a look that was never started.
+pub(crate) fn take_answers(draft: &mut OnceDraft, answers: &Answers, now: chrono::NaiveDateTime, zone: &dyn Zone) -> Result<Taken, String> {
+    let before = draft.url.clone();
+    draft.answer(answers, now, zone)?;
+    let new_address = draft.url != before;
+    if new_address {
+        draft.look = None;
+    }
+    Ok(Taken { new_address, ended: draft.drop_past_end(now, zone) })
+}
+
 /// 이대로 시작: the draft `id` of `pane` with the person's answers, registered as its card says, then kept as a waiting request.
 pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) -> Result<String, String> {
     let l = host.locale;
@@ -315,16 +336,12 @@ pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) ->
     let draft = {
         let mut all = drafts();
         let draft = all.get_mut(pane).filter(|d| d.id == id).ok_or_else(|| l.get("botOnce.error.gone"))?;
-        let before = draft.url.clone();
-        draft.answer(answers, LocalZone.wall(now), &LocalZone)?;
-        // MC-446: an end that went by while the card was open is asked again, never registered.
-        if draft.drop_past_end(LocalZone.wall(now), &LocalZone) {
-            return Err(l.get("botOnce.error.ended"));
-        }
-        if draft.url != before {
-            // A new address is looked at anew: the old one's look says nothing of it.
-            draft.look = None;
+        let taken = take_answers(draft, answers, LocalZone.wall(now), &LocalZone)?;
+        if taken.new_address {
             look_later(host, pane, id, &draft.url.clone(), draft.mode, draft.selector.clone());
+        }
+        if taken.ended {
+            return Err(l.get("botOnce.error.ended"));
         }
         draft.clone()
     };
@@ -549,6 +566,25 @@ mod tests {
         let s = spec(&POOL.replace("friday evening", until));
         let now = chrono::NaiveDateTime::parse_from_str("2026-12-17 10:00", "%Y-%m-%d %H:%M").unwrap();
         OnceDraft::from_trigger("abcdef1234", "kong", "p1", Some("e1".into()), "", &s.triggers[0], now, &LocalZone)
+    }
+
+    /// MC-446: an address typed while the card's end went by is still looked at (the card never waits on a look that was never
+    /// started); the end is asked again, and with a new one the card can start once its look comes back.
+    #[test]
+    fn a_new_address_is_looked_at_even_when_the_end_went_by() {
+        let wall = |t: &str| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M").unwrap();
+        let mut d = draft("2026-12-18 18:00");
+        d.look = Some(Look::Items { items: 3, feed: false });
+        let late = wall("2026-12-18 19:00");
+        let answers = Answers { url: Some("https://pool.example.com/board".into()), ..Answers::default() };
+        assert_eq!(take_answers(&mut d, &answers, late, &LocalZone).unwrap(), Taken { new_address: true, ended: true });
+        assert_eq!(d.url, "https://pool.example.com/board");
+        assert!(d.look.is_none(), "the new address is to be looked at");
+        assert_eq!(d.until, None, "the end is asked again");
+        let again = Answers { until: Some("2026-12-20 18:00".into()), ..Answers::default() };
+        assert_eq!(take_answers(&mut d, &again, late, &LocalZone).unwrap(), Taken { new_address: false, ended: false });
+        d.look = Some(Look::Items { items: 3, feed: false });
+        assert_eq!(start_refusal(&d), None, "with its look back and a new end, it can start");
     }
 
     #[test]
