@@ -11,6 +11,7 @@ import {
   parseResultFiles,
   resultFileParts,
   resultFileRoute,
+  resultReference,
   shownResultFiles,
 } from '@/lib/result-files';
 
@@ -205,5 +206,15 @@ describe('the result files list', () => {
     const row = renderer!.root.findAll((node) => node.props.accessibilityLabel === 'docs/note.md 열기' && typeof node.props.onPress === 'function');
     act(() => row[row.length - 1]!.props.onPress());
     expect(onOpenFile).toHaveBeenCalledWith({ path: 'docs/note.md' }, 'r1');
+  });
+});
+
+describe('a link to a file whose name holds %XX (MC-423)', () => {
+  // The host decoded the answer's link once when it listed the file; the phone decodes the same link once to match it.
+  const files: MobileResultFile[] = [{ path: 'out/a%20b.png' }, { path: 'out/a b.png' }];
+  it('matches the file the link names, decoded once', () => {
+    expect(resultReference('out/a%2520b.png', files)).toEqual({ path: 'out/a%20b.png', file: files[0] });
+    expect(resultReference('out/a%20b.png', files)).toEqual({ path: 'out/a b.png', file: files[1] });
+    expect(resultReference('/work/out/a%2520b.png', files, '/work')).toEqual({ path: 'out/a%20b.png', file: files[0] });
   });
 });

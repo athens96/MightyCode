@@ -90,6 +90,17 @@ pub fn matches(text: &str) -> Vec<PathMatch> {
 
 /// `ResultFiles.LocalPath`: a relative or `file:` destination from Markdown link syntax, as a path; none for any other scheme.
 pub fn local_path(destination: &str) -> Option<String> {
+    path_of(destination, true)
+}
+
+/// A path a page or a pane already read out of its link (MC-423): only a `file:` address is still percent-encoded. A plain path is
+/// the file's real name, so `out/a%20b.png` names that file and never `out/a b.png`. Link syntax is decoded once, where it is read
+/// (the page's `localPath`, the phone's `resultReference`, [`files_in`]); a path passed on is never decoded again.
+pub fn named_path(path: &str) -> Option<String> {
+    path_of(path, false)
+}
+
+fn path_of(destination: &str, link: bool) -> Option<String> {
     if destination.is_empty() {
         return None;
     }
@@ -116,7 +127,12 @@ pub fn local_path(destination: &str) -> Option<String> {
             return None;
         }
     }
-    let mut clean = percent_encoding::percent_decode_str(value).decode_utf8().map(|v| v.into_owned()).unwrap_or_else(|_| value.to_string());
+    let encoded = link || scheme.is_some() && !drive;
+    let mut clean = if encoded {
+        percent_encoding::percent_decode_str(value).decode_utf8().map(|v| v.into_owned()).unwrap_or_else(|_| value.to_string())
+    } else {
+        value.to_string()
+    };
     let c = clean.as_bytes();
     if c.len() >= 4 && c[0] == b'/' && c[1].is_ascii_alphabetic() && c[2] == b':' && c[3] == b'/' {
         clean.remove(0);
@@ -463,5 +479,11 @@ mod tests {
         assert_eq!(local_path("https://x/y"), None);
         assert_eq!(local_path("file:///C:/a%20b.txt").as_deref(), Some("C:/a b.txt"));
         assert_eq!(local_path("file://host/a"), None);
+        // MC-423: a path already read out of its link is not decoded a second time; a file: address still is.
+        assert_eq!(local_path("out/a%2520b.png").as_deref(), Some("out/a%20b.png"));
+        assert_eq!(named_path("out/a%20b.png").as_deref(), Some("out/a%20b.png"));
+        assert_eq!(named_path("file:///C:/a%20b.txt").as_deref(), Some("C:/a b.txt"));
+        assert_eq!(named_path("file://host/a"), None);
+        assert_eq!(named_path("https://x/y"), None);
     }
 }

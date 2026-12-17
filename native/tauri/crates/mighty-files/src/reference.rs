@@ -29,7 +29,8 @@ fn line_number(text: &str) -> Option<i32> {
 }
 
 /// C# `ReferencePreview.Resolve`: a path (or `file:` destination) a pane named, with a `:line` suffix read when no line was given,
-/// resolved to an existing regular file inside `root`; None otherwise.
+/// resolved to an existing regular file inside `root`; None otherwise. A plain path is the file's own name and is not
+/// percent-decoded (the page decoded the link it came from, MC-423).
 pub fn resolve(path: &str, root: &str, line: Option<i32>) -> Option<Target> {
     resolve_named(path, root, line, true)
 }
@@ -40,7 +41,7 @@ pub fn resolve_exact(path: &str, root: &str) -> Option<Target> {
 }
 
 fn resolve_named(path: &str, root: &str, line: Option<i32>, search: bool) -> Option<Target> {
-    let mut local = result_files::local_path(path)?;
+    let mut local = result_files::named_path(path)?;
     let mut line = line;
     if line.is_none()
         && let Some(colon) = local.rfind(':')
@@ -204,7 +205,20 @@ mod ending_tests {
         let exact = |s: &str| resolve_exact(s, &root.to_string_lossy()).map(|target| target.relative_path);
         let name = "artifacts/MC-418/안드로이드 시안.png";
         assert_eq!(exact(&image.to_string_lossy()).as_deref(), Some(name));
-        assert_eq!(exact("artifacts/MC-418/안드로이드%20시안.png").as_deref(), Some(name));
+        // MC-423: the page decoded the link already; a second decode would name another file.
+        assert_eq!(exact("artifacts/MC-418/안드로이드%20시안.png"), None);
+        std::fs::write(folder.join("a%20b.png"), "literal").unwrap();
+        std::fs::write(folder.join("a b.png"), "spaced").unwrap();
+        assert_eq!(exact("artifacts/MC-418/a%20b.png").as_deref(), Some("artifacts/MC-418/a%20b.png"));
+        assert_eq!(exact("artifacts/MC-418/a b.png").as_deref(), Some("artifacts/MC-418/a b.png"));
+        // A link to the literal name, as an answer writes it, reaches that file through the one decode where the link is read.
+        let linked = mighty_graph::result_files::local_path("artifacts/MC-418/a%2520b.png").unwrap();
+        assert_eq!(exact(&linked).as_deref(), Some("artifacts/MC-418/a%20b.png"));
+        #[cfg(unix)]
+        {
+            let address = format!("file://{}", folder.join("a%2520b.png").to_string_lossy());
+            assert_eq!(exact(&address).as_deref(), Some("artifacts/MC-418/a%20b.png"));
+        }
         assert_eq!(exact("안드로이드 시안.png"), None);
         assert!(resolve("안드로이드 시안.png", &root.to_string_lossy(), None).is_some());
         assert_eq!(exact("../outside.png"), None);
