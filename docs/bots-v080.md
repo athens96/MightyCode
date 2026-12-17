@@ -13,6 +13,76 @@
 | `web/` | `native/windows/web/src/` |
 | `mobile/` | `mobile/` |
 
+## 한눈에: 일감별 핵심 코드, 실제로 불리는 자리, 테스트
+
+| 일감 | 하는 코드 | 실제 동작에 연결된 자리 | 대표 테스트 |
+|---|---|---|---|
+| MC-439 | `host/bot_report.rs:268` `same_run`, `:750` `rerun_record` | `botReportRerun` 메서드 → `rerun_record` | `two_jobs_saying_the_same_stay_two_reports_each_with_its_own_rerun` |
+| MC-440 | `host/automation/mod.rs:720` `skip_once`, `:741` `cancel_waiting` | 스케줄러 `skipped_once` 분기, `host/composer.rs:623` 대기열 출발 | `taking_out_one_of_two_same_requests_is_that_one_alone` |
+| MC-441 | `host/automation/mod.rs:629` `retry_preview`, `:933` `started` | `web/shell/ReportBox.tsx:605`가 미리보기를 먼저 부른다 | `a_rerun_tells_what_changed_and_what_blocks_it` |
+| MC-442 | `web/shell/botHomeRules.ts:306` `runPhase`, `:333` `nowCards` | `host/bot_home.rs:84` `mark_queued`, `host/phone_bots.rs:443` `run_phase` | `a_run_s_phase_is_the_desktop_s`, `botHomeNow.test.ts` |
+| MC-443 | `host/bot_report.rs:696` `newest_of`, `:704` `digest` | `host/phone_bots.rs:139` `onComputer` | `a_result_counted_again_after_fifty_others_is_still_the_newest` |
+| MC-444 | `host/send_dedupe.rs:78` `Sends::claim` | `host/phone.rs:669` `submit_once`, `mobile/src/lib/send.ts:92` `SendIds` | `the_same_send_twice_at_once_runs_once_and_both_get_its_answer` |
+| MC-445 | `core/automation/checks.rs:73` `of_answer`, `:240` `already_covered` | `host/automation/mod.rs:822,838` 스케줄러, `host/bot_home.rs:49` `"checks"` | `an_empty_answer_is_no_answer_and_only_a_said_nothing_is_nothing_new` |
+| MC-446 | `core/automation/web_watch.rs:1113` `fresh_lines`, `host/bot_once.rs:252` `start` | `host/bot.rs:36` → `bot_once::propose` | `what_the_card_says_is_what_is_registered` |
+| MC-447 | `core/automation/once.rs:826` `arrive`, `host/bot_once.rs:345` `arrived` | `host/automation/triggers.rs:218`, `web/pane/PaneView.tsx:166` | `the_same_notice_is_one_result_and_a_gone_chat_keeps_it_in_the_reports` |
+| MC-448 | `core/bot_memory.rs` `Notes::told`, `APPLIED_BYTES` | `host/bot_memory.rs:203`(실제 전달)와 `:581`(미리보기)이 같은 `told`를 쓴다 | `chosen_notes_are_told_first_and_never_crowded_out` |
+
+### 핵심 코드 발췌 (MC-444~448, 커밋 `dcb777b19` 기준. `/* … */`는 줄인 부분)
+
+MC-444: 같은 전송 번호는 첫 실행의 답을 기다리거나 되받고, 새로 실행하지 않는다 (`host/send_dedupe.rs:78`).
+
+```rust
+match self.slots.get_mut(&key) {
+    Some(Slot::Running { words: was, .. } | Slot::Done { words: was, .. }) if *was != words => Claim::Conflict,
+    Some(Slot::Running { waiters, .. }) => { /* 첫 실행의 답을 기다린다 */ Claim::Wait(told) }
+    Some(Slot::Done { answer, .. }) => Claim::Repeat(answer.clone()),
+    None => { self.slots.insert(key, Slot::Running { words, waiters: vec![] }); Claim::First }
+}
+```
+
+MC-445: 빈 답은 "답 없음"이고, 봇이 `NO_REPLY`로 끝낸 답만 "새 소식 없음"이다. 끝나지 않았거나 이미 그 시각을 처리한 이전 실행이 있으면 따라잡기를 하지 않는다 (`core/automation/checks.rs:73,240`).
+
+```rust
+if text.is_empty() { return CheckKind::NoAnswer; }
+if said_nothing { CheckKind::NothingNew } else { CheckKind::Found }
+// already_covered
+if !previous.state.finished() { return true; }
+previous.scheduled_for.as_deref().and_then(parse).is_some_and(|handled| handled >= at)
+```
+
+MC-446: 처음 본 줄을 기준으로 삼고, 그 뒤 새로 생긴 줄만 돌려준다. 등록 뒤 실제 등록 내용이 카드와 다르면 지우고 실패한다 (`web_watch.rs:1113`, `bot_once.rs:280`).
+
+```rust
+if !before.contains(hash.as_str()) { fresh.push(line); }
+// start
+if registered.as_ref() != Some(&draft.terms()) {
+    crate::automation::remove_own(host, &job.workspace, true, job.name());
+    return Err(l.get("botOnce.error.mismatch"));
+}
+```
+
+MC-447: 같은 결과는 한 번만 전달하고, 원래 대화가 없으면 같은 봇의 보고함에 둔다 (`host/bot_once.rs:345`).
+
+```rust
+match arrival {
+    Arrival::ToChat => None,                                   // 원래 대화에서 실행된다
+    Arrival::Duplicate => Some(l.get("botOnce.skip.duplicate")), // 같은 공지는 건너뛴다
+    Arrival::Closed => Some(l.get("botOnce.skip.closed")),
+    Arrival::ToReports => { keep_in_reports(host, &record, job, &title, url.as_deref()); /* ... */ }
+}
+```
+
+MC-448: 고른 메모가 먼저 들어가고, 미리보기와 실제 전달이 같은 함수를 쓴다 (`core/bot_memory.rs` `told`, `host/bot_memory.rs:203,581`).
+
+```rust
+for note in self.0.iter().filter(|n| applied(n)) { /* 고른 메모를 먼저, 한도 안에서 통째로 */ }
+// host: 전달  read(host, pane, |n| n.for_prompt_keeping(&|note| refs.applies(note)))
+// host: 미리보기  "sent": all.told(&|n| refs.applies(n))
+```
+
+아래는 일감마다 체크리스트 항목별 상세다.
+
 ## MC-439 다른 작업의 같은 결과를 따로 보관하기
 
 | 체크리스트 | 구현 | 테스트 |
@@ -101,7 +171,7 @@
 | 체크리스트 | 구현 | 테스트 |
 |---|---|---|
 | 기존 고정 메모를 자동으로 쓰지 않는다. 봇별로 구분하고 끌 수 있다 | `core/bot_memory.rs` `applied`(고정과 별개), `host/bot_memory.rs` `apply`·`unapply`·`clearApplied`(627행) | `choosing_a_note_for_new_conversations_is_separate_from_the_pin` |
-| 메모가 많아도 고른 규칙이 밀려나지 않는다. 미리보기가 실제 전달과 같다 | `core/bot_memory.rs` `for_prompt`(230행): 고른 메모를 먼저, 3KB(`APPLIED_BYTES`) 안에서 | `chosen_notes_are_told_first_and_never_crowded_out`, `chosen_notes_outlive_newer_notes_and_a_tidy`, `a_tidy_draft_keeps_the_chosen_notes` |
+| 메모가 많아도 고른 규칙이 밀려나지 않는다. 미리보기가 실제 전달과 같다 | `core/bot_memory.rs` `told`: 고른 메모를 먼저 통째로 넣는다(고를 수 있는 양은 3KB `APPLIED_BYTES`, 전체 전달은 6KB `PROMPT_BYTES`) | `chosen_notes_are_told_first_and_never_crowded_out`, `chosen_notes_outlive_newer_notes_and_a_tidy`, `a_tidy_draft_keeps_the_chosen_notes` |
 | 한도를 넘으면 저장 전에 알린다 | `web/shell/BotMemory.tsx` 136행(`check.fits`가 아니면 적용 버튼이 꺼진다) | `web/shell/botMemoryApplied.test.ts` |
 
 ## 남은 일 (이번 범위 밖)
