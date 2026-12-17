@@ -1160,10 +1160,12 @@ pub fn fresh_lines(known: &mut Vec<String>, text: &str) -> Vec<String> {
     // MC-446 (judgements 23, 24): after a look that left a long page's middle out, a line never seen may be an old one from that
     // middle, come into what is read as the page shrank or moved. Such a line comes after every line the look before read in its first
     // half and before every one it read in its last half; a line above one of the first (a post below pinned notices) or below one of
-    // the last (a post added at the end) is new. A look after one that read the whole page tells every line never seen.
+    // the last (a post added at the end) is new. A look after one that read the whole page tells every line never seen, and so does
+    // one that finds none of the first half or none of the last half read before: so many posts came at the top or the end (a burst
+    // longer than half a look) that nothing tells the old middle from them, and a missed post costs more than one counted twice.
     let last_head = lines.iter().rposition(|(_, hash)| head_before.contains(hash));
     let first_tail = lines.iter().position(|(_, hash)| tail_before.contains(hash));
-    let anywhere = !cut_before || (last_head.is_none() && first_tail.is_none());
+    let anywhere = !cut_before || last_head.is_none() || first_tail.is_none();
     let (mut now, mut fresh) = (Vec::new(), Vec::new());
     for (at, (line, hash)) in lines.into_iter().enumerate() {
         let placed = anywhere || last_head.is_some_and(|h| at < h) || first_tail.is_some_and(|t| at > t);
@@ -1855,5 +1857,23 @@ mod long_page_tests {
         let mut known = vec![];
         fresh_lines(&mut known, "pinned 1\npinned 2\npost 1\npost 2");
         assert_eq!(fresh_lines(&mut known, "pinned 1\npinned 2\npost 3\npost 1\npost 2"), vec!["post 3"]);
+    }
+
+    /// MC-446 (review): more posts at the end or the top of a long page than half a look reads leave none of what was read there
+    /// before: they are new, not a look that found nothing.
+    #[test]
+    fn a_burst_longer_than_half_a_look_on_a_long_page_is_new() {
+        let page: Vec<String> = (0..MAX_PAGE_LINES * 2).map(|n| format!("old entry {n}")).collect();
+        let burst: Vec<String> = (0..MAX_PAGE_LINES / 2).map(|n| format!("new entry {n}")).collect();
+        for at_end in [true, false] {
+            let mut known = vec![];
+            fresh_lines(&mut known, &page.join("\n"));
+            let next = if at_end {
+                format!("{}\n{}", page.join("\n"), burst.join("\n"))
+            } else {
+                format!("{}\n{}", burst.join("\n"), page.join("\n"))
+            };
+            assert_eq!(fresh_lines(&mut known, &next), burst, "at the end: {at_end}");
+        }
     }
 }

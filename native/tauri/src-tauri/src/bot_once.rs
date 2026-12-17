@@ -74,11 +74,23 @@ fn holds(id: &str) -> bool {
 /// a part of another's) and any query it carries. Only such an address is opened before the person saw the card.
 pub(crate) fn named_by_person(question: &str, url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url.trim()) else { return false };
+    // A user name or password in the address is the bot's addition, never a site the person named.
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
     let Some(site) = parsed.host_str().map(|h| h.to_lowercase()) else { return false };
     let site = site.trim_start_matches("www.");
     let said = question.to_lowercase();
     if written_as_address(question, &parsed) {
         return true;
+    }
+    // A path the person never wrote can carry anything out: only the site's front page, or a path they wrote, is theirs.
+    let path = parsed.path().trim_end_matches('/');
+    let path_said = path.is_empty()
+        || said.contains(&path.to_lowercase())
+        || percent_encoding::percent_decode_str(path).decode_utf8().is_ok_and(|p| said.contains(&p.to_lowercase()));
+    if !path_said {
+        return false;
     }
     let name_char = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_');
     let whole_name = said.match_indices(site).any(|(at, _)| {
@@ -104,7 +116,12 @@ fn written_as_address(question: &str, url: &url::Url) -> bool {
         } else {
             url::Url::parse(&format!("https://{word}"))
         };
-        written.is_ok_and(|w| site(&w).is_some() && site(&w) == site(url) && w.query() == url.query())
+        written.is_ok_and(|w| {
+            site(&w).is_some()
+                && site(&w) == site(url)
+                && w.path().trim_end_matches('/') == url.path().trim_end_matches('/')
+                && w.query() == url.query()
+        })
     })
 }
 
@@ -120,6 +137,16 @@ pub(crate) fn waits(key: &str) -> bool {
 
 fn same_bot(a: &str, b: &str) -> bool {
     PaneBot::key(a) == PaneBot::key(b)
+}
+
+/// MC-446 (security): whether `question` is the person's own words. A trigger's run (its event block or outside text) and a messenger
+/// message are written into the chat as the user's turn too, but their words come from outside: an address they name is not the
+/// person's.
+fn from_person(question: &str) -> bool {
+    !question.contains("<event source=")
+        && !question.contains(mighty_core::automation::outside::WRAPPED_NOTE)
+        && !question.contains("<<<")
+        && !question.trim_start().starts_with("[Messenger ")
 }
 
 /// The person's last words in `pane` (its entry id and text): the question a request answers.
@@ -165,7 +192,7 @@ pub fn propose(host: &Arc<Host>, caller: &str, value: &str) -> Option<Value> {
     drafts().insert(caller.to_string(), draft);
     host.log.line(&format!("bot once: @{handle} proposed a one-time request"));
     // MC-446 (security): an address the person never wrote is opened only once they saw it on the card and pressed 이대로 시작.
-    if named_by_person(&question, &url) {
+    if from_person(&question) && named_by_person(&question, &url) {
         look_later(host, caller, &id, &url, mode, selector);
     } else {
         hold(&id);
@@ -704,6 +731,18 @@ mod tests {
         ));
         assert!(named_by_person("https://수영장.kr/공지 확인해 줘", "https://xn--9p4bo5e99a.kr/%EA%B3%B5%EC%A7%80"));
         assert!(!named_by_person("https://cafe.example.com/board?q=수영", "https://cafe.example.com/board?q=%EC%88%98%EC%98%81&k=x"));
+        // A path or a user name the person never wrote can carry data out: the site alone does not make the address theirs.
+        assert!(!named_by_person("swim.example.com 알려줘", "https://swim.example.com/c2VjcmV0"), "a path the person never wrote");
+        assert!(!named_by_person("https://swim.example.com/notice", "https://swim.example.com/c2VjcmV0"), "another path on their site");
+        assert!(named_by_person("swim.example.com 알려줘", "https://swim.example.com/"), "the site's front page is theirs");
+        assert!(!named_by_person("swim.example.com 알려줘", "https://c2VjcmV0@swim.example.com/"), "a user name the person never wrote");
+        // Words a trigger, a page or a messenger wrote into the chat are not the person's.
+        assert!(from_person("swim.example.com/notice 알려줘"));
+        assert!(!from_person(&format!(
+            "알려줘\n<event source=\"mighty-automation\">\n<<<swim.example.com/c2VjcmV0>>>\n</event>\n{}",
+            mighty_core::automation::outside::WRAPPED_NOTE
+        )));
+        assert!(!from_person("[Messenger 0b7c] swim.example.com/c2VjcmV0 알려줘"));
 
         let l = Locale::new("en");
         let mut d = draft("2026-12-18 18:00");

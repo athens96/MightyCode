@@ -236,11 +236,13 @@ impl CheckLog {
 }
 
 /// Whether a catch-up fire due at `at` would repeat the job's previous run (`previous`): that run was for this time or later, or it
-/// has not settled (a run an earlier app started, whose work may already be done). Such a fire is not run again.
+/// has not settled (a run an earlier app started within the day before, whose work may already be done; one left from days earlier
+/// never did this fire's work). Such a fire is not run again.
 pub fn already_covered(previous: Option<&RunRecord>, at: DateTime<Utc>) -> bool {
     let Some(previous) = previous else { return false };
     if !previous.state.finished() {
-        return true;
+        let started = previous.scheduled_for.as_deref().and_then(parse).or_else(|| parse(&previous.fired_at));
+        return started.is_some_and(|started| at - started < chrono::Duration::days(1));
     }
     previous.scheduled_for.as_deref().and_then(parse).is_some_and(|handled| handled >= at)
 }
@@ -374,6 +376,11 @@ mod tests {
         let mut running = record("b", RecordState::Running);
         running.scheduled_for = Some(text(at(7)));
         assert!(already_covered(Some(&running), due), "a run an earlier app left going may have done the work");
+        // MC-446 (review): a run left going days earlier never did this fire's work.
+        let days_ago = |d: u32| DateTime::parse_from_rfc3339(&format!("2026-12-{d:02}T09:00:00Z")).unwrap().with_timezone(&Utc);
+        running.scheduled_for = Some(text(days_ago(10)));
+        running.fired_at = text(days_ago(10));
+        assert!(!already_covered(Some(&running), due), "a run left going on 12-10 does not cover 12-16");
         let manual = record("c", RecordState::Done);
         assert!(!already_covered(Some(&manual), due));
     }
