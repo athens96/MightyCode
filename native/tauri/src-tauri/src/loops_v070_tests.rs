@@ -133,7 +133,7 @@ fn judge_prompt_redacts_worktree_env_secrets() {
     let diff = "+const key = 'SUPER_SECRET_TOKEN_987654';\n";
     let secrets = vec!["SUPER_SECRET_TOKEN_987654".to_string()];
 
-    let prompt = judge_prompt_with_secrets(&rec, diff, "en", &secrets);
+    let prompt = judge_prompt_with_secrets(&rec, "codex", diff, "en", &secrets);
     assert!(!prompt.contains("SUPER_SECRET_TOKEN_987654"), "worktree secret must be redacted from judge prompt");
 }
 
