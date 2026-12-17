@@ -1441,7 +1441,8 @@ pub fn normalize_criteria(criteria: Vec<Criterion>) -> Result<Vec<Criterion>, Cr
             c.text = c.check.name.clone().or_else(|| c.check.command.clone()).unwrap_or_default();
         }
         let id = c.id.trim().to_string();
-        if id.is_empty() || id.len() > 32 || out.iter().any(|o| o.id == id) {
+        // MC-464: `area1`, … are the ids of the criteria the loop adds by itself (left out of the approved hash): a caller's is renamed.
+        if id.is_empty() || id.len() > 32 || is_area(&id) || out.iter().any(|o| o.id == id) {
             let mut n = index + 1;
             while out.iter().any(|o| o.id == format!("c{n}")) {
                 n += 1;
@@ -3403,6 +3404,10 @@ pub trait LoopHost {
     fn person_acted(&mut self) -> bool {
         false
     }
+    /// MC-462: whether the app is quitting: a judge it cut off leaves the loop paused by the quit, to go on when the app is back.
+    fn closing(&mut self) -> bool {
+        false
+    }
     /// MC-460: checks for the projects the loop's changes reached that no criterion runs yet (the tests and type check of a folder it
     /// changed). The loop adds them to its criteria ([`add_area_criteria`]); none by default.
     fn area_criteria(&mut self, record: &LoopRecord) -> impl Future<Output = Vec<Criterion>> + Send {
@@ -3794,7 +3799,13 @@ fn same_files(a: &str, b: &str) -> bool {
 pub fn unanswered_rejection(record: &LoopRecord) -> Option<&Judgement> {
     let last = record.judgements.last().filter(|j| j.verdict == Verdict::NotMet)?;
     // The times are the host's, all in one format: they compare as text.
-    let started = record.iterations.iter().map(|i| i.started_at.as_str()).chain(record.improvements.iter().map(|i| i.started_at.as_str()));
+    // A turn the usage limit cut off (MC-230) answered it as well: what it already did is checked first.
+    let started = record
+        .iterations
+        .iter()
+        .map(|i| i.started_at.as_str())
+        .chain(record.improvements.iter().map(|i| i.started_at.as_str()))
+        .chain(record.cut_off.iter().map(|c| c.started_at.as_str()));
     let answered = started.into_iter().any(|at| at >= last.at.as_str());
     (!answered).then_some(last)
 }
@@ -3833,7 +3844,13 @@ async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
     if host.control() == Control::Stop {
         return Judged::Left(LoopState::Stopped, Some(LoopStop::Person));
     }
-    let Some(judgement) = judgement else { return Judged::Left(LoopState::Paused, None) };
+    let Some(judgement) = judgement else {
+        // MC-462: the quit cut the judge off between two turns: the loop goes on by itself when the app is back.
+        if host.closing() {
+            record.pause_reason = Some(APP_CLOSED.into());
+        }
+        return Judged::Left(LoopState::Paused, None);
+    };
     record.cost_usd += judgement.cost_usd;
     let (verdict, reason) = (judgement.verdict, judgement.reason.clone());
     record.judgements.push(judgement);
@@ -4587,7 +4604,9 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                 },
             }
         }
-        if rejected.is_some() && rejections(record) >= MAXIMUM_REJECTIONS {
+        // On the last round the limit ends it instead (below): going on from a pause there would send a turn past `maxIterations`.
+        if rejected.is_some() && rejections(record) >= MAXIMUM_REJECTIONS && (record.iterations.len() as u32) < record.limits.max_iterations
+        {
             record.pause_reason = Some("judgeRejected".into());
             return pause(host, record);
         }

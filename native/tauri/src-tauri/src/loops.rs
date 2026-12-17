@@ -1182,6 +1182,10 @@ impl LoopHost for AppLoopHost {
         show(&self.host, &self.id, |before| Some(Progress::begin(before, step, &record.criteria, since)));
     }
 
+    fn closing(&mut self) -> bool {
+        self.host.closing()
+    }
+
     fn person_acted(&mut self) -> bool {
         let view = self.host.view();
         // A pane that is gone says so in its next turn.
@@ -2815,7 +2819,8 @@ const MAXIMUM_AREA_PATHS: usize = 2_000;
 
 /// MC-460: the tests and type check of each JS/TS project (the nearest folder with a `package.json` that has a `test` or `typecheck`
 /// script) holding one of `changed`, when no criterion runs in that folder yet: what a loop changed is checked where it changed, not
-/// only where its criteria were chosen to run. Folders outside `root`, in `node_modules` or hidden are passed over.
+/// only where its criteria were chosen to run. Folders outside `root`, in `node_modules` or hidden, and projects with no `node_modules`
+/// of their own in the worktree, are passed over.
 fn area_criteria_for(root: &Path, changed: &[String], criteria: &[Criterion], l: &mighty_core::locale::Locale) -> Vec<Criterion> {
     let folder_of = |c: &Criterion| c.check.cwd.as_deref().map(|d| d.trim_matches('/').to_string()).unwrap_or_default();
     let covered: HashSet<String> = criteria.iter().filter(|c| c.decides()).map(folder_of).collect();
@@ -2837,7 +2842,9 @@ fn area_criteria_for(root: &Path, changed: &[String], criteria: &[Criterion], l:
             if !scripts.iter().any(|s| s == "test" || s == "typecheck") {
                 continue;
             }
-            if !covered.contains(&dir) {
+            // A project with no `node_modules` in the worktree cannot run its tests there (`command not found`), and installing them
+            // would change the tools the criteria run with, which the guard refuses: it is passed over.
+            if !covered.contains(&dir) && root.join(&dir).join("node_modules").is_dir() {
                 for (script, key, command, level) in [
                     ("test", "loop.host.proposal.tests", "npm test", loops::Level::L2),
                     ("typecheck", "loop.host.proposal.typecheck", "npm run typecheck", loops::Level::L1),
@@ -4776,6 +4783,9 @@ mod tests {
         write("package.json", r#"{"scripts":{"test":"vitest"}}"#);
         write("web/package.json", r#"{"scripts":{"test":"vitest run","typecheck":"tsc --noEmit"}}"#);
         write("mobile/package.json", r#"{"scripts":{"typecheck":"tsc"}}"#);
+        write("mobile/node_modules/.keep", "");
+        // Not installed in the worktree: its tests would only say `command not found`.
+        write("bare/package.json", r#"{"scripts":{"test":"vitest run"}}"#);
         write("tools/package.json", r#"{"scripts":{"build":"tsc"}}"#);
         write("covered/package.json", r#"{"scripts":{"test":"jest"}}"#);
         write("web/node_modules/x/package.json", r#"{"scripts":{"test":"x"}}"#);
@@ -4785,6 +4795,7 @@ mod tests {
             "web/src/a/b.ts",
             "web/src/c.ts",
             "mobile/app.tsx",
+            "bare/z.ts",
             "tools/x.ts",
             "covered/y.ts",
             "web/node_modules/x/i.js",
