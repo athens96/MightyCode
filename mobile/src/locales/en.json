@@ -6343,6 +6343,8 @@
   "botHome.onboarding.on": "Turn on",
   "botOnce.said.weekdays": "monday|mon,tuesday|tues|tue,wednesday|wed,thursday|thurs|thu,friday|fri,saturday|sat,sunday|sun",
   "botOnce.said.days": "today|tonight,tomorrow,day after tomorrow",
+  "botOnce.said.nextWeek": "next week",
+  "botOnce.said.nextAsked": "next",
   "botOnce.said.parts": "morning,noon|lunch,afternoon,evening|tonight,night",
   "botOnce.said.am": "am|a.m.",
   "botOnce.said.pm": "pm|p.m.",

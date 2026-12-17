@@ -58,6 +58,9 @@ struct Words {
     weekdays: Vec<Vec<String>>,
     days: Vec<Vec<String>>,
     parts: Vec<Vec<String>>,
+    /// MC-446: words that put a weekday in the next week ("다음 주 금요일"), and words that may (a bare "next Friday"): asked.
+    next_week: Vec<String>,
+    next_asked: Vec<String>,
     am: Vec<String>,
     pm: Vec<String>,
     clock: String,
@@ -84,6 +87,8 @@ impl Words {
             weekdays: list(&entry(language, "botOnce.said.weekdays")),
             days: list(&entry(language, "botOnce.said.days")),
             parts: list(&entry(language, "botOnce.said.parts")),
+            next_week: alternatives(&entry(language, "botOnce.said.nextWeek")),
+            next_asked: alternatives(&entry(language, "botOnce.said.nextAsked")),
             am: alternatives(&entry(language, "botOnce.said.am")),
             pm: alternatives(&entry(language, "botOnce.said.pm")),
             clock: entry(language, "botOnce.said.clock").to_lowercase(),
@@ -176,6 +181,8 @@ struct Found {
     /// Written as a 24-hour clock (`08:15`).
     full_clock: bool,
     part: Option<usize>,
+    /// MC-446: the next week was named: sure (`다음 주`, `next week`) or maybe (a bare `next`), then asked.
+    next_week: Option<bool>,
 }
 
 fn month_of(words: &Words, name: &str) -> Option<u32> {
@@ -248,6 +255,13 @@ pub fn read_when(text: &str, now: NaiveDateTime) -> Said {
         if found.part.is_none() {
             found.part = words.parts.iter().position(|alts| alts.iter().any(|w| holds(&text, w)));
         }
+        if found.next_week != Some(true) {
+            if words.next_week.iter().any(|w| holds(&text, w)) {
+                found.next_week = Some(true);
+            } else if found.next_week.is_none() && words.next_asked.iter().any(|w| holds(&text, w)) {
+                found.next_week = Some(false);
+            }
+        }
     }
     resolve(&found, now)
 }
@@ -282,7 +296,11 @@ fn resolve(found: &Found, now: NaiveDateTime) -> Said {
         None => (part.and_then(|(hour, _)| NaiveTime::from_hms_opt(hour, 0, 0)), false),
     };
     let named_day = found.date.or_else(|| found.offset.and_then(|n| today.checked_add_days(Days::new(n))));
-    let date = named_day.or_else(|| {
+    // MC-446: the next week (Monday to Sunday after this one): its weekday, or its end when no day is named.
+    let next_monday = today - Duration::days(today.weekday().num_days_from_monday() as i64) + Duration::days(7);
+    let next_week_day =
+        found.next_week.filter(|_| named_day.is_none()).map(|_| next_monday + Duration::days(found.weekday.unwrap_or(6) as i64));
+    let date = named_day.or(next_week_day).or_else(|| {
         found.weekday.map(|target| {
             let ahead = (7 + target as i64 - today.weekday().num_days_from_monday() as i64) % 7;
             let day = today + Duration::days(ahead);
@@ -301,7 +319,9 @@ fn resolve(found: &Found, now: NaiveDateTime) -> Said {
     if at <= now {
         return Said::Unknown;
     }
-    if date.is_some() && found.hour.is_some() && clear_time { Said::Exact(at) } else { Said::Vague(at) }
+    // A next week said only maybe (a bare "next"), or named without its day, is proposed for confirming.
+    let next_sure = next_week_day.is_none() || (found.next_week == Some(true) && found.weekday.is_some());
+    if date.is_some() && found.hour.is_some() && clear_time && next_sure { Said::Exact(at) } else { Said::Vague(at) }
 }
 
 /// A local minute as the deadline the policy keeps (`2026-12-18 18:00`, wait.rs).
@@ -1034,6 +1054,26 @@ mod tests {
         assert!(draft.drop_past_end(later, &Seoul));
         assert_eq!(draft.until, None);
         assert!(draft.gaps().contains(&Gap::Until), "the card asks for a new end");
+    }
+
+    /// MC-446: "다음 주 금요일" is the next week's Friday, never the nearest one (asked on a Thursday it is eight days ahead, not one);
+    /// a bare "next Friday", said both ways, is proposed for confirming; "다음 주까지" is the next week's end, asked.
+    #[test]
+    fn next_week_s_friday_is_in_the_next_week() {
+        // now(): Thursday 2026-12-17.
+        for (said, at) in [
+            ("다음 주 금요일 오후 6시", "2026-12-25 18:00"),
+            ("다음주 금요일 오후 6시까지", "2026-12-25 18:00"),
+            ("next week friday 6pm", "2026-12-25 18:00"),
+            ("来週の金曜日午後6時", "2026-12-25 18:00"),
+            ("下周五下午6点", "2026-12-25 18:00"),
+            ("다음 주 월요일 오전 9시", "2026-12-21 09:00"),
+        ] {
+            assert_eq!(read_when(said, now()), Said::Exact(wall(at)), "{said}");
+        }
+        assert_eq!(read_when("next friday 6pm", now()), Said::Vague(wall("2026-12-25 18:00")));
+        assert_eq!(read_when("다음 주까지", now()), Said::Vague(wall("2026-12-27 23:59")));
+        assert_eq!(read_when("금요일 오후 6시", now()), Said::Exact(wall("2026-12-18 18:00")), "this week's still the nearest");
     }
 
     /// MC-446: 오전 12시 (12 a.m.) is the midnight that starts that day, never its noon, and as people say it both ways it is proposed

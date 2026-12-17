@@ -194,6 +194,16 @@ pub fn note(host: &Arc<Host>, id: &str, outcome: TriggerOutcome) {
     host.schedule();
 }
 
+/// MC-441: the event that started the run `run`, all its details (a 다시 실행 sends it again), if it is still kept.
+pub fn event_of_run(host: &Host, run: &str) -> Option<TriggerEvent> {
+    with_store(host, |store| (run_event(&store.events, run).cloned(), false))
+}
+
+/// The newest kept event one of whose triggers started `run`.
+fn run_event<'a>(events: &'a [EventRecord], run: &str) -> Option<&'a TriggerEvent> {
+    events.iter().rev().find(|r| r.triggers.iter().any(|t| !run.is_empty() && t.run.as_deref() == Some(run))).map(|r| &r.event)
+}
+
 /// The record `id`, if kept.
 pub fn get(host: &Host, id: &str) -> Option<EventRecord> {
     with_store(host, |store| (store.events.iter().find(|r| r.id == id).cloned(), false))
@@ -310,5 +320,44 @@ mod tests {
         );
         assert!(value["triggers"][0].get("replay").is_none() && value["triggers"][0]["miss"].get("seen").is_none());
         assert_eq!(serde_json::from_value::<EventRecord>(value).unwrap(), record);
+    }
+}
+
+#[cfg(test)]
+mod run_event_tests {
+    use super::*;
+
+    /// MC-441: the event a run came from is found by the run it started, with all its details, so a 다시 실행 sends it again.
+    #[test]
+    fn the_event_a_run_came_from_is_found_whole() {
+        let outcome = |run: Option<&str>| TriggerOutcome {
+            key: "k".into(),
+            name: "PR".into(),
+            workspace: "w".into(),
+            outcome: Outcome::Fired,
+            miss: None,
+            reason: None,
+            run: run.map(str::to_string),
+            at: "2026-12-17T00:00:00Z".into(),
+            replay: false,
+        };
+        let event = TriggerEvent {
+            id: "pr:7".into(),
+            title: "PR #7: Fix".into(),
+            fields: [("pr.number".to_string(), "7".to_string())].into_iter().collect(),
+            ..TriggerEvent::default()
+        };
+        let events = vec![
+            EventRecord {
+                id: "e1".into(),
+                event: TriggerEvent { title: "other".into(), ..TriggerEvent::default() },
+                triggers: vec![outcome(None)],
+            },
+            EventRecord { id: "e2".into(), event: event.clone(), triggers: vec![outcome(Some("run-1"))] },
+        ];
+        assert_eq!(run_event(&events, "run-1"), Some(&event));
+        assert_eq!(run_event(&events, "run-1").and_then(|e| e.fields.get("pr.number")).map(String::as_str), Some("7"));
+        assert_eq!(run_event(&events, "run-2"), None);
+        assert_eq!(run_event(&events, ""), None);
     }
 }

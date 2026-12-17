@@ -670,17 +670,13 @@ pub fn retry_preview(host: &Arc<Host>, record_id: &str) -> Result<serde_json::Va
     let used = with_state(|state| state.run_versions.get(record_id).cloned());
     let pane_gone = record.pane.as_deref().is_some_and(|p| host.view().snapshot.session(p).is_none());
     let (changes, blocked) = retry_changes(&l, retry_look(host, &job, used.as_deref(), &job_version(&job), pane_gone));
-    let event = (record.kind != "schedule").then(|| mighty_core::automation::watch::TriggerEvent {
-        title: record.reason.clone(),
-        url: record.event_url.clone(),
-        ..Default::default()
-    });
+    let event = retry_event(host, &record);
     Ok(serde_json::json!({
         "name": job.name(),
         "workspace": job.workspace_name,
         "folder": job.workspace_path,
         "what": policy::what_words(&l, &job, event.as_ref()),
-        "subject": (record.kind != "schedule").then(|| record.reason.clone()),
+        "subject": event.as_ref().map(|e| e.title.clone()).filter(|t| !t.is_empty()),
         "firedAt": record.fired_at,
         "same": changes.is_empty(),
         "changes": changes,
@@ -688,6 +684,45 @@ pub fn retry_preview(host: &Arc<Host>, record_id: &str) -> Result<serde_json::Va
         // MC-441: the version this preview showed; the yes to it carries it back, so a job changed meanwhile does not run unseen.
         "version": job_version(&job),
     }))
+}
+
+/// MC-441: the run a 다시 실행 of `record` is about: `record` itself, or for a 다시 실행's own record the run it repeated, followed back
+/// while kept (a loop or a long chain stops where it is).
+pub(crate) fn first_run<'a>(record: &'a RunRecord, get: impl Fn(&str) -> Option<&'a RunRecord>) -> &'a RunRecord {
+    let mut at = record;
+    for _ in 0..32 {
+        match at.retry_of.as_deref().and_then(&get) {
+            Some(earlier) if earlier.id != at.id => at = earlier,
+            _ => break,
+        }
+    }
+    at
+}
+
+/// MC-441: the event a 다시 실행 of `record` sends again (none for a schedule's run): the one that started the first run, all its
+/// details, while the event inbox keeps it; else its subject and page as the records keep them. A 다시 실행 of a 다시 실행 sends the
+/// same as the first did.
+fn retry_event(host: &Host, record: &RunRecord) -> Option<mighty_core::automation::watch::TriggerEvent> {
+    if record.kind == "schedule" {
+        return None;
+    }
+    let first = {
+        let history = lock(&automation().history);
+        first_run(record, |id| history.get(id)).clone()
+    };
+    crate::event_inbox::event_of_run(host, &first.id).or_else(|| {
+        Some(mighty_core::automation::watch::TriggerEvent {
+            title: first.reason.clone(),
+            url: first.event_url.clone().or_else(|| record.event_url.clone()),
+            ..Default::default()
+        })
+    })
+}
+
+/// MC-441: what a 다시 실행's record says made it fire: the subject it is about (so a later 다시 실행 of it, even once the first run is
+/// no longer kept, is still about the same thing), or 다시 실행 for a schedule's run.
+pub(crate) fn retry_reason(l: &Locale, event: Option<&mighty_core::automation::watch::TriggerEvent>) -> String {
+    event.map(|e| e.title.trim()).filter(|t| !t.is_empty()).map_or_else(|| l.get("automation.reason.retry"), str::to_string)
 }
 
 /// MC-441: whether the job changed after the preview the person said yes to (`shown`, its version): then the run is refused, so what
@@ -980,14 +1015,10 @@ pub async fn retry(host: &Arc<Host>, record_id: &str, shown: Option<&str>) -> Re
     if let Some(why) = rerun_refusal(&l, retry_look(host, &job, None, "", false)) {
         return Err(why);
     }
-    let event = (record.kind != "schedule").then(|| mighty_core::automation::watch::TriggerEvent {
-        title: record.reason.clone(),
-        url: record.event_url.clone(),
-        ..Default::default()
-    });
+    let event = retry_event(host, &record);
     let request = fire::FireRequest {
         job,
-        reason: l.get("automation.reason.retry"),
+        reason: retry_reason(&l, event.as_ref()),
         scheduled_for: None,
         event,
         retry_of: Some(record.id.clone()),
@@ -1603,5 +1634,41 @@ mod shown_version_tests {
         assert!(super::changed_since_shown(Some("a1b2c3"), "ffee00"));
         assert!(!super::changed_since_shown(Some("a1b2c3"), "a1b2c3"));
         assert!(!super::changed_since_shown(None, "ffee00"));
+    }
+}
+
+#[cfg(test)]
+mod first_run_tests {
+    use mighty_core::automation::records::RunRecord;
+    use mighty_core::automation::watch::TriggerEvent;
+    use mighty_core::locale::Locale;
+
+    fn run(id: &str, reason: &str, retry_of: Option<&str>) -> RunRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "workspace": "w", "name": "PR", "origin": "app", "kind": "github", "reason": reason,
+            "firedAt": "2026-12-17T00:00:00Z", "state": "done", "retryOf": retry_of,
+        }))
+        .unwrap()
+    }
+
+    /// MC-441: a 다시 실행 of a 다시 실행 is about the run the first one repeated: its subject, not the words 다시 실행; and a rerun's own
+    /// record keeps the subject, so a later rerun still has it once the first run is no longer kept.
+    #[test]
+    fn a_rerun_of_a_rerun_is_about_the_first_run() {
+        let first = run("a", "PR #7: Fix", None);
+        let again = run("b", "다시 실행", Some("a"));
+        let third = run("c", "다시 실행", Some("b"));
+        let kept = [first.clone(), again.clone(), third.clone()];
+        let get = |id: &str| kept.iter().find(|r| r.id == id);
+        assert_eq!(super::first_run(&third, get).id, "a");
+        assert_eq!(super::first_run(&first, get).id, "a");
+        let gone = |id: &str| kept.iter().filter(|r| r.id != "a").find(|r| r.id == id);
+        assert_eq!(super::first_run(&third, gone).id, "b", "followed back while kept");
+        let looped = run("d", "x", Some("d"));
+        assert_eq!(super::first_run(&looped, |_| Some(&looped)).id, "d");
+        let l = Locale::new("ko");
+        let event = TriggerEvent { title: "PR #7: Fix".into(), ..TriggerEvent::default() };
+        assert_eq!(super::retry_reason(&l, Some(&event)), "PR #7: Fix");
+        assert_eq!(super::retry_reason(&l, None), l.get("automation.reason.retry"));
     }
 }

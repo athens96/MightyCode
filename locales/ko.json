@@ -6343,6 +6343,8 @@
   "botHome.onboarding.on": "일정 켜기",
   "botOnce.said.weekdays": "월요일,화요일,수요일,목요일,금요일,토요일,일요일",
   "botOnce.said.days": "오늘,내일,모레",
+  "botOnce.said.nextWeek": "다음 주|다음주|담주",
+  "botOnce.said.nextAsked": "다음",
   "botOnce.said.parts": "아침,점심|정오,오후,저녁,밤",
   "botOnce.said.am": "오전",
   "botOnce.said.pm": "오후|저녁|밤",
