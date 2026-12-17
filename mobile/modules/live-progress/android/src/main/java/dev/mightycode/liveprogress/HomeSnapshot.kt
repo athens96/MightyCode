@@ -1,6 +1,7 @@
 package dev.mightycode.liveprogress
 
 import java.util.Calendar
+import java.util.TimeZone
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,6 +22,11 @@ internal data class HomeSnapshot(
   val quotas: List<Quota>,
   val quotaState: String,
   val tasks: List<TaskRow>,
+  /**
+   * MC-434: the computer's time zone (an IANA name, or "UTC+09:00" when it has none), so its later midnights are counted
+   * in its own calendar; null from an older phone app, which counts them in the phone's.
+   */
+  val timeZone: String? = null,
 ) {
   data class Model(val label: String, val tokens: Long, val cost: Double? = null)
   /** MC-430: `kind` (session, bot or loop) names a row whose title is hidden; it says nothing about the task itself. */
@@ -37,14 +43,10 @@ internal data class HomeSnapshot(
     fun reset(now: Long) = resetsAt != null && now >= resetsAt
   }
 
-  private val dayEnd: Long = todayUntil ?: Calendar.getInstance().apply {
-    timeInMillis = updatedAt
-    add(Calendar.DAY_OF_MONTH, 1)
-    set(Calendar.HOUR_OF_DAY, 0)
-    set(Calendar.MINUTE, 0)
-    set(Calendar.SECOND, 0)
-    set(Calendar.MILLISECOND, 0)
-  }.timeInMillis
+  /** The computer's calendar, or the phone's when the zone is unknown. */
+  private val hostZone: TimeZone = zone(timeZone) ?: TimeZone.getDefault()
+
+  private val dayEnd: Long = todayUntil ?: startOfNextDay(updatedAt, hostZone)
 
   fun stale(now: Long) = now >= updatedAt + STALE_AFTER
   /** The task list only while it is recent: an old list would show finished work as still running. The counts stay. */
@@ -59,7 +61,7 @@ internal data class HomeSnapshot(
     var days = 0
     while (now >= end && days <= WEEK_DAYS) {
       days++
-      end = nextDay(end)
+      end = startOfNextDay(end, hostZone)
     }
     return days
   }
@@ -67,13 +69,13 @@ internal data class HomeSnapshot(
   fun nextChange(now: Long): Long? {
     // With no computer online the numbers are hidden, but the header still shows the snapshot's age; keep it moving.
     if (connected == 0) {
-      return listOfNotNull(updatedAt + STALE_AFTER, ageStep(updatedAt, now), nextDay(startOfDay(now))).filter { it > now }.minOrNull()
+      return listOfNotNull(updatedAt + STALE_AFTER, ageStep(updatedAt, now), startOfNextDay(now)).filter { it > now }.minOrNull()
     }
-    val times = mutableListOf(updatedAt + STALE_AFTER, updatedAt + HIDE_AFTER, ageStep(updatedAt, now), nextDay(startOfDay(now)))
+    val times = mutableListOf(updatedAt + STALE_AFTER, updatedAt + HIDE_AFTER, ageStep(updatedAt, now), startOfNextDay(now))
     var end = dayEnd
     repeat(WEEK_DAYS + 1) {
       times.add(end)
-      end = nextDay(end)
+      end = startOfNextDay(end, hostZone)
     }
     for (quota in quotas) {
       times.add(quota.staleAt)
@@ -96,7 +98,7 @@ internal data class HomeSnapshot(
     }))
     .put("tasks", JSONArray(tasks.map {
       JSONObject().put("key", it.key).put("title", it.title).put("host", it.host).put("waiting", it.waiting).put("kind", it.kind)
-    })).toString()
+    })).put("timeZone", timeZone).toString()
 
   companion object {
     const val MAX_BYTES = 16_384
@@ -107,10 +109,31 @@ internal data class HomeSnapshot(
     const val WEEK_DAYS = 7
     private const val AGE_STEP = 5 * 60_000L
 
-    private fun nextDay(at: Long) = Calendar.getInstance().apply {
+    /**
+     * MC-434: the first moment of the day after [at]'s day in [zone]. Midnight, or the first valid time where a zone moves
+     * its clock forward at midnight (Chile, Egypt); a day is 23 or 25 hours around a daylight saving change. Adding a day
+     * to the last day end instead drifts by an hour after such a day, and in another zone than the computer's.
+     */
+    fun startOfNextDay(at: Long, zone: TimeZone = TimeZone.getDefault()): Long = Calendar.getInstance(zone).apply {
       timeInMillis = at
       add(Calendar.DAY_OF_MONTH, 1)
+      set(Calendar.HOUR_OF_DAY, 0)
+      set(Calendar.MINUTE, 0)
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
     }.timeInMillis
+
+    private val offsetZone = Regex("""UTC([+-]\d{2}:\d{2})""")
+    private val zoneName = Regex("""[A-Za-z0-9_+/:-]{1,80}""")
+
+    /** The computer's zone, from its IANA name or the "UTC+09:00" it sends without one; null when this phone lacks it. */
+    fun zone(name: String?): TimeZone? {
+      if (name == null) return null
+      offsetZone.matchEntire(name)?.let { return TimeZone.getTimeZone("GMT" + it.groupValues[1]) }
+      val zone = TimeZone.getTimeZone(name)
+      // An unknown name reads as GMT.
+      return zone.takeIf { it.id == name }
+    }
 
     fun startOfDay(at: Long) = Calendar.getInstance().apply {
       timeInMillis = at
@@ -200,10 +223,11 @@ internal data class HomeSnapshot(
           TaskRow(key, label("title"), label("host"), get("waiting") as Boolean, kind)
         }
         require(connected > 0 || (models.isEmpty() && quotas.isEmpty() && tasks.isEmpty() && tokens == null && cost == null))
+        val zone = if (has("timeZone") && !isNull("timeZone")) (get("timeZone") as String).also { require(zoneName.matches(it)) } else null
         HomeSnapshot(
           number("updatedAt", MAX_TIMESTAMP), connected, total, active, needsAttention, tokens, cost, week,
           if (isNull("todayUntil")) null else number("todayUntil", MAX_TIMESTAMP),
-          count("modelCount"), models, quotas, state, tasks,
+          count("modelCount"), models, quotas, state, tasks, zone,
         )
       }
     } catch (_: Exception) {

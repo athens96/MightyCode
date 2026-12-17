@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.TimeZone
 
 internal fun widgetFixture() =
   requireNotNull(HomeSnapshot::class.java.getResourceAsStream("/home-snapshot-v1.json")).bufferedReader().use { it.readText() }
@@ -85,5 +86,43 @@ class HomeSnapshotTest {
     val aged = requireNotNull(HomeSnapshot.decode(JSONObject(offline.encode()).put("updatedAt", now - 20 * 60_000L).toString()))
     val step = requireNotNull(aged.nextChange(now))
     assertTrue(step > now && step <= now + 5 * 60_000L)
+  }
+
+  /**
+   * MC-434: the computer's later midnights in its own calendar, whatever the phone's zone: across a daylight saving change
+   * (New York), a clock that moves forward at midnight (Chile, Egypt) and one that moves back (Chile in April). The
+   * expected instants come from Python's zoneinfo, not from the code under test.
+   */
+  @Test fun theComputersMidnightsFollowItsOwnCalendar() {
+    val cases = listOf(
+      "America/Santiago" to listOf(1788580800000, 1788667200000, 1788750000000, 1788836400000),
+      "America/New_York" to listOf(1772859600000, 1772946000000, 1773028800000, 1773115200000),
+      "Africa/Cairo" to listOf(1776895200000, 1776981600000, 1777064400000, 1777150800000),
+      "America/Santiago" to listOf(1775271600000, 1775361600000, 1775448000000, 1775534400000),
+    )
+    val phone = TimeZone.getDefault()
+    try {
+      for ((zone, ends) in cases) for (here in listOf("Asia/Seoul", "UTC", "Pacific/Auckland", zone)) {
+        TimeZone.setDefault(TimeZone.getTimeZone(here))
+        val data = snapshot.copy(updatedAt = ends[0] - 3 * 3_600_000L, todayUntil = ends[0], timeZone = zone, quotas = emptyList())
+        val case = "$zone on a phone in $here"
+        ends.forEachIndexed { k, end ->
+          assertEquals("$case before end $k", k, data.daysBehind(end - 1))
+          assertEquals("$case at end $k", k + 1, data.daysBehind(end))
+        }
+        // The widget redraws at each of them.
+        val redraws = generateSequence(ends[0] - 1) { data.nextChange(it) }.takeWhile { it <= ends.last() }.toSet()
+        for (end in ends) assertTrue("$case redraws at $end", end in redraws)
+      }
+    } finally {
+      TimeZone.setDefault(phone)
+    }
+    // A computer without an IANA name sends its offset; an unknown name falls back to the phone's calendar.
+    assertEquals(9 * 3_600_000, HomeSnapshot.zone("UTC+09:00")?.rawOffset)
+    assertEquals(-(3 * 3_600_000 + 1_800_000), HomeSnapshot.zone("UTC-03:30")?.rawOffset)
+    assertNull(HomeSnapshot.zone("Mars/Olympus"))
+    assertNull(HomeSnapshot.decode(JSONObject(input).put("timeZone", "Asia/Seoul\n").toString()))
+    val stored = requireNotNull(HomeSnapshot.decode(JSONObject(input).put("timeZone", "Asia/Seoul").toString()))
+    assertEquals("Asia/Seoul", HomeSnapshot.decode(stored.encode())?.timeZone)
   }
 }
