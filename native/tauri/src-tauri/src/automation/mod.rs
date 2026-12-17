@@ -25,6 +25,7 @@
 //!   daily cap, and says in the event inbox why it skipped or waits.
 
 pub mod chain;
+pub mod checks;
 pub mod fire;
 pub mod folder;
 pub mod github;
@@ -814,7 +815,11 @@ async fn scheduler(weak: Weak<Host>) {
                     // MC-440: the person skipped this fire alone: a record says so, the next fire runs.
                     save_state(&host);
                     fire::skip(&host, &job, l.get("automation.reason.skippedOnce"), Some(at));
+                    checks::note_job(&host, &job, mighty_core::automation::checks::CheckKind::Paused, None, false);
                 }
+                // MC-445: a catch-up after a restart is compared with the job's previous run first, so work it may have done is
+                // not done again.
+                Due::Fire { at, late: true, .. } if checks::covered(&job, at) => checks::skip_covered(&host, &job, at),
                 Due::Fire { at, late, .. } => {
                     let reason = l.get(if late { "automation.reason.catchUp" } else { "automation.reason.schedule" });
                     let host = host.clone();
@@ -829,7 +834,8 @@ async fn scheduler(weak: Weak<Host>) {
                         drop(firing);
                     });
                 }
-                Due::Skip { at, .. } => fire::skip(&host, &job, l.get("automation.reason.missed"), Some(at)),
+                // MC-445: a window it could not look in, told once in the next report.
+                Due::Skip { at, .. } => checks::missed(&host, &job, l.get("automation.reason.missed"), at),
             }
         }
         // MC-140: what a trigger waited for that did not come by its deadline.

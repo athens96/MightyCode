@@ -214,6 +214,11 @@ pub(crate) fn deliver(host: &Arc<Host>, jobs: &[Job], event: TriggerEvent, held:
             crate::event_inbox::note(host, &inbox, TriggerOutcome::new(job, Outcome::Held));
             continue;
         }
+        // MC-447: a one-time request's result is told once, in the chat it was asked in (or kept in its bot's report box).
+        if let Some(reason) = crate::bot_once::arrived(host, job, &event) {
+            crate::event_inbox::note(host, &inbox, TriggerOutcome { reason: Some(reason), ..TriggerOutcome::new(job, Outcome::Skipped) });
+            continue;
+        }
         before(job, &event);
         super::policy::admit(host, job, event.clone(), inbox.clone());
     }

@@ -8,7 +8,7 @@ import { ReceivedNote, ReportRow, openBotPane } from '@/components/bots';
 import { StatusDot } from '@/components/status-dot';
 import { BetaBadge, Button, EmptyState, ErrorBanner } from '@/components/ui';
 import { useNow } from '@/hooks/use-now';
-import { BOT_STATE_KEYS, botTone, metricsWords, reportsOf, statusLine, timeWords } from '@/lib/bots';
+import { BOT_STATE_KEYS, botTone, metricsWords, reportsOf, runWord, statusLine, timeWords } from '@/lib/bots';
 import { language, t } from '@/lib/i18n';
 import { refreshBots, useBotsStore } from '@/store/bots';
 import { useHostsStore } from '@/store/hosts';
@@ -220,7 +220,7 @@ export default function BotScreen() {
                 ) : null}
                 {bot.home.recent.map((run, index) => (
                   <Text key={`${run.at}:${index}`} style={styles.meta}>
-                    {[timeWords(run.at, new Date(now), language(), t), run.times > 1 ? `${run.word} ×${run.times}` : run.word, run.name, run.why]
+                    {[timeWords(run.at, new Date(now), language(), t), runWord(run, t), run.name, run.why]
                       .filter(Boolean)
                       .join(' · ')}
                   </Text>

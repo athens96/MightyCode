@@ -1104,6 +1104,33 @@ pub fn summarize_diff(previous: &str, current: &str) -> String {
     text.chars().take(MAX_DIFF_CHARS).collect()
 }
 
+/// MC-446: the most line fingerprints a page watch keeps.
+pub const MAX_LINE_HASHES: usize = 500;
+
+/// MC-446: the lines of `text` that were not on the page at the last look (`known`, their fingerprints), in page order; `known`
+/// becomes this look's. A line that stays is never new again, so words already there never count, and only what was added is
+/// matched against a trigger's keywords.
+pub fn fresh_lines(known: &mut Vec<String>, text: &str) -> Vec<String> {
+    let before: std::collections::HashSet<&str> = known.iter().map(String::as_str).collect();
+    let (mut now, mut fresh) = (Vec::new(), Vec::new());
+    let mut this_look = std::collections::HashSet::new();
+    for line in text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()) {
+        if now.len() >= MAX_LINE_HASHES {
+            break;
+        }
+        let hash = short_hash(&line);
+        if !this_look.insert(hash.clone()) {
+            continue;
+        }
+        if !before.contains(hash.as_str()) {
+            fresh.push(line);
+        }
+        now.push(hash);
+    }
+    *known = now;
+    fresh
+}
+
 /// Persisted state for one `TriggerSource::Web` trigger (stored in `state.json`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1120,6 +1147,9 @@ pub struct WebWatchState {
     pub seen: Seen,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failures: u32,
+    /// MC-446: the fingerprints of the page's lines at the last look ([`fresh_lines`]): a line not among them is new.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -1213,24 +1243,29 @@ impl WebWatchState {
     fn observe_page(&mut self, url: &str, host: &str, source: &str, extracted: ExtractedPage, keywords: &[String]) -> Vec<TriggerEvent> {
         let hash = short_hash(&extracted.text);
         let Some(prev_hash) = self.last_hash.clone() else {
-            // First look establishes baseline.
+            // First look establishes baseline: every line there now is old.
             self.last_hash = Some(hash);
             self.last_text = Some(extracted.text.chars().take(MAX_SNAPSHOT_CHARS).collect());
+            fresh_lines(&mut self.lines, &extracted.text);
             return vec![];
         };
         if prev_hash == hash {
             return vec![];
         }
         let prev_text = self.last_text.clone().unwrap_or_default();
+        // MC-446: a state kept before the lines were (only its first characters) learns them now and tells what it can.
+        let learned = !self.lines.is_empty() || prev_text.is_empty();
+        let fresh = fresh_lines(&mut self.lines, &extracted.text);
         self.last_hash = Some(hash.clone());
         self.last_text = Some(extracted.text.chars().take(MAX_SNAPSHOT_CHARS).collect());
 
-        let diff = summarize_diff(&prev_text, &extracted.text);
-        let page_title = extracted.title.unwrap_or_else(|| host.to_string());
-        let haystack = format!("{page_title}\n{diff}\n{}", extracted.text);
-        if !matches_keywords(&haystack, keywords) {
+        let diff: String =
+            if learned { fresh.join("\n").chars().take(MAX_DIFF_CHARS).collect() } else { summarize_diff(&prev_text, &extracted.text) };
+        // A change that added nothing (a line taken away) is no news; the keywords are matched against what was added alone.
+        if diff.trim().is_empty() || !matches_keywords(&diff, keywords) {
             return vec![];
         }
+        let page_title = extracted.title.unwrap_or_else(|| host.to_string());
 
         let summary: String = extracted.text.chars().take(MAX_SUMMARY_CHARS).collect();
         let clean_url = outside::clean(url);

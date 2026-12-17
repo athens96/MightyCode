@@ -3,6 +3,7 @@
 // asleep) so a bot waiting for the person stands at the top, with one line saying what it is doing. Pure.
 import type {
   BotReportStatus,
+  BotRunPhase,
   BotState,
   MobileBot,
   MobileBotApproval,
@@ -170,6 +171,24 @@ function status(value: unknown): BotReportStatus {
   return typeof value === 'string' && STATUSES.has(value) ? (value as BotReportStatus) : 'report';
 }
 
+/** MC-442: a run's phase in the desktop bot home's own words (`botHome.phase.*`), literal so the locale checker sees each one. */
+export const PHASE_KEYS: Record<BotRunPhase, string> = {
+  accepted: 'botHome.phase.accepted',
+  waitingTurn: 'botHome.phase.waitingTurn',
+  running: 'botHome.phase.running',
+  needsYou: 'botHome.phase.needsYou',
+  done: 'botHome.phase.done',
+  startFailed: 'botHome.phase.startFailed',
+  failed: 'botHome.phase.failed',
+  stopped: 'botHome.phase.stopped',
+};
+
+/** MC-442: what a recent run's line says it is: the phase as the desktop says it, else the host's own word (an older host). */
+export function runWord(run: MobileBotRun, t: Translate): string {
+  const word = run.phase ? t(PHASE_KEYS[run.phase]) : run.word;
+  return run.times > 1 ? `${word} ×${run.times}` : word;
+}
+
 function parseHome(value: unknown): MobileBotHome | undefined {
   const raw = record(value);
   if (!raw) return undefined;
@@ -181,6 +200,8 @@ function parseHome(value: unknown): MobileBotHome | undefined {
     const out: MobileBotRun = { name, state: text(run.state) ?? '', word: text(run.word) ?? '', at: text(run.at) ?? '', times: num(run.times) ?? 1 };
     const why = text(run.why);
     if (why) out.why = why;
+    const phase = text(run.phase);
+    if (phase && phase in PHASE_KEYS) out.phase = phase as BotRunPhase;
     return [out];
   });
   const metrics = list(raw.metrics).flatMap((item) => {

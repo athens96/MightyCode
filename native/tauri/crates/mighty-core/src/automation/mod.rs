@@ -11,10 +11,13 @@
 //! - [`policy`]: MC-99's trigger policy (approval, once per subject, concurrency, cooldown, a daily cap) and what it decides.
 //! - [`action`]: MC-99's requests a `develop` and a `run` send, and a `run`'s command and an `emit`'s data filled from the event.
 //! - [`metrics`]: MC-183's 7- and 30-day figures of a bot's runs (success, quiet passes, interventions, cost per run).
+//! - [`once`]: MC-446/447's one-time request said in plain words: its draft, gaps, exact trigger and the waiting request.
 //! - [`outside`]: MC-144's handling of what came from outside: values wrapped in a request, refused in a command, and who made them.
 //! - [`engine`]: what a fire does to the history (its record, pane, card, end, cost, result link) and which job a retry fires.
 //! - [`plan`]: which schedules are due with the clock given, the catch-up rule for fires the app missed, and when to wake next.
 //! - [`steps`]: MC-187's recipe of steps (shell, decide, ask, develop, loop, emit, report), their `when` gates and handed-on values.
+//! - [`checks`]: MC-445's log of each job's looks: nothing new, found, no answer, unreachable, over budget, held, missed; the
+//!   windows it could not look in, told once.
 //! - [`records`]: the run history, capped by count and size, and a pane's result link.
 //! - [`wake`]: MC-39's OS wake-up for the next fire while the app is closed (the LaunchAgent, the scheduled task), when to register
 //!   it again, and when a server the OS started for schedules quits.
@@ -22,12 +25,14 @@
 //!   and daily cap, Linear issues' states — and the prompt a trigger's event makes.
 
 pub mod action;
+pub mod checks;
 pub mod condition;
 pub mod engine;
 pub mod folder_watch;
 pub mod mapping;
 pub mod mcp_watch;
 pub mod metrics;
+pub mod once;
 pub mod outside;
 pub mod plan;
 pub mod policy;

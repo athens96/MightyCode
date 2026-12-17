@@ -438,6 +438,25 @@ fn bots(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>, next: b
         .collect()
 }
 
+/// MC-442: the desktop bot home's phase of a run row (botHomeRules.ts `runPhase`), so the phone names it in the same words
+/// (`botHome.phase.*`); None for a state it does not know.
+fn run_phase(row: &Value) -> Option<&'static str> {
+    let pane = row.get("pane").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
+    let queued = row.get("queued").and_then(Value::as_bool) == Some(true);
+    Some(match row.get("state").and_then(Value::as_str)? {
+        "running" if queued => "waitingTurn",
+        "running" if pane => "running",
+        "running" => "accepted",
+        "blocked" => "needsYou",
+        "done" => "done",
+        "skipped" => "startFailed",
+        "failed" if pane => "failed",
+        "failed" => "startFailed",
+        "stopped" => "stopped",
+        _ => return None,
+    })
+}
+
 /// MC-183: a bot's home as the phone shows it: its last runs (newest first) and its figures over 7 and 30 days.
 fn home_of(host: &Host, handle: &str, jobs: &[crate::automation::Job]) -> Value {
     let key = PaneBot::key(handle);
@@ -445,10 +464,13 @@ fn home_of(host: &Host, handle: &str, jobs: &[crate::automation::Job]) -> Value 
         jobs.iter().filter(|j| j.action().bot().is_some_and(|b| PaneBot::key(&b) == key)).cloned().collect();
     let records = crate::automation::recent(None, mighty_core::automation::records::MAX_RECORDS);
     let l = host.locale;
-    let recent: Vec<Value> = crate::bot_home::run_rows(&l, &own, &records)
+    let mut rows = crate::bot_home::run_rows(&l, &own, &records);
+    rows.truncate(5);
+    // MC-442: a run still waiting its turn in its pane's queue says so, as on the desktop.
+    crate::bot_home::mark_queued(&mut rows, &crate::automation::awaiting_start());
+    let recent: Vec<Value> = rows
         .into_iter()
-        .take(5)
-        .map(|row| json!({ "name": row["name"], "state": row["state"], "word": row["word"], "at": row["at"], "times": row["times"], "why": row["why"], "costUsd": row["costUsd"] }))
+        .map(|row| json!({ "name": row["name"], "state": row["state"], "word": row["word"], "phase": run_phase(&row), "at": row["at"], "times": row["times"], "why": row["why"], "costUsd": row["costUsd"] }))
         .collect();
     let next = crate::automation::next_fires();
     let upcoming: Vec<_> = own
@@ -951,5 +973,28 @@ mod mc443_tests {
         assert_eq!(list.iter().map(|r| r.at.as_str()).collect::<Vec<_>>(), ["2026-12-16T03:00:00Z", "2026-12-16T01:00:00Z"]);
         let all = crate::bot_report::newest_of(&kept, MAX_REPORTS, |_| true);
         assert_eq!((all.len(), all[0].at.as_str()), (MAX_REPORTS, "2026-12-16T03:00:00Z"), "the repeat kept early is still first");
+    }
+}
+
+#[cfg(test)]
+mod mc442_phase_tests {
+    use super::run_phase;
+    use serde_json::json;
+
+    /// MC-442: the phone gets each recent run's phase by the desktop's rule: a queued run waits its turn, a run with no pane yet was
+    /// taken, a skip or a failure before its pane never started, and a failure in its pane failed on the way.
+    #[test]
+    fn a_run_s_phase_is_the_desktop_s() {
+        let phase = |row| run_phase(&row);
+        assert_eq!(phase(json!({"state":"running","pane":"p","queued":true})), Some("waitingTurn"));
+        assert_eq!(phase(json!({"state":"running","pane":"p","queued":false})), Some("running"));
+        assert_eq!(phase(json!({"state":"running","pane":null})), Some("accepted"));
+        assert_eq!(phase(json!({"state":"blocked","pane":"p"})), Some("needsYou"));
+        assert_eq!(phase(json!({"state":"skipped"})), Some("startFailed"));
+        assert_eq!(phase(json!({"state":"failed","pane":null})), Some("startFailed"));
+        assert_eq!(phase(json!({"state":"failed","pane":"p"})), Some("failed"));
+        assert_eq!(phase(json!({"state":"done","pane":"p"})), Some("done"));
+        assert_eq!(phase(json!({"state":"stopped"})), Some("stopped"));
+        assert_eq!(phase(json!({"state":"later"})), None);
     }
 }

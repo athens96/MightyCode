@@ -24,6 +24,11 @@ export interface SendRequest {
   mode?: SubmitMode;
   /** Runs the chunked upload; left out when nothing is attached. */
   upload?: () => Promise<UploadOutcome>;
+  /**
+   * MC-444: the send's own id, given only to a "sendOnce" host. It goes out only without
+   * attachments: a resend uploads the files again under new ids, so it would not be the same send.
+   */
+  sendId?: string;
 }
 
 /**
@@ -32,7 +37,7 @@ export interface SendRequest {
  * the ids the session screen matches its stand-in by.
  */
 export type SendResult =
-  | { ok: true; accepted: string; answer: ParsedSubmit }
+  | { ok: true; accepted: string; answer: ParsedSubmit; repeat?: true }
   | { ok: false; error: string; cancelled: boolean };
 
 export async function sendWithAttachments(request: SendRequest): Promise<SendResult> {
@@ -48,9 +53,14 @@ export async function sendWithAttachments(request: SendRequest): Promise<SendRes
     if (outcome.attachmentIds.length > 0) options.attachments = outcome.attachmentIds;
   }
 
+  if (request.sendId && !options.attachments) options.sendId = request.sendId;
+
   try {
     const result = await request.client.submit(request.sessionId, request.text, options);
-    return { ok: true, accepted: typeof result?.accepted === 'string' ? result.accepted : '', answer: parseSubmitResponse(result) };
+    const accepted = typeof result?.accepted === 'string' ? result.accepted : '';
+    // MC-444: a send that had already arrived says so, so the screen tells the person nothing ran twice.
+    if (result?.repeat === true) return { ok: true, accepted, answer: parseSubmitResponse(result), repeat: true };
+    return { ok: true, accepted, answer: parseSubmitResponse(result) };
   } catch (error) {
     // Best effort: an upload the host already forgot answers 404, which changes nothing.
     await Promise.all(
@@ -71,4 +81,35 @@ export type BusySend = 'queue' | 'send';
  */
 export function busySendChoices(options: { submitModes: boolean }): BusySend[] {
   return options.submitModes ? ['queue'] : ['send'];
+}
+
+/**
+ * MC-444: which send id a draft goes out with. The same words sent again to the same pane after
+ * a failure keep their id: the first try may have reached the host before the line dropped, and
+ * the host then answers with that run instead of starting a second one. Once a send is answered,
+ * its id is spent: the same words sent later are a new request and run again.
+ */
+export class SendIds {
+  private readonly open = new Map<string, string>();
+
+  constructor(private readonly mint: () => string) {}
+
+  private static key(sessionId: string, text: string): string {
+    return `${sessionId}\u0000${text.trim()}`;
+  }
+
+  /** The id for sending `text` to `sessionId` now. */
+  idFor(sessionId: string, text: string): string {
+    const key = SendIds.key(sessionId, text);
+    const kept = this.open.get(key);
+    if (kept) return kept;
+    const id = this.mint();
+    this.open.set(key, id);
+    return id;
+  }
+
+  /** The send got an answer (`answered`): its id is spent. Without one it stays for the next try. */
+  settle(sessionId: string, text: string, answered: boolean): void {
+    if (answered) this.open.delete(SendIds.key(sessionId, text));
+  }
 }

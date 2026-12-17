@@ -65,6 +65,9 @@ pub fn fingerprint(words: &str, files: &[String]) -> u64 {
     hash
 }
 
+/// MC-444: the capability that says `submit` takes a `sendId` and answers a resend with the first send's answer.
+pub const CAPABILITY: &str = "sendOnce";
+
 /// A send id the host takes: the wire's identifier (letters, digits, `.`, `_`, `:`, `-`; at most 128 bytes).
 pub fn valid_send_id(id: &str) -> bool {
     mighty_core::wire::identifier(id)
@@ -288,5 +291,14 @@ mod tests {
             items.started("r", &format!("i{n}"), "e");
         }
         assert_eq!(items.entry_of("p", "i1"), None, "the oldest went");
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    /// MC-444: the phone sends a `sendId` only to a host that says it takes one.
+    #[test]
+    fn the_host_says_it_takes_a_send_id() {
+        assert!(crate::phone::host_capabilities().iter().any(|c| c == super::CAPABILITY));
     }
 }

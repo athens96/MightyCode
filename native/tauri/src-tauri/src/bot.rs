@@ -31,6 +31,12 @@ pub async fn tool(host: &Arc<Host>, caller: &str, tool: &str, value: &str) -> Re
         return Ok(crate::bot_report::file(host, caller, value));
     }
     // MC-65: a bot proposed by an agent waits for the person's approval sheet.
+    // MC-446: a bot's one-time request of its own chat waits for the person's 이대로 시작 on its card there, not the sheet.
+    if tool == UPDATE_BOT
+        && let Some(answer) = crate::bot_once::propose(host, caller, value)
+    {
+        return Ok(answer);
+    }
     if matches!(tool, CREATE_BOT | UPDATE_BOT) {
         let origin = {
             let view = host.view();

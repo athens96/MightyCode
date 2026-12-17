@@ -1,5 +1,7 @@
 // MC-144: the bot home's model (bot_home.rs `botHome`) and its rules, apart from its drawing (BotHome.tsx): what its head says, a
 // job's one line, a run's one line.
+import type { OnceWaitingCard } from './onceRequestRules';
+import type { JobChecks } from './botChecks';
 import { naturalWhen, nextRunWords, scheduleWords } from './botTime';
 
 export interface BotHomeJob {
@@ -21,6 +23,8 @@ export interface BotHomeJob {
   last?: { state: RunState; at: string } | null;
   /** MC-440: the coming fire the person skipped with 이번만 건너뛰기 (RFC 3339). */
   skipped?: string | null;
+  /** MC-445: its looks: the last that went through, the times it could not look, its check history (view only). */
+  checks?: JobChecks | null;
 }
 
 export type RunState = 'running' | 'blocked' | 'done' | 'failed' | 'stopped' | 'skipped';
@@ -163,6 +167,8 @@ export interface BotHomeModel {
   runs: BotHomeRun[];
   metrics?: BotMetrics[];
   onboarding?: BotOnboarding | null;
+  /** MC-447: its one-time requests (bot_once.rs), newest first. */
+  once?: OnceWaitingCard[];
 }
 
 type Translate = (key: string, subs?: Readonly<Record<string, string | number>>) => string;

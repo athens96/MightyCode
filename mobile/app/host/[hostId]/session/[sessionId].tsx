@@ -130,7 +130,7 @@ import {
   type PendingRequest,
 } from '@/lib/pending-requests';
 import { parseSubmitResponse, type PendingState } from '@/lib/pending';
-import { sendWithAttachments, type SendRequest } from '@/lib/send';
+import { SendIds, sendWithAttachments, type SendRequest } from '@/lib/send';
 import { submitScroll } from '@/lib/submit-scroll';
 import { panelContent, panelShownExpanded, settingsSummary, toggledPanel } from '@/lib/session-panel';
 import { useForgetRefusedSecret } from '@/store/hosts';
@@ -146,6 +146,9 @@ import {
 import { showToast } from '@/store/toast';
 import { CLAUDE_ASK, filesTravel, parseAskTargets, shownAskTarget } from '@/lib/ask-targets';
 import { radius, spacing, useStyles, usePalette, type Palette } from '@/theme';
+
+/** MC-444: one id per send, kept across a retry of the same words after a failure. */
+const sendIds = new SendIds(() => newClientId());
 
 /**
  * The host reports what actually happened, not what was asked for: "next request" on a
@@ -340,6 +343,7 @@ export default function SessionScreen() {
   const canPush = hasCapability(capabilities, 'push');
   const canSavedPrompts = hasCapability(capabilities, 'savedPrompts');
   const canSubmitMode = hasCapability(capabilities, 'submit-mode');
+  const canSendOnce = hasCapability(capabilities, 'sendOnce');
   const canMergeChecks = hasCapability(capabilities, 'mergeChecks');
   // MC-44: the worktree bar's 시작·멈춤 and the Tailscale address of a running dev server.
   const canRunActions = hasCapability(capabilities, 'runActions');
@@ -642,7 +646,9 @@ export default function SessionScreen() {
           if (sendsFiles && attachFiles.length > 0) {
             request.upload = () => uploadAttachments(client, sessionId);
           }
+          if (canSendOnce) request.sendId = sendIds.idFor(sessionId, value);
           const result = await sendWithAttachments(request);
+          if (canSendOnce) sendIds.settle(sessionId, value, result.ok);
           // The user went to another pane meanwhile: nothing of this answer belongs there.
           if (shownSession.current !== sessionId) return;
           const fail = (message: string, cancelled: boolean) => {
@@ -674,7 +680,8 @@ export default function SessionScreen() {
           setSettleTick((count) => count + 1);
           if (answer.outcome === 'queued') setQueueFlash((count) => count + 1);
           // The bubble says a started request was sent; anything else gets the host's word.
-          if (!(drawn && answer.outcome === 'started')) showToast(acceptedMessage(result.accepted), 'success');
+          if (result.repeat) showToast(t('phone.send.repeat'), 'success');
+          else if (!(drawn && answer.outcome === 'started')) showToast(acceptedMessage(result.accepted), 'success');
           // A queued request is no move yet: it is own when it runs (its entry lands, the settle below).
           if (answer.outcome === 'started' || answer.outcome === 'steered') setOwnMove((count) => count + 1);
           if (sendsFiles) clearAttachments();
@@ -685,7 +692,7 @@ export default function SessionScreen() {
         }
       })();
     },
-    [attachFiles.length, clearAttachments, client, poll, sendsFiles, sessionId, updatePending, uploadAttachments],
+    [attachFiles.length, canSendOnce, clearAttachments, client, poll, sendsFiles, sessionId, updatePending, uploadAttachments],
   );
 
   const sendSavedPrompt = useCallback(

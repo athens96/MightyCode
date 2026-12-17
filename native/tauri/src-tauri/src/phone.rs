@@ -93,7 +93,7 @@ fn extra_capabilities() -> impl Iterator<Item = &'static &'static str> {
         .chain(BOT_CAPABILITIES.iter())
         .chain(LOOP_CAPABILITIES.iter())
         .chain(DISK_CLEANUP_CAPABILITIES.iter())
-        .chain(["glance"].iter())
+        .chain(["glance", crate::send_dedupe::CAPABILITY].iter())
 }
 
 /// Full capability list advertised by `/m1/info` and relay `auth_ok`.

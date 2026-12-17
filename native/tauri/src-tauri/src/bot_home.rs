@@ -45,6 +45,8 @@ pub fn job_row(l: &Locale, job: &Job, next: Option<DateTime<Utc>>, last: Option<
         "last": last.map(|r| json!({ "state": r.state.name(), "at": r.fired_at })),
         // MC-440: the coming fire the person skipped with 이번만 건너뛰기 (RFC 3339).
         "skipped": crate::automation::skipped_fire(&job.key),
+        // MC-445: its looks: the last that went through, the windows it could not look in, the newest ones (view only).
+        "checks": crate::automation::checks::summary(&job.key),
     })
 }
 
@@ -259,6 +261,8 @@ fn model(host: &Arc<Host>, pane: &str) -> Value {
         "runs": runs,
         "metrics": metrics(&jobs, &records, Utc::now()),
         "onboarding": onboarding(host, pane, &bot.handle, &jobs, &records),
+        // MC-447: its one-time requests: what each waits for, its looks, and how it ended.
+        "once": crate::bot_once::waiting_cards(host, &bot.handle),
     })
 }
 

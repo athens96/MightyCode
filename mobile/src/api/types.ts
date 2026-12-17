@@ -143,7 +143,9 @@ export type Capability =
   /** GitHub #101: the desktop's disk cleanup window (`GET`/`POST /m1/disk-cleanup`). */
   | 'diskCleanup'
   /** MC-418: read-only daily token counts and explicitly shared account limits. */
-  | 'glance';
+  | 'glance'
+  /** MC-444: `submit` takes a `sendId`; the same send sent again answers with the first one and runs nothing again. */
+  | 'sendOnce';
 
 export const CAPABILITIES: readonly Capability[] = [
   'submit-mode',
@@ -177,6 +179,7 @@ export const CAPABILITIES: readonly Capability[] = [
   'loopControl',
   'diskCleanup',
   'glance',
+  'sendOnce',
 ] as const;
 
 export interface HostInfo {
@@ -595,10 +598,15 @@ export interface MobileBotMetrics {
 }
 
 /** MC-183: one run of a bot's home. */
+/** MC-442: where a bot's run stands, by the desktop bot home's rule. */
+export type BotRunPhase = 'accepted' | 'waitingTurn' | 'running' | 'needsYou' | 'done' | 'startFailed' | 'failed' | 'stopped';
+
 export interface MobileBotRun {
   name: string;
   state: string;
   word: string;
+  /** MC-442: the desktop bot home's phase of the run (`botHome.phase.*`); absent from an older host. */
+  phase?: BotRunPhase;
   at: string;
   times: number;
   why?: string;
@@ -1842,6 +1850,8 @@ export interface SubmitOptions {
   mode?: SubmitMode;
   /** Upload ids that finished `/complete`; each may be used once. */
   attachments?: string[];
+  /** MC-444 ("sendOnce"): this send's own id, the same when the same send goes again after an unclear failure. */
+  sendId?: string;
 }
 
 /**
@@ -1857,6 +1867,10 @@ export interface SubmitResponse {
   outcome?: SubmitAccepted;
   entryId?: string;
   runId?: string;
+  /** MC-444: the send id this answers ("sendOnce" hosts). */
+  sendId?: string;
+  /** MC-444: true when this send had already arrived: the answer is the first one's and nothing ran again. */
+  repeat?: boolean;
 }
 
 export interface StopResponse {

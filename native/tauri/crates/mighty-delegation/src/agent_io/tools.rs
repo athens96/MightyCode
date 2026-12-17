@@ -106,7 +106,7 @@ pub const ALL: [AgentIoTool; 16] = [
     AgentIoTool {
         name: UPDATE_BOT,
         argument: "spec",
-        description: "Propose a change to an existing bot: spec as create_bot's, its name naming the bot. Given instructions, permission and budgetPerDay replace the bot's; given schedules or triggers replace the bot's own, or with addJobs: true are added to them (one of the same name is replaced). A bot may propose this for itself, by its own name. The person allows it on an approval sheet; returns pending at once, or refused with the reason.",
+        description: "Propose a change to an existing bot: spec as create_bot's, its name naming the bot. Given instructions, permission and budgetPerDay replace the bot's; given schedules or triggers replace the bot's own, or with addJobs: true are added to them (one of the same name is replaced). A bot may propose this for itself, by its own name. The person allows it on an approval sheet; returns pending at once, or refused with the reason. One-time requests: when the person asks the bot, in its own chat, to tell them once when something new appears on a web page (a notice board, a feed) by some time, the bot proposes for itself addJobs: true and one trigger {on: {type: web, url, keywords (words a new post must hold; none for any new post), everyMinutes (15 to 1440, 60 by default)}, prompt, policy: {maxRuns: 1, until: the end in the person's own words, such as 'Friday evening' or 'Dec 18, 6 pm'}}; nothing else. The person sees it as a card in that chat, confirms a vague end and answers what is missing there, and nothing is watched before they start it; only posts added after the first look count.",
     },
     AgentIoTool {
         name: BOT_REPORT,

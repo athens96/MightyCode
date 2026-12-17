@@ -22,6 +22,7 @@ use hyper::Request;
 use hyper::body::Bytes;
 use hyper::header::{HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH};
 use hyper_util::rt::TokioIo;
+use mighty_core::automation::checks::CheckKind;
 use mighty_core::automation::web_watch::{self, MAX_BODY_BYTES, MAX_REDIRECTS, WebMode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -255,6 +256,8 @@ pub(crate) async fn poll(
     keywords: &[String],
 ) -> Duration {
     let source = Url::parse(url).ok().and_then(|u| u.host_str().map(|h| format!("web:{h}"))).unwrap_or_else(|| "web".to_string());
+    // MC-447: a one-time request's last and next look.
+    crate::bot_once::looked(&job.key, every_minutes);
 
     let (etag, last_modified) = super::with_state(|state| {
         let entry = state.web.get(&job.key);
@@ -264,6 +267,8 @@ pub(crate) async fn poll(
     match fetch_with_policy(url, etag.as_deref(), last_modified.as_deref(), IpPolicy::PublicOnly).await {
         Err(error) => {
             super::triggers::set_problem_for(host, job, &source, "web.poll.failed", Some(error));
+            // MC-445: a look that could not reach the page: a window it could not look in.
+            super::checks::note_job(host, job, CheckKind::Unreachable, None, false);
             let wait_minutes =
                 super::with_state(|state| state.web.entry(job.key.clone()).or_default().next_wait_minutes(every_minutes, true));
             super::save_state(host);
@@ -271,6 +276,7 @@ pub(crate) async fn poll(
         }
         Ok(FetchAnswer::NotModified { etag, last_modified }) => {
             super::triggers::set_problem_for(host, job, &source, "web.poll.failed", None);
+            super::checks::note_job(host, job, CheckKind::NothingNew, None, false);
             let wait_minutes = super::with_state(|state| {
                 let entry = state.web.entry(job.key.clone()).or_default();
                 entry.update_validators(etag.as_deref(), last_modified.as_deref());
@@ -289,6 +295,7 @@ pub(crate) async fn poll(
                     .await
                     .map_err(|_| "web response parsing task failed".to_string());
             let Ok(parsed) = parsed else {
+                super::checks::note_job(host, job, CheckKind::NoAnswer, None, false);
                 let wait_minutes =
                     super::with_state(|state| state.web.entry(job.key.clone()).or_default().next_wait_minutes(every_minutes, true));
                 super::save_state(host);
@@ -302,6 +309,7 @@ pub(crate) async fn poll(
                 (events, wait)
             });
             super::save_state(host);
+            super::checks::note_job(host, job, if events.is_empty() { CheckKind::NothingNew } else { CheckKind::Found }, None, false);
 
             let mut passed = 0usize;
             for event in events {

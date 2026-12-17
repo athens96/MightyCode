@@ -458,6 +458,8 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
         let (a, b) = (DateTime::parse_from_rfc3339(&record.fired_at).ok()?, DateTime::parse_from_rfc3339(end).ok()?);
         u64::try_from((b - a).num_seconds()).ok()
     });
+    // MC-445: the person asked for this run (지금 실행, 다시 실행).
+    let by_hand = crate::automation::checks::take_asked(record);
     // The report the bot filed during this run: its cost and time.
     let filed = lock(&FILED).remove(&record.id);
     if let Some(id) = filed {
@@ -474,6 +476,25 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
             None => (None, false),
         });
         if let Some(report) = found {
+            // MC-445: what the look came to, by what the bot filed; a look that went through tells the windows it could not look in.
+            if record.state == RecordState::Done {
+                let kind = mighty_core::automation::checks::of_report_status(&report.status);
+                crate::automation::checks::note_record(host, record, kind, true, by_hand);
+                if kind.checked()
+                    && let Some(words) = crate::automation::checks::tell(host, record)
+                {
+                    with_store(host, |store| match store.reports.iter_mut().find(|r| r.id == report.id) {
+                        Some(kept) => {
+                            kept.items.insert(0, ReportItem { text: words, url: None });
+                            if kept.status == "ok" {
+                                kept.status = "report".into();
+                            }
+                            ((), true)
+                        }
+                        None => ((), false),
+                    });
+                }
+            }
             // MC-186: a long run that ended ok proposes a skill.
             crate::bot_skills::on_report_settled(host, &report, &record.kind);
             host.schedule();
@@ -482,6 +503,10 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
     }
     let failed = matches!(record.state, RecordState::Failed | RecordState::Skipped);
     if failed {
+        // MC-445: a skip was noted where it was decided; a failed run is noted here (its ❌ report says it).
+        if record.state == RecordState::Failed {
+            crate::automation::checks::note_record(host, record, mighty_core::automation::checks::CheckKind::Failed, true, by_hand);
+        }
         let why = record.error.clone().filter(|e| !e.trim().is_empty()).unwrap_or_else(|| host.locale.get("bot.report.failedNoWhy"));
         keep(host, made(host, record, &handle, seconds, "failed", cut(&why, SUMMARY_CHARS), vec![]));
         return;
@@ -494,9 +519,46 @@ pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
         };
         let (status, summary, items) = from_answer(&answer);
         let summary = if summary.is_empty() { host.locale.get("bot.report.nothing") } else { summary };
+        // MC-445: an empty answer is never "nothing new", a look the person asked for says what and when, and a look that went
+        // through tells once the windows it could not look in.
+        let (status, summary, items) =
+            match (record.state == RecordState::Done).then(|| crate::automation::checks::of_run(&host, &record, &answer, by_hand)) {
+                Some(kind) => {
+                    let told = if kind.checked() { crate::automation::checks::tell(&host, &record) } else { None };
+                    checked_report(&host.locale, kind, by_hand, &record.name, Utc::now(), told, (status, summary, items))
+                }
+                None => (status, summary, items),
+            };
         let kept = keep(&host, made(&host, &record, &handle, seconds, status, summary, items));
         crate::bot_skills::on_report_settled(&host, &kept, &record.kind);
     });
+}
+
+/// MC-445: a run's report by what its look came to (`kind`): an empty answer says so instead of "nothing to report", a look the
+/// person asked for that found nothing says what it looked at and when, and `told` (the windows it could not look in) comes first.
+pub(crate) fn checked_report(
+    l: &mighty_core::locale::Locale,
+    kind: mighty_core::automation::checks::CheckKind,
+    by_hand: bool,
+    target: &str,
+    now: DateTime<Utc>,
+    told: Option<String>,
+    (status, summary, mut items): (&'static str, String, Vec<ReportItem>),
+) -> (&'static str, String, Vec<ReportItem>) {
+    use mighty_core::automation::checks::CheckKind;
+    let (mut status, summary) = match kind {
+        CheckKind::NoAnswer => ("report", l.get("checks.noAnswer.report")),
+        CheckKind::NothingNew if by_hand => (status, crate::automation::checks::checked_nothing(l, target, now)),
+        _ => (status, summary),
+    };
+    if let Some(words) = told {
+        items.insert(0, ReportItem { text: words, url: None });
+        // A quiet report that tells a window is one the person sees.
+        if status == "ok" {
+            status = "report";
+        }
+    }
+    (status, summary, items)
 }
 
 /// MC-187: a `report` step: the bot `handle` says `words` for the run `record_id` of `job` (a report, nothing to answer).

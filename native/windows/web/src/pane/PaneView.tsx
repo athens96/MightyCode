@@ -25,6 +25,7 @@ import { hasLog } from './log';
 import { sandboxed } from '../sandbox/sandboxModel';
 import { PreviewButton, PreviewStrip } from '../preview/PreviewStrip';
 import { LoopBand } from '../loops/LoopBand';
+import { OnceRequests } from '../shell/OnceRequests';
 import { detectComputerUseActivity } from './computerUse';
 import { ComputerUseHeaderBadge, ComputerUsePermissionBar } from './ComputerUseBar';
 import type { Card } from '../cards/types';
@@ -161,6 +162,8 @@ export const PaneView = memo(function PaneView({ session: saved }: { session: Ru
       </ReferenceContext.Provider>
       {session.kind === 'claude' && session.opinions && session.opinions.length > 0 && <Opinions paneId={session.id} cards={session.opinions} />}
       {session.kind === 'claude' && <Cards key={'cards-' + session.id} paneId={session.id} hideBackground={mighty} />}
+      {/* MC-446/447: a bot's one-time request: its draft to start, and what it waits for. */}
+      {session.kind === 'claude' && session.bot && !remote && !mirror && <OnceRequests key={'once-' + session.id} paneId={session.id} tick={session.logs.length + ':' + session.status} />}
       {/* MC-7: the live preview's strip while the pane's preview is open. */}
       {session.kind === 'claude' && !remote && !mirror && <PreviewStrip key={'preview-' + session.id} paneId={session.id} />}
       {agent && <Composer key={'composer-' + session.id} session={session} />}

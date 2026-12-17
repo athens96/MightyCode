@@ -15,6 +15,8 @@ import { usePageOverlay } from './overlay';
 import './reportBox.css';
 import './botHome.css';
 import { BotThread } from './BotThread';
+import { JobChecksView } from './BotJobChecks';
+import { OnceWaitingView, revealEntry } from './OnceRequests';
 
 /** The event that opens it: its detail the bot's pane. */
 export const openBotHomeEvent = 'mighty:open-bot-home';
@@ -51,6 +53,10 @@ export interface BotHomeActions {
   onSkipOnce?: (key: string, at: string, undo: boolean) => void;
   /** MC-440: 이 요청 취소 for one run waiting for its turn. */
   onCancelWaiting?: (record: string) => void;
+  /** MC-447: 이 부탁만 취소 for one one-time request (its trigger's key). */
+  onCancelOnce?: (key: string) => void;
+  /** MC-447: the chat a one-time request was asked in, at its question. */
+  onOpenQuestion?: (pane: string, entry: string | null) => void;
   onClose: () => void;
 }
 
@@ -152,6 +158,18 @@ export function BotHomeView({
             ))}
           </section>
         )}
+        {/* MC-447: its one-time requests: what each waits for and its looks, or how it ended. */}
+        {home.once && home.once.length > 0 && (
+          <section data-testid="bot-home-once">
+            <h3 className="report-day">{t('botOnce.wait.title')}</h3>
+            {home.once.map((card) => (
+              <OnceWaitingView key={card.key} card={card} busy={busy === card.key}
+                onCancel={actions.onCancelOnce ? () => actions.onCancelOnce!(card.key) : undefined}
+                onOpenQuestion={card.chatAlive && actions.onOpenQuestion ? () => actions.onOpenQuestion!(card.pane, card.entry ?? null) : undefined}
+                onOpenUrl={actions.onOpenUrl} />
+            ))}
+          </section>
+        )}
         {thread}
         {/* MC-442: nothing asked yet: sentences to pick and change before sending. */}
         {!home.onboarding && home.runs.length === 0 && actions.onExample && (
@@ -216,6 +234,8 @@ export function BotHomeView({
                   : <span className="report-card-job">.mighty.yaml</span>}
               </div>
               <p className="bot-home-line">{jobLine(job, t)}</p>
+              {/* MC-445: whether a quiet day was nothing new or a time it could not look. */}
+              {job.checks && <JobChecksView checks={job.checks} t={t} />}
               {(() => {
                 // MC-440: 이번만 건너뛰기: the coming fire alone, said before it is done; a skipped one says so and can be taken back.
                 const offer = actions.onSkipOnce ? skipOffer(job) : null;
@@ -240,7 +260,7 @@ export function BotHomeView({
                 ) : null;
               })()}
               <div className="report-actions">
-                <button type="button" className="btn" disabled={!job.runnable || busy === job.key} data-testid="bot-home-run" onClick={() => actions.onRun(job.key)}>{t('automation.jobs.runNow')}</button>
+                <button type="button" className="btn" disabled={!job.runnable || busy === job.key} data-testid="bot-home-run" title={t('botHome.runNow.help')} onClick={() => actions.onRun(job.key)}>{t('automation.jobs.runNow')}</button>
                 {actions.onSkipOnce && skipOffer(job)?.kind === 'skip' && confirmSkip !== job.key && (
                   <button type="button" className="btn" disabled={busy === job.key} data-testid="bot-home-skip" onClick={() => setConfirmSkip(job.key)}>{t('botHome.skipOnce')}</button>
                 )}
@@ -431,6 +451,8 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
         onOpenUrl: (url) => { void bridge.call('openUrl', { url }).catch(() => {}); },
         onSkipOnce: (key, at, undo) => ask(key, 'botHomeSkipOnce', { paneId: pane, key, at, undo }, undo ? null : t('botHome.skipOnce.noted')),
         onCancelWaiting: (record) => ask(record, 'botHomeCancelWaiting', { paneId: pane, record }, t('botHome.cancel.done')),
+        onCancelOnce: (key) => ask(key, 'botOnceCancel', { paneId: pane, key }, null),
+        onOpenQuestion: (target, entry) => { openPane(target); window.setTimeout(() => revealEntry(entry), 300); },
         onExample: (text) => {
           store.dispatch({ kind: 'choose', paneId: pane });
           void bridge.call('selectSession', { id: pane }).catch(() => {});

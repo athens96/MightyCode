@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use mighty_core::automation::checks::CheckLog;
 use mighty_core::automation::mcp_watch::McpSnapshot;
 use mighty_core::automation::plan::SlotState;
 use mighty_core::automation::policy::PolicyState;
@@ -121,6 +122,13 @@ pub struct State {
     /// the person when the job changed since.
     #[serde(default, rename = "runVersions", skip_serializing_if = "HashMap::is_empty")]
     pub run_versions: HashMap<String, String>,
+    /// MC-445: each job's looks (by its key): what each came to, and the windows it could not look in, told once.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub checks: HashMap<String, CheckLog>,
+    /// MC-446/447: each one-time request (by its trigger's key): where it was asked, its terms, its looks and its one result. Kept
+    /// apart from the trigger's own state so it outlives the trigger for a while (`once::prune`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub once: HashMap<String, mighty_core::automation::once::OnceRecord>,
 }
 
 /// MC-64: a bot's spend on one day (local), in US dollars.

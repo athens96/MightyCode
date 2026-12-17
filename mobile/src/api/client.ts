@@ -553,6 +553,7 @@ export function createClient(channel: RelayChannel): MobileClient {
       const body: Record<string, unknown> = { text };
       if (options?.mode) body.mode = options.mode;
       if (options?.attachments?.length) body.attachments = options.attachments;
+      if (options?.sendId) body.sendId = options.sendId;
       return request<SubmitResponse>(
         'POST',
         `/m1/sessions/${encodeURIComponent(sessionId)}/submit`,

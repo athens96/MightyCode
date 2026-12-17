@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use mighty_core::automation::action::{self as acts, Place};
+use mighty_core::automation::checks::CheckKind;
 use mighty_core::automation::engine;
 use mighty_core::automation::outside;
 use mighty_core::automation::records::{RecordState, RunRecord};
@@ -200,6 +201,7 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         let words = host.locale.get("automation.paused.skip");
         if action.kind != ActionKind::Emit && event.is_none() {
             skip(host, &job, words.clone(), scheduled_for);
+            super::checks::note_job(host, &job, CheckKind::Paused, None, false);
         }
         return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
     }
@@ -228,6 +230,8 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
                 let (reference, reason) = (job.reference(), words.clone());
                 let record = with_history(host, |h| engine::skip_quietly(h, &reference, reason, scheduled_for, id, Utc::now()));
                 publish(host, "skipped", &record);
+                // MC-445: a look that said nothing to do: kept quietly.
+                super::checks::note_job(host, &job, CheckKind::NothingNew, Some(&record.id), false);
                 return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
             }
             super::precheck::Verdict::Broken(why) => {
@@ -238,9 +242,18 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         if super::paused() {
             let words = host.locale.get("automation.paused.skip");
             skip(host, &job, words.clone(), scheduled_for);
+            super::checks::note_job(host, &job, CheckKind::Paused, None, false);
             return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
         }
     }
+    // MC-445: why a fire that does not run did not: the person's sleep, a budget, or a precheck that could not look.
+    let held = if asleep {
+        CheckKind::Paused
+    } else if unavailable.is_none() && broken.is_some() {
+        CheckKind::Unreachable
+    } else {
+        CheckKind::OverBudget
+    };
     let start = engine::Begin {
         reason,
         scheduled_for,
@@ -254,6 +267,8 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     super::note_version(host, &id, &job);
     if record.state == RecordState::Skipped {
         publish(host, "skipped", &record);
+        // MC-445: what held it, noted (one that could not look makes its own ❌ report).
+        super::checks::note_job(host, &job, held, Some(&record.id), !asleep);
         // MC-73: a bot's run skipped over its budget is a ❌ report saying why. MC-84: one skipped because the person put the bot
         // to sleep is kept in the history only: a report at every fire said nothing new.
         if !asleep {
@@ -264,6 +279,9 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         return Fired { id, outcome };
     }
     publish(host, "fired", &record);
+    if asked {
+        super::checks::asked(&id);
+    }
     host.log.line(&format!("automation: '{}' fired ({}, {})", job.name(), job.kind(), action.kind.name()));
 
     // MC-187: a recipe of steps: its shell and decide steps run first; the first work step it reaches is the request that follows.

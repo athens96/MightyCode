@@ -1,0 +1,526 @@
+//! MC-446 / MC-447: a one-time request asked of a bot in plain words, from the bot's own chat to its one answer.
+//!
+//! - The bot turns the person's sentence into an `update_bot` with `addJobs` and one web trigger started once (`maxRuns: 1`, its
+//!   `until` as said). [`propose`] keeps it as a draft for the bot's chat instead of the approval sheet: nothing is registered or
+//!   watched until the person presses 이대로 시작 on its card (shell `OnceRequests`), and closing or cancelling registers nothing.
+//!   The card says where it looks, for what, until when (its vague words confirmed), how often, on which computer, what it reads and
+//!   where it tells, and asks only what is still unknown. A look at the address before the start says when it needs a sign-in or
+//!   shows no list to tell new posts in.
+//! - [`start`] registers exactly the card's terms through the bot's own `update_from_spec` (its other jobs and settings stay), checks
+//!   the registered trigger says the same, and keeps the waiting request (`state.json`'s `once`).
+//! - A waiting request shows the same card on the bot home and above its chat: what it waits for, its last and next look, and
+//!   이 부탁만 취소, which removes that trigger alone. Its first result is told once in the chat it was asked in ([`arrived`]); the same
+//!   notice again is nothing more; without that chat the result waits in the bot's report box, never in another chat or bot's.
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use chrono::Utc;
+use mighty_core::automation::once::{self, Answers, Arrival, Gap, Look, OnceDraft, OnceRecord, OnceStatus, OnceTerms};
+use mighty_core::automation::recurrence::{LocalZone, Zone};
+use mighty_core::automation::watch::TriggerEvent;
+use mighty_core::automation::web_watch::{self, WebMode};
+use mighty_core::bot_spec::BotSpec;
+use mighty_core::locale::Locale;
+use mighty_core::model::PaneBot;
+use serde_json::{Value, json};
+
+use crate::automation::web::{FetchAnswer, IpPolicy, fetch_with_policy};
+use crate::automation::{Item, Job, Origin};
+use crate::host::{Host, Registry};
+use crate::methods::text as arg;
+
+/// The draft each bot pane shows (by pane id): one at a time, the newest proposal replacing an older one.
+static DRAFTS: LazyLock<Mutex<HashMap<String, OnceDraft>>> = LazyLock::new(Mutex::default);
+
+/// How long an ended request stays above its chat, in hours (the bot home keeps it as long as the state does).
+const SHOWN_ENDED_HOURS: i64 = 24;
+
+fn drafts() -> std::sync::MutexGuard<'static, HashMap<String, OnceDraft>> {
+    DRAFTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The bot handle of `pane`, when it is a bot's.
+fn handle_of(host: &Host, pane: &str) -> Option<String> {
+    host.view().snapshot.session(pane).and_then(|p| p.bot.as_ref().map(|b| b.handle.clone()))
+}
+
+fn same_bot(a: &str, b: &str) -> bool {
+    PaneBot::key(a) == PaneBot::key(b)
+}
+
+/// The person's last words in `pane` (its entry id and text): the question a request answers.
+fn question_of(host: &Host, pane: &str) -> (Option<String>, String) {
+    let view = host.view();
+    let last = view.snapshot.session(pane).and_then(|s| s.logs().iter().rev().find(|l| l.kind.as_deref() == Some("user")).cloned());
+    last.map(|l| (l.id, l.text.unwrap_or_default())).unwrap_or_default()
+}
+
+/// The `update_bot` spec of `value` when it is a one-time request of the bot in `caller` about itself: it adds one web trigger started
+/// once and changes nothing else of the bot.
+pub fn once_spec(spec: &BotSpec, caller_handle: Option<&str>) -> bool {
+    let own = matches!((spec.handle(), caller_handle), (Some(named), Some(caller)) if same_bot(&named, caller));
+    own && spec.add_jobs
+        && spec.schedules.is_empty()
+        && spec.triggers.len() == 1
+        && once::is_once(&spec.triggers[0])
+        && spec.instructions.is_none()
+        && spec.budget_per_day.is_none()
+        && spec.permission.is_none()
+        && spec.workspace.is_none()
+        && spec.folder.is_none()
+        && spec.usage_limit_fallback.is_none()
+}
+
+/// MC-446: a bot's `update_bot` (`value`, from its pane `caller`) that asks for a one-time request: kept as the chat's draft and the
+/// bot told the person confirms it there. None for any other spec (the approval sheet takes it as before).
+pub fn propose(host: &Arc<Host>, caller: &str, value: &str) -> Option<Value> {
+    let spec = BotSpec::parse(value).ok()?;
+    let handle = handle_of(host, caller)?;
+    if !once_spec(&spec, Some(&handle)) {
+        return None;
+    }
+    let (entry, question) = question_of(host, caller);
+    let now = LocalZone.wall(Utc::now());
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let draft = OnceDraft::from_trigger(&id, &handle, caller, entry, &question, &spec.triggers[0], now, &LocalZone);
+    let url = draft.url.clone();
+    drafts().insert(caller.to_string(), draft);
+    host.log.line(&format!("bot once: @{handle} proposed a one-time request"));
+    look_later(host, caller, &id, &url);
+    host.schedule();
+    Some(json!({ "pending": true, "message": host.locale.get("botOnce.pending") }))
+}
+
+/// One read-only look at the address for the draft `id` of `pane`: whether it can tell new posts apart or needs a sign-in.
+fn look_later(host: &Arc<Host>, pane: &str, id: &str, url: &str) {
+    if web_watch::validate_url(url).is_err() {
+        return;
+    }
+    let (host, pane, id, url) = (host.clone(), pane.to_string(), id.to_string(), url.to_string());
+    tauri::async_runtime::spawn(async move {
+        let look = look_at(&url).await;
+        if let Some(draft) = drafts().get_mut(&pane).filter(|d| d.id == id && d.url == url) {
+            draft.look = Some(look);
+        }
+        host.schedule();
+    });
+}
+
+async fn look_at(url: &str) -> Look {
+    match fetch_with_policy(url, None, None, IpPolicy::PublicOnly).await {
+        Ok(FetchAnswer::Ok { content_type, body, .. }) => {
+            let parsed = web_watch::parse_response(WebMode::Auto, None, content_type.as_deref(), &body);
+            once::assess(200, &String::from_utf8_lossy(&body), &parsed)
+        }
+        Ok(FetchAnswer::NotModified { .. }) => Look::Items { items: 0, feed: false },
+        Err(error) if ["HTTP 401", "HTTP 403", "HTTP 407"].iter().any(|code| error.starts_with(code)) => Look::Login,
+        Err(reason) => Look::Failed { reason },
+    }
+}
+
+/// The local minute `text` (`2026-12-18 18:00`) in words.
+fn minute_words(l: &Locale, text: &str) -> String {
+    chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").map(|at| once::when_words(l, at)).unwrap_or_else(|_| text.to_string())
+}
+
+/// What a draft's card shows: its sentence, its facts, what it still asks, its warnings and whether it can start.
+pub fn draft_card(l: &Locale, draft: &OnceDraft, computer: &str) -> Value {
+    let terms = draft.terms();
+    let gaps: Vec<Value> = draft
+        .gaps()
+        .into_iter()
+        .map(|gap| match gap {
+            Gap::Url => json!({ "kind": "url", "ask": l.get("botOnce.ask.url") }),
+            Gap::Condition => json!({ "kind": "condition", "ask": l.get("botOnce.ask.what") }),
+            Gap::Until => json!({ "kind": "until", "ask": l.get("botOnce.ask.until") }),
+            Gap::ConfirmUntil { proposed, said } => {
+                let when = minute_words(l, &proposed);
+                let ask = match said {
+                    Some(said) => l.get_with("botOnce.ask.confirmUntil", &[("said", &said), ("when", &when)]),
+                    None => l.get_with("botOnce.ask.confirmUntilPlain", &[("when", &when)]),
+                };
+                json!({ "kind": "confirmUntil", "ask": ask, "proposed": proposed })
+            }
+        })
+        .collect();
+    let mut warnings = vec![];
+    match &draft.look {
+        Some(Look::Login) => warnings.push(l.get("botOnce.warn.login")),
+        Some(Look::NoItems) => warnings.push(l.get("botOnce.warn.noItems")),
+        Some(Look::Failed { reason }) => warnings.push(l.get_with("botOnce.warn.unreachable", &[("reason", reason)])),
+        _ => {}
+    }
+    warnings.push(l.get("botOnce.warn.computer"));
+    let facts = if draft.gaps().iter().any(|g| matches!(g, Gap::Url)) { vec![] } else { terms.facts(l, computer) };
+    json!({
+        "id": draft.id,
+        "handle": draft.handle,
+        "summary": terms.summary(l),
+        "facts": facts,
+        "gaps": gaps,
+        "warnings": warnings,
+        "blocked": draft.look.as_ref().is_some_and(Look::blocks),
+        "looking": draft.look.is_none() && web_watch::validate_url(&draft.url).is_ok(),
+        "url": draft.url,
+        "keywords": draft.keywords,
+    })
+}
+
+/// Whether the chat `record` was asked in is still there, as the same bot's.
+fn chat_alive(host: &Host, record: &OnceRecord) -> bool {
+    handle_of(host, &record.pane).is_some_and(|h| same_bot(&h, &record.handle))
+}
+
+/// One waiting request's card, the same on the bot home and above its chat.
+pub fn waiting_card(l: &Locale, record: &OnceRecord, status: OnceStatus, why: Option<String>, alive: bool) -> Value {
+    let terms = &record.terms;
+    json!({
+        "id": record.id,
+        "key": record.key,
+        "status": status,
+        "place": terms.place(),
+        "what": terms.what(l),
+        "url": terms.url,
+        "until": record.deadline(&LocalZone).map(|at| at.to_rfc3339()),
+        "untilWords": minute_words(l, &terms.until),
+        "lastCheck": record.last_check,
+        "nextCheck": record.next_check.as_ref().filter(|_| !status.ended()),
+        "why": why.filter(|_| status == OnceStatus::Unreachable),
+        "question": record.question,
+        "entry": record.entry,
+        "pane": record.pane,
+        "chatAlive": alive,
+        "askedAt": record.asked_at,
+        "result": record.result,
+    })
+}
+
+fn status_of(record: &OnceRecord) -> (OnceStatus, Option<String>) {
+    let registered = crate::automation::job(&record.key).is_some();
+    let problem = crate::automation::triggers::problem_of(&record.key);
+    (record.status(registered, problem.is_some(), Utc::now(), &LocalZone), problem)
+}
+
+fn records() -> Vec<OnceRecord> {
+    let mut all: Vec<OnceRecord> = crate::automation::with_state(|s| s.once.values().cloned().collect());
+    all.sort_by(|a, b| b.asked_at.cmp(&a.asked_at));
+    all
+}
+
+/// MC-447: the bot `handle`'s requests, newest first, for its home.
+pub fn waiting_cards(host: &Host, handle: &str) -> Vec<Value> {
+    let l = host.locale;
+    records()
+        .into_iter()
+        .filter(|r| same_bot(&r.handle, handle))
+        .map(|r| {
+            let (status, why) = status_of(&r);
+            waiting_card(&l, &r, status, why, chat_alive(host, &r))
+        })
+        .collect()
+}
+
+/// What the chat `pane` shows: its draft, and the requests asked there that wait or ended within a day.
+fn view(host: &Host, pane: &str) -> Value {
+    let l = host.locale;
+    let draft = drafts().get(pane).cloned();
+    let computer = crate::mobile::machine_name();
+    let now = Utc::now();
+    let waiting: Vec<Value> = records()
+        .into_iter()
+        .filter(|r| r.pane == pane)
+        .filter_map(|r| {
+            let (status, why) = status_of(&r);
+            let recent = |at: &Option<String>| {
+                at.as_deref()
+                    .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok())
+                    .is_some_and(|a| now - a.with_timezone(&Utc) < chrono::Duration::hours(SHOWN_ENDED_HOURS))
+            };
+            let ended_at = r
+                .cancelled_at
+                .clone()
+                .or_else(|| r.result.as_ref().map(|x| x.at.clone()))
+                .or_else(|| r.deadline(&LocalZone).map(|d| d.to_rfc3339()));
+            (!status.ended() || recent(&ended_at)).then(|| waiting_card(&l, &r, status, why, true))
+        })
+        .collect();
+    json!({ "drafts": draft.map(|d| vec![draft_card(&l, &d, &computer)]).unwrap_or_default(), "waiting": waiting })
+}
+
+/// 이대로 시작: the draft `id` of `pane` with the person's answers, registered as its card says, then kept as a waiting request.
+pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) -> Result<String, String> {
+    let l = host.locale;
+    let now = Utc::now();
+    let draft = {
+        let mut all = drafts();
+        let draft = all.get_mut(pane).filter(|d| d.id == id).ok_or_else(|| l.get("botOnce.error.gone"))?;
+        let before = draft.url.clone();
+        draft.answer(answers, LocalZone.wall(now), &LocalZone)?;
+        if draft.url != before {
+            look_later(host, pane, id, &draft.url.clone());
+        }
+        draft.clone()
+    };
+    if !draft.gaps().is_empty() {
+        return Err(l.get("botOnce.error.gaps"));
+    }
+    if draft.look.as_ref().is_some_and(Look::blocks) {
+        return Err(l.get("botOnce.error.blocked"));
+    }
+    if handle_of(host, pane).is_none_or(|h| !same_bot(&h, &draft.handle)) {
+        return Err(l.get("botOnce.error.gone"));
+    }
+    let spec = BotSpec {
+        name: Some(draft.handle.clone()),
+        add_jobs: true,
+        triggers: vec![draft.trigger(&l.get("botOnce.prompt"))],
+        ..BotSpec::default()
+    };
+    crate::bot::update_from_spec(host, &spec).await?;
+    let made = crate::automation::jobs_of_bot(&draft.handle)
+        .into_iter()
+        .find(|j| j.origin == Origin::App && matches!(j.item, Item::Trigger(_)) && j.name() == draft.name);
+    let Some(job) = made else { return Err(l.get("botOnce.error.mismatch")) };
+    // What runs is what the card said, or nothing.
+    let registered = match &job.item {
+        Item::Trigger(t) => OnceTerms::of(t),
+        Item::Schedule(_) => None,
+    };
+    if registered.as_ref() != Some(&draft.terms()) {
+        crate::automation::remove_own(host, &job.workspace, true, job.name());
+        return Err(l.get("botOnce.error.mismatch"));
+    }
+    let record = OnceRecord::of(&draft, &job.key, now);
+    crate::automation::with_state(|s| {
+        s.once.insert(job.key.clone(), record);
+        once::prune(&mut s.once, now, &LocalZone);
+    });
+    crate::automation::save_state(host);
+    drafts().remove(pane);
+    host.log.line(&format!("bot once: @{} started '{}'", draft.handle, job.name()));
+    host.schedule();
+    Ok(l.get_with("botOnce.started", &[("until", &minute_words(&l, &draft.terms().until))]))
+}
+
+/// 이 부탁만 취소: the request of trigger `key`, asked of the bot of `pane`: its trigger alone removed, the request kept as cancelled.
+pub fn cancel(host: &Arc<Host>, pane: &str, key: &str) -> Result<(), String> {
+    let l = host.locale;
+    let handle = handle_of(host, pane);
+    let record = crate::automation::with_state(|s| s.once.get(key).cloned()).ok_or_else(|| l.get("botOnce.error.gone"))?;
+    if record.pane != pane && handle.is_none_or(|h| !same_bot(&h, &record.handle)) {
+        return Err(l.get("botOnce.error.gone"));
+    }
+    if let Some(job) = crate::automation::job(key).filter(|j| j.origin == Origin::App) {
+        crate::automation::remove_own(host, &job.workspace, true, job.name());
+    }
+    crate::automation::with_state(|s| {
+        if let Some(r) = s.once.get_mut(key).filter(|r| r.cancelled_at.is_none() && r.result.is_none()) {
+            r.cancelled_at = Some(Utc::now().to_rfc3339());
+        }
+    });
+    crate::automation::save_state(host);
+    host.schedule();
+    Ok(())
+}
+
+/// A web look of the trigger `key` begins: the request's last and next look.
+pub fn looked(key: &str, every_minutes: u32) {
+    crate::automation::with_state(|s| {
+        if let Some(r) = s.once.get_mut(key).filter(|r| r.result.is_none() && r.cancelled_at.is_none()) {
+            r.looked(Utc::now(), every_minutes);
+        }
+    });
+}
+
+/// The one line of what an event found: a page's first new line, else its title.
+fn found_line(event: &TriggerEvent) -> String {
+    let diff = event.fields.get("web.diff").and_then(|d| d.lines().map(str::trim).find(|l| !l.is_empty()));
+    diff.map(str::to_string).unwrap_or_else(|| event.title.clone())
+}
+
+/// MC-447: an event that passed the trigger `job`'s words. A request's first result goes on to its run in the chat it was asked in;
+/// without that chat it is kept in the bot's report box (and told once) instead of run; the same notice again, or any once the
+/// request ended, goes no further. The words of why it stopped here; None to go on (and for a trigger that is no request).
+pub fn arrived(host: &Arc<Host>, job: &Job, event: &TriggerEvent) -> Option<String> {
+    // 모두 멈춤 lets every event go (the policy notes it); a result is kept only when it can be told.
+    if crate::automation::paused() {
+        return None;
+    }
+    let record = crate::automation::with_state(|s| s.once.get(&job.key).cloned())?;
+    let l = host.locale;
+    let alive = chat_alive(host, &record);
+    let title = found_line(event);
+    let hash = web_watch::short_hash(&title);
+    let url = event.url.clone();
+    let arrival = crate::automation::with_state(|s| {
+        s.once.get_mut(&job.key).map(|r| r.arrive(&hash, &title, url.as_deref(), &event.source, Utc::now(), alive, &LocalZone))
+    })?;
+    crate::automation::save_state(host);
+    host.schedule();
+    match arrival {
+        Arrival::ToChat => None,
+        Arrival::Duplicate => Some(l.get("botOnce.skip.duplicate")),
+        Arrival::Closed => Some(l.get("botOnce.skip.closed")),
+        Arrival::ToReports => {
+            keep_in_reports(host, &record, job, &title, url.as_deref());
+            crate::automation::remove_own(host, &job.workspace, true, job.name());
+            Some(l.get("botOnce.wait.toReports"))
+        }
+    }
+}
+
+/// The result of `record` kept in its own bot's report box, told once.
+fn keep_in_reports(host: &Arc<Host>, record: &OnceRecord, job: &Job, title: &str, url: Option<&str>) {
+    let l = host.locale;
+    let summary = l.get_with("botOnce.report.found", &[("place", &record.terms.place()), ("title", title)]);
+    let link = url.filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+    let report = json!({
+        "id": uuid::Uuid::new_v4().simple().to_string(),
+        "handle": record.handle,
+        "pane": Value::Null,
+        "status": "report",
+        "summary": summary.chars().take(200).collect::<String>(),
+        "items": [{ "text": title.chars().take(300).collect::<String>(), "url": link }],
+        "at": Utc::now().to_rfc3339(),
+        "job": job.name(),
+        "eventUrl": link,
+    });
+    let Ok(report) = serde_json::from_value::<crate::bot_report::Report>(report) else { return };
+    crate::bot_report::keep(host, report);
+    if !crate::automation::is_muted_bot(host, &record.handle) {
+        crate::notifications::notify_custom(host, l.get_with("botOnce.notify.title", &[("handle", &record.handle)]), summary);
+    }
+}
+
+fn answers_of(args: &Value) -> Answers {
+    let text = |name: &str| args.get(name).and_then(Value::as_str).map(str::to_string);
+    let keywords = args
+        .get("keywords")
+        .and_then(Value::as_array)
+        .map(|words| words.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>());
+    Answers {
+        url: text("url"),
+        until: text("until"),
+        confirm_until: args.get("confirmUntil").and_then(Value::as_bool).unwrap_or(false),
+        keywords,
+        any_new: args.get("anyNew").and_then(Value::as_bool).unwrap_or(false),
+    }
+}
+
+pub fn register(methods: &mut Registry) {
+    methods.add("botOnce", |host: Arc<Host>, args| async move { Ok(view(&host, arg(&args, "paneId").unwrap_or_default())) });
+    methods.add("botOnceStart", |host: Arc<Host>, args| async move {
+        let (pane, id) = (arg(&args, "paneId").unwrap_or_default().to_string(), arg(&args, "id").unwrap_or_default().to_string());
+        Ok(match start(&host, &pane, &id, &answers_of(&args)).await {
+            Ok(note) => json!({ "ok": true, "note": note }),
+            Err(error) => json!({ "error": error }),
+        })
+    });
+    methods.add("botOnceDismiss", |host: Arc<Host>, args| async move {
+        let (pane, id) = (arg(&args, "paneId").unwrap_or_default(), arg(&args, "id").unwrap_or_default());
+        let mut all = drafts();
+        if all.get(pane).is_some_and(|d| d.id == id) {
+            all.remove(pane);
+        }
+        drop(all);
+        host.schedule();
+        Ok(json!({ "ok": true, "note": host.locale.get("botOnce.dismissed") }))
+    });
+    methods.add("botOnceCancel", |host: Arc<Host>, args| async move {
+        Ok(match cancel(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "key").unwrap_or_default()) {
+            Ok(()) => json!({ "ok": true, "note": host.locale.get("botOnce.wait.cancelled") }),
+            Err(error) => json!({ "error": error }),
+        })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use mighty_core::automation::once::Delivered;
+
+    use super::*;
+
+    fn spec(json: &str) -> BotSpec {
+        BotSpec::parse(json).unwrap()
+    }
+
+    const POOL: &str = r#"{"name":"kong","addJobs":true,"triggers":[{"on":{"type":"web","url":"https://swim.example.com/notice","keywords":["sign-up"]},"prompt":"","policy":{"maxRuns":1,"until":"friday evening"}}]}"#;
+
+    #[test]
+    fn only_a_bot_s_own_one_time_web_wait_becomes_a_chat_draft() {
+        assert!(once_spec(&spec(POOL), Some("kong")));
+        assert!(!once_spec(&spec(POOL), Some("other")), "another bot's request goes to the sheet");
+        assert!(!once_spec(&spec(POOL), None));
+        // Anything more than the one request keeps the approval sheet.
+        let more = POOL.replace(r#""addJobs":true"#, r#""addJobs":true,"instructions":"x""#);
+        assert!(!once_spec(&spec(&more), Some("kong")));
+        let replacing = POOL.replace(r#""addJobs":true,"#, "");
+        assert!(!once_spec(&spec(&replacing), Some("kong")));
+        let many = POOL.replace(r#""maxRuns":1"#, r#""maxRuns":3"#);
+        assert!(!once_spec(&spec(&many), Some("kong")));
+    }
+
+    fn draft(until: &str) -> OnceDraft {
+        let s = spec(&POOL.replace("friday evening", until));
+        let now = chrono::NaiveDateTime::parse_from_str("2026-12-17 10:00", "%Y-%m-%d %H:%M").unwrap();
+        OnceDraft::from_trigger("abcdef1234", "kong", "p1", Some("e1".into()), "", &s.triggers[0], now, &LocalZone)
+    }
+
+    #[test]
+    fn a_draft_card_asks_only_what_is_open_and_warns_before_the_start() {
+        let l = Locale::new("en");
+        let vague = draft_card(&l, &draft("friday evening"), "Studio Mac");
+        assert_eq!(vague["gaps"].as_array().unwrap().len(), 1, "{vague}");
+        assert_eq!(vague["gaps"][0]["kind"], "confirmUntil");
+        assert_eq!(vague["gaps"][0]["proposed"], "2026-12-18 18:00");
+        assert!(vague["gaps"][0]["ask"].as_str().unwrap().contains("friday evening"), "{vague}");
+        assert!(vague["summary"].as_str().unwrap().starts_with("Until Fri 12/18, 6 PM"), "{vague}");
+        let facts: Vec<&str> = vague["facts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(facts.iter().any(|f| f.contains("Studio Mac")) && facts.iter().any(|f| f.contains("every 1 h")), "{facts:?}");
+        assert!(vague["looking"] == true && vague["blocked"] == false);
+        assert!(vague["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("asleep")), "the computer may be off");
+
+        let exact = draft_card(&l, &draft("2026-12-18 18:00"), "Mac");
+        assert_eq!(exact["gaps"], json!([]), "nothing asked again");
+
+        let mut login = draft("2026-12-18 18:00");
+        login.look = Some(Look::Login);
+        let card = draft_card(&l, &login, "Mac");
+        assert_eq!(card["blocked"], true);
+        assert!(card["warnings"][0].as_str().unwrap().contains("sign-in"), "{card}");
+        let mut empty = draft("2026-12-18 18:00");
+        empty.look = Some(Look::NoItems);
+        assert!(draft_card(&l, &empty, "Mac")["warnings"][0].as_str().unwrap().contains("RSS"));
+    }
+
+    #[test]
+    fn a_waiting_card_says_how_its_request_stands() {
+        let l = Locale::new("ko");
+        let mut d = draft("2026-12-18 18:00");
+        d.answer(&Answers::default(), chrono::NaiveDateTime::default(), &LocalZone).unwrap();
+        let mut record = OnceRecord::of(&d, "w:app:t:once-abcdef12", Utc::now());
+        record.looked(Utc::now(), 60);
+        let card = waiting_card(&l, &record, OnceStatus::Watching, Some("HTTP 500".into()), true);
+        assert_eq!(card["status"], "watching");
+        assert!(card["why"].is_null(), "a reason only when it could not check");
+        assert!(card["lastCheck"].is_string() && card["nextCheck"].is_string());
+        assert_eq!(card["entry"], "e1");
+        assert_eq!(card["untilWords"], "12월 18일 금요일 오후 6시");
+        let unreachable = waiting_card(&l, &record, OnceStatus::Unreachable, Some("HTTP 500".into()), true);
+        assert_eq!(unreachable["why"], "HTTP 500");
+        record.arrive("h", "Sign-up open", None, "web:swim", Utc::now(), false, &LocalZone);
+        let met = waiting_card(&l, &record, OnceStatus::Met, None, false);
+        assert_eq!(met["status"], "met");
+        assert!(met["nextCheck"].is_null(), "an ended request looks no more");
+        assert_eq!(met["result"]["to"], serde_json::to_value(Delivered::Reports).unwrap());
+    }
+
+    #[test]
+    fn a_found_line_is_the_page_s_new_line_or_the_item_s_title() {
+        let mut event = TriggerEvent { title: "Pool notices".into(), ..TriggerEvent::default() };
+        assert_eq!(found_line(&event), "Pool notices");
+        event.fields.insert("web.diff".into(), "\n  December sign-up open \nmore".into());
+        assert_eq!(found_line(&event), "December sign-up open");
+    }
+}
