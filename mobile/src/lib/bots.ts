@@ -13,6 +13,7 @@ import type {
   MobileBotMetrics,
   MobileBotRun,
   MobileBots,
+  MobileRerunPreview,
 } from '@/api/types';
 import { byActivity } from '@/lib/bot-report-view';
 import type { Tone } from '@/lib/status-tone';
@@ -356,4 +357,51 @@ export function parseBots(value: unknown): MobileBots {
     unread: typeof raw?.unread === 'number' ? raw.unread : reports.filter((r) => r.unread).length,
     paused: raw?.paused === true,
   };
+}
+
+/** MC-441: the desktop's answer to `rerun-preview`, or undefined when it says nothing readable. */
+export function parseRerunPreview(value: unknown): MobileRerunPreview | undefined {
+  const raw = record(value);
+  if (!raw) return undefined;
+  const error = text(raw.error);
+  const strings = (v: unknown) => list(v).filter((item): item is string => typeof item === 'string' && item.length > 0);
+  if (error) return { name: '', what: '', same: false, changes: [], blocked: [], error };
+  const what = text(raw.what);
+  if (!what) return undefined;
+  const out: MobileRerunPreview = { name: text(raw.name) ?? '', what, same: raw.same === true, changes: strings(raw.changes), blocked: strings(raw.blocked) };
+  for (const key of ['workspace', 'folder', 'subject'] as const) {
+    const value = text(raw[key]);
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+/** MC-441: what the phone asks before a 다시 실행: the job, where, what it does, what changed or blocks it, and the button's words
+ *  (none while something blocks it, so nothing can run). Without a preview (a desktop too old to give one) it still asks, naming the
+ *  job alone. An `error` says why there is nothing to run again. */
+export interface RerunAsk {
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  error?: string;
+}
+
+export function rerunAsk(preview: MobileRerunPreview | undefined, report: Pick<MobileBotReport, 'job' | 'summary'>, t: Translate): RerunAsk {
+  const title = t('bot.report.rerunCheck');
+  if (!preview) {
+    return { title, description: `${t('bot.report.rerunJob')}: ${report.job ?? report.summary}`, confirmLabel: t('bot.report.rerun') };
+  }
+  if (preview.error) return { title, description: preview.error, error: preview.error };
+  const lines = [
+    `${t('bot.report.rerunJob')}: ${[preview.name, preview.workspace].filter(Boolean).join(' · ')}`,
+    ...(preview.subject ? [`${t('bot.report.rerunSubject')}: ${preview.subject}`] : []),
+    `${t('automation.approvals.what')}: ${preview.what}`,
+    ...(preview.folder ? [`${t('bot.report.rerunFolder')}: ${preview.folder}`] : []),
+    ...preview.changes.map((c) => `${t('bot.report.rerunChanged')}: ${c}`),
+    ...preview.blocked.map((b) => `${t('bot.report.rerunBlocked')}: ${b}`),
+    ...(preview.same && preview.blocked.length === 0 ? [t('bot.report.rerunUnchanged')] : []),
+  ];
+  const description = lines.join('\n');
+  if (preview.blocked.length > 0) return { title, description };
+  return { title, description, confirmLabel: t(preview.same ? 'bot.report.rerunSame' : 'bot.report.rerunNow') };
 }

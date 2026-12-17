@@ -255,9 +255,23 @@ pub(crate) async fn poll(
     selector: Option<&str>,
     keywords: &[String],
 ) -> Duration {
+    let wait_minutes = look(host, job, url, mode, every_minutes, selector, keywords).await;
+    // MC-447: a one-time request's last look and its next as it really comes (a longer wait after failed looks included).
+    crate::bot_once::looked(&job.key, wait_minutes);
+    Duration::from_secs(u64::from(wait_minutes) * 60)
+}
+
+/// One look at the page for `job`: the minutes to wait before the next.
+async fn look(
+    host: &Arc<Host>,
+    job: &Job,
+    url: &str,
+    mode: WebMode,
+    every_minutes: u32,
+    selector: Option<&str>,
+    keywords: &[String],
+) -> u32 {
     let source = Url::parse(url).ok().and_then(|u| u.host_str().map(|h| format!("web:{h}"))).unwrap_or_else(|| "web".to_string());
-    // MC-447: a one-time request's last and next look.
-    crate::bot_once::looked(&job.key, every_minutes);
 
     let (etag, last_modified) = super::with_state(|state| {
         let entry = state.web.get(&job.key);
@@ -272,7 +286,7 @@ pub(crate) async fn poll(
             let wait_minutes =
                 super::with_state(|state| state.web.entry(job.key.clone()).or_default().next_wait_minutes(every_minutes, true));
             super::save_state(host);
-            Duration::from_secs(u64::from(wait_minutes) * 60)
+            wait_minutes
         }
         Ok(FetchAnswer::NotModified { etag, last_modified }) => {
             super::triggers::set_problem_for(host, job, &source, "web.poll.failed", None);
@@ -283,7 +297,7 @@ pub(crate) async fn poll(
                 entry.next_wait_minutes(every_minutes, false)
             });
             super::save_state(host);
-            Duration::from_secs(u64::from(wait_minutes) * 60)
+            wait_minutes
         }
         Ok(FetchAnswer::Ok { content_type, etag, last_modified, body }) => {
             super::triggers::set_problem_for(host, job, &source, "web.poll.failed", None);
@@ -299,8 +313,20 @@ pub(crate) async fn poll(
                 let wait_minutes =
                     super::with_state(|state| state.web.entry(job.key.clone()).or_default().next_wait_minutes(every_minutes, true));
                 super::save_state(host);
-                return Duration::from_secs(u64::from(wait_minutes) * 60);
+                return wait_minutes;
             };
+            // MC-445: a page that said nothing (empty, or the part watched gone) is a look that could not tell, never "nothing new";
+            // what was seen before stays the baseline.
+            if web_watch::says_nothing(&parsed) {
+                super::checks::note_job(host, job, CheckKind::NoAnswer, None, false);
+                let wait_minutes = super::with_state(|state| {
+                    let entry = state.web.entry(job.key.clone()).or_default();
+                    entry.update_validators(etag.as_deref(), last_modified.as_deref());
+                    entry.next_wait_minutes(every_minutes, false)
+                });
+                super::save_state(host);
+                return wait_minutes;
+            }
             let (events, wait_minutes) = super::with_state(|state| {
                 let entry = state.web.entry(job.key.clone()).or_default();
                 entry.update_validators(etag.as_deref(), last_modified.as_deref());
@@ -316,7 +342,7 @@ pub(crate) async fn poll(
                 let held = passed >= super::triggers::MAX_FIRES_A_LOOK;
                 passed += super::triggers::deliver(host, std::slice::from_ref(job), event, held, |_, _| {});
             }
-            Duration::from_secs(u64::from(wait_minutes) * 60)
+            wait_minutes
         }
     }
 }
@@ -503,5 +529,51 @@ mod tests {
         let answer = fetch_with_policy(&url, None, None, IpPolicy::AllowLoopbackForTest).await.unwrap();
         assert!(matches!(answer, FetchAnswer::Ok { body, .. } if body == b"ok"));
         let _ = task.await;
+    }
+}
+
+#[cfg(test)]
+mod next_look_tests {
+    use chrono::{DateTime, Utc};
+    use mighty_core::automation::once::{OnceRecord, OnceTerms};
+    use mighty_core::automation::web_watch::WebWatchState;
+
+    /// MC-447: after failed looks the watch waits longer; a one-time request's card says that wait as its next look, not the plain
+    /// interval (`poll` hands `bot_once::looked` the wait the look came to).
+    #[test]
+    fn the_card_s_next_look_is_the_wait_after_failed_looks() {
+        let mut web = WebWatchState::default();
+        let waits: Vec<u32> = (0..3).map(|_| web.next_wait_minutes(60, true)).collect();
+        assert_eq!(waits, vec![60, 120, 240]);
+        let key = "test-next-look-after-failures";
+        let record = OnceRecord {
+            id: "a".into(),
+            key: key.into(),
+            handle: "kong".into(),
+            pane: "p1".into(),
+            entry: None,
+            question: String::new(),
+            terms: OnceTerms {
+                url: "https://swim.example.com/notice".into(),
+                keywords: vec!["sign-up".into()],
+                until: "2099-12-18 18:00".into(),
+                max_runs: 1,
+                chat: "@kong".into(),
+                every_minutes: 60,
+                selector: None,
+            },
+            asked_at: "2026-12-17T01:00:00Z".into(),
+            last_check: None,
+            next_check: None,
+            cancelled_at: None,
+            result: None,
+        };
+        super::super::with_state(|state| state.once.insert(key.into(), record));
+        let before = Utc::now();
+        crate::bot_once::looked(key, waits[2]);
+        let next = super::super::with_state(|state| state.once.remove(key)).and_then(|r| r.next_check).unwrap();
+        let next = DateTime::parse_from_rfc3339(&next).unwrap().with_timezone(&Utc);
+        let minutes = (next - before).num_minutes();
+        assert!((239..=240).contains(&minutes), "{minutes}");
     }
 }

@@ -747,6 +747,14 @@ pub(crate) fn skipped_once(marks: &mut HashMap<String, String>, key: &str, at: D
     mark == at
 }
 
+/// MC-440: whether `due` is the fire the person skipped with 이번만 건너뛰기 ([`skipped_once`]), whether it is due to run or its time
+/// passed while the app was closed.
+pub(crate) fn skipped_by_person(marks: &mut HashMap<String, String>, due: &Due) -> bool {
+    match due {
+        Due::Fire { key, at, .. } | Due::Skip { key, at } => skipped_once(marks, key, *at),
+    }
+}
+
 /// MC-440: 이번만 건너뛰기: the coming fire `at` of the schedule `key` is skipped, the ones after it stay. Refused (the words why) when it
 /// is not that schedule's next fire any more (it started, or the schedule moved).
 pub fn skip_once(host: &Host, key: &str, at: &str) -> Result<(), String> {
@@ -843,8 +851,9 @@ async fn scheduler(weak: Weak<Host>) {
             let Some(job) = jobs.iter().find(|j| j.key == found.key()).cloned() else { continue };
             let l = host.locale;
             match found {
-                Due::Fire { at, .. } if with_state(|state| skipped_once(&mut state.skip_once, &job.key, at)) => {
-                    // MC-440: the person skipped this fire alone: a record says so, the next fire runs.
+                Due::Fire { at, .. } | Due::Skip { at, .. } if with_state(|state| skipped_by_person(&mut state.skip_once, &found)) => {
+                    // MC-440: the person skipped this fire alone: a record says so, the next fire runs. Also when its time passed
+                    // while the app was closed: it was skipped as asked, not missed.
                     save_state(&host);
                     let id = fire::skip(&host, &job, l.get("automation.reason.skippedOnce"), Some(at));
                     note_chosen_skip(&host, &id);
@@ -1531,5 +1540,33 @@ mod rerun_refusal_tests {
         assert_eq!(rerun_refusal(&l, RetryLook { held: Some(asleep.clone()), ..look() }), Some(asleep));
         assert_eq!(rerun_refusal(&l, RetryLook { budget: Some("over".into()), ..look() }), Some("over".into()));
         assert!(rerun_refusal(&l, RetryLook { folder_gone: true, ..look() }).is_some());
+    }
+}
+
+#[cfg(test)]
+mod skipped_while_closed_tests {
+    use super::{Due, skipped_by_person};
+    use chrono::{DateTime, Utc};
+    use std::collections::HashMap;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&Utc)
+    }
+
+    /// MC-440: a fire the person skipped whose time passed while the app was closed is the person's skip, not a missed one; a fire
+    /// passed without a skip asked for is still missed, and the mark is used once.
+    #[test]
+    fn a_skip_asked_for_holds_when_its_time_passed_while_closed() {
+        let mut marks: HashMap<String, String> = [("summary".to_string(), "2026-12-16T00:00:00+00:00".to_string())].into();
+        let passed = Due::Skip { key: "summary".into(), at: at("2026-12-16T00:00:00Z") };
+        assert!(skipped_by_person(&mut marks, &passed));
+        assert!(marks.is_empty(), "the mark is used");
+        assert!(!skipped_by_person(&mut marks, &passed), "the next missed fire is missed");
+        let mut marks: HashMap<String, String> = [("summary".to_string(), "2026-12-17T00:00:00+00:00".to_string())].into();
+        let earlier = Due::Skip { key: "summary".into(), at: at("2026-12-16T00:00:00Z") };
+        assert!(!skipped_by_person(&mut marks, &earlier), "an earlier fire is not the one skipped");
+        assert_eq!(marks.len(), 1, "the skip waits for its own fire");
+        let due = Due::Fire { key: "summary".into(), at: at("2026-12-17T00:00:00Z"), late: true };
+        assert!(skipped_by_person(&mut marks, &due));
     }
 }

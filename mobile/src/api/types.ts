@@ -145,7 +145,9 @@ export type Capability =
   /** MC-418: read-only daily token counts and explicitly shared account limits. */
   | 'glance'
   /** MC-444: `submit` takes a `sendId`; the same send sent again answers with the first one and runs nothing again. */
-  | 'sendOnce';
+  | 'sendOnce'
+  /** MC-441: `POST /m1/bot-reports/{id}/rerun-preview` says what a 다시 실행 would start before it does. */
+  | 'rerunPreview';
 
 export const CAPABILITIES: readonly Capability[] = [
   'submit-mode',
@@ -180,6 +182,7 @@ export const CAPABILITIES: readonly Capability[] = [
   'diskCleanup',
   'glance',
   'sendOnce',
+  'rerunPreview',
 ] as const;
 
 export interface HostInfo {
@@ -677,10 +680,28 @@ export interface MobileBots {
 export interface MobileBotAnswer {
   ok: boolean;
   note?: string;
+  /** MC-441: `rerun-preview`'s answer: what the 다시 실행 would start (read with `parseRerunPreview`). */
+  preview?: unknown;
+}
+
+/** MC-441: what a report's 다시 실행 would start, as the desktop says before it does (the report box shows the same). */
+export interface MobileRerunPreview {
+  name: string;
+  workspace?: string;
+  folder?: string;
+  what: string;
+  subject?: string;
+  /** Nothing changed since that run. */
+  same: boolean;
+  changes: string[];
+  /** What stops it now: it must not run until fixed. */
+  blocked: string[];
+  /** Why there is nothing to run again. */
+  error?: string;
 }
 
 export type BotVerb = 'enable' | 'disable' | 'run' | 'sleep' | 'wake' | 'mute' | 'unmute';
-export type BotReportVerb = 'read' | 'rerun';
+export type BotReportVerb = 'read' | 'rerun' | 'rerun-preview';
 export type BotApprovalVerb = 'approve' | 'skip';
 
 // ── MC-158: loops ───────────────────────────────────────────────────────────

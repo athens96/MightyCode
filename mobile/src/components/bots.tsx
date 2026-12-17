@@ -13,10 +13,15 @@ import {
   REPORT_STATUS_KEYS,
   botTone,
   openableLink,
+  parseRerunPreview,
   reportTone,
+  rerunAsk,
   statusLine,
   timeWords,
+  type RerunAsk,
 } from '@/lib/bots';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { hasCapability } from '@/lib/capabilities';
 import { activityOf, clockWords, receivedNote, reportParts, reportPlace, resultKind } from '@/lib/bot-report-view';
 import { language, t } from '@/lib/i18n';
 import { refreshBots, useBotsStore } from '@/store/bots';
@@ -347,14 +352,38 @@ export function ReportRow({
     void Linking.openURL(url);
   };
 
+  // MC-441: 다시 실행 asks first, as the desktop's does: what it starts, where, and what changed or blocks it; it runs only on a yes,
+  // never while something blocks it.
+  const capabilities = useCapabilities(hostId, client);
+  const [ask, setAsk] = useState<RerunAsk | null>(null);
   const rerun = () => {
     if (!client || busy) return;
+    if (!hasCapability(capabilities, 'rerunPreview')) {
+      setAsk(rerunAsk(undefined, report, t));
+      return;
+    }
+    setBusy(true);
+    client
+      .botReport(report.id, 'rerun-preview')
+      .then((answer) => {
+        const next = rerunAsk(parseRerunPreview(answer.preview) ?? { name: '', what: '', same: false, changes: [], blocked: [], error: t('automation.retry.gone') }, report, t);
+        if (next.error) showToast(next.error, 'error');
+        else setAsk(next);
+      })
+      .catch((error: unknown) => showToast(describeError(error), 'error'))
+      .finally(() => setBusy(false));
+  };
+  const rerunConfirmed = () => {
+    if (!client) return;
     setBusy(true);
     client
       .botReport(report.id, 'rerun')
       .then(() => showToast(t('bot.report.rerunStarted', { handle: report.handle }), 'success'))
       .catch((error: unknown) => showToast(describeError(error), 'error'))
-      .finally(() => setBusy(false));
+      .finally(() => {
+        setBusy(false);
+        setAsk(null);
+      });
   };
 
   const event = openableLink(parts.eventUrl);
@@ -454,8 +483,26 @@ export function ReportRow({
             ) : null}
             {event ? <Button compact label={t('bot.report.event')} onPress={() => visit(event)} /> : null}
           </View>
+          {/* MC-441: something blocks it: said, and nothing to press but 취소. */}
+          {ask && !ask.confirmLabel ? (
+            <View>
+              <Text style={styles.line}>{ask.description}</Text>
+              <View style={styles.actions}>
+                <Button compact label={t('common.cancel')} onPress={() => setAsk(null)} />
+              </View>
+            </View>
+          ) : null}
         </View>
       ) : null}
+      <ConfirmDialog
+        visible={!!ask?.confirmLabel}
+        title={ask?.title ?? ''}
+        description={ask?.description ?? ''}
+        confirmLabel={ask?.confirmLabel ?? ''}
+        busy={busy}
+        onConfirm={rerunConfirmed}
+        onCancel={() => setAsk(null)}
+      />
     </View>
   );
 }

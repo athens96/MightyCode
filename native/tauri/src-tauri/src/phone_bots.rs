@@ -225,6 +225,8 @@ pub enum BotAction {
     },
     ReportRead(String),
     ReportRerun(String),
+    /// MC-441: what a report's 다시 실행 would start, asked before it (nothing runs).
+    ReportRerunPreview(String),
     /// MC-183: 알림 끄기 (`true`) / 켜기 for one bot.
     Mute {
         handle: String,
@@ -263,6 +265,9 @@ fn refusal(status: u16, message: impl Into<String>) -> MobileError {
 fn unknown() -> MobileError {
     refusal(404, "Mobile route not found.")
 }
+
+/// MC-441: the capability saying `bot-reports/{id}/rerun-preview` answers what a 다시 실행 would start.
+pub const RERUN_PREVIEW: &str = "rerunPreview";
 
 /// The id of every bot at once in a route (`bots/_all/pause`): no handle starts with an underscore.
 pub const ALL: &str = "_all";
@@ -309,6 +314,7 @@ pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, M
         ("bots", "unmute") => BotAction::Mute { handle: id, on: false },
         ("bot-reports", "read") => BotAction::ReportRead(id),
         ("bot-reports", "rerun") => BotAction::ReportRerun(id),
+        ("bot-reports", "rerun-preview") => BotAction::ReportRerunPreview(id),
         ("bot-approvals", "approve") => BotAction::Decide { id, run: true },
         ("bot-approvals", "skip") => BotAction::Decide { id, run: false },
         _ => return Err(unknown()),
@@ -370,10 +376,10 @@ pub fn check(action: &BotAction, seen: &Seen, device: &str, l: &mighty_core::loc
         BotAction::SetJob { handle, .. } | BotAction::Mute { handle, .. } | BotAction::Sleep { handle, .. } => {
             bot(handle).map(|(_, pane, _)| Target::Bot { pane: pane.clone(), job: None })
         }
-        BotAction::ReportRead(id) | BotAction::ReportRerun(id) => {
+        BotAction::ReportRead(id) | BotAction::ReportRerun(id) | BotAction::ReportRerunPreview(id) => {
             let (_, reruns) =
                 seen.reports.iter().find(|(r, _)| r == id).ok_or_else(|| refusal(404, l.get("remote.error.reportNotFound")))?;
-            if matches!(action, BotAction::ReportRerun(_)) && !reruns {
+            if matches!(action, BotAction::ReportRerun(_) | BotAction::ReportRerunPreview(_)) && !reruns {
                 return Err(refusal(409, l.get("automation.retry.gone")));
             }
             Ok(Target::Report(id.clone()))
@@ -558,6 +564,10 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileBotReq
         approvals: approvals(host, allowed).into_iter().map(|a| a.id).collect(),
     };
     let target = check(&action, &seen, &request.device, &l)?;
+    // MC-441: the phone's 다시 실행 asks first what it would start, as the desktop's does; it answers the preview, runs nothing.
+    if let (BotAction::ReportRerunPreview(_), Target::Report(id)) = (&action, &target) {
+        return Ok(json!({ "ok": true, "preview": crate::bot_home::report_rerun_preview(host, id) }));
+    }
     let busy = |words: String| refusal(409, words);
     let note = match (&action, target) {
         (BotAction::SetJob { handle, key, on }, Target::Bot { .. }) => {
@@ -1010,5 +1020,35 @@ mod chosen_skip_tests {
         assert_eq!(run_phase(&json!({"state":"skipped","chosen":true})), Some("skipped"));
         assert_eq!(run_phase(&json!({"state":"skipped","chosen":false})), Some("startFailed"));
         assert_eq!(run_phase(&json!({"state":"skipped"})), Some("startFailed"));
+    }
+}
+
+#[cfg(test)]
+mod rerun_preview_tests {
+    use super::*;
+
+    fn route(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|p| p.to_string()).collect()
+    }
+
+    /// MC-441: the phone asks what a 다시 실행 would start before it: its own route, checked as the run is (a report the phone sees,
+    /// with a run to fire), and starting nothing, so even a phone paired before device ids may ask.
+    #[test]
+    fn the_phone_asks_what_a_rerun_would_start_first() {
+        let l = mighty_core::locale::Locale::new("en");
+        let none = Map::new();
+        let preview = parse(&route(&["bot-reports", "r1", "rerun-preview"]), &none).unwrap();
+        assert_eq!(preview, BotAction::ReportRerunPreview("r1".into()));
+        assert!(!preview.starts_work());
+        let seen = Seen { reports: vec![("r1".into(), true), ("r2".into(), false)], ..Seen::default() };
+        let legacy = mighty_platform::pairing::identity_file::LEGACY;
+        assert_eq!(check(&preview, &seen, legacy, &l).unwrap(), Target::Report("r1".into()));
+        let code = |r: Result<Target, MobileError>| match r {
+            Err(MobileError::Request { status, .. }) => status,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(code(check(&BotAction::ReportRerunPreview("r2".into()), &seen, "phone-1", &l)), 409, "no run to fire again");
+        assert_eq!(code(check(&BotAction::ReportRerunPreview("r9".into()), &seen, "phone-1", &l)), 404);
+        assert_eq!(RERUN_PREVIEW, "rerunPreview");
     }
 }

@@ -274,6 +274,22 @@ fn job_of(host: &Host, pane: &str, key: &str) -> Option<Job> {
     crate::automation::job(key).filter(|j| j.action().bot().is_some_and(|b| PaneBot::key(&b) == PaneBot::key(&handle)))
 }
 
+/// MC-441: what the report `id`'s 다시 실행 would start (the desktop's report box and the phone ask the same), or `error` saying why it
+/// cannot.
+pub fn report_rerun_preview(host: &Arc<Host>, id: &str) -> Value {
+    let report = crate::bot_report::find(host, id);
+    let Some((record, job)) = report.and_then(|r| Some((r.record?, r.job))) else {
+        return json!({ "error": host.locale.get("automation.retry.gone") });
+    };
+    // MC-439: never another job's run than the one the card names.
+    if let (Some(kept), Some(job)) = (crate::automation::record(&record), job)
+        && kept.name != job
+    {
+        return json!({ "error": host.locale.get("bot.report.rerunMismatch") });
+    }
+    crate::automation::retry_preview(host, &record).unwrap_or_else(|error| json!({ "error": error }))
+}
+
 /// MC-441: the record `id` when it is a run of one of the pane's bot's jobs.
 fn own_record(host: &Host, pane: &str, id: &str) -> Option<String> {
     let record = crate::automation::record(id)?;
@@ -307,17 +323,7 @@ pub fn register(methods: &mut Registry) {
     });
     // MC-441: what a report's 다시 실행 would start, before it does: the job, where, what it does, what changed and what blocks it.
     methods.add("botReportRerunPreview", |host: Arc<Host>, args| async move {
-        let report = arg(&args, "id").and_then(|id| crate::bot_report::find(&host, id));
-        let Some((record, job)) = report.and_then(|r| Some((r.record?, r.job))) else {
-            return Ok(json!({ "error": host.locale.get("automation.retry.gone") }));
-        };
-        // MC-439: never another job's run than the one the card names.
-        if let (Some(kept), Some(job)) = (crate::automation::record(&record), job)
-            && kept.name != job
-        {
-            return Ok(json!({ "error": host.locale.get("bot.report.rerunMismatch") }));
-        }
-        Ok(crate::automation::retry_preview(&host, &record).unwrap_or_else(|error| json!({ "error": error })))
+        Ok(report_rerun_preview(&host, arg(&args, "id").unwrap_or_default()))
     });
     // MC-441: the bot home's own 다시 실행 (a run that could not start): what it would start first, as the report box's does; only a run
     // of this pane's bot's jobs.

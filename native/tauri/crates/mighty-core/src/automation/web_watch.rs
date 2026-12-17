@@ -1098,10 +1098,14 @@ pub fn matches_keywords(haystack: &str, keywords: &[String]) -> bool {
 
 /// Computes a concise summary of added/changed lines between `previous` and `current`.
 pub fn summarize_diff(previous: &str, current: &str) -> String {
+    added_text(previous, current).chars().take(MAX_DIFF_CHARS).collect()
+}
+
+/// The lines of `current` not in `previous` (all of `current` when none is new), whole: MC-446 matches the words against all of it.
+fn added_text(previous: &str, current: &str) -> String {
     let prev_lines: std::collections::HashSet<&str> = previous.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let added: Vec<&str> = current.lines().map(str::trim).filter(|l| !l.is_empty() && !prev_lines.contains(*l)).collect();
-    let text = if added.is_empty() { current.to_string() } else { added.join("\n") };
-    text.chars().take(MAX_DIFF_CHARS).collect()
+    if added.is_empty() { current.to_string() } else { added.join("\n") }
 }
 
 /// MC-446: the most line fingerprints a page watch keeps.
@@ -1188,6 +1192,15 @@ pub fn parse_response(mode: WebMode, selector: Option<&str>, content_type: Optio
     ParsedWebResponse::Page(extract_html_text(&raw_text, selector))
 }
 
+/// MC-445: whether a page read said nothing at all: no text (an empty page, or the part the selector watches gone), or a feed with
+/// no items. Such a look could not tell whether anything is new.
+pub fn says_nothing(parsed: &ParsedWebResponse) -> bool {
+    match parsed {
+        ParsedWebResponse::Page(page) => page.text.trim().is_empty(),
+        ParsedWebResponse::Feed(feed) => feed.items.is_empty(),
+    }
+}
+
 impl WebWatchState {
     /// Updates ETag and Last-Modified headers returned by the server.
     pub fn update_validators(&mut self, etag: Option<&str>, last_modified: Option<&str>) {
@@ -1259,12 +1272,13 @@ impl WebWatchState {
         self.last_hash = Some(hash.clone());
         self.last_text = Some(extracted.text.chars().take(MAX_SNAPSHOT_CHARS).collect());
 
-        let diff: String =
-            if learned { fresh.join("\n").chars().take(MAX_DIFF_CHARS).collect() } else { summarize_diff(&prev_text, &extracted.text) };
-        // A change that added nothing (a line taken away) is no news; the keywords are matched against what was added alone.
-        if diff.trim().is_empty() || !matches_keywords(&diff, keywords) {
+        let added: String = if learned { fresh.join("\n") } else { added_text(&prev_text, &extracted.text) };
+        // A change that added nothing (a line taken away) is no news; the keywords are matched against what was added alone, all of
+        // it (MC-446: a word past what the event carries still counts).
+        if added.trim().is_empty() || !matches_keywords(&added, keywords) {
             return vec![];
         }
+        let diff: String = added.chars().take(MAX_DIFF_CHARS).collect();
         let page_title = extracted.title.unwrap_or_else(|| host.to_string());
 
         let summary: String = extracted.text.chars().take(MAX_SUMMARY_CHARS).collect();
@@ -1622,5 +1636,35 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].subject.chars().count() <= MAX_PERSISTED_CHARS);
         assert!(page_state.last_text.as_ref().unwrap().chars().count() <= MAX_PERSISTED_CHARS);
+    }
+}
+
+#[cfg(test)]
+mod judged_tenth_tests {
+    use super::*;
+
+    /// MC-445: an empty page, or a page whose watched part is gone, said nothing: a look that could not tell, not "nothing new".
+    #[test]
+    fn a_page_that_says_nothing_is_no_answer() {
+        let html = br#"<html><body><div id="news"><p>Holiday notice</p></div></body></html>"#;
+        assert!(says_nothing(&parse_response(WebMode::Page, None, Some("text/html"), b"")));
+        assert!(says_nothing(&parse_response(WebMode::Page, Some("#posts"), Some("text/html"), html)), "the watched part is gone");
+        assert!(!says_nothing(&parse_response(WebMode::Page, Some("#news"), Some("text/html"), html)));
+        let feed = br#"<?xml version="1.0"?><rss version="2.0"><channel><title>t</title></channel></rss>"#;
+        assert!(says_nothing(&parse_response(WebMode::Feed, None, Some("application/rss+xml"), feed)));
+    }
+
+    /// MC-446: the words are looked for in all a look added, not in the first characters the event carries.
+    #[test]
+    fn a_word_past_the_first_characters_still_counts() {
+        let mut state = WebWatchState::default();
+        let page = |extra: &str| format!("<html><body><p>Opening hours</p><p>Parking rules</p>{extra}</body></html>");
+        let keywords = vec!["sign-up".to_string()];
+        let url = "https://pool.example/notices";
+        assert!(state.observe(url, WebMode::Page, None, &keywords, Some("text/html"), page("").as_bytes()).is_empty(), "the baseline");
+        let long = format!("<p>{}</p><p>Swimming class sign-up opens Friday</p>", "Lane schedule update. ".repeat(120));
+        let events = state.observe(url, WebMode::Page, None, &keywords, Some("text/html"), page(&long).as_bytes());
+        assert_eq!(events.len(), 1, "the word past the first characters is found");
+        assert!(events[0].fields["web.diff"].chars().count() <= MAX_DIFF_CHARS, "what it carries is still cut");
     }
 }
