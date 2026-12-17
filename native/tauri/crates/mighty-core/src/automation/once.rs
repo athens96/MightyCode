@@ -1228,7 +1228,29 @@ mod tests {
         assert_eq!(fresh_lines(&mut known, "b\nc\na"), vec!["c"]);
         let many: String = (0..2_000).map(|n| format!("line {n}\n")).collect();
         fresh_lines(&mut known, &many);
-        assert_eq!(known.len(), web_watch::MAX_LINE_HASHES);
+        assert_eq!(known.len(), web_watch::MAX_PAGE_LINES + 3, "a look reads its first lines; the ones seen before stay");
+        for round in 0..10 {
+            let page: String = (0..web_watch::MAX_PAGE_LINES).map(|n| format!("round {round} line {n}\n")).collect();
+            fresh_lines(&mut known, &page);
+        }
+        assert_eq!(known.len(), web_watch::MAX_LINE_HASHES, "what is remembered stays bounded");
+    }
+
+    /// MC-446: a post that was on the page at the first look, left it for a look and came back is no new post: the one-time request
+    /// is not told of it. A truly new one still is.
+    #[test]
+    fn a_post_that_left_the_page_and_came_back_is_not_new() {
+        use super::web_watch::{ExtractedPage, ParsedWebResponse, WebWatchState};
+        let page = |lines: &[&str]| ParsedWebResponse::Page(ExtractedPage { title: Some("수영장".into()), text: lines.join("\n") });
+        let mut state = WebWatchState::default();
+        let words = vec!["신청".to_string()];
+        let mut look = |lines: &[&str]| state.apply_parsed("https://swim.example.com/notice", &words, page(lines));
+        assert!(look(&["12월 수영 신청 안내", "주차 안내"]).is_empty(), "the first look is the starting point");
+        assert!(look(&["주차 안내"]).is_empty(), "taken away for a look");
+        assert!(look(&["12월 수영 신청 안내", "주차 안내"]).is_empty(), "back again: seen before, not new");
+        let events = look(&["1월 수영 신청 시작", "12월 수영 신청 안내", "주차 안내"]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].fields["web.diff"], "1월 수영 신청 시작");
     }
 
     /// MC-446: a feed's items there at the first look are old; a new one is matched on its own title and summary.

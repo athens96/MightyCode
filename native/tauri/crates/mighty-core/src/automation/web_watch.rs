@@ -1120,18 +1120,21 @@ fn added_text(previous: &str, current: &str) -> String {
     if added.is_empty() { current.to_string() } else { added.join("\n") }
 }
 
-/// MC-446: the most line fingerprints a page watch keeps.
-pub const MAX_LINE_HASHES: usize = 500;
+/// MC-446: the most lines of a page one look reads.
+pub const MAX_PAGE_LINES: usize = 500;
+/// MC-446: the most line fingerprints a page watch remembers: this look's first, then the ones seen before that left the page.
+pub const MAX_LINE_HASHES: usize = 2_000;
 
-/// MC-446: the lines of `text` that were not on the page at the last look (`known`, their fingerprints), in page order; `known`
-/// becomes this look's. A line that stays is never new again, so words already there never count, and only what was added is
-/// matched against a trigger's keywords.
+/// MC-446: the lines of `text` never seen on the page before (`known`, the fingerprints of every line seen, newest first), in page
+/// order; `known` takes this look's in front of the ones seen before. A line that stays is never new again, nor one that went away
+/// for a while and came back (a notice hidden for a look and shown again), so words already there never count, and only what was
+/// truly added is matched against a trigger's keywords.
 pub fn fresh_lines(known: &mut Vec<String>, text: &str) -> Vec<String> {
     let before: std::collections::HashSet<&str> = known.iter().map(String::as_str).collect();
     let (mut now, mut fresh) = (Vec::new(), Vec::new());
     let mut this_look = std::collections::HashSet::new();
     for line in text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()) {
-        if now.len() >= MAX_LINE_HASHES {
+        if now.len() >= MAX_PAGE_LINES {
             break;
         }
         let hash = short_hash(&line);
@@ -1143,6 +1146,9 @@ pub fn fresh_lines(known: &mut Vec<String>, text: &str) -> Vec<String> {
         }
         now.push(hash);
     }
+    let gone: Vec<String> = known.iter().filter(|h| !this_look.contains(*h)).cloned().collect();
+    now.extend(gone);
+    now.truncate(MAX_LINE_HASHES);
     *known = now;
     fresh
 }
@@ -1163,7 +1169,7 @@ pub struct WebWatchState {
     pub seen: Seen,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failures: u32,
-    /// MC-446: the fingerprints of the page's lines at the last look ([`fresh_lines`]): a line not among them is new.
+    /// MC-446: the fingerprints of every line seen on the page, this look's first ([`fresh_lines`]): a line not among them is new.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<String>,
 }
