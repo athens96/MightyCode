@@ -596,6 +596,45 @@ pub struct Judgement {
     pub same_agent: bool,
     #[serde(default)]
     pub cost_usd: f64,
+    /// MC-459: how many parts of the goal the judge found still missing (its `OPEN: <n>` line), when it said. Fewer than the judgement
+    /// before is progress: the loop goes on repairing instead of pausing after [`MAXIMUM_REJECTIONS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<u32>,
+}
+
+/// MC-459: the count in a judge's `OPEN: <n>` line (the parts of the goal still missing), when there is exactly one.
+pub fn read_open(answer: &str) -> Option<u32> {
+    let counts: Vec<u32> = answer.lines().filter_map(open_line).collect();
+    match counts.as_slice() {
+        [n] => Some(*n),
+        _ => None,
+    }
+}
+
+fn open_line(line: &str) -> Option<u32> {
+    let plain: String = line.chars().filter(|c| !matches!(c, '*' | '`' | '#' | '_' | ' ' | '\t')).collect::<String>().to_uppercase();
+    plain.trim_end_matches('.').strip_prefix("OPEN:").filter(|n| !n.is_empty() && n.len() <= 4).and_then(|n| n.parse().ok())
+}
+
+/// MC-459: whether a judge's answer says it could not judge (`VERDICT: UNKNOWN`: it could not read the files, or the tools it was
+/// given did not work) and holds no other verdict, with the rest as why. Such an answer is no "not met": the loop does not repair what
+/// nobody found missing.
+pub fn read_unknown(answer: &str) -> Option<String> {
+    let mut unknown = 0;
+    let mut other = false;
+    let mut reason = String::new();
+    for line in answer.lines() {
+        let plain: String = line.chars().filter(|c| !matches!(c, '*' | '`' | '#' | '_' | ' ' | '\t')).collect::<String>().to_uppercase();
+        match plain.trim_end_matches('.') {
+            "VERDICT:UNKNOWN" => unknown += 1,
+            "VERDICT:MET" | "VERDICT:NOTMET" => other = true,
+            _ => {
+                reason.push_str(line);
+                reason.push('\n');
+            }
+        }
+    }
+    (unknown == 1 && !other).then(|| verify::cap_chars(reason.trim(), MAXIMUM_REASON_CHARS))
 }
 
 /// The verdict in a judge's answer: the one line that says it, `VERDICT: MET` or `VERDICT: NOT_MET`, and the rest as its reason. None
@@ -608,6 +647,8 @@ pub fn read_verdict(answer: &str) -> Option<(bool, String)> {
         match plain.trim_end_matches('.') {
             "VERDICT:MET" => verdicts.push(true),
             "VERDICT:NOTMET" => verdicts.push(false),
+            // MC-459: the count of what is missing is said apart from the reason.
+            _ if open_line(line).is_some() => {}
             _ => {
                 reason.push_str(line);
                 reason.push('\n');
@@ -1621,9 +1662,10 @@ pub struct DetectedCheck {
 }
 
 impl DetectedCheck {
-    /// Tests are what a loop is finished by; build, type and lint checks are offered but left off.
+    /// Tests are what a loop is finished by, and a type check is quick and catches what tests miss (MC-460); build and lint checks are
+    /// offered but left off.
     pub fn on_by_default(&self) -> bool {
-        self.kind == "tests"
+        matches!(self.kind, "tests" | "typecheck")
     }
 }
 
@@ -1668,7 +1710,8 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
         }
         if !cargo_found && dir.join("Cargo.toml").is_file() {
             cargo_found = true;
-            tests.push(found("tests", "Rust", "cargo test"));
+            // MC-460: nextest runs the test programs side by side (minutes instead of tens of minutes on a large workspace).
+            tests.push(found("tests", "Rust", if nextest_installed() { NEXTEST } else { "cargo test" }));
             checks.push(found("build", "Rust", "cargo check"));
         }
         if dir.join("go.mod").is_file() {
@@ -1700,6 +1743,19 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
     checks.truncate(MAXIMUM_EACH);
     tests.extend(checks);
     tests
+}
+
+/// MC-460: the Rust test command when cargo-nextest is there. It runs no doctests; `cargo test --doc` fails on a crate without a library,
+/// so it is not added.
+pub const NEXTEST: &str = "cargo nextest run --workspace --no-fail-fast";
+
+/// MC-460: whether `cargo nextest` can run here: `cargo-nextest` on PATH or in `~/.cargo/bin` (where `cargo install` puts it).
+fn nextest_installed() -> bool {
+    let name = if cfg!(windows) { "cargo-nextest.exe" } else { "cargo-nextest" };
+    let on_path = std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()));
+    on_path
+        || std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .is_some_and(|home| std::path::Path::new(&home).join(".cargo").join("bin").join(name).is_file())
 }
 
 /// MC-273: the names a Python virtual environment's folder goes by.
@@ -3091,6 +3147,9 @@ pub struct PromptWords {
     pub guard_branch_changed: String,
     /// MC-138: the repair after a judge said no ("반복 {n}/{max}: … {reason}").
     pub judge_rejected: String,
+    /// MC-460: added to a judge's repair when the repair before it, asked for the same, added no test: each finding wants a test that
+    /// shows it (and fails) before the fix.
+    pub judge_no_test: String,
     /// MC-231: how a goal or repair turn's last answer is written: the final report shows the newest one, so it tells of the whole loop.
     pub final_report: String,
 }
@@ -3332,6 +3391,12 @@ pub trait LoopHost {
     fn person_acted(&mut self) -> bool {
         false
     }
+    /// MC-460: checks for the projects the loop's changes reached that no criterion runs yet (the tests and type check of a folder it
+    /// changed). The loop adds them to its criteria ([`add_area_criteria`]); none by default.
+    fn area_criteria(&mut self, record: &LoopRecord) -> impl Future<Output = Vec<Criterion>> + Send {
+        let _ = record;
+        std::future::ready(Vec::new())
+    }
     /// MC-138: another agent's judgement of the goal; None when it was cut off (the person's stop, the app closing).
     fn judge(&mut self, record: &LoopRecord) -> impl Future<Output = Option<Judgement>> + Send {
         let at = self.now();
@@ -3345,6 +3410,7 @@ pub trait LoopHost {
                 model: None,
                 same_agent: false,
                 cost_usd: 0.0,
+                open: None,
             })
         }
     }
@@ -3709,10 +3775,24 @@ fn same_files(a: &str, b: &str) -> bool {
     a.split(' ').next() == b.split(' ').next()
 }
 
-/// How many times in a row the newest judgements said no.
+/// How many times in a row the newest judgements said no without progress. MC-459: a "no" that found fewer parts of the goal missing
+/// than the one before it (both said how many) is progress, so the count starts again from it: a loop that keeps closing what the judge
+/// finds goes on repairing (its `maxIterations` still ends it), and only one that stalls pauses.
 fn rejections(record: &LoopRecord) -> usize {
     let since = record.judgements.get(record.judged_before..).unwrap_or_default();
-    since.iter().rev().take_while(|j| j.verdict == Verdict::NotMet).count()
+    let mut count = 0;
+    let mut newer: Option<&Judgement> = None;
+    for judgement in since.iter().rev() {
+        if judgement.verdict != Verdict::NotMet {
+            break;
+        }
+        if newer.is_some_and(|n| matches!((n.open, judgement.open), (Some(now), Some(before)) if now < before)) {
+            break;
+        }
+        count += 1;
+        newer = Some(judgement);
+    }
+    count
 }
 
 async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
@@ -4138,11 +4218,21 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
     record.stop_detail = None;
     // MC-139: going on after three refusals is the person's word to try again: without it the next refusal would pause it at once, with
     // no repair in between.
-    if record.pause_reason.take().as_deref() == Some("judgeRejected") {
+    let after_rejections = record.pause_reason.take().as_deref() == Some("judgeRejected");
+    if after_rejections {
         record.judged_before = record.judgements.len();
     }
     record.limit_resets_at = None;
+    // MC-459: going on after the judge said no three times repairs what it found at once: checking and judging the same files again
+    // would only hear the same "no" and spend one of the next three on it.
+    let rejected_repair = match (&start, record.judgements.last()) {
+        (Start::Check, Some(last)) if after_rejections && last.verdict == Verdict::NotMet => Some(last.reason.clone()),
+        _ => None,
+    };
     let mut prompt = match start {
+        Start::Check if rejected_repair.is_some() => {
+            rejected_repair.map(|reason| judge_rejected_prompt(record.iterations.len() as u32 + 1, record, &reason, words))
+        }
         Start::Goal(prompt) => {
             // MC-128: the criteria as they stand before the goal: a loop whose deciding criteria all pass already must add a test.
             if record.baseline.is_none() {
@@ -4304,6 +4394,12 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                 }
             }
             changed(host, record).await;
+            // MC-460: what the turn changed is checked where it changed: the tests and type check of a project it reached that no
+            // criterion runs yet join the loop's criteria.
+            let found = host.area_criteria(record).await;
+            if add_area_criteria(record, found) {
+                host.update(record);
+            }
         }
         // Verify.
         if host.control() == Control::Stop {
@@ -4503,13 +4599,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         }
         previous_hash = Some(hash);
         if let Some(reason) = rejected {
-            let n = record.iterations.len() as u32 + 1;
-            let text = words
-                .judge_rejected
-                .replace("{n}", &n.to_string())
-                .replace("{max}", &record.limits.max_iterations.to_string())
-                .replace("{reason}", &reason);
-            prompt = Some(asking_report(text, words));
+            prompt = Some(judge_rejected_prompt(record.iterations.len() as u32 + 1, record, &reason, words));
             continue;
         }
         let round = RoundResult {
@@ -4520,6 +4610,76 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         let n = record.iterations.len() as u32 + 1;
         prompt = Some(repair_prompt(n, record.limits.max_iterations, &record.guard, &summary, words));
     }
+}
+
+/// MC-460: the most criteria a loop adds by itself for the projects its changes reach.
+pub const MAXIMUM_AREA_CRITERIA: usize = 4;
+/// MC-460: the id prefix of a criterion the loop added by itself (`area1`, `area2`, …).
+pub const AREA_ID: &str = "area";
+
+/// Whether a criterion is one the loop added by itself (`area` and a number).
+pub fn is_area(id: &str) -> bool {
+    id.strip_prefix(AREA_ID).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether two criteria run the same command in the same folder.
+fn same_check(a: &Criterion, b: &Criterion) -> bool {
+    let folder = |c: &Criterion| c.check.cwd.as_deref().map(|d| d.trim_matches('/').to_string()).filter(|d| !d.is_empty() && d != ".");
+    let command = |c: &Criterion| c.check.command.as_deref().map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "));
+    command(a).is_some() && command(a) == command(b) && folder(a) == folder(b)
+}
+
+/// MC-460: adds the host's area criteria that no criterion runs yet, as deciding command checks with ids of their own, up to
+/// [`MAXIMUM_AREA_CRITERIA`] of them and [`MAXIMUM_CRITERIA`] in all. True when one was added.
+pub fn add_area_criteria(record: &mut LoopRecord, found: Vec<Criterion>) -> bool {
+    let mut added = false;
+    for mut c in found {
+        let area_count = record.criteria.iter().filter(|c| is_area(&c.id)).count();
+        if area_count >= MAXIMUM_AREA_CRITERIA || record.criteria.len() >= MAXIMUM_CRITERIA {
+            break;
+        }
+        if c.check.kind != CheckKind::Command || c.check.command.as_deref().is_none_or(|c| c.trim().is_empty()) {
+            continue;
+        }
+        if record.criteria.iter().any(|o| same_check(o, &c)) {
+            continue;
+        }
+        let mut n = area_count + 1;
+        while record.criteria.iter().any(|o| o.id == format!("{AREA_ID}{n}")) {
+            n += 1;
+        }
+        c.id = format!("{AREA_ID}{n}");
+        if c.text.is_empty() {
+            c.text = c.check.command.clone().unwrap_or_default();
+        }
+        c.status = CriterionStatus::Pending;
+        c.evidence = None;
+        record.criteria.push(c);
+        added = true;
+    }
+    added
+}
+
+/// The repair turn after a judge said no: its reason, and (MC-460) when the turn before was asked for the same and added no test, a
+/// word that each finding wants a test that shows it first.
+fn judge_rejected_prompt(n: u32, record: &LoopRecord, reason: &str, words: &PromptWords) -> String {
+    let mut text = words
+        .judge_rejected
+        .replace("{n}", &n.to_string())
+        .replace("{max}", &record.limits.max_iterations.to_string())
+        .replace("{reason}", reason);
+    let rejected_before = record.judgements.len() >= 2
+        && record.judgements[record.judgements.len() - 2].verdict == Verdict::NotMet
+        && record.iterations.last().is_some_and(|i| i.kind == IterationKind::Repair);
+    if rejected_before
+        && !record.guard.unavailable
+        && record.guard.tests_now <= record.guard.tests_at_start
+        && !words.judge_no_test.is_empty()
+    {
+        text.push_str("\n\n");
+        text.push_str(&words.judge_no_test);
+    }
+    asking_report(text, words)
 }
 
 #[cfg(test)]
@@ -5058,13 +5218,14 @@ mod tests {
         assert_eq!(
             short,
             vec![
-                ("tests", "Rust", "cargo test", Some("core")),
+                ("tests", "Rust", if nextest_installed() { NEXTEST } else { "cargo test" }, Some("core")),
                 ("tests", "JS/TS", "npm test", Some("web")),
                 ("build", "Rust", "cargo check", Some("core")),
                 ("typecheck", "JS/TS", "npm run typecheck", Some("web")),
             ]
         );
-        assert!(found[0].on_by_default() && !found[2].on_by_default());
+        // MC-460: a type check is on by default, a build check is not.
+        assert!(found[0].on_by_default() && !found[2].on_by_default() && found[3].on_by_default());
         std::fs::write(root.join("package.json"), br#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#).unwrap();
         assert_eq!(detect_checks(&root).iter().filter(|c| c.kind == "tests").count(), 2, "npm's placeholder test script is no test");
         let _ = std::fs::remove_dir_all(&root);
@@ -5802,6 +5963,8 @@ mod after_pass_tests {
         /// The tests counted for a value (10 unless listed).
         tests: BTreeMap<i32, usize>,
         verdicts: VecDeque<Verdict>,
+        /// The judges' `OPEN` counts, in order (none once they run out).
+        opens: VecDeque<u32>,
         judged_at: Vec<i32>,
         control: Control,
         /// Pressed once this many turns ran.
@@ -5833,6 +5996,7 @@ mod after_pass_tests {
             bad: vec![],
             tests: BTreeMap::new(),
             verdicts: VecDeque::new(),
+            opens: VecDeque::new(),
             judged_at: vec![],
             control: Control::Go,
             press: None,
@@ -5945,6 +6109,7 @@ mod after_pass_tests {
                 model: None,
                 same_agent: false,
                 cost_usd: 0.1,
+                open: self.opens.pop_front(),
             })
         }
     }
@@ -6170,18 +6335,21 @@ mod after_pass_tests {
         assert_eq!(host.prompts.len(), 3);
         assert!(record.improvements.is_empty(), "what does not reach the goal is not polished");
 
-        // The person goes on: a refusal asks for a repair again, and three more pause it again.
+        // The person goes on: what the judge last found is repaired at once (MC-459), without checking and judging the same files
+        // again first, and three more refusals pause it again.
         record.state = LoopState::Running;
-        let mut host = folder(&[4, 5]);
+        let mut host = folder(&[4, 5, 6]);
         host.now = 3;
         host.verdicts = VecDeque::from([Verdict::NotMet; 3]);
         run(&mut host, &mut record, Start::Check);
         assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("judgeRejected")));
-        assert_eq!((host.prompts.len(), record.judgements.len()), (2, 6));
+        assert_eq!(host.prompts[0], "judge 4/10: reason 3", "the first turn repairs what the last judge found");
+        assert_eq!(host.judged_at, [4, 5, 6], "the files the pause left are not judged again");
+        assert_eq!((host.prompts.len(), record.judgements.len()), (3, 6));
         record.state = LoopState::Running;
-        let mut host = folder(&[6]);
-        host.now = 5;
-        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::Met]);
+        let mut host = folder(&[7]);
+        host.now = 6;
+        host.verdicts = VecDeque::from([Verdict::Met]);
         record.improve = None;
         run(&mut host, &mut record, Start::Check);
         assert_eq!((record.state, record.pause_reason.clone()), (LoopState::Passed, None));
@@ -6192,6 +6360,113 @@ mod after_pass_tests {
         record.limits.max_iterations = 2;
         run(&mut host, &mut record, goal());
         assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::MaxIterations)));
+    }
+
+    #[test]
+    fn a_judge_finding_less_missing_each_time_is_progress_not_a_refusal_to_pause_on() {
+        // MC-459: 4, 3, 2 parts still missing: three "no"s, but each one fewer, so the loop goes on repairing.
+        let mut host = folder(&[1, 2, 3, 4]);
+        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::NotMet, Verdict::NotMet, Verdict::Met]);
+        host.opens = VecDeque::from([4, 3, 2, 0]);
+        let mut record = record(&[], 0, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.pause_reason.clone()), (LoopState::Passed, None));
+        assert_eq!(host.judged_at, [1, 2, 3, 4]);
+        assert_eq!(record.judgements.iter().map(|j| j.open).collect::<Vec<_>>(), [Some(4), Some(3), Some(2), Some(0)]);
+
+        // The same count again is no progress: counted from there.
+        let mut host = folder(&[1, 2, 3, 4]);
+        host.verdicts = VecDeque::from([Verdict::NotMet; 4]);
+        host.opens = VecDeque::from([4, 3, 3, 3]);
+        let mut record = self::record(&[], 0, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("judgeRejected")));
+        assert_eq!(record.judgements.len(), 4, "3 → 3 → 3 is three refusals in a row");
+
+        // Without counts (an older judge), three in a row pause it as before.
+        let judgements = |opens: &[Option<u32>]| {
+            let mut record = self::record(&[], 0, true);
+            record.judgements = opens
+                .iter()
+                .map(|open| Judgement {
+                    at: String::new(),
+                    verdict: Verdict::NotMet,
+                    reason: String::new(),
+                    agent: None,
+                    model: None,
+                    same_agent: false,
+                    cost_usd: 0.0,
+                    open: *open,
+                })
+                .collect();
+            rejections(&record)
+        };
+        assert_eq!(judgements(&[None, None, None]), 3);
+        assert_eq!(judgements(&[Some(5), None, Some(1)]), 3, "a count beside a missing one says nothing");
+        assert_eq!(judgements(&[Some(5), Some(4), Some(4)]), 2);
+        assert_eq!(judgements(&[Some(2), Some(4)]), 2, "more missing is no progress");
+    }
+
+    #[test]
+    fn a_second_refusal_with_no_new_test_asks_for_one_first() {
+        // MC-460: the repair the judge's first "no" asked for added no test, and the judge said no again.
+        let mut host = folder(&[1, 2, 3]);
+        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::NotMet, Verdict::Met]);
+        host.tests = BTreeMap::from([(1, 5), (2, 5), (3, 6)]);
+        let mut record = record(&[], 0, true);
+        let words = PromptWords { judge_no_test: "test first".into(), ..words() };
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(drive(&mut host, &mut record, goal(), &words));
+        assert_eq!(record.state, LoopState::Passed);
+        assert_eq!(host.prompts[1], "judge 2/10: reason 1", "the first refusal: no word yet");
+        assert_eq!(host.prompts[2], "judge 3/10: reason 2\n\ntest first");
+
+        // A test was added: no word.
+        let mut host = folder(&[1, 2, 3]);
+        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::NotMet, Verdict::Met]);
+        let mut record = self::record(&[], 0, true);
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(drive(&mut host, &mut record, goal(), &words));
+        assert_eq!(host.prompts[2], "judge 3/10: reason 2");
+    }
+
+    #[test]
+    fn criteria_for_the_changed_projects_are_added_once_and_capped() {
+        let area = |cmd: &str, cwd: Option<&str>| {
+            let mut c = command_criterion("x", cmd);
+            c.check.cwd = cwd.map(str::to_string);
+            c.status = CriterionStatus::Passed;
+            c
+        };
+        let mut record = record(&[], 0, false);
+        // `npm test` at the root runs already (c1): only the one in web is new.
+        assert!(add_area_criteria(
+            &mut record,
+            vec![area("npm test", None), area("npm  test", Some("web")), area("npm test", Some("web/"))]
+        ));
+        let ids: Vec<_> = record.criteria.iter().map(|c| (c.id.as_str(), c.check.cwd.as_deref(), c.status)).collect();
+        assert_eq!(ids, [("c1", None, CriterionStatus::Pending), ("area1", Some("web"), CriterionStatus::Pending)]);
+        assert!(!add_area_criteria(&mut record, vec![area("npm test", Some("web"))]), "added once");
+        let mut checklist = area("", Some("a"));
+        checklist.check.kind = CheckKind::Checklist;
+        assert!(!add_area_criteria(&mut record, vec![checklist, area("  ", Some("b"))]), "only commands");
+        let found: Vec<_> = (0..9).map(|n| area("npm test", Some(&format!("p{n}")))).collect();
+        assert!(add_area_criteria(&mut record, found));
+        let areas: Vec<_> = record.criteria.iter().filter(|c| is_area(&c.id)).map(|c| c.id.clone()).collect();
+        assert_eq!(areas, ["area1", "area2", "area3", "area4"], "at most {MAXIMUM_AREA_CRITERIA}");
+        assert!(!is_area("areas") && !is_area("area") && is_area("area12"));
+    }
+
+    #[test]
+    fn a_judges_count_of_what_is_missing_and_its_unknown_are_read_apart() {
+        let answer = "Two parts are missing.\n**OPEN: 2**\nVERDICT: NOT_MET";
+        assert_eq!(read_open(answer), Some(2));
+        assert_eq!(read_verdict(answer), Some((false, "Two parts are missing.".into())), "the count is no part of the reason");
+        assert_eq!(read_open("OPEN: 1\nOPEN: 2"), None, "two counts say nothing");
+        assert_eq!(read_open("OPEN: many"), None);
+        assert_eq!(read_open("open: 0."), Some(0));
+        assert_eq!(read_unknown("could not run git\nVERDICT: UNKNOWN").as_deref(), Some("could not run git"));
+        assert_eq!(read_unknown("VERDICT: UNKNOWN\nVERDICT: MET"), None, "a verdict beside it decides");
+        assert_eq!(read_unknown("VERDICT: NOT_MET"), None);
+        assert_eq!(read_verdict("could not run git\nVERDICT: UNKNOWN"), None);
     }
 
     #[test]
@@ -6662,6 +6937,7 @@ mod after_pass_tests {
                     model: None,
                     same_agent: false,
                     cost_usd: 0.05,
+                    open: None,
                 })
             }
         }

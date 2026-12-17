@@ -256,6 +256,7 @@ impl LoopHost for L5TestHost {
             model: Some("gpt-5".into()),
             same_agent: false,
             cost_usd: 0.05,
+            open: None,
         })
     }
 }

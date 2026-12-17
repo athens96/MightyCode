@@ -944,6 +944,7 @@ mod tests {
             model: None,
             same_agent: false,
             cost_usd: 0.05,
+            open: None,
         });
         let mut judge_no = judge_met.clone();
         judge_no.judgements[0].verdict = Verdict::NotMet;

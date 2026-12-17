@@ -71,6 +71,7 @@ impl LoopHost for Host {
             model: None,
             same_agent: false,
             cost_usd: 0.0,
+            open: None,
         })
     }
 }

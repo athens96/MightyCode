@@ -87,6 +87,7 @@ impl LoopHost for L5CheckHost {
             model: Some("gpt-5".into()),
             same_agent: false,
             cost_usd: 0.02,
+            open: None,
         })
     }
 }

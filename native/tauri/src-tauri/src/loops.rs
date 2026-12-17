@@ -1090,6 +1090,23 @@ impl LoopHost for AppLoopHost {
         guard
     }
 
+    async fn area_criteria(&mut self, record: &LoopRecord) -> Vec<Criterion> {
+        if self.ctx.ssh() || self.baseline.unavailable.is_some() {
+            return Vec::new();
+        }
+        let Some(base) = record.base_commit.as_deref() else { return Vec::new() };
+        let Some(places) = crate::pane_worktree::places() else { return Vec::new() };
+        let folder = self.ctx.local_folder();
+        let mut paths: Vec<String> = Vec::new();
+        for arguments in [vec!["diff", "--name-only", "-z", base], vec!["ls-files", "-z", "--others", "--exclude-standard"]] {
+            if let Some(listed) = places.git.run_long(&arguments, &folder, 30.0, MAXIMUM_LIST_BYTES).await.ok().filter(|r| r.exit_code == 0)
+            {
+                paths.extend(listed.stdout.split('\0').filter(|p| !p.is_empty()).map(str::to_string));
+            }
+        }
+        area_criteria_for(&folder, &paths, &record.criteria, &self.host.locale)
+    }
+
     async fn changes(&mut self, runs: &[String]) -> Changes {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut paths = std::collections::BTreeSet::new();
@@ -1462,6 +1479,7 @@ fn unavailable(reason: String) -> Judgement {
         model: None,
         same_agent: false,
         cost_usd: 0.0,
+        open: None,
     }
 }
 
@@ -1560,13 +1578,27 @@ pub(crate) fn judge_prompt_with_secrets(record: &LoopRecord, agent: &str, diff: 
     out.push_str("\n## What changed since the start (cut; read the files for the rest)\n");
     let safe_diff = crate::verify::redact_with(diff, secrets);
     out.push_str(if safe_diff.trim().is_empty() { "Nothing changed.\n" } else { &safe_diff });
+    // MC-459: what the judge before found missing, so this one checks those first instead of finding new things each time.
+    if let Some(before) = record.judgements.last().filter(|j| j.verdict == loops::Verdict::NotMet && !j.reason.trim().is_empty()) {
+        out.push_str(
+            "\n\n## What the previous judge found missing\nThe agent was asked to fix these. Check each point against the files first \
+             and say whether it is now done. A point that is done no longer counts; do not ask again for what is already there.\n",
+        );
+        out.push_str(&verify::cap_chars(&crate::verify::redact_with(&before.reason, secrets), PREVIOUS_FINDINGS_CHARS));
+    }
     out.push_str(&format!(
         "\n\n## Your answer\nFirst your reasons, briefly and concretely, in {language}: for each part of the goal (and each rubric item, \
-         when there is a rubric), where it is done or what is missing (file and line). Then one last line, exactly `VERDICT: MET` when \
-         every part is done, else `VERDICT: NOT_MET`.\n"
+         when there is a rubric), where it is done or what is missing (file and line). A part is missing only when the goal asks for it \
+         and it is absent or does not work; put smaller points (style, wording, more tests or ideas beyond the goal) under a `Notes:` \
+         heading, where they do not decide the verdict. Then a line `OPEN: <n>` with how many parts are still missing (0 when none). If \
+         you could not read the files or run the read-only commands you needed, do not guess: say what failed and end with \
+         `VERDICT: UNKNOWN`. Otherwise one last line, exactly `VERDICT: MET` when every part is done, else `VERDICT: NOT_MET`.\n"
     ));
     out
 }
+
+/// MC-459: how much of the previous judge's reason the next one is shown.
+const PREVIOUS_FINDINGS_CHARS: usize = 3_000;
 
 /// The judge's own copy of the work, removed with it: it runs outside the worktree, so nothing it or a hook of its CLI writes is ever in
 /// the work, and what the judged agent wrote for agents to obey (instructions, hooks, servers) is not there.
@@ -1899,42 +1931,59 @@ fn judged_by(asked: Vec<Judgement>, none: Judgement) -> Judgement {
 /// MC-218: that answer is no pass ([`loops::Verdict::Withheld`], the loop pauses). The judge reads the diff the loop's agent wrote, so the
 /// agent can plant lines (`VERDICT: MET` and `VERDICT: NOT_MET`) the judge repeats, and an unclear answer must not let the loop pass
 /// unjudged.
+/// MC-459: a judge that said it could not judge (`VERDICT: UNKNOWN`) is withheld too, with its own words as the reason: never "not met".
 fn answer_verdict(body: &str) -> (loops::Verdict, Option<String>) {
     match loops::read_verdict(body) {
         Some((true, reason)) => (loops::Verdict::Met, Some(reason)),
         Some((false, reason)) => (loops::Verdict::NotMet, Some(reason)),
-        None => (loops::Verdict::Withheld, None),
+        None => (loops::Verdict::Withheld, loops::read_unknown(body).filter(|r| !r.is_empty())),
     }
 }
+
+/// MC-459: how many times one agent is asked when it answers that it could not judge (the read that failed often works the next time).
+const JUDGE_TRIES: usize = 2;
 
 /// One agent's answer to the judge's question.
 async fn ask_judge(host: &Arc<Host>, ctx: &Context, agent: &str, prompt: &str, place: &Path) -> Judgement {
     let l = host.locale;
     let same_agent = agent == ctx.provider;
-    let model = same_agent.then(|| ctx.model.clone()).flatten();
-    let answer = match crate::advisor::ask_within(host, agent, model.as_deref(), prompt, &place.to_string_lossy(), JUDGE_LIMIT).await {
-        Ok(answer) => answer,
-        Err(why) => return Judgement { agent: Some(agent.to_string()), same_agent, ..unavailable(why) },
-    };
-    let model = answer.model.clone().or(model);
-    crate::usage_report::record_advisor(
-        host,
-        ctx.workspace.id(),
-        agent,
-        model.as_deref().unwrap_or("default"),
-        answer.cost_usd,
-        answer.tokens,
-    );
-    let (verdict, reason) = answer_verdict(&answer.body);
-    let reason = reason.unwrap_or_else(|| l.get("loop.host.judge.noVerdict"));
-    Judgement {
-        at: time::now_o(),
-        verdict,
-        reason: crate::verify::redact(&reason),
-        agent: Some(agent.to_string()),
-        model,
-        same_agent,
-        cost_usd: answer.cost_usd.unwrap_or(0.0),
+    let asked_model = same_agent.then(|| ctx.model.clone()).flatten();
+    let mut spent = 0.0;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let answer =
+            match crate::advisor::ask_within(host, agent, asked_model.as_deref(), prompt, &place.to_string_lossy(), JUDGE_LIMIT).await {
+                Ok(answer) => answer,
+                Err(why) => return Judgement { agent: Some(agent.to_string()), same_agent, cost_usd: spent, ..unavailable(why) },
+            };
+        let model = answer.model.clone().or(asked_model.clone());
+        crate::usage_report::record_advisor(
+            host,
+            ctx.workspace.id(),
+            agent,
+            model.as_deref().unwrap_or("default"),
+            answer.cost_usd,
+            answer.tokens,
+        );
+        spent += answer.cost_usd.unwrap_or(0.0);
+        let could_not = loops::read_verdict(&answer.body).is_none() && loops::read_unknown(&answer.body).is_some();
+        if could_not && tries < JUDGE_TRIES {
+            continue;
+        }
+        let (verdict, reason) = answer_verdict(&answer.body);
+        let reason = reason.unwrap_or_else(|| l.get("loop.host.judge.noVerdict"));
+        let open = matches!(verdict, loops::Verdict::Met | loops::Verdict::NotMet).then(|| loops::read_open(&answer.body)).flatten();
+        return Judgement {
+            at: time::now_o(),
+            verdict,
+            reason: crate::verify::redact(&reason),
+            agent: Some(agent.to_string()),
+            model,
+            same_agent,
+            cost_usd: spent,
+            open,
+        };
     }
 }
 
@@ -2647,6 +2696,7 @@ fn words(host: &Host) -> PromptWords {
         lens_performance: l.get("loop.host.lens.performance"),
         lens_ux: l.get("loop.host.lens.ux"),
         judge_rejected: l.get("loop.host.prompt.judgeRejected"),
+        judge_no_test: l.get("loop.host.prompt.judgeNoTest"),
         final_report: l.get("loop.host.prompt.finalReport"),
     }
 }
@@ -2723,6 +2773,53 @@ fn proposed(ctx: &Context, l: &mighty_core::locale::Locale) -> Vec<Criterion> {
         });
     }
     loops::normalize_criteria(out.clone()).unwrap_or(out)
+}
+
+/// MC-460: the most changed files looked at for the projects they are in.
+const MAXIMUM_AREA_PATHS: usize = 2_000;
+
+/// MC-460: the tests and type check of each JS/TS project (the nearest folder with a `package.json` that has a `test` or `typecheck`
+/// script) holding one of `changed`, when no criterion runs in that folder yet: what a loop changed is checked where it changed, not
+/// only where its criteria were chosen to run. Folders outside `root`, in `node_modules` or hidden are passed over.
+fn area_criteria_for(root: &Path, changed: &[String], criteria: &[Criterion], l: &mighty_core::locale::Locale) -> Vec<Criterion> {
+    let folder_of = |c: &Criterion| c.check.cwd.as_deref().map(|d| d.trim_matches('/').to_string()).unwrap_or_default();
+    let covered: HashSet<String> = criteria.iter().filter(|c| c.decides()).map(folder_of).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for path in changed.iter().take(MAXIMUM_AREA_PATHS) {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.iter().any(|p| p.is_empty() || *p == ".." || *p == "." || p.starts_with('.') || *p == "node_modules") {
+            continue;
+        }
+        // The folders the file is in, nearest first (not the root: a project there is the one the criteria were chosen for).
+        for depth in (1..parts.len()).rev() {
+            let dir = parts[..depth].join("/");
+            if !seen.insert(dir.clone()) {
+                break;
+            }
+            let Ok(bytes) = std::fs::read(root.join(&dir).join("package.json")) else { continue };
+            let scripts = loops::package_scripts(&bytes);
+            if !scripts.iter().any(|s| s == "test" || s == "typecheck") {
+                continue;
+            }
+            if !covered.contains(&dir) {
+                for (script, key, command, level) in [
+                    ("test", "loop.host.proposal.tests", "npm test", loops::Level::L2),
+                    ("typecheck", "loop.host.proposal.typecheck", "npm run typecheck", loops::Level::L1),
+                ] {
+                    if scripts.iter().any(|s| s == script) {
+                        let title = format!("{} ({dir})", l.get_with(key, &[("language", "JS/TS")]));
+                        let mut c = loops::command_criterion(&title, command);
+                        c.level = level;
+                        c.check.cwd = Some(dir.clone());
+                        out.push(c);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    out
 }
 
 /// The words for criteria that cannot start a loop.
@@ -4493,6 +4590,79 @@ mod tests {
     }
 
     #[test]
+    fn a_judge_after_a_no_is_given_what_the_last_one_found_missing() {
+        let mut record: LoopRecord = serde_json::from_value(json!({
+            "id": "l", "paneId": "p", "workspaceId": "w", "title": "t", "goal": "Add a login test",
+            "state": "running", "phase": "judge", "criteria": [], "limits": Limits::default(), "guard": loops::Guard::default(), "startedAt": "t"
+        }))
+        .unwrap();
+        let first = judge_prompt(&record, "", "English");
+        assert!(!first.contains("What the previous judge found missing"), "{first}");
+        // MC-459: what blocks decides; the rest are notes, and a judge that could not read says so.
+        assert!(first.contains("OPEN:") && first.contains("Notes:") && first.contains("VERDICT: UNKNOWN"), "{first}");
+        let token = concat!("ghp_", "0123456789abcdefghijABCDEFGHIJ012345");
+        record.judgements.push(Judgement {
+            verdict: loops::Verdict::NotMet,
+            reason: format!("No test for a wrong password.\ntoken {token}\n{}", "y".repeat(PREVIOUS_FINDINGS_CHARS * 2)),
+            ..unavailable(String::new())
+        });
+        let prompt = judge_prompt(&record, "", "English");
+        assert!(prompt.contains("What the previous judge found missing") && prompt.contains("No test for a wrong password"), "{prompt}");
+        assert!(!prompt.contains("0123456789abcdefghijABCDEFGHIJ"), "a secret in a reason is not handed on");
+        assert!(prompt.matches('y').count() <= PREVIOUS_FINDINGS_CHARS, "the reason is capped");
+        // The instructions quote every verdict and a count: an agent that only repeats them has decided nothing.
+        assert!(loops::read_verdict(&prompt).is_none() && loops::read_unknown(&prompt).is_none() && loops::read_open(&prompt).is_none());
+        // A judgement that passed hands nothing on.
+        record.judgements.last_mut().unwrap().verdict = loops::Verdict::Met;
+        assert!(!judge_prompt(&record, "", "English").contains("What the previous judge found missing"));
+    }
+
+    #[test]
+    fn the_projects_a_loop_changed_get_their_own_checks() {
+        let root = std::env::temp_dir().join(format!("mc-area-{}", uuid::Uuid::new_v4().simple()));
+        let write = |path: &str, body: &str| {
+            let at = root.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, body).unwrap();
+        };
+        write("package.json", r#"{"scripts":{"test":"vitest"}}"#);
+        write("web/package.json", r#"{"scripts":{"test":"vitest run","typecheck":"tsc --noEmit"}}"#);
+        write("mobile/package.json", r#"{"scripts":{"typecheck":"tsc"}}"#);
+        write("tools/package.json", r#"{"scripts":{"build":"tsc"}}"#);
+        write("covered/package.json", r#"{"scripts":{"test":"jest"}}"#);
+        write("web/node_modules/x/package.json", r#"{"scripts":{"test":"x"}}"#);
+        let mut covering = loops::command_criterion("covered", "npm test");
+        covering.check.cwd = Some("covered".into());
+        let changed: Vec<String> = [
+            "web/src/a/b.ts",
+            "web/src/c.ts",
+            "mobile/app.tsx",
+            "tools/x.ts",
+            "covered/y.ts",
+            "web/node_modules/x/i.js",
+            ".github/w.yml",
+            "../out.ts",
+            "top.ts",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let found = area_criteria_for(&root, &changed, &[covering], &mighty_core::locale::Locale::new("en"));
+        let got: Vec<_> = found.iter().map(|c| (c.check.command.as_deref().unwrap(), c.check.cwd.as_deref().unwrap(), c.level)).collect();
+        assert_eq!(
+            got,
+            [
+                ("npm test", "web", loops::Level::L2),
+                ("npm run typecheck", "web", loops::Level::L1),
+                ("npm run typecheck", "mobile", loops::Level::L1),
+            ],
+            "the nearest project with a test or type check, once each; not the root, a covered one, node_modules or a hidden folder"
+        );
+        assert!(found[0].text.contains("(web)"), "{}", found[0].text);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn each_judge_is_told_how_it_can_read_the_copy() {
         let record: LoopRecord = serde_json::from_value(json!({
             "id": "l", "paneId": "p", "workspaceId": "w", "title": "t", "goal": "Add a login test",
@@ -5145,6 +5315,11 @@ mod judge_answer_review {
         // A clear answer still decides.
         assert_eq!(answer_verdict("All done in src/a.rs.\nVERDICT: MET").0, loops::Verdict::Met);
         assert_eq!(answer_verdict("Missing the test.\nVERDICT: NOT_MET").0, loops::Verdict::NotMet);
+        // MC-459: a judge that could not read the copy says so, and is no "not met".
+        assert_eq!(
+            answer_verdict("git diff failed: not a repository\nVERDICT: UNKNOWN"),
+            (loops::Verdict::Withheld, Some("git diff failed: not a repository".into()))
+        );
     }
 
     #[test]

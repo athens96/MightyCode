@@ -32,12 +32,12 @@ In Settings, open the {{ui:settings.nav.general}} tab › {{ui:settings.agents.s
 The {{ui:loop.ui.create.title}} sheet asks for these.
 
 - **{{ui:loop.ui.create.goal}}**: write what the agent should finish, as you would in a request.
-- **Done criteria**: the check commands that must all pass. If the workspace has an approved `.mighty.yaml` verify, its commands are proposed; otherwise the test, type check, lint and build commands found in the folder are. Tick the ones to use, and add a missing one under {{ui:loop.ui.create.addCommand}} with a description, the command to run, and where to run it. A loop needs at least one command that can run.
+- **Done criteria**: the check commands that must all pass. If the workspace has an approved `.mighty.yaml` verify, its commands are proposed; otherwise the test, type check, lint and build commands found in the folder are. Tests and the type check start ticked. Tick the ones to use, and add a missing one under {{ui:loop.ui.create.addCommand}} with a description, the command to run, and where to run it. A loop needs at least one command that can run.
 - **{{ui:loop.ui.create.where}}**: choose {{ui:loop.ui.create.workspace}}, {{ui:loop.ui.create.agent}} and {{ui:loop.ui.create.model}}. Where no worktree can be made (the folder is not a git repository, or has no branch), the loop does not start.
 - **{{ui:loop.ui.create.limits}}**: {{ui:loop.ui.create.maxIterations}} is 1–50 (10 by default), and reaching it ends the loop. {{ui:loop.ui.create.maxMinutes}} is 1–1440 (360 by default); past it the app only tells you, and the loop keeps running.
 - **{{ui:loop.ui.create.after}}**: choose what else to do after the criteria pass ([After a pass](#after)).
 
-Pressing start locks the criteria as they are. They cannot be changed while the loop runs.
+Pressing start locks the criteria as they are. They cannot be changed while the loop runs. When the bot changes files in a JS/TS project no criterion runs in (a folder whose `package.json` has a `test` or `typecheck` script), the app adds that folder's tests and type check to the criteria itself (up to 4). Criteria added this way are marked {{ui:loop.ui.criteria.area}}.
 
 ## Checks and the guard {#checks}
 After each of the bot's turns the app runs the criteria's commands itself, and exit code 0 is a pass. A test command that ran no test at all fails. Before a failed criterion goes back to the bot, it is run once more; if it passes then, it is marked as a flaky check and counts as passed.
@@ -67,7 +67,7 @@ Past the time warning you only see that the loop has been running long. It does 
 - {{ui:loop.ui.action.resume}}: checks the folder as it is first, then goes on with a repair iteration if a criterion fails. You may fix things yourself in the bot's pane while it is paused, then continue.
 - {{ui:loop.ui.action.stop}}: stops at once. The changes so far stay in the worktree.
 
-A loop may also pause itself: when a check command ran out of time twice, when the independent judge said no three times, when the agent reached its usage limit, or when you quit the app. The detail says why and what to do next, and {{ui:loop.ui.action.resume}} continues it. Quitting the app does not end a loop; it stays paused.
+A loop may also pause itself: when a check command ran out of time twice, when the independent judge said no three times in a row (while each judgement finds fewer parts missing, the loop keeps repairing instead), when the agent reached its usage limit, or when you quit the app. The detail says why and what to do next, and {{ui:loop.ui.action.resume}} continues it. Quitting the app does not end a loop; it stays paused.
 
 A loop ends without passing when it reaches the iteration limit, the same failure happens twice, a criterion's command cannot run in this folder, or the worktree could not be prepared. Passing the daily budget only warns you; it never stops a loop.
 
@@ -82,7 +82,7 @@ A finished loop's detail shows a {{ui:loop.ui.why.title}} card: which criterion'
 Two things can be chosen under {{ui:loop.ui.create.after}} when you start.
 
 - **{{ui:loop.ui.create.improve}}**: for each lens you choose among {{ui:loop.ui.lens.security}}, {{ui:loop.ui.lens.correctness}}, {{ui:loop.ui.lens.performance}} and {{ui:loop.ui.lens.ux}}, the bot works one more turn and every criterion is checked again. If a check fails, only that improvement is undone, so the passing state is kept.
-- **{{ui:loop.ui.create.judge}}**: after the criteria pass, another agent reads the goal and the changes, read-only, and judges whether the goal was met. If it says no, its reason goes into another repair iteration. With {{ui:loop.ui.create.judgeAuto}}, the goal and the changes (lines that look like secrets are masked) may be sent to an agent from a different company than the one that did the work. Choose {{ui:loop.ui.create.judgeOff}} to send nothing.
+- **{{ui:loop.ui.create.judge}}**: after the criteria pass, another agent reads the goal and the changes, read-only, and judges whether the goal was met. If it says no, its reason goes into another repair iteration, which is asked to add a test that shows each finding first. The next judge checks the previous judge's findings first, and small points the goal does not ask for are listed as notes that do not decide the verdict. A judge that says it could not read the files counts as no judgement, not as a no, and pauses the loop. Resuming a loop paused after three refusals repairs the last findings at once. With {{ui:loop.ui.create.judgeAuto}}, the goal and the changes (lines that look like secrets are masked) may be sent to an agent from a different company than the one that did the work. Choose {{ui:loop.ui.create.judgeOff}} to send nothing.
 - **{{ui:loop.ui.create.rubric}}**: optional items, one per line, for the judge to check as part of the goal. They are saved with the loop when it starts, so the bot doing the work cannot change them, and they are not sent when judging is off.
 
 ## Reading the result and merging {#finish}
