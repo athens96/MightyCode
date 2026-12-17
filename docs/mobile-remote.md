@@ -310,7 +310,7 @@ MobileMighty {
   style: "cli" | "ouroboros",
   styleId: string,                                                       // 아래 "스타일" 절
   runs: [{ id, input, title?, status, blocks: [MobileBlock], result?, noticeRun?: true, backgroundWaiting?: number,
-           resultFiles?: [{ path, line?: number }], resultEntryId?: string,
+           resultFiles?: [{ path, line?: number }], resultFolder?: string, resultEntryId?: string,
            returning?, advisor? }],                                         // 최근 20개 실행, 시간순. returning·advisor는 아래 "역할 보기"(roles=1로 물었을 때만)
                                              // noticeRun(선택, 추가 필드)은 끝난 백그라운드 작업에 Claude가 답한 실행(알림 실행)에만 실리는 `true`.
                                              //   요청이 아니므로 요청 번호를 세지 않는다. 아래 "백그라운드 작업과 알림 실행" 절
@@ -337,6 +337,10 @@ MobileMighty {
                                              //   결과 카드를 그리는 이전 실행에도 목록이 남는다. 이전 실행은 최근 20개 실행 범위에서 최신순으로 합계 50개까지다.
                                              //   path는 실행 폴더 기준으로 "/"로 이은 상대 경로다. 워크트리 창은 목록과 미리보기 모두 해당 워크트리를 쓴다.
                                              //   아래 "파일" 절의 `GET /m1/workspaces/{id}/file?path=`에 넘길 때 `changes=1`과 원래 창·실행 id를 붙인다.
+                                             // resultFolder(선택, MC-429)는 목록을 확인한 폴더(그 창의 실행 폴더)의 표식이다. 경로의 SHA-256 앞 8바이트를
+                                             //   16자리 소문자 16진수로 쓴 것(`mighty_graph::view::mobile::folder_mark`)이며 resultFiles가 있을 때만 싣는다.
+                                             //   결과 링크를 열 때 `folder`로 되돌려 보내면, 그사이 창이 다른 폴더로 옮겨 갔을 때(워크트리 병합 뒤 등)
+                                             //   호스트가 그 폴더의 같은 이름 파일을 열지 않고 404 notFound로 답한다.
                                              //   line은 답변의 `경로:3` 또는 `경로#L3`과 같은 표기에서 읽은 양의 정수 줄 번호다. 파일명 자체가 일치하면 파일명을 우선한다.
                                              //   호스트는 실행 창마다 `ResultFilesMemo`로 실행 id별 결과를 보관한다. 작업 폴더·결과 항목·최종 답변이 그대로면
                                              //   다음 조회에서 디스크를 다시 읽지 않는다. 조회 대상에서 빠진 실행은 캐시에서도 빠진다. 롱 폴 요약값을 계산할 때는
@@ -345,7 +349,8 @@ MobileMighty {
                                              //   더 보기를 누르면 나머지가 보인다. 행을 누르면 원래 실행의 파일 미리보기가 열린다.
                                              // resultEntryId(선택)는 파일 목록에 대응하는 대화 기록의 assistant 항목 id다. 최종 답변 원문이 일치할 때만 보낸다.
                                              //   진행 메시지·부분 답변·그래프 전용 결과는 제외한다. 구버전 호스트는 이 필드와 이전 실행의 파일 목록을 보내지 않는다.
-                                             //   세션 응답이 992 KiB를 넘으면 이전 실행의 파일 목록과 resultEntryId를 생략한다. 최신 요청과 후속 알림의 파일 목록은
+                                             //   세션 응답이 992 KiB를 넘으면 이전 실행의 파일 목록(과 resultFolder)을 생략하고, 최신 요청과 후속 알림까지
+                                             //   모든 실행의 resultEntryId를 생략한다. 최신 요청과 후속 알림의 파일 목록과 resultFolder는
                                              //   유지한다. 그래도 한도를 넘으면 기존과 같이 413을 반환한다.
   panel?: MobileStylePanel,                                              // 아래 "스타일" 절
   ouroboros?: { phase, ready: boolean, takesText: [skill], next: [{ skill, title, help }], all: [{ skill, title, help }] },
@@ -571,7 +576,7 @@ MobileFilePreview {
   changes?: FileChanges
 }
 
-GET /m1/workspaces/{id}/file?path=<상대 경로>&changes=1[&session=<창 id>&run=<실행 id>]
+GET /m1/workspaces/{id}/file?path=<상대 경로>&changes=1[&session=<창 id>&run=<실행 id>[&folder=<resultFolder>]]
 FileChanges {
   base: "run" | "head",     // run: 그 실행이 파일을 처음 바꾸기 전 원본, head: git HEAD
   runId?: string,           // base가 run일 때 그 실행
@@ -611,7 +616,7 @@ FileChanges {
 
 `files` capability가 없는 호스트에는 두 라우트가 없으므로(404) 휴대폰은 `파일` 버튼을 보이지 않는다.
 
-**변경사항 (`fileChanges`).** `capabilities`에 `"fileChanges"`가 있는 호스트(Mac·Windows)만 `file`에 `changes=1`을 받는다. 그때 `source`·`markdown` 미리보기에 `changes`가 붙고(diff가 없으면 — 저장소 밖, 바이너리, 한도 초과 — 붙지 않는다), 이미지·`unsupported`에는 붙지 않는다. `session`(창 id)과 `run`(그 창 그래프의 실행 id)은 선택이고 `changes=1`과만 쓴다: `run`이 있으면 그 실행의 원본만, 없으면 그 창에서 그 파일을 잡은 가장 최근 실행의 원본, 원본이 없으면 HEAD다. 결과 링크처럼 `session`과 `run`이 모두 있을 때 창이 닫혔거나 다른 워크스페이스에 속하면 `404 notFound`로 응답한다. 원래 작업 폴더를 확인할 수 없을 때도 같은 오류를 보내며 워크스페이스의 동명 파일을 대신 열지 않는다. `session`만 지정한 경우 해당 워크스페이스의 창이 아니면 원본을 쓰지 않는다(HEAD만). 위임된 하위 창이면 그 창의 워크트리 폴더(원본을 잡은 곳)에서 같은 상대 경로의 파일과 비교한다. diff는 한꺼번에 쌓이지 않게 Windows는 파일 라우트의 자리 둘 안에서, Mac은 이미지와 같은 미리보기 자리(`superseded` 규칙도 같다)를 잡고 만든다. `run`에 배경 알림 실행의 id를 주면 그 원래 실행으로 찾는다. 경로 검사·오류 코드는 위 `file`과 같다. `changes`가 `1`이 아니거나, `changes=1` 없이 `session`·`run`이 오거나, 둘이 id 형식이 아니거나, `files`에 오면 400. 응답 한도 768 KiB를 넘으면 텍스트와 `changes`의 덩어리 줄을 4분의 1씩 함께 잘라 둘 다 `truncated: true`로 보낸다. 기준·diff 규칙과 원본 보관은 [mighty-mode.md](mighty-mode.md) "변경사항 | 전체 보기", 같은 diff를 `native/contracts/fixtures/file-diff.json`으로 검사한다. 휴대폰은 `filePreview(workspaceId, path, signal, { session?, run? })`로 묻는다(`mobile/src/api/client.ts`). 파일 화면(`app/host/[hostId]/workspace/[workspaceId]/file.tsx`)은 호스트가 `fileChanges`를 알릴 때만 `changes=1`을 붙이고, 결과 파일 목록에서 연 때는 경로 매개변수 `session`(그 창 id)과 `run`(목록이 붙은 `MobileMightyRun.id`, `resultFileRoute`)을 함께 보낸다. 파일 브라우저에서 연 때는 둘 다 없다. 변경 묶음이 있으면 머리에 **변경사항 | 전체 보기** 칩이 생기고 변경사항부터 보이며(`components/diff-view.tsx`), 모양은 데스크톱과 같다([mighty-mode.md](mighty-mode.md) "변경사항 | 전체 보기"의 화면).
+**변경사항 (`fileChanges`).** `capabilities`에 `"fileChanges"`가 있는 호스트(Mac·Windows)만 `file`에 `changes=1`을 받는다. 그때 `source`·`markdown` 미리보기에 `changes`가 붙고(diff가 없으면 — 저장소 밖, 바이너리, 한도 초과 — 붙지 않는다), 이미지·`unsupported`에는 붙지 않는다. `session`(창 id)과 `run`(그 창 그래프의 실행 id)은 선택이고 `changes=1`과만 쓴다: `run`이 있으면 그 실행의 원본만, 없으면 그 창에서 그 파일을 잡은 가장 최근 실행의 원본, 원본이 없으면 HEAD다. 결과 링크처럼 `session`과 `run`이 모두 있을 때 창이 닫혔거나 다른 워크스페이스에 속하면 `404 notFound`로 응답한다. 원래 작업 폴더를 확인할 수 없을 때도 같은 오류를 보내며 워크스페이스의 동명 파일을 대신 열지 않는다. `folder`(MC-429, 선택)는 그 실행 목록의 `resultFolder`이며 `session`·`run`과 함께만 쓴다(16자리 16진수가 아니거나 둘 중 하나가 없으면 400). 지금 창의 실행 폴더 표식과 다르면 — 목록을 확인한 뒤 창이 다른 폴더로 옮겨 갔다 — `404 notFound`다. `folder`가 없는 예전 휴대폰의 요청은 창의 지금 폴더에서 연다. `session`만 지정한 경우 해당 워크스페이스의 창이 아니면 원본을 쓰지 않는다(HEAD만). 위임된 하위 창이면 그 창의 워크트리 폴더(원본을 잡은 곳)에서 같은 상대 경로의 파일과 비교한다. diff는 한꺼번에 쌓이지 않게 Windows는 파일 라우트의 자리 둘 안에서, Mac은 이미지와 같은 미리보기 자리(`superseded` 규칙도 같다)를 잡고 만든다. `run`에 배경 알림 실행의 id를 주면 그 원래 실행으로 찾는다. 경로 검사·오류 코드는 위 `file`과 같다. `changes`가 `1`이 아니거나, `changes=1` 없이 `session`·`run`이 오거나, 둘이 id 형식이 아니거나, `files`에 오면 400. 응답 한도 768 KiB를 넘으면 텍스트와 `changes`의 덩어리 줄을 4분의 1씩 함께 잘라 둘 다 `truncated: true`로 보낸다. 기준·diff 규칙과 원본 보관은 [mighty-mode.md](mighty-mode.md) "변경사항 | 전체 보기", 같은 diff를 `native/contracts/fixtures/file-diff.json`으로 검사한다. 휴대폰은 `filePreview(workspaceId, path, signal, { session?, run?, folder? })`로 묻는다(`mobile/src/api/client.ts`). 파일 화면(`app/host/[hostId]/workspace/[workspaceId]/file.tsx`)은 호스트가 `fileChanges`를 알릴 때만 `changes=1`을 붙이고, 결과 파일 목록에서 연 때는 경로 매개변수 `session`(그 창 id)과 `run`(목록이 붙은 `MobileMightyRun.id`, `resultFileRoute`)을 함께 보내고, 그 실행에 `resultFolder`가 있으면 `folder`로 같이 보낸다. 파일 브라우저에서 연 때는 둘 다 없다. 변경 묶음이 있으면 머리에 **변경사항 | 전체 보기** 칩이 생기고 변경사항부터 보이며(`components/diff-view.tsx`), 모양은 데스크톱과 같다([mighty-mode.md](mighty-mode.md) "변경사항 | 전체 보기"의 화면).
 
 ### 보낼 대상 (askTargets)
 

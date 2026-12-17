@@ -27,6 +27,7 @@ use mighty_core::shell::DelegationChildRow;
 use mighty_core::wire;
 use mighty_delegation::request::DelegationName;
 use mighty_delegation::sidebar;
+use mighty_graph::view::mobile::folder_mark;
 use mighty_platform::BoxFuture;
 use mighty_run::model::ModelCatalog;
 use mighty_run::plan_mode::{self, PlanDecision};
@@ -205,6 +206,15 @@ fn object(write: impl FnOnce(&mut JsonOut)) -> String {
     out.finish()
 }
 
+/// `fileChanges`' arguments (`changes=1`): the pane and run whose originals count, each optional, and with both a result link's folder
+/// mark (MC-429).
+#[derive(Clone)]
+struct FileScope {
+    session: Option<String>,
+    run: Option<String>,
+    folder: Option<String>,
+}
+
 /// `OK()`.
 fn ok() -> MobileReply {
     reply(200, object(|o| o.prop_bool("ok", true)))
@@ -219,7 +229,8 @@ fn prop_value(out: &mut JsonOut, name: &str, value: Option<&Value>) {
 }
 
 /// MC-428: recover the previous payload size if history links would cost the phone its whole reply.
-/// The newest request and its notices carry `result` and keep their original lists.
+/// Every run loses its `resultEntryId`, the newest request's and its notices' too, so no answer in the log is tied to its files;
+/// the newest request and its notices carry `result` and keep their file lists (and the folder mark the lists go with) under it.
 fn omit_result_history(mighty: &mut Value) -> bool {
     let Some(runs) = mighty.get_mut("runs").and_then(Value::as_array_mut) else { return false };
     let mut changed = false;
@@ -227,6 +238,7 @@ fn omit_result_history(mighty: &mut Value) -> bool {
         changed |= run.remove("resultEntryId").is_some();
         if !run.contains_key("result") {
             changed |= run.remove("resultFiles").is_some();
+            run.remove("resultFolder");
         }
     }
     changed
@@ -1595,16 +1607,25 @@ impl Inner {
             (true, Some(_)) => return Err(unexpected()),
             _ => false,
         };
-        if query.iter().any(|(k, _)| k != "path" && !(changes && matches!(k.as_str(), "changes" | "session" | "run"))) {
+        if query.iter().any(|(k, _)| k != "path" && !(changes && matches!(k.as_str(), "changes" | "session" | "run" | "folder"))) {
             return Err(unexpected());
         }
         let session = query_get(query, "session");
         let run = query_get(query, "run");
-        if session.is_some_and(|s| !wire::identifier(s)) || run.is_some_and(|r| !wire::identifier(r)) {
+        // MC-429: the result list's folder mark, only with the pane and run of a result link.
+        let folder = query_get(query, "folder");
+        if session.is_some_and(|s| !wire::identifier(s))
+            || run.is_some_and(|r| !wire::identifier(r))
+            || folder.is_some_and(|f| session.is_none() || run.is_none() || f.len() != 16 || !f.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
             return Err(unexpected());
         }
         let relative = files::validated_path(query_get(query, "path"), listing, l)?;
-        let changes = changes.then(|| (session.map(str::to_string), run.map(str::to_string)));
+        let changes = changes.then(|| FileScope {
+            session: session.map(str::to_string),
+            run: run.map(str::to_string),
+            folder: folder.map(str::to_string),
+        });
         self.files(&workspace, relative, listing, device, changes, l).await.map(Some)
     }
 
@@ -1617,7 +1638,7 @@ impl Inner {
         relative: String,
         listing: bool,
         device: &str,
-        changes: Option<(Option<String>, Option<String>)>,
+        changes: Option<FileScope>,
         l: &Locale,
     ) -> Routed {
         let permit = self.file_slots.clone().acquire_owned().await.map_err(|_| MobileError::Failed("closed".into()))?;
@@ -1635,7 +1656,7 @@ impl Inner {
         relative: String,
         listing: bool,
         device: String,
-        changes: Option<(Option<String>, Option<String>)>,
+        changes: Option<FileScope>,
         locale: Locale,
     ) -> Routed {
         let root = PathBuf::from(workspace.path());
@@ -1656,20 +1677,21 @@ impl Inner {
             let snapshot = desk.snapshot();
             let pane = scope
                 .as_ref()
-                .and_then(|(session, _)| session.as_deref())
+                .and_then(|scope| scope.session.as_deref())
                 .and_then(|session| snapshot.session(session))
                 .filter(|p| p.workspace_id() == stage_id);
             let folder = pane.and_then(|p| desk.run_folder(p.id())).map(PathBuf::from).unwrap_or(root);
             // A result link names both a pane and a run. Losing its pane or worktree must not open a same-named
             // file in another checkout. A plain file-browser request has no such scope.
-            if matches!(scope, Some((Some(_), Some(_)))) {
-                let pane = pane.ok_or_else(|| files::not_found(&locale))?;
-                let workspace = snapshot
+            if let Some(scope) = scope.as_ref().filter(|s| s.session.is_some() && s.run.is_some()) {
+                pane.ok_or_else(|| files::not_found(&locale))?;
+                snapshot
                     .workspace(&stage_id)
                     .filter(|w| w.is_local() && w.path() == workspace.path())
                     .ok_or_else(|| files::not_found(&locale))?;
-                let expected = pane.working_folder.as_deref().unwrap_or_else(|| workspace.path());
-                if expected.is_empty() || folder != std::path::Path::new(expected) {
+                // MC-429: the list was checked in the folder its mark names. The pane has moved since (a worktree merged away,
+                // a continuation in another checkout): the same name there is another file. A phone from before the mark sends none.
+                if scope.folder.as_deref().is_some_and(|mark| mark != folder_mark(&folder.to_string_lossy())) {
                     return Err(files::not_found(&locale));
                 }
             }
@@ -1678,7 +1700,7 @@ impl Inner {
         })
         .await?;
         // Only text has changes, worked out in the same two slots.
-        if let Some((_, run)) = &changes
+        if let Some(FileScope { run, .. }) = &changes
             && stage.image.is_none()
             && matches!(stage.preview.kind.as_str(), "source" | "markdown")
         {
