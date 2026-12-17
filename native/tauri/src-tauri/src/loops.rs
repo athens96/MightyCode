@@ -4181,8 +4181,8 @@ pub async fn request_release(host: &Arc<Host>, id: &str) -> Result<Value, String
     if crate::pane_worktree::ask(host, dialog).await != Value::Bool(true) {
         return Ok(json!({ "sent": false }));
     }
-    let goal = loops::sanitize_note_text(&record.goal, 300);
-    let prompt = l.get_with("loop.host.release.prompt", &[("base", &base), ("commit", &short), ("goal", &goal)]);
+    // The goal is left out: a phone or browser may have written it, and the main pane may run with full access.
+    let prompt = l.get_with("loop.host.release.prompt", &[("base", &base), ("commit", &short)]);
     if let Some(why) = crate::pane_worktree::ask_pane(host, &pane, &prompt).await {
         return Err(l.get_with("loop.host.release.notSent", &[("reason", &why)]));
     }

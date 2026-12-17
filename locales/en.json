@@ -5541,7 +5541,7 @@
   "loop.host.release.title": "Ask the main agent to release?",
   "loop.host.release.detail": "This asks the agent in {pane} to release the work merged into {base} the way this project releases. A release can include steps that are hard to undo, such as pushing and publishing.",
   "loop.host.release.confirm": "Send request",
-  "loop.host.release.prompt": "A loop's work was merged into the {base} branch (merge commit {commit}). The loop's goal: {goal}\n\nFind this project's release procedure (a release skill, script or document) and release the way it says. If there is none, first tell me what you would do.",
+  "loop.host.release.prompt": "A loop's work was merged into the {base} branch (merge commit {commit}).\n\nFind this project's release procedure (a release skill, script or document) and release the way it says. If there is none, first tell me what you would do.",
   "loop.host.release.notMerged": "This loop is not merged yet.",
   "loop.host.release.noAgent": "This workspace has no agent pane to ask. Open an agent pane and press it again.",
   "loop.host.release.notSent": "The release request was not sent: {reason}",

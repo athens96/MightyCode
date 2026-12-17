@@ -5541,7 +5541,7 @@
   "loop.host.release.title": "要请主代理发布吗?",
   "loop.host.release.detail": "将请 {pane} 中的代理按本项目的发布流程发布已合并到 {base} 的工作。发布可能包含推送、上线等难以撤销的步骤。",
   "loop.host.release.confirm": "发送请求",
-  "loop.host.release.prompt": "循环的工作已合并到 {base} 分支 (合并提交 {commit})。循环目标:{goal}\n\n请找到本项目的发布流程 (发布技能、脚本或文档) 并照其发布。如果没有既定流程,请先整理并告诉我打算怎么做。",
+  "loop.host.release.prompt": "循环的工作已合并到 {base} 分支 (合并提交 {commit})。\n\n请找到本项目的发布流程 (发布技能、脚本或文档) 并照其发布。如果没有既定流程,请先整理并告诉我打算怎么做。",
   "loop.host.release.notMerged": "此循环尚未合并。",
   "loop.host.release.noAgent": "此工作区没有可接收请求的代理窗格。请打开一个代理窗格后再点一次。",
   "loop.host.release.notSent": "未能发送发布请求:{reason}",
