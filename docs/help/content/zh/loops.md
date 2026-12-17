@@ -90,9 +90,9 @@ section: loops
 
 收尾分三步。
 
-1. **{{ui:loop.ui.finish.stepMerge}}**：用 {{ui:loop.ui.detail.reviewOpen}} 按钮查看更改，再用 {{ui:loop.ui.detail.merge}} 按钮把机器人的分支合并到原分支。合并之前原分支不会改变。发生冲突时，循环会自己接着处理。{{ui:loop.ui.merge.title}} 一行会显示 {{ui:loop.ui.merge.stage.resolving}} → {{ui:loop.ui.merge.stage.checking}} → {{ui:loop.ui.merge.stage.repairing}} → {{ui:loop.ui.merge.stage.merging}}：机器人并入原分支的更改并解决冲突，应用重新检查完成标准，未通过的由机器人修复，全部通过后不再询问直接合并。机器人最多尝试三次；仍不行或应用重启时，会显示停止的原因。此时先查看机器人的窗格，再点击 {{ui:loop.ui.detail.mergeAgain}} 按钮重新开始。
-2. **{{ui:loop.ui.finish.stepRelease}}**：合并后，用 {{ui:loop.ui.finish.openGit}}、{{ui:loop.ui.finish.openTasks}}、{{ui:loop.ui.finish.openWorkMap}} 按钮继续主项目接下来的工作。
-3. **{{ui:loop.ui.detail.closeLoop}}**：关闭机器人、它的窗格和 worktree。循环和报告不会被删除，而是移到循环标签页的 {{ui:loop.ui.group.completed}} 分组。在那里用 {{ui:loop.ui.completed.select}} 按钮选出要删除的循环，再用 **删除** 按钮一次删除。顺序是 合并 → 完成 → 删除。
+1. **{{ui:loop.ui.finish.stepMerge}}**：用 {{ui:loop.ui.detail.reviewOpen}} 按钮查看更改，再用 {{ui:loop.ui.detail.merge}} 按钮把机器人的分支合并到原分支。合并之前原分支不会改变。发生冲突时，循环会自己接着处理。{{ui:loop.ui.merge.title}} 一行会显示 {{ui:loop.ui.merge.stage.resolving}} → {{ui:loop.ui.merge.stage.checking}} → {{ui:loop.ui.merge.stage.repairing}} → {{ui:loop.ui.merge.stage.merging}}：机器人并入原分支的更改并解决冲突，应用重新检查完成标准，未通过的由机器人修复，全部通过后不再询问直接合并。合并期间会显示由圆点连成的进度轨道，当前阶段带有旋转标记、已用时间和第几次尝试。没有冲突时前面的阶段显示为已跳过；合并后在 {{ui:loop.ui.merge.stage.cleaning}} 阶段清理机器人的窗格和 worktree。机器人最多尝试三次；仍不行或应用重启时，会显示停止的原因。此时先查看机器人的窗格，再点击 {{ui:loop.ui.detail.mergeAgain}} 按钮重新开始。
+2. **{{ui:loop.ui.finish.stepRelease}}**：合并后，点击 {{ui:loop.ui.finish.requestRelease}} 按钮，确认一次后会请主工作区的代理窗格按本项目的方式发布，进度在那个窗格里查看。只有当 `.mighty.yaml` 或 package 脚本里有发布、部署任务时才会出现 {{ui:loop.ui.finish.openTasks}} 按钮。也可以用 {{ui:loop.ui.finish.openGit}}、{{ui:loop.ui.finish.openWorkMap}} 按钮继续主项目接下来的工作。
+3. **{{ui:loop.ui.detail.closeLoop}}**：关闭机器人、它的窗格和 worktree。如果合并后的清理还没结束，按钮会变成 {{ui:loop.ui.detail.closeLoopWaiting}}，清理结束后接着完成。切到别的窗口再回来，这个状态也会保留。循环和报告不会被删除，而是移到循环标签页的 {{ui:loop.ui.group.completed}} 分组。在那里用 {{ui:loop.ui.completed.select}} 按钮选出要删除的循环，再用 **删除** 按钮一次删除。顺序是 合并 → 完成 → 删除。
 
 不需要结果时，用 {{ui:loop.ui.action.discard}} 按钮把未合并的更改连同循环和机器人一起删除。删除前会先确认一次。{{ui:loop.ui.action.forget}} 在有未合并的工作时不会删除，而是全部保留。
 

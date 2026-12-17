@@ -256,6 +256,10 @@ export interface LoopRecord {
   roundBudget?: number | null;
   /** MC-249: when the person completed it (루프 완료): its bot and pane are gone; it stays in the 완료 group until deleted. */
   completedAt?: string | null;
+  /** MC-468: the merge's tidy-up (the bot pane and worktree) runs now: 루프 완료 waits for it. Set by the host, never stored. */
+  cleaning?: boolean;
+  /** MC-468: 루프 완료 was pressed and the host is still on it (waiting for the tidy-up, or asking). Set by the host, never stored. */
+  completing?: boolean;
   /** MC-345: each build, repair and improvement turn starts a new provider conversation. */
   freshContext?: boolean;
   /** MC-227: usage-limit agent continuation setting: null/undefined (off), 'auto', or a provider id. */

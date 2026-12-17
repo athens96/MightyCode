@@ -882,3 +882,13 @@ export function buildWorkspaceLoopStartArgs(
     },
   };
 }
+
+/** MC-467: words that name a release in a project's task (`.mighty.yaml`, package scripts, Makefile, justfile …). */
+// The Korean words are allowed literals (scripts/korean-literal-budget.json): a project's own task names, matched, not shown.
+const RELEASE_WORDS = ['releas', 'deploy', 'publish', 'ship', '배포', '릴리스', '릴리즈', 'リリース', 'デプロイ', '发布', '部署'];
+const RELEASE_TASK = new RegExp(RELEASE_WORDS.join('|'), 'i');
+
+/** MC-467: whether a project's tasks hold one that releases, so 메인 프로젝트 작업 실행 has something to run after a merge. */
+export function hasReleaseTask(tasks: readonly { id: string; name: string; description?: string | null }[]): boolean {
+  return tasks.some((task) => RELEASE_TASK.test(`${task.id} ${task.name} ${task.description ?? ''}`));
+}

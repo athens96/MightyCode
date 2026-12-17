@@ -19,7 +19,7 @@ import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero }
 import {
   buildLoopFallbackOptions, drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopRunsAgain, roundsPerRun, loopFallbackAgents, loopMergeAction,
   loopOffersResolve, MAXIMUM_AGENT_NOTE_CHARS, mergeStepActive, mergeStepLine, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, progressShown, ranLong, sanitizeDisplayText, stateChip, stopReasonWords,
-  supportsLoopUsageLimitFallback, whyProgressNow,
+  supportsLoopUsageLimitFallback, whyProgressNow, hasReleaseTask,
 } from './model';
 import type { WizardModel } from '../shell/botWizardRules';
 import { JudgementCard, LoopRoundCard, turnLabel } from './LoopRoundCard';
@@ -29,6 +29,7 @@ import {
 } from './report';
 import { roundOf, whyTurn, type LoopRoundsAnswer, type LoopTurn } from './rounds';
 import type { WorktreeStatus } from '../pane/worktree';
+import type { RepoTasksListResponse } from '../tasks/taskRunnerModel';
 import type { LoopAgentNote, LoopRecord } from './types';
 import { useLoopRounds } from './useLoopRounds';
 import { LoopWhyStopped } from './LoopWhyStopped';
@@ -215,7 +216,10 @@ export const LoopAgentNotesCard = memo(function LoopAgentNotesCard({
 
 export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; initialRounds?: LoopRoundsAnswer | null }) {
   const { t, bridge, store } = useServices();
-  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'delete' | 'merge' | 'resolve' | 'pr' | 'fallback' | null>(null);
+  const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'delete' | 'merge' | 'resolve' | 'pr' | 'fallback' | 'release' | null>(null);
+  // MC-467: whether the main project has a release task to run after the merge (null: not known yet), and what the release handoff said.
+  const [releaseTask, setReleaseTask] = useState<boolean | null>(null);
+  const [releaseSaid, setReleaseSaid] = useState<string | null>(null);
   const [wizardAgents, setWizardAgents] = useState<WizardModel['agents'] | null>(null);
   // MC-206: what the last merge said when it did not merge, and whether the bot was asked to resolve a conflict.
   const [mergeSaid, setMergeSaid] = useState<string | null>(null);
@@ -276,6 +280,8 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     setFilter('all');
     setOpenTurns({});
     setMergeSaid(null);
+    setReleaseSaid(null);
+    setReleaseTask(null);
   }, [loop.id]);
 
   useEffect(() => {
@@ -385,6 +391,26 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const onOpenWorkMap = useCallback(() => {
     openMainProjectWorkMap(loop.workspaceId, bridge);
   }, [bridge, loop.workspaceId]);
+  // MC-467: the main workspace's agent is asked to release the way the project does; the host asks the person first.
+  const onRequestRelease = useCallback(async () => {
+    if (busy) return;
+    const loopId = loop.id;
+    setBusy('release');
+    setError(null);
+    try {
+      const answer = await bridge.call<{ sent?: boolean; paneId?: string; title?: string } | null>('loopRequestRelease', { id: loopId });
+      if (!mounted.current || activeLoopId.current !== loopId || !answer?.sent) return;
+      setReleaseSaid(t('loop.ui.finish.releaseSent', { pane: sanitizeDisplayText(answer.title ?? '') }));
+      // The pane is chosen in its workspace behind this report, so the person finds the run there when they go to it.
+      if (answer.paneId) void bridge.call('selectSession', { id: answer.paneId }).catch(() => {});
+    } catch (failure) {
+      if (mounted.current && activeLoopId.current === loopId) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      }
+    } finally {
+      if (mounted.current && activeLoopId.current === loopId) setBusy(null);
+    }
+  }, [bridge, busy, loop.id, t]);
 
   const base = sanitizeDisplayText(baseBranch || 'main');
   const stepping = mergeStepActive(loop);
@@ -450,6 +476,18 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const long = ranLong(loop, now);
   const finished = isFinished(loop);
   const localWorkspace = hasWorkspace && !loopWorkspaceRemote;
+  // MC-467: after the merge, the main project's tasks are read once: 메인 프로젝트 작업 실행 is offered only when one releases.
+  const mergedHere = localWorkspace && report.review === 'merged';
+  useEffect(() => {
+    if (!mergedHere) return;
+    const loopId = loop.id;
+    void bridge.call<RepoTasksListResponse>('repoTasksList', { workspaceId: loop.workspaceId, paneId: null })
+      .then((answer) => {
+        if (mounted.current && activeLoopId.current === loopId) setReleaseTask(hasReleaseTask(answer?.tasks ?? []));
+      }, () => {
+        if (mounted.current && activeLoopId.current === loopId) setReleaseTask(false);
+      });
+  }, [bridge, loop.id, loop.workspaceId, mergedHere]);
   const showFallbackControl =
     labsHandoff
     && !finished
@@ -977,7 +1015,10 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             onCreatePr={report.review === 'open' && localWorkspace ? onCreatePr : undefined}
             onOpenChecks={report.review === 'open' && localWorkspace && paneOpen ? onOpenChecks : undefined}
             onOpenGit={localWorkspace ? onOpenGit : undefined}
-            onOpenTasks={localWorkspace ? onOpenTasks : undefined}
+            onOpenTasks={localWorkspace && releaseTask ? onOpenTasks : undefined}
+            onRequestRelease={localWorkspace && report.review === 'merged' ? () => { void onRequestRelease(); } : undefined}
+            releaseNote={releaseSaid ?? (releaseTask === false ? t('loop.ui.finish.noReleaseTask') : null)}
+            merging={busy === 'merge'}
             onOpenWorkMap={hasWorkspace ? onOpenWorkMap : undefined}
             mergeBlocked={botWorking || stepping}
             mergeNote={mergeNote}

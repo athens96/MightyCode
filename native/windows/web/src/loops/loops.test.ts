@@ -16,14 +16,14 @@ import { LoopBand } from './LoopBand';
 import { LoopAfterFields } from './LoopCreateSheet';
 import { LoopDetail } from './LoopDetail';
 import { LoopProgressCard } from './LoopProgressCard';
-import { LoopFinishBar } from './LoopFinish';
+import { LoopFinishBar, MERGE_TRACK_STAGES, mergeTrackStates } from './LoopFinish';
 import { LoopTab } from './LoopTab';
 import {
   activeLoopForPane, addCustomCriterion, buildLoopStartArgs, buildWorkspaceLoopStartArgs, criterionDetail, normalizeCheckFolder, editDraftCriterionText, drivenMinutes, elapsedMinutes,
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, RUBRIC_CHARS, rowChip, stateChip, type LoopAfter, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopContinues, loopRunsAgain, roundsPerRun, loopMergeAction, MERGE_ATTEMPTS, mergeStepActive, mergeStepLine, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressShown, progressWords, verdictChip,
+  formatElapsed, loopContinues, loopRunsAgain, roundsPerRun, loopMergeAction, MERGE_ATTEMPTS, mergeStepActive, mergeStepLine, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressShown, progressWords, verdictChip, hasReleaseTask,
 } from './model';
 import { buildLoopReport } from './report';
 import type { LoopIteration, LoopRecord } from './types';
@@ -881,10 +881,109 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     ));
     const checking = hero(step('checking', { attempt: 1 }));
     expect(checking).toContain('data-testid="loop-merge-step" data-stage="checking"');
-    expect(checking).toMatch(/<li class="done">.*loop\.ui\.merge\.stage\.resolving/);
-    expect(checking).toMatch(/<li class="now" aria-current="step">loop\.ui\.merge\.stage\.checking/);
-    expect(checking).toMatch(/<li class="later">loop\.ui\.merge\.stage\.merging/);
+    expect(checking).toMatch(/<li class="done" data-stage="resolving">/);
+    expect(checking).toMatch(/<li class="now" aria-current="step" data-stage="checking">/);
+    expect(checking).toMatch(/<li class="later" data-stage="merging">/);
     expect(hero(makeLoop({ state: 'passed', bot: 'cloud' }))).not.toContain('loop-merge-step');
+  });
+
+  it('MC-466: the merge runs on a track: done stages checked, the running one live with its time, skipped ones struck, then the tidy-up', () => {
+    const step = (stage: 'resolving' | 'checking' | 'repairing' | 'merging' | 'stuck', extra: Record<string, unknown> = {}) =>
+      ({ stage, attempt: 2, startedAt: '2026-12-05T00:00:00Z', ...extra }) as LoopRecord['mergeStep'];
+    expect(MERGE_TRACK_STAGES).toEqual(['resolving', 'checking', 'repairing', 'merging', 'cleaning']);
+    expect(mergeTrackStates(null, false, false)).toBeNull();
+    expect(mergeTrackStates(step('repairing'), false, false)).toEqual({
+      resolving: 'done', checking: 'done', repairing: 'now', merging: 'later', cleaning: 'later',
+    });
+    // A stuck step that kept failing criteria stopped while repairing; one stuck elsewhere marks no stage.
+    expect(mergeTrackStates(step('stuck', { failed: ['c1'] }), false, false)?.repairing).toBe('fail');
+    expect(Object.values(mergeTrackStates(step('stuck'), false, false) ?? {})).toEqual(['later', 'later', 'later', 'later', 'later']);
+    // No conflict: the first three are skipped, the merge runs, then the tidy-up after it.
+    expect(mergeTrackStates(null, true, false)).toEqual({
+      resolving: 'skip', checking: 'skip', repairing: 'skip', merging: 'now', cleaning: 'later',
+    });
+    expect(mergeTrackStates(null, false, true)).toEqual({
+      resolving: 'skip', checking: 'skip', repairing: 'skip', merging: 'done', cleaning: 'now',
+    });
+    expect(mergeTrackStates(null, false, true, true)?.resolving).toBe('done');
+
+    const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: (key: string) => key } as unknown as AppServices;
+    const bar = (loop: LoopRecord, extra: Record<string, unknown> = {}) => renderToStaticMarkup(createElement(
+      ServicesContext.Provider, { value: services },
+      createElement(LoopFinishBar, {
+        loop, report: buildLoopReport(loop, null, true), onViewPane: () => {}, onMerge: () => {}, onCloseLoop: () => {}, mergeAction: 'merge', ...extra,
+      }),
+    ));
+    // Checking again: the activity line says it, with one pip per criterion.
+    const checks = [{ id: 'a', state: 'passed' }, { id: 'b', state: 'running' }, { id: 'c', state: 'waiting' }];
+    const checking = bar(makeLoop({
+      state: 'passed', bot: 'cloud', mergeStep: step('checking'),
+      progress: { step: 'check', since: '2026-12-05T00:00:00Z', checks },
+    }), { mergeNote: 'loop.ui.merge.now.checking' });
+    expect(checking).toContain('data-testid="loop-merge-note"');
+    expect(checking).toContain('loop.ui.merge.now.checking');
+    expect(checking.match(/class="loop-merge-pip /g)).toHaveLength(3);
+    expect(checking).toContain('loop-merge-pip ok');
+    expect(checking).toContain('loop-merge-pip run');
+    expect(checking.match(/data-testid="loop-merge-note"/g)).toHaveLength(1);
+    // Repairing says which attempt it is.
+    expect(bar(makeLoop({ state: 'passed', bot: 'cloud', mergeStep: step('repairing') }))).toContain('loop.ui.merge.attempt');
+    // The person's merge with no conflict shows the track at once.
+    const merging = bar(makeLoop({ state: 'passed', bot: 'cloud' }), { merging: true });
+    expect(merging).toMatch(/<li class="skip" data-stage="resolving">.*loop\.ui\.merge\.skipped/);
+    expect(merging).toMatch(/<li class="now" aria-current="step" data-stage="merging">/);
+    expect(merging).toContain('loop.ui.merge.now.merging');
+    // Merged, the tidy-up runs: the track stays with 정리 live; once it ends the track goes.
+    const merged = makeLoop({ state: 'passed', bot: 'cloud', mergedCommit: '7ca7005f61a4' });
+    const cleaning = bar({ ...merged, cleaning: true });
+    expect(cleaning).toMatch(/<li class="now" aria-current="step" data-stage="cleaning">/);
+    expect(cleaning).toContain('loop.ui.merge.cleaning');
+    expect(bar(merged)).not.toContain('loop-merge-step');
+  });
+
+  it('MC-468: 루프 완료 pressed during the tidy-up says it waits and cannot be pressed again', () => {
+    const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: (key: string) => key } as unknown as AppServices;
+    const merged = makeLoop({ state: 'passed', bot: 'cloud', mergedCommit: '7ca7005f61a4' });
+    const bar = (loop: LoopRecord) => renderToStaticMarkup(createElement(
+      ServicesContext.Provider, { value: services },
+      createElement(LoopFinishBar, { loop, report: buildLoopReport(loop, null, true), onViewPane: () => {}, onCloseLoop: () => {} }),
+    ));
+    const idle = bar(merged);
+    expect(idle).toMatch(/data-testid="loop-close-loop" title="loop\.ui\.detail\.closeLoopHelp"/);
+    expect(idle).not.toContain('data-waiting');
+    // Cleaning, not yet pressed: it can still be pressed, and its help says it waits for the tidy-up.
+    expect(bar({ ...merged, cleaning: true })).toMatch(/data-testid="loop-close-loop" title="loop\.ui\.detail\.closeLoopWaitingHelp"/);
+    const waiting = bar({ ...merged, cleaning: true, completing: true });
+    expect(waiting).toMatch(/data-testid="loop-close-loop" data-waiting="cleaning" disabled="" aria-busy="true"/);
+    expect(waiting).toContain('loop.ui.detail.closeLoopWaiting<');
+    expect(waiting).toContain('loop-btn-spinner');
+    const completing = bar({ ...merged, completing: true });
+    expect(completing).toContain('data-waiting="completing"');
+    expect(completing).toContain('loop.ui.detail.closeLoopCompleting');
+  });
+
+  it('MC-467: after the merge the main agent can be asked to release, and a project with no release task says so', () => {
+    expect(hasReleaseTask([])).toBe(false);
+    expect(hasReleaseTask([{ id: 'npm:test', name: 'test' }])).toBe(false);
+    expect(hasReleaseTask([{ id: 'npm:release', name: 'release' }])).toBe(true);
+    expect(hasReleaseTask([{ id: 'make:x', name: 'x', description: 'Deploy to prod' }])).toBe(true);
+    expect(hasReleaseTask([{ id: 'run:배포', name: '배포' }])).toBe(true);
+
+    const services = { bridge: { call: () => Promise.resolve(null) }, store: new Store(), t: (key: string) => key } as unknown as AppServices;
+    const merged = makeLoop({ state: 'passed', bot: 'cloud', mergedCommit: '7ca7005f61a4' });
+    const bar = (extra: Record<string, unknown>) => renderToStaticMarkup(createElement(
+      ServicesContext.Provider, { value: services },
+      createElement(LoopFinishBar, { loop: merged, report: buildLoopReport(merged, null, true), onViewPane: () => {}, onCloseLoop: () => {}, ...extra }),
+    ));
+    const offered = bar({ onRequestRelease: () => {}, onOpenGit: () => {}, releaseNote: 'loop.ui.finish.noReleaseTask' });
+    // The release is the step now: its button leads, 루프 완료 waits behind it.
+    expect(offered).toMatch(/class="loop-btn primary" data-testid="loop-handoff-release"/);
+    expect(offered).toMatch(/class="loop-btn" data-testid="loop-close-loop"/);
+    expect(offered.match(/loop-btn primary/g)).toHaveLength(1);
+    expect(offered).toContain('data-testid="loop-release-note"');
+    expect(offered).not.toContain('data-testid="loop-handoff-tasks"');
+    // Not offered (a remote workspace, or not merged): 루프 완료 leads as before.
+    expect(bar({ onOpenGit: () => {} })).not.toContain('loop-handoff-release');
   });
 
   it('MC-138: the sheet says where the goal and changes go, unless nobody judges', () => {

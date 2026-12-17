@@ -14,6 +14,11 @@
   },
   "allow": [
     {
+      "file": "native/windows/web/src/loops/model.ts",
+      "literals": ["배포", "릴리스", "릴리즈"],
+      "reason": "MC-467: matched against the names of a project's own tasks (.mighty.yaml, package scripts) to tell whether one releases; never shown."
+    },
+    {
       "file": "mobile/src/lib/next-actions.ts",
       "literals": [
         ", 또는 ",

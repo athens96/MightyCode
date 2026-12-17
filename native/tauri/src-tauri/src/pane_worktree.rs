@@ -1331,11 +1331,20 @@ fn clean_up_in_background(host: &Arc<Host>, id: &str, ask: bool) {
         return;
     }
     let cleaning = Cleaning(id.to_string());
+    // MC-468: the loop report shows the tidy-up while it runs, and that it ended.
+    crate::loops::tidy_up_changed(host);
     let host = host.clone();
     tauri::async_runtime::spawn(async move {
         let cleaning = cleaning;
         Box::pin(clean_up_after_merge(&host, &cleaning.0, ask)).await;
+        drop(cleaning);
+        crate::loops::tidy_up_changed(&host);
     });
+}
+
+/// MC-468: whether the merge's tidy-up runs for the pane `id` now.
+pub(crate) fn cleaning(id: &str) -> bool {
+    lock(&STATE).cleaning.contains(id)
 }
 
 /// MC-352: returns once no tidy-up after a loop's merge runs for the pane `id` (루프 완료 then closes what is left, not the same twice).

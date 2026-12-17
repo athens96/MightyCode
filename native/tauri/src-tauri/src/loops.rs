@@ -459,8 +459,43 @@ fn list_json(host: &Host) -> Value {
     let mut list = with_store(host, |s| (json!({ "enabled": s.enabled, "loops": s.loops }), false));
     for record in list["loops"].as_array_mut().into_iter().flatten() {
         with_progress(record);
+        with_after_merge(record);
     }
     list
+}
+
+// ── MC-468: after the merge, before the loop is completed ───────────────────────────────────────────────────────────────
+
+/// Loops whose 루프 완료 was pressed and is under way (it waits for the merge's tidy-up, or for the person's answer). Only in this
+/// process, never on disk.
+static COMPLETING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// `record` with `cleaning` (the merge's tidy-up still removes its bot's worktree) and `completing` (루프 완료 is under way), so the
+/// report says what it waits for, also after the page was drawn again.
+fn with_after_merge(record: &mut Value) {
+    let completing = record["id"].as_str().is_some_and(|id| lock(&COMPLETING).contains(id));
+    let cleaning = record["paneId"].as_str().is_some_and(crate::pane_worktree::cleaning);
+    if completing {
+        record["completing"] = json!(true);
+    }
+    if cleaning {
+        record["cleaning"] = json!(true);
+    }
+}
+
+/// MC-468: the merge's tidy-up of a pane began or ended: the loop pages are told.
+pub(crate) fn tidy_up_changed(host: &Host) {
+    push(host);
+}
+
+/// MC-468: 루프 완료 under way for one loop; however it ends, the loop is no longer said to be completing.
+struct Completing<'a>(&'a Host, String);
+
+impl Drop for Completing<'_> {
+    fn drop(&mut self) {
+        lock(&COMPLETING).remove(&self.1);
+        push(self.0);
+    }
 }
 
 // ── what a driven loop is doing now (MC-141) ─────────────────────────────────────────────────────────────────────────────
@@ -4070,6 +4105,12 @@ pub async fn complete(host: &Arc<Host>, id: &str) -> Result<bool, String> {
     if !record.state.finished() {
         return Err(l.get("loop.host.error.notFinished"));
     }
+    // MC-468: pressed again while the first press still waits: that one completes it.
+    if !lock(&COMPLETING).insert(id.to_string()) {
+        return Ok(false);
+    }
+    let _completing = Completing(host, id.to_string());
+    push(host);
     // MC-352: the merge's own tidy-up may still remove the bot's worktree (and close its pane): that ends first.
     crate::pane_worktree::cleanup_done(&record.pane_id).await;
     if let Some(pane) = own_bot_pane(host, &record)
@@ -4091,6 +4132,61 @@ pub async fn complete(host: &Arc<Host>, id: &str) -> Result<bool, String> {
     }
     push(host);
     Ok(true)
+}
+
+// ── MC-467: the release after the merge ────────────────────────────────────────────────────────────────────────────────
+
+/// MC-467: the agent pane of the loop's workspace that is asked to release: the workspace's own folder (no worktree), not a loop's
+/// bot, a compare run's or a child's; the one the workspace shows, else one that is not running, else any.
+fn main_agent_pane(host: &Host, record: &LoopRecord) -> Option<(String, String)> {
+    let loop_panes: HashSet<String> = with_store(host, |s| (s.loops.iter().map(|r| r.pane_id.clone()).collect(), false));
+    let view = host.view();
+    let snapshot = &view.snapshot;
+    let workspace = record.workspace_id.as_str();
+    let fits = |s: &RunSession| {
+        s.workspace_id() == workspace
+            && s.kind() == "claude"
+            && s.pane_worktree.is_none()
+            && s.compare_member.is_none()
+            && s.parent_session_id.is_none()
+            && !loop_panes.contains(s.id())
+    };
+    let named = |s: &RunSession| (s.id().to_string(), s.title().to_string());
+    let shown = snapshot.pane_layout_active_session_ids.as_ref().and_then(|m| m.get(workspace).cloned().flatten());
+    if let Some(session) = shown.and_then(|id| snapshot.session(&id)).filter(|s| fits(s)) {
+        return Some(named(session));
+    }
+    let candidates: Vec<&Arc<RunSession>> = snapshot.sessions().iter().filter(|s| fits(s)).collect();
+    candidates.iter().find(|s| s.status() != "running").or_else(|| candidates.first()).map(|s| named(s))
+}
+
+/// MC-467: 메인 에이전트에게 릴리즈 요청: after one question (a release may push and publish), the main project's agent pane is asked
+/// to release the merged work the project's own way. `{ sent, paneId, title }`; `{ sent: false }` when the person said no.
+pub async fn request_release(host: &Arc<Host>, id: &str) -> Result<Value, String> {
+    let l = host.locale;
+    let record = find(host, id).ok_or_else(|| l.get("loop.host.error.notFound"))?;
+    let Some(commit) = record.merged_commit.clone() else {
+        return Err(l.get("loop.host.release.notMerged"));
+    };
+    let (pane, title) = main_agent_pane(host, &record).ok_or_else(|| l.get("loop.host.release.noAgent"))?;
+    let base = record.merged_base_branch.clone().filter(|b| !b.trim().is_empty()).unwrap_or_else(|| "main".to_string());
+    let short: String = commit.chars().take(8).collect();
+    let shown = if title.trim().is_empty() { l.get("loop.host.release.agent") } else { loops::sanitize_note_text(&title, 80) };
+    let dialog = json!({
+        "type": "confirm", "title": l.get("loop.host.release.title"),
+        "message": l.get_with("loop.host.release.detail", &[("pane", &shown), ("base", &base)]),
+        "primary": l.get("loop.host.release.confirm"), "close": l.get("settings.run.cancelButton"),
+        "defaultPrimary": false, "destructive": false,
+    });
+    if crate::pane_worktree::ask(host, dialog).await != Value::Bool(true) {
+        return Ok(json!({ "sent": false }));
+    }
+    let goal = loops::sanitize_note_text(&record.goal, 300);
+    let prompt = l.get_with("loop.host.release.prompt", &[("base", &base), ("commit", &short), ("goal", &goal)]);
+    if let Some(why) = crate::pane_worktree::ask_pane(host, &pane, &prompt).await {
+        return Err(l.get_with("loop.host.release.notSent", &[("reason", &why)]));
+    }
+    Ok(json!({ "sent": true, "paneId": pane, "title": shown }))
 }
 
 /// MC-249: deletes the completed loops `ids` with their reports (rounds) after one question; a loop not completed is refused (its bot
@@ -4444,6 +4540,7 @@ pub fn register(methods: &mut Registry) {
     }
 
     methods.add("loopMerge", |host: Arc<Host>, args| async move { merge(&host, &arg(&args, "id")?).await });
+    methods.add("loopRequestRelease", |host: Arc<Host>, args| async move { request_release(&host, &arg(&args, "id")?).await });
     methods.add("loopDelete", |host: Arc<Host>, args| async move {
         let ids: Vec<String> = serde_json::from_value(args["ids"].clone()).map_err(|_| "Invalid request.".to_string())?;
         let deleted = delete(&host, &ids).await?;
