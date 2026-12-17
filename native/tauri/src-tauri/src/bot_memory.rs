@@ -330,7 +330,8 @@ fn asked_to_flush(pane: &RunSession) -> bool {
 }
 
 /// Whether the bot on `pane` may be asked for a silent save now: the switch on, a bot of this computer whose agent carries the
-/// bot_report tool (Claude or Codex) with a conversation to save, not a loop's pane, not asleep, past its budget or paused. It takes
+/// bot_report tool (Claude or Codex) with a conversation to save, not a loop's pane, not asleep or paused (MC-455: the budget only
+/// warns). It takes
 /// no lock of the state: a new conversation asks under it (`snapshot` is what it holds).
 fn may_flush(host: &Host, snapshot: &AppSnapshot, pane: &RunSession) -> bool {
     let Some(bot) = pane.bot.as_ref() else { return false };
@@ -338,10 +339,8 @@ fn may_flush(host: &Host, snapshot: &AppSnapshot, pane: &RunSession) -> bool {
         return false;
     }
     let local = snapshot.workspace(pane.workspace_id()).is_some_and(|w| w.remote.is_none() && w.ssh.is_none());
-    let over_budget = bot.budget_per_day.is_some_and(|budget| crate::automation::bot_spent_today(&bot.handle) >= budget);
     local
         && !bot.is_asleep()
-        && !over_budget
         && flush_on(&host.data_dir)
         && !lock(&FLUSHING).contains_key(pane.id())
         && !crate::automation::paused()

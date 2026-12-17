@@ -15,7 +15,7 @@
 //!   agent only when its output changes, at most its daily cap); the signed webhook listener on 127.0.0.1 ([`webhook`]), its body
 //!   read by a preset and a map (MC-98); and MC-98's MCP polling, a tool of one of the person's MCP servers called every few minutes
 //!   (mcp_client.rs) and its items compared with the last look's.
-//! - **A fire** ([`fire`]): the daily budget checked first (skipped with a record when the run would pass it), then a fresh pane (in
+//! - **A fire** ([`fire`]): MC-455: the daily budget only warned about (the run goes on), then a fresh pane (in
 //!   its own worktree when asked) or the named pane of a heartbeat, and the prompt sent through the composer's own path. Its record
 //!   follows the pane's events on the MC-9 bus: its state, its cost from the ledger, a pull request link it printed. A pane that
 //!   waits for an approval or an answer is told to the phone and the OS at once; the rest goes into the day's digest. Every fire,
@@ -732,7 +732,8 @@ pub(crate) fn changed_since_shown(shown: Option<&str>, now: &str) -> bool {
 }
 
 /// MC-441: what a 다시 실행 of `job` looks at now: the preview shows it and [`retry`] refuses on what it says blocks, so the person's
-/// 다시 실행 never goes past 모두 멈춤, a bot the person put to sleep, a job turned off or unapproved, a gone folder or a budget.
+/// 다시 실행 never goes past 모두 멈춤, a bot the person put to sleep, a job turned off or unapproved or a gone folder (MC-455: a budget
+/// only warns, so it never holds one back).
 fn retry_look<'a>(host: &Arc<Host>, job: &Job, used: Option<&'a str>, now: &'a str, pane_gone: bool) -> RetryLook<'a> {
     let l = host.locale;
     let asleep = job.action().bot().filter(|handle| bot_asleep(host, handle)).map(|_| l.get("automation.retryPreview.asleep"));
@@ -742,7 +743,6 @@ fn retry_look<'a>(host: &Arc<Host>, job: &Job, used: Option<&'a str>, now: &'a s
         pane_gone,
         folder_gone: !job.workspace_path.is_empty() && !std::path::Path::new(&job.workspace_path).is_dir(),
         held: held_words(&l, job, paused()).or(asleep),
-        budget: fire::over_budget(host, job),
     }
 }
 
@@ -761,8 +761,6 @@ pub(crate) struct RetryLook<'a> {
     pub folder_gone: bool,
     /// Why the job does not run now (off, not approved, paused, …).
     pub held: Option<String>,
-    /// The budget it would pass.
-    pub budget: Option<String>,
 }
 
 /// MC-441: the changes a 다시 실행 tells (it runs the job as it is now) and what blocks it.
@@ -781,7 +779,6 @@ pub(crate) fn retry_changes(l: &Locale, look: RetryLook<'_>) -> (Vec<String>, Ve
         blocked.push(l.get("automation.retryPreview.folderGone"));
     }
     blocked.extend(look.held);
-    blocked.extend(look.budget);
     (changes, blocked)
 }
 
@@ -1329,13 +1326,36 @@ pub fn bot_spent_today(handle: &str) -> f64 {
     with_state(|state| state.bot_spend.get(&PaneBot::key(handle)).map(|s| s.on(&day)).unwrap_or(0.0))
 }
 
-/// A bot's finished run: its cost on `day` added to the bot's count.
-pub fn add_bot_spend(host: &Host, handle: &str, day: &str, usd: f64) {
-    with_state(|state| state.bot_spend.entry(PaneBot::key(handle)).or_default().add(day, usd));
+/// A bot's finished run: its cost on `day` added to the bot's count. MC-455: the run that takes the bot past its own daily budget
+/// tells the person once (the OS and the phone); the bot goes on working.
+pub fn add_bot_spend(host: &Arc<Host>, handle: &str, day: &str, usd: f64) {
+    let (before, after) = with_state(|state| {
+        let spend = state.bot_spend.entry(PaneBot::key(handle)).or_default();
+        let before = spend.on(day);
+        spend.add(day, usd);
+        (before, spend.on(day))
+    });
     save_state(host);
+    let bot = host.view().snapshot.bot_pane(handle).and_then(|p| p.bot.clone());
+    let Some(bot) = bot else { return };
+    if let Some(budget) = bot.budget_per_day.filter(|budget| crossed_budget(before, after, *budget)) {
+        let args = [("handle", bot.handle.as_str()), ("spent", &format!("${after:.2}")), ("budget", &format!("${budget:.2}"))];
+        let title = host.locale.get_with("bot.budget.crossedTitle", &args);
+        let body = host.locale.get_with("bot.budget.crossedBody", &args);
+        host.log.line(&format!("automation: @{} passed its daily budget (${after:.2} of ${budget:.2}): a warning only", bot.handle));
+        crate::notifications::notify_custom(host, title.clone(), body.clone());
+        if let Some(push) = crate::mobile::push(host) {
+            let _ = push.send_custom(mighty_remote::push::message::BUDGET, &title, &body, "budget");
+        }
+    }
 }
 
-/// Why the bot `handle` may not take work now: asleep, or its own daily budget spent. The words saying so.
+/// MC-455: whether a run took the day's spend from under `budget` to it or past it (once a day, not at every later run).
+fn crossed_budget(before: f64, after: f64, budget: f64) -> bool {
+    budget.is_finite() && budget > 0.0 && before < budget && after >= budget
+}
+
+/// Why the bot `handle` may not take work now: asleep. The words saying so. MC-455: its daily budget only warns.
 pub fn bot_unavailable(host: &Host, handle: &str) -> Option<String> {
     bot_unavailable_for(host, handle, true)
 }
@@ -1346,20 +1366,10 @@ pub fn bot_asleep(host: &Host, handle: &str) -> bool {
 }
 
 /// [`bot_unavailable`], sleep counted only when `asleep_counts`: a person's own 다시 실행 or 지금 실행 reaches a sleeping bot, as
-/// what they type into its pane does (MC-84); its daily budget still holds.
+/// what they type into its pane does (MC-84). MC-455: a bot past its own daily budget still takes work (it was warned).
 pub fn bot_unavailable_for(host: &Host, handle: &str, asleep_counts: bool) -> Option<String> {
     let bot = host.view().snapshot.bot_pane(handle).and_then(|p| p.bot.clone())?;
-    if asleep_counts && bot.is_asleep() {
-        return Some(host.locale.get_with("bot.asleep.refused", &[("handle", &bot.handle)]));
-    }
-    let budget = bot.budget_per_day?;
-    let spent = bot_spent_today(&bot.handle);
-    (spent >= budget).then(|| {
-        host.locale.get_with(
-            "bot.budget.spent",
-            &[("handle", &bot.handle), ("spent", &format!("${spent:.2}")), ("budget", &format!("${budget:.2}"))],
-        )
-    })
+    (asleep_counts && bot.is_asleep()).then(|| host.locale.get_with("bot.asleep.refused", &[("handle", &bot.handle)]))
 }
 
 /// MC-97: what a trigger listens to and which of its events it takes (its `where`), in a few words.
@@ -1431,6 +1441,22 @@ fn trigger_words(locale: &Locale, source: &TriggerSource) -> String {
             let short: String = url.chars().take(48).collect();
             locale.get_with("automation.web.summary", &[("url", &short), ("minutes", &every_minutes.to_string())])
         }
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::crossed_budget;
+
+    /// MC-455: the run that takes a bot to or past its budget warns once; later runs that day and runs under it do not.
+    #[test]
+    fn a_bot_is_warned_once_when_it_crosses_its_budget() {
+        assert!(crossed_budget(0.8, 1.2, 1.0));
+        assert!(crossed_budget(0.5, 1.0, 1.0), "reaching it is crossing it");
+        assert!(!crossed_budget(1.2, 1.5, 1.0), "already past: no second warning");
+        assert!(!crossed_budget(0.1, 0.4, 1.0));
+        assert!(!crossed_budget(0.0, 5.0, 0.0), "no budget, no warning");
+        assert!(!crossed_budget(0.0, 5.0, f64::NAN));
     }
 }
 
@@ -1602,11 +1628,11 @@ mod retry_preview_tests {
     use mighty_core::locale::Locale;
 
     fn look<'a>() -> RetryLook<'a> {
-        RetryLook { used: Some("v1"), now: "v1", pane_gone: false, folder_gone: false, held: None, budget: None }
+        RetryLook { used: Some("v1"), now: "v1", pane_gone: false, folder_gone: false, held: None }
     }
 
     /// MC-441: a 다시 실행 with nothing changed says so; a changed job, a run from before versions were kept and a pane gone are told
-    /// before it runs; a folder gone, a job held back or a budget passed block it.
+    /// before it runs; a folder gone or a job held back block it (MC-455: a budget does not).
     #[test]
     fn a_rerun_tells_what_changed_and_what_blocks_it() {
         let l = Locale::new("ko");
@@ -1615,9 +1641,8 @@ mod retry_preview_tests {
         assert_eq!((changes, blocked), (vec![l.get("automation.retryPreview.changedJob")], vec![]));
         let (changes, _) = retry_changes(&l, RetryLook { used: None, pane_gone: true, ..look() });
         assert_eq!(changes, vec![l.get("automation.retryPreview.unknownVersion"), l.get("automation.retryPreview.paneGone")]);
-        let (_, blocked) =
-            retry_changes(&l, RetryLook { folder_gone: true, held: Some("off".into()), budget: Some("over".into()), ..look() });
-        assert_eq!(blocked, vec![l.get("automation.retryPreview.folderGone"), "off".to_string(), "over".to_string()]);
+        let (_, blocked) = retry_changes(&l, RetryLook { folder_gone: true, held: Some("off".into()), ..look() });
+        assert_eq!(blocked, vec![l.get("automation.retryPreview.folderGone"), "off".to_string()]);
         for key in ["changedJob", "unknownVersion", "paneGone", "folderGone"] {
             let words = l.get(&format!("automation.retryPreview.{key}"));
             assert!(!words.starts_with("automation."), "{key} has words");
@@ -1630,19 +1655,18 @@ mod rerun_refusal_tests {
     use super::{RetryLook, rerun_refusal};
     use mighty_core::locale::Locale;
 
-    /// MC-441: a 다시 실행 is refused, before anything starts, while 모두 멈춤 is on, while its bot sleeps, over a budget or with its
+    /// MC-441: a 다시 실행 is refused, before anything starts, while 모두 멈춤 is on, while its bot sleeps or with its
     /// folder gone; a job that only changed since the run is not refused (the preview told the person, who chose to run it).
     #[test]
-    fn a_rerun_is_refused_while_paused_asleep_or_over_budget() {
+    fn a_rerun_is_refused_while_paused_asleep_or_its_folder_gone() {
         let l = Locale::new("ko");
-        let look = || RetryLook { used: Some("v1"), now: "v2", pane_gone: true, folder_gone: false, held: None, budget: None };
+        let look = || RetryLook { used: Some("v1"), now: "v2", pane_gone: true, folder_gone: false, held: None };
         assert_eq!(rerun_refusal(&l, look()), None);
         let paused = l.get("automation.paused.short");
         assert_eq!(rerun_refusal(&l, RetryLook { held: Some(paused.clone()), ..look() }), Some(paused));
         let asleep = l.get("automation.retryPreview.asleep");
         assert!(!asleep.starts_with("automation."), "the asleep words exist");
         assert_eq!(rerun_refusal(&l, RetryLook { held: Some(asleep.clone()), ..look() }), Some(asleep));
-        assert_eq!(rerun_refusal(&l, RetryLook { budget: Some("over".into()), ..look() }), Some("over".into()));
         assert!(rerun_refusal(&l, RetryLook { folder_gone: true, ..look() }).is_some());
     }
 }

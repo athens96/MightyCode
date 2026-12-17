@@ -217,10 +217,12 @@ export function firstFailingCriterion(loop: Pick<MobileLoop, 'criteria'>): Mobil
   return loop.criteria.find((criterion) => criterion.status === 'failed');
 }
 
-/** MC-208 parity: a loop stopped by the user or whose turn ended badly can continue while its pane is open. */
+/** MC-208 parity: a loop stopped by the user or whose turn ended badly can continue while its pane is open. MC-456: so can one that
+ *  used all its rounds (다시 돌리기). */
 export function loopContinues(loop: Pick<MobileLoop, 'state' | 'stopReason' | 'completedAt'>, paneOpen: boolean): boolean {
   // MC-249 parity: a completed loop only waits to be deleted; it never runs again.
-  return paneOpen && !loop.completedAt && (loop.state === 'stopped' || loop.state === 'failed') && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded');
+  return paneOpen && !loop.completedAt && (loop.state === 'stopped' || loop.state === 'failed')
+    && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded' || loop.stopReason === 'maxIterations');
 }
 
 /** MC-191 parity: whether a finished loop's bot may hold unmerged work that can be discarded. */

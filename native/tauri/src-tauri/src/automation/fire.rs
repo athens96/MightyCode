@@ -1,7 +1,7 @@
 //! MC-32: one fire of a schedule or trigger, and its record following the pane.
 //!
-//! The daily budget is checked first (the usage ledger's spend today plus this agent's average run, `mighty_delegation::compare`'s
-//! estimate): a run that would pass it is skipped with a record. Then a fresh pane is made (in its own worktree when asked) or a
+//! MC-455: the daily budget only warns: a run that would pass it (the usage ledger's spend today plus this agent's average run,
+//! `mighty_delegation::compare`'s estimate) says so in the log and runs; the ledger's notification tells the person. A fresh pane is made (in its own worktree when asked) or a
 //! heartbeat finds its named pane (made once when missing), and the prompt goes through the composer's own path (a busy pane queues
 //! it). The record then follows the pane's events: a card waiting (told to the phone and the OS at once), the run's end with its
 //! cost, and a pull request link the pane printed.
@@ -55,7 +55,7 @@ pub enum FireOutcome {
     Started,
     /// Skipped: its bot is asleep (the words saying so).
     Asleep(String),
-    /// Skipped: past the daily budget or its bot's own.
+    /// Skipped: the schedule's precheck broke (before MC-455, also a run past the daily budget or its bot's own).
     OverBudget(String),
     /// MC-144: not started, and nothing wrong: 모두 멈춤 is on, or the schedule's precheck found nothing to do.
     Quiet(String),
@@ -102,17 +102,20 @@ pub fn skip(host: &Host, job: &Job, reason: String, scheduled_for: Option<DateTi
     record.id
 }
 
-/// Whether the run would pass the daily budget: the words saying so.
-pub(crate) fn over_budget(host: &Arc<Host>, job: &Job) -> Option<String> {
+/// MC-455: a run that would pass the daily budget is only warned about (a log line; the ledger notifies the person once when the
+/// day's spend crosses it). It still runs.
+fn warn_over_budget(host: &Arc<Host>, job: &Job) {
     let action = job.action();
     let (records, spent, budget) = crate::usage_report::budget_reading(host);
     let estimate = estimate_run_cost(&records, action.agent(), action.model.as_deref());
-    budget_warning(spent, budget, &[estimate]).map(|warning| {
-        host.locale.get_with(
-            "automation.skip.budget",
-            &[("spent", &format!("${:.2}", warning.spent)), ("budget", &format!("${:.2}", warning.budget))],
-        )
-    })
+    if let Some(warning) = budget_warning(spent, budget, &[estimate]) {
+        host.log.line(&format!(
+            "automation: '{}' runs past the daily budget (${:.2} spent, ${:.2} budget): a warning only",
+            job.name(),
+            warning.spent,
+            warning.budget
+        ));
+    }
 }
 
 /// The pane a heartbeat wakes: the workspace's agent pane with that title; MC-58: or, for `@handle`, the bot of that name in any
@@ -225,8 +228,8 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         };
         return Fired { id: String::new(), outcome };
     }
-    // MC-64: a bot asleep or past its own daily budget skips, as a run past the daily budget does; MC-84: a person's own request
-    // reaches a sleeping bot.
+    // MC-64: a bot asleep skips; MC-84: a person's own request reaches a sleeping bot. MC-455: no budget, the bot's own or the
+    // daily one, skips a run: it only warns.
     let bot = action.bot();
     let asleep = !asked && bot.as_deref().is_some_and(|handle| super::bot_asleep(host, handle));
     let unavailable = bot.clone().and_then(|handle| super::bot_unavailable_for(host, &handle, !asked));
@@ -259,18 +262,13 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
             return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
         }
     }
-    // MC-445: why a fire that does not run did not: the person's sleep, a budget, or a precheck that could not look.
-    let held = if asleep {
-        CheckKind::Paused
-    } else if unavailable.is_none() && broken.is_some() {
-        CheckKind::Unreachable
-    } else {
-        CheckKind::OverBudget
-    };
+    // MC-445: why a fire that does not run did not: the person's sleep, or a precheck that could not look (MC-455: no budget holds
+    // a run).
+    let held = if asleep { CheckKind::Paused } else { CheckKind::Unreachable };
     let start = engine::Begin {
         reason,
         scheduled_for,
-        over_budget: unavailable.or(broken).or_else(|| over_budget(host, &job)),
+        over_budget: unavailable.or(broken),
         retry_of,
         event_url: event.as_ref().and_then(|e| e.url.clone()),
     };
@@ -285,8 +283,8 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         }
         // MC-445: what held it, noted (one that could not look makes its own ❌ report).
         super::checks::note_job(host, &job, held, Some(&record.id), !asleep);
-        // MC-73: a bot's run skipped over its budget is a ❌ report saying why. MC-84: one skipped because the person put the bot
-        // to sleep is kept in the history only: a report at every fire said nothing new.
+        // MC-73: a bot's run skipped (its precheck broke) is a ❌ report saying why. MC-84: one skipped because the person put the
+        // bot to sleep is kept in the history only: a report at every fire said nothing new.
         if !asleep {
             crate::bot_report::on_record(host, &record);
         }
@@ -299,6 +297,7 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         super::checks::asked(&id);
     }
     host.log.line(&format!("automation: '{}' fired ({}, {})", job.name(), job.kind(), action.kind.name()));
+    warn_over_budget(host, &job);
 
     // MC-187: a recipe of steps: its shell and decide steps run first; the first work step it reaches is the request that follows.
     let (job, action) = if action.steps.is_empty() {

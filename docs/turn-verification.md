@@ -33,7 +33,7 @@ verify:
    - 샌드박스가 켜진 워크스페이스: `sandbox::verify_hooks`의 설정으로 Mac은 `mighty_run::sandbox::prepare`(같은 프로필, `sandbox-exec`), Windows는 `prepare_windows`(제한 토큰, 승인된 변경)로 감싸고, 네트워크 허용 목록 밖은 묻지 않고 거절한다(`refuse_unlisted`). 준비하지 못하면 그 명령은 실행하지 않고 실패로 기록한다(샌드박스 밖에서 실행하지 않음).
 5. 실패 요약(`verify::failure_summary`): 실패한 명령마다 이름·종료 방식·명령과 출력 마지막 40줄, 그리고 브라우저 문제. 비밀값 줄은 `git_workbench::redact_secret_text`로 지우고 `worktree.env` 값(6자 이상)은 `[redacted]`로 바꾼다. 명령마다 같은 몫을 나눠 전체 6,000자 이내.
 6. 수리 요청: `verify.repair.header`("검증 실패 — 고쳐 주세요 …") + 요약을 `phone::control_send`로 같은 창에 보낸다(창의 스타일·보낼 대상 규칙 그대로). 보낸 직후의 `PaneUi.submission`을 기억한다.
-7. 멈춤(`verify::run_loop`): 통과 / `maxRounds`번 수리 후에도 실패(`maxRounds`) / 실패 해시가 직전과 같음(`sameFailure`: 출력 끝 40줄을 소문자로, 숫자 묶음은 0, 8자 이상 16진 id는 #으로 바꾼 뒤 SHA-256) / 한 번 더 돌리면 하루 예산 초과(`budget`: `compare::estimate_run_cost` + `budget_warning`, 자동화와 같은 계산) / 사람이 보냄·멈춤·대기열에 넣음·카드의 중지(`person`) / 수리 턴이 `completed`로 끝나지 않음(`repairEnded`) / 자동 수리 꺼짐·`maxRounds: 0`·직접 실행(`repairOff`).
+7. 멈춤(`verify::run_loop`): 통과 / `maxRounds`번 수리 후에도 실패(`maxRounds`) / 실패 해시가 직전과 같음(`sameFailure`: 출력 끝 40줄을 소문자로, 숫자 묶음은 0, 8자 이상 16진 id는 #으로 바꾼 뒤 SHA-256) / (MC-455 전까지는 한 번 더 돌리면 하루 예산 초과(`budget`)에서도 멈췄으나, 이제 예산은 경고만 하고 `budget`은 옛 기록에만 남음) / 사람이 보냄·멈춤·대기열에 넣음·카드의 중지(`person`) / 수리 턴이 `completed`로 끝나지 않음(`repairEnded`) / 자동 수리 꺼짐·`maxRounds: 0`·직접 실행(`repairOff`).
 8. 알림: 사람이 멈춘 경우와 직접 실행이 아니면 실패를 OS 알림(`notifications::notify_custom`)과 휴대폰 푸시(`failed` 종류)로 알린다. 통과·실패 모두 창 기록에 한 줄 남긴다.
 
 ## 브라우저 점검 (`src-tauri/src/verify/browser.rs`, `cdp.rs`)

@@ -96,7 +96,7 @@ Windows PC에서도 같습니다. 다만 Windows 방화벽이 연결을 막지 �
 - {{ui:glanceMobile.usage}}에서 모델별 토큰과 한도를 확인하세요. 오늘 사용량은 컴퓨터의 날짜와 시간대가 같을 때만 합산합니다. 계정 한도는 컴퓨터의 {{ui:settings.remote.phoneTab}}에서 따로 공유를 켜야 합니다. 같은 계정을 여러 컴퓨터에서 쓰면 각 컴퓨터에 같은 한도가 보일 수 있습니다.
 - 위젯에는 앱에서 마지막으로 확인한 내용이 표시됩니다. 15분이 지나면 이전 정보로 표시하고 1시간이 지나면 작업을 숨깁니다. 앱에서 {{ui:glanceMobile.short}}를 열고 아래로 당겨 갱신하세요.
 
-처음에는 위젯에 이름이 보이지 않습니다. 휴대폰의 {{ui:phone.settings.title}} → {{ui:glanceMobile.widget}}에서 {{ui:glanceMobile.showNames}}를 켜면 컴퓨터 이름과 직접 지정한 작업 이름, 봇 이름을 표시합니다. 자동으로 만든 대화 제목은 계속 숨깁니다.
+처음에는 위젯에 이름이 보이지 않습니다. 휴대폰의 {{ui:phone.settings.title}} → {{ui:glanceMobile.widget}}에서 {{ui:glanceMobile.showNames}}를 켜면 작업 행의 제목에 그 작업이 하는 일(요청 제목이나 루프 제목)을 표시하고, 직접 지정한 작업 이름·봇 이름·워크스페이스 이름과 컴퓨터 이름은 그 아래 줄에 표시합니다. 경로, 주소, 비밀처럼 보이는 글은 보이지 않고 대신 이름이 제목이 됩니다.
 
 ## 봇 {#bots}
 

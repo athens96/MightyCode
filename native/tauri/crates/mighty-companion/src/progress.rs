@@ -175,6 +175,13 @@ impl CompanionProgress {
         CompanionProgress::make(&progress, now, locale)
     }
 
+    /// MC-457: the step in progress in a line, without the card's "7. " number. None while no step runs.
+    pub fn current_step(&self) -> Option<&str> {
+        let row = self.rows.iter().find(|row| row.state == ProgressState::Current)?;
+        let step = row.text.split_once(". ").filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        Some(step.map_or(&*row.text, |(_, rest)| rest).trim()).filter(|text| !text.is_empty())
+    }
+
     /// How tall the whole list is, steps, "외 N개" and the background work under its heading: it scrolls when taller than
     /// [`list_height`](Self::list_height).
     pub fn list_extent(&self) -> f64 {
@@ -316,6 +323,7 @@ mod tests {
         let card = CompanionProgress::newest(&[running], 0, at(60), &ko()).expect("a card");
         assert!(card.rows.is_empty() && card.background.is_empty());
         assert_eq!(card.now.as_ref().map(|n| n.text.as_str()), Some("작업 중"));
+        assert_eq!(card.current_step(), None);
         assert_eq!(card.list_height(), 0.0);
         assert_eq!(card.height(false), HEADER_HEIGHT + GAP + NOW_HEIGHT + PADDING);
         // A step in progress is the line under way: no "지금" line then.
@@ -335,6 +343,7 @@ mod tests {
         );
         assert_eq!(card.more, None);
         assert_eq!(card.focus, 6);
+        assert_eq!(card.current_step(), Some("단계 7"), "MC-457: the step in progress, without the card's number");
         // Nine lines outgrow the eight-line box; it opens with the step before the one in progress at its top, held to its end.
         assert_eq!(card.list_extent(), 9.0 * ROW_HEIGHT);
         assert_eq!(card.list_height(), MAXIMUM_LIST);

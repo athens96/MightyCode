@@ -608,8 +608,6 @@ pub enum AskRefusal {
     FromBot,
     /// The bot asked itself.
     ItSelf,
-    /// The day's budget is spent.
-    OverBudget(String),
     /// The send failed (the queue full, the pane gone).
     Failed(String),
 }
@@ -621,7 +619,7 @@ impl AskRefusal {
             AskRefusal::NoBot(handle) => locale.get_with("bot.ask.noBot", &[("handle", handle.trim_start_matches('@'))]),
             AskRefusal::FromBot => locale.get("bot.ask.fromBot"),
             AskRefusal::ItSelf => locale.get("bot.ask.itself"),
-            AskRefusal::OverBudget(words) | AskRefusal::Failed(words) => words.clone(),
+            AskRefusal::Failed(words) => words.clone(),
         }
     }
 }
@@ -934,15 +932,9 @@ pub(crate) fn available(host: &Host, handle: &str) -> Result<(), AskRefusal> {
     if crate::automation::paused() {
         return Err(AskRefusal::Failed(host.locale.get("automation.paused.skip")));
     }
-    // MC-64: a bot asleep or past its own daily budget takes no request.
+    // MC-64: a bot asleep takes no request. MC-455: the budget, its own or the daily one, only warns: it refuses nothing.
     if let Some(words) = crate::automation::bot_unavailable(host, handle) {
         return Err(AskRefusal::Failed(words));
-    }
-    let (_, spent, budget) = crate::usage_report::budget_reading(host);
-    if let Some(budget) = budget.filter(|b| spent >= *b) {
-        return Err(AskRefusal::OverBudget(
-            host.locale.get_with("bot.ask.overBudget", &[("spent", &format!("${spent:.2}")), ("budget", &format!("${budget:.2}"))]),
-        ));
     }
     Ok(())
 }

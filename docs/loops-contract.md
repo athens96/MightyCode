@@ -54,6 +54,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "finishedAt": null,
   "completedAt": null,            // MC-249: when the person pressed 루프 완료 (bot, pane and worktree closed; the record and report stay in 완료 until loopDelete); omitted when unset
   "mergeStep": null,              // MC-248: the merge as a step of the loop (see "Merge step"); omitted when unset, cleared once merged
+  "roundBudget": 10,              // MC-456: the rounds one run gets, written the first time a loop out of rounds runs again; omitted until then
   "stopReason": null,            // see Stop reasons; set when state is passed/failed/stopped
   "stopDetail": null,            // MC-274: why it ended other than passed (see Stop detail); omitted when unset (older records have none)
   "baseCommit": "a91c2e0…",      // HEAD of the pane's run folder when the loop started (null outside git)
@@ -206,7 +207,7 @@ work's files, so the judged agent cannot rewrite it:
    works in; without a snapshot nothing is improved (`improveEnd: "noSnapshot"`). A restore that fails pauses the loop
    (`restoreFailed`) and is never a pass. Files or a branch that changed after the turn (while it was checked) are somebody else's:
    nothing is taken back and the loop pauses (`filesChanged`, MC-149). While a loop drives a pane, its worktree is neither merged, undone,
-   discarded nor made a pull request of (MC-149). The daily budget ends the improvements, not the pass (`improveEnd`); the time does not (MC-150; `maxMinutes` stays a word old records carry).
+   discarded nor made a pull request of (MC-149). Neither the daily budget (MC-455: it only warns; `improveEnd: budget` stays a word old records carry) nor the time (MC-150; `maxMinutes` likewise) ends them.
    A restart or stop in the middle leaves that improvement `unfinished`; resuming runs every criterion, and it counts as kept only with no
    fewer tests than before it (`nothing` when it changed nothing).
 3. When an improvement was kept, the judge judges again. `notMet` then goes back to a repair.
@@ -314,8 +315,10 @@ that an earlier version ended as `person` at the quit is given its lost turn whe
 
 ## Stop reasons
 
-`prepareFailed` (MC-136), `passed`, `maxIterations`, `maxMinutes` (MC-150: no longer used: a loop has no time limit), `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
-is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget), `sameFailure` (the same failure twice), `person`
+`prepareFailed` (MC-136), `passed`, `maxIterations` (MC-456: `loopResume` runs it again, 다시 돌리기, like `person` and
+`repairEnded` under MC-208: checked first, then repaired, on the same bot and worktree; `limits.maxIterations` becomes the rounds used
+plus `roundBudget`, the limit it started with, which is written the first time and kept), `maxMinutes` (MC-150: no longer used: a loop has no time limit), `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
+is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget; only old records since MC-455, when the budget became a warning), `sameFailure` (the same failure twice), `person`
 (the person sent something to the pane or stopped its run), `repairEnded` (a turn failed or waits for the person), `paneClosed`,
 `criterionUnrunnable` (MC-129: the baseline found a deciding criterion's command cannot run here at all — exit 127, a process that
 could not start, npm without a package.json or the script, cargo without a Cargo.toml, go without a go.mod; the loop ends before the

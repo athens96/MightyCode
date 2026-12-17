@@ -1,8 +1,8 @@
 //! Correctness regression tests for loop usage-limit edge cases (Fix 3):
 //! - If the person acted in the loop pane while a turn ended with `UsageLimit`, the loop must stop with `LoopStop::Person`
 //!   WITHOUT switching the pane's agent or retrying under them (both in `drive` and in `improved`).
-//! - If the daily budget is already exhausted when a turn ends with `UsageLimit`, the loop must NOT switch to another paid agent:
-//!   `drive` stops with `LoopStop::Budget`, and `improved` restores partial edits and ends improvements with `ImproveEnd::Budget`.
+//! - MC-455: the daily budget only warns. A turn that ends with `UsageLimit` switches to the fallback agent whatever was spent, in
+//!   `drive` and in `improved`; nothing ends with `LoopStop::Budget` or `ImproveEnd::Budget`.
 
 use std::collections::VecDeque;
 
@@ -16,7 +16,6 @@ struct EdgeHost {
     turns: VecDeque<TurnOutcome>,
     checks: VecDeque<Vec<CheckResult>>,
     person_acted_seq: VecDeque<bool>,
-    budget_seq: VecDeque<bool>,
     snapshots: VecDeque<Option<String>>,
     restored: Vec<String>,
     handle_limit_calls: usize,
@@ -28,7 +27,6 @@ impl EdgeHost {
             turns: turns.into(),
             checks: checks.into(),
             person_acted_seq: VecDeque::new(),
-            budget_seq: VecDeque::new(),
             snapshots: VecDeque::new(),
             restored: Vec::new(),
             handle_limit_calls: 0,
@@ -59,10 +57,6 @@ impl LoopHost for EdgeHost {
 
     fn person_acted(&mut self) -> bool {
         self.person_acted_seq.pop_front().unwrap_or(false)
-    }
-
-    fn budget_allows(&mut self) -> bool {
-        self.budget_seq.pop_front().unwrap_or(true)
     }
 
     fn elapsed_minutes(&mut self) -> f64 {
@@ -170,8 +164,9 @@ async fn drive_stops_for_person_without_switching_agent_on_usage_limit() {
     assert_eq!(host.handle_limit_calls, 0, "must never switch the pane's agent after the person took over");
 }
 
+/// MC-455: the daily budget only warns, so a usage limit with the budget spent still switches to the fallback agent and goes on.
 #[tokio::test]
-async fn drive_stops_for_budget_without_switching_to_another_paid_agent_on_usage_limit() {
+async fn drive_switches_on_usage_limit_whatever_the_budget() {
     let mut record = sample_record();
     let mut host = EdgeHost::new(
         vec![TurnOutcome::UsageLimit {
@@ -182,17 +177,17 @@ async fn drive_stops_for_budget_without_switching_to_another_paid_agent_on_usage
         }],
         vec![vec![fail_check("c1")]],
     );
-    host.budget_seq = VecDeque::from([false]);
 
     drive(&mut host, &mut record, Start::Goal("Goal".into()), &PromptWords::default()).await;
 
-    assert_eq!(record.state, LoopState::Failed);
-    assert_eq!(record.stop_reason, Some(LoopStop::Budget));
-    assert_eq!(host.handle_limit_calls, 0, "must never switch to another paid agent when daily budget is exhausted");
+    assert_eq!(host.handle_limit_calls, 1, "the fallback agent takes over");
+    assert_ne!(record.stop_reason, Some(LoopStop::Budget));
+    assert_eq!(record.state, LoopState::Passed, "{record:?}");
 }
 
+/// MC-455: an improvement round that hits a usage limit switches agents too; no round ends for the budget.
 #[tokio::test]
-async fn improve_restores_and_ends_with_budget_when_budget_exhausted_on_usage_limit() {
+async fn improve_switches_on_usage_limit_whatever_the_budget() {
     let mut record = sample_record();
     record.improve = Some(Improve { lenses: vec![Lens::Security], rounds: 1 });
     let mut host = EdgeHost::new(
@@ -207,18 +202,12 @@ async fn improve_restores_and_ends_with_budget_when_budget_exhausted_on_usage_li
         ],
         vec![vec![fail_check("c1")], vec![pass_check("c1")]],
     );
-    // Budget allows starting the improve turn, then is exhausted once the limit-hit turn ends.
-    host.budget_seq = VecDeque::from([true, false]);
-    // Snapshots: before improve ("t0"), after aborted turn ("t1"), check before restore ("t1").
     host.snapshots =
         VecDeque::from([Some("t0 h0 refs/heads/b".into()), Some("t1 h0 refs/heads/b".into()), Some("t1 h0 refs/heads/b".into())]);
 
     drive(&mut host, &mut record, Start::Goal("Goal".into()), &PromptWords::default()).await;
 
-    // Criteria already passed before improve, so ending improvements for budget passes the loop cleanly after restoring partial edits.
-    assert_eq!(record.state, LoopState::Passed);
-    assert_eq!(record.improve_end, Some(ImproveEnd::Budget));
-    assert_eq!(host.handle_limit_calls, 0, "must not switch to another paid agent once budget is exhausted");
-    assert_eq!(host.restored, vec!["t0 h0 refs/heads/b"]);
-    assert!(record.improvements.is_empty());
+    assert_eq!(host.handle_limit_calls, 1, "the fallback agent takes the improvement over");
+    assert_ne!(record.improve_end, Some(ImproveEnd::Budget));
+    assert_eq!(record.state, LoopState::Passed, "{record:?}");
 }

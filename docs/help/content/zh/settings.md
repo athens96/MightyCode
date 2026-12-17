@@ -100,10 +100,10 @@ section: settings
 
 ## Mighty Pet 与提醒 {#companion}
 在{{ui:settings.nav.companion}}标签页中设置 Mighty Pet 和完成通知。
-- 开启{{ui:companion.settings.enabled}}后，宠物会显示在其他应用上方。拖动可移动宠物，点击会依次显示进度、{{ui:companion.preview.title}}或仅显示宠物，同时宠物会挥手或跳起（开启{{ui:companion.settings.motion}}后不会动）。× 只关闭气泡。点击状态栏的爪印按钮可显示或隐藏宠物，右键点击该按钮可打开状态面板。
+- 开启{{ui:companion.settings.enabled}}后，宠物会显示在其他应用上方。拖动可移动宠物，每次点击会在进度和{{ui:companion.preview.title}}之间切换（仅点击不会关闭气泡），同时宠物会挥手或跳起（开启{{ui:companion.settings.motion}}后不会动）。× 只关闭气泡。点击状态栏的爪印按钮可显示或隐藏宠物，右键点击该按钮可打开状态面板。
 - 开启{{ui:companion.settings.task}}后，任务开始和结束时会自动显示进度。完成提示会在 6 秒后关闭。手动打开的预览会保留。审批或问题会优先显示，点击宠物不会发送回答。处理全部请求后会返回原来的页面。
 - 在**{{ui:companion.preview.title}}**中点击任务数即可查看完整列表，需要确认的任务排在前面。点击对应行可打开对话或循环。点击今天的令牌数可查看各模型用量和每台电脑上次确认的配额。已断开的电脑不计入总数。如果已连接的电脑缺少当前用量或日期、时区不同，总数显示为“–”，并按电脑分别列出用量。
-- {{ui:companion.settings.previewDetails}}默认开启，会显示手动设置的对话标题、机器人名称、电脑名称及当前任务的本地结果。如需隐藏（例如共享屏幕时），请将其关闭；关闭后任务只显示类型，如机器人、对话或循环。宠物不会显示根据请求生成的标题和循环目标。点击图片可放大，要查看 HTML 请点击{{ui:companion.preview.open}}。点击返回箭头可返回上一页。放大时点击宠物也会关闭气泡。
+- {{ui:companion.settings.previewDetails}}默认开启，会显示手动设置的对话标题、机器人名称、电脑名称及当前任务的本地结果。如需隐藏（例如共享屏幕时），请将其关闭；关闭后任务只显示类型，如机器人、对话或循环。开启时，{{ui:companion.preview.tasks}}中每一行的标题是该任务当前在做的事（进行中的步骤，没有则为请求标题或循环目标），机器人名称、类型、电脑和代理显示在其下一行。路径、地址及看似机密的内容不会显示。点击图片可放大，要查看 HTML 请点击{{ui:companion.preview.open}}。点击返回箭头可返回上一页。放大时点击宠物会回到进度。
 - 在气泡中显示请求、当前任务和用时。也可以在气泡中回答批准请求（{{ui:permission.allowOnce}} / {{ui:permission.deny}}）。批准、提问和计划气泡上的图标按钮会打开对应的窗格，以便查看完整请求或自己输入答案。 点击气泡标题行最右侧的箭头，气泡会折叠到只剩标题（窗格名称、状态和用时）和代理翻页行，再点一次即展开；折叠状态在下次打开应用时保持不变，点击标题的其他位置仍会打开对应窗格。
 - 气泡上方附有该窗格最近一个请求的{{ui:graph.progress.title}}卡片，内容与窗格的进度面板相同：请求编号、已完成的步骤数、状态、所有步骤以及后台任务，各自附带用时。超过八行时可在卡片内滚动查看，打开时先显示当前步骤。点击卡片标题可折叠为只剩标题，再次点击即可展开；折叠状态在下次打开应用时依然保留。点击步骤行会打开对应的窗格。没有步骤也没有后台任务的请求、气泡显示批准、提问或计划时，以及气泡关闭时，不显示卡片。
 - {{ui:companion.settings.pet}}：选择宠物。可以用{{ui:companion.settings.import}}添加其他宠物，用{{ui:companion.settings.reload}}重新读取宠物列表，用{{ui:companion.settings.resetPosition}}把 Mighty Pet 位置和气泡大小恢复为初始状态。
@@ -178,9 +178,9 @@ mighty event emit release.done --data '{"version":"0.6.3"}'   # 运行等待此�
 - **{{ui:automation.form.policy}}**（`policy`）：每个触发器可设 `approve`（批准；`run` 和会合并的 `develop` 默认开启，可以关闭）、`oncePer: subject`（同一个 PR 或任务不运行两次，记住最近 1000 个）、`concurrency`（同时运行数；`develop` 和 `run` 默认 1，超出的事件最多 10 个排队依次运行，其余跳过）、`cooldownMinutes`（上次开始后休息的分钟数）、`dailyCap`（每日开始次数上限）、`maxRuns`（总共运行几次）和 `until`（接收事件到何时：`2026-12-05`、`2026-12-05 18:00` 或 RFC 3339）。需要批准时，通知箱 [{{ui:notice.tab.events}}](agent-pane.md#notices) 标签顶部会出现批准卡片，并通知系统和手机一次。每次跳过或等待的原因都会留在该标签中。用法见[配方](agent-pane.md#recipes)。
 - **提示变量**：在提示中使用 `{{pr.title}}`、`{{pr.url}}`、`{{pr.author}}`、`{{ci.url}}`、`{{release.tag}}`、`{{issue.title}}`、`{{file.name}}`、`{{file.path}}`、`{{file.ext}}`、`{{file.size}}`、`{{web.url}}`、`{{web.title}}`、`{{web.summary}}`、`{{web.diff}}`、`{{data.version}}`（事件或 Webhook 的 JSON）、`{{bot.handle}}`、`{{bot.answer}}`，以及所有事件的 `{{event.type}}`、`{{event.subject}}`、`{{event.source}}` 会替换为对应的值，没有的值为空。
 - **运行方式**：把提示词发送到新窗格（需要时在工作树中），或打开 {{ui:automation.form.heartbeat}} 后发送到同名窗格的同一对话中。可以选择代理和模型。
-- **预算**：如果今日花费加上本次运行的预计费用会超过每日预算，就不运行，并记录为“已跳过”。
+- **预算**：每日预算只用于提醒。今日花费超过每日预算时，会通过系统通知和手机通知提醒一次，计划和触发器照常运行，不会停止。
 - **通知**：自动启动的工作在等待批准或回答时，会立即通过手机和系统通知告诉你。其他情况汇总到运行记录和今日摘要中。每次运行也会作为 `automation.fired`、`automation.skipped`、`automation.blocked`、`automation.finished` 事件出现在 `mighty events` 中；在 {{ui:automation.settings.events}} 中打开 {{ui:automation.event.automation}} 后，Webhook 和状态命令也会跟随。
-- **为什么没有运行**：进入触发器的事件会保存在通知箱的 [{{ui:notice.tab.events}}](agent-pane.md#notices) 标签中，可以看到每个触发器是否运行、被哪个条件和哪个值挡住，或因机器人休眠、超出预算而跳过。策略跳过的原因（已处理过、冷却中、每日上限）、正在等待运行结束、等待批准也会显示。
+- **为什么没有运行**：进入触发器的事件会保存在通知箱的 [{{ui:notice.tab.events}}](agent-pane.md#notices) 标签中，可以看到每个触发器是否运行、被哪个条件和哪个值挡住，或因机器人休眠而跳过。策略跳过的原因（已处理过、冷却中、每日上限）、正在等待运行结束、等待批准也会显示。
 - {{ui:automation.history.title}}：每次运行都会记录时间、状态、费用（来自用量账本）、结果链接（窗格打开的 PR）和错误。用 {{ui:automation.history.retry}} 按钮重新运行，用 {{ui:automation.history.continue}} 按钮打开该窗格。
 
 **应用关闭时**：打开 {{ui:automation.wake.toggle}}（默认关闭）后，电脑会在下一个计划时间以无窗口方式启动 Mighty Code（Mac 用 LaunchAgent，Windows 用任务计划程序，以你自己的账户运行，无需管理员权限）。启动的应用会处理错过的计划；运行和等待中的批准、提问都结束后 5 分钟内没有事情，就会重新注册下一个计划并自行退出。如果电脑当时处于睡眠或关机状态，会在唤醒后启动。如果应用已经打开，则由已打开的应用运行。框中会显示是否已注册、下次唤醒时间和上次唤醒的结果，用 {{ui:automation.wake.again}} 按钮可以重新注册。如果开启了 [{{ui:server.settings.loginToggle}}](#background)，该服务器会继续运行。

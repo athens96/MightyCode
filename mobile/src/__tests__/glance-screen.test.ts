@@ -164,9 +164,11 @@ describe('opening a home widget link (MC-418)', () => {
     expect(last().tasks.every((task) => !task.host && !task.title)).toBe(true);
     await act(async () => { await glanceSettings.setShowNames(true); });
     expect(last().tasks[0]).toMatchObject({ key, title: 'Tests', host: 'Studio', waiting: true });
-    expect(JSON.stringify(last())).not.toContain('private prompt');
+    // MC-458: after opting in, an automatically titled pane reads as its request.
+    expect(JSON.stringify(last())).toContain('private prompt');
     await act(async () => { await glanceSettings.setShowNames(false); });
     expect(last().tasks.every((task) => !task.host && !task.title)).toBe(true);
+    expect(JSON.stringify(last())).not.toContain('private prompt');
     await act(async () => { useHostsStore.setState({ hosts: [] }); });
     expect(mockWidget).toHaveBeenLastCalledWith(null);
   });

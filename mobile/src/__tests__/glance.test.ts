@@ -172,8 +172,12 @@ describe('home screen boundary', () => {
     }
     const shown = widgetSnapshot(summary, salt, true, now)!;
     expect(shown.tasks[0]).toMatchObject({ title: 'Tests', host: 'Studio' });
-    // MC-430: an automatically titled pane goes by its workspace's name, never its request.
-    expect(shown.tasks[1]?.title).toBe('Mighty');
+    // MC-458: an automatically titled pane reads as its request after opting in, its workspace and computer under it.
+    expect(shown.tasks[1]).toMatchObject({ title: 'private prompt', host: 'Mighty · Studio' });
+    for (const doing of ['/Users/name/file', 'password: hi', 'sk-proj-1234567890xyz', 'see https://example.com', summary.tasks[1]!.id]) {
+      expect(widgetSnapshot({ ...summary, tasks: [{ ...summary.tasks[1]!, doing }] }, salt, true, now)?.tasks[0])
+        .toMatchObject({ title: 'Mighty', host: 'Studio' });
+    }
     const task = summary.tasks[0]!;
     expect(taskKey(salt, task)).not.toBe(taskKey('different', task));
     expect(taskKey(salt, task)).not.toBe(taskKey(salt, { ...task, pairedAt: 'replaced' }));

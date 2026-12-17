@@ -346,6 +346,9 @@ export const LoopCriteriaCard = memo(function LoopCriteriaCard({
                   {isFlaky && (
                     <span className="loop-criterion-tag flaky">{t('loop.ui.iteration.flaky', { count: 1 })}</span>
                   )}
+                  {/^area\d+$/.test(c.id) && (
+                    <span className="loop-criterion-tag" title={t('loop.ui.criteria.areaTip')}>{t('loop.ui.criteria.area')}</span>
+                  )}
                 </div>
                 {detail && <span className="loop-criterion-cmd mono">{detail}</span>}
               </div>

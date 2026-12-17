@@ -226,10 +226,6 @@ impl LoopHost for L5TestHost {
         Control::Go
     }
 
-    fn budget_allows(&mut self) -> bool {
-        true
-    }
-
     fn elapsed_minutes(&mut self) -> f64 {
         1.0
     }
@@ -260,6 +256,7 @@ impl LoopHost for L5TestHost {
             model: Some("gpt-5".into()),
             same_agent: false,
             cost_usd: 0.05,
+            open: None,
         })
     }
 }

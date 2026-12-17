@@ -96,7 +96,7 @@ Windows 电脑也一样，只是需要一条 Windows 防火墙规则，以免连
 - {{ui:glanceMobile.usage}}显示每个模型的令牌用量和账户限额。仅当电脑的日期和时区相同时，应用才会合计今日用量。请在每台电脑的{{ui:settings.remote.phoneTab}}中单独开启账户限额共享。如果在多台电脑上使用同一个账户，各台电脑可能会显示相同的限额。
 - 小组件显示手机应用上次确认的信息。15 分钟后会标记信息已过时，1 小时后会隐藏任务。在应用中打开{{ui:glanceMobile.short}}，向下拉动即可刷新。
 
-默认隐藏名称。在手机的{{ui:phone.settings.title}} → {{ui:glanceMobile.widget}}中开启{{ui:glanceMobile.showNames}}后，可以显示电脑名称、自定义任务名称和机器人名称。自动生成的对话标题仍会隐藏。
+默认隐藏名称。在手机的{{ui:phone.settings.title}} → {{ui:glanceMobile.widget}}中开启{{ui:glanceMobile.showNames}}后，任务行的标题会显示该任务正在做的事（请求标题或循环标题），自定义任务名称、机器人名称、工作区名称和电脑名称显示在下面一行。看起来像路径、地址或密钥的文字不会显示，改用名称作为标题。
 
 ## 机器人 {#bots}
 

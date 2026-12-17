@@ -596,6 +596,45 @@ pub struct Judgement {
     pub same_agent: bool,
     #[serde(default)]
     pub cost_usd: f64,
+    /// MC-459: how many parts of the goal the judge found still missing (its `OPEN: <n>` line), when it said. Fewer than the judgement
+    /// before is progress: the loop goes on repairing instead of pausing after [`MAXIMUM_REJECTIONS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<u32>,
+}
+
+/// MC-459: the count in a judge's `OPEN: <n>` line (the parts of the goal still missing), when there is exactly one.
+pub fn read_open(answer: &str) -> Option<u32> {
+    let counts: Vec<u32> = answer.lines().filter_map(open_line).collect();
+    match counts.as_slice() {
+        [n] => Some(*n),
+        _ => None,
+    }
+}
+
+fn open_line(line: &str) -> Option<u32> {
+    let plain: String = line.chars().filter(|c| !matches!(c, '*' | '`' | '#' | '_' | ' ' | '\t')).collect::<String>().to_uppercase();
+    plain.trim_end_matches('.').strip_prefix("OPEN:").filter(|n| !n.is_empty() && n.len() <= 4).and_then(|n| n.parse().ok())
+}
+
+/// MC-459: whether a judge's answer says it could not judge (`VERDICT: UNKNOWN`: it could not read the files, or the tools it was
+/// given did not work) and holds no other verdict, with the rest as why. Such an answer is no "not met": the loop does not repair what
+/// nobody found missing.
+pub fn read_unknown(answer: &str) -> Option<String> {
+    let mut unknown = 0;
+    let mut other = false;
+    let mut reason = String::new();
+    for line in answer.lines() {
+        let plain: String = line.chars().filter(|c| !matches!(c, '*' | '`' | '#' | '_' | ' ' | '\t')).collect::<String>().to_uppercase();
+        match plain.trim_end_matches('.') {
+            "VERDICT:UNKNOWN" => unknown += 1,
+            "VERDICT:MET" | "VERDICT:NOTMET" => other = true,
+            _ => {
+                reason.push_str(line);
+                reason.push('\n');
+            }
+        }
+    }
+    (unknown == 1 && !other).then(|| verify::cap_chars(reason.trim(), MAXIMUM_REASON_CHARS))
 }
 
 /// The verdict in a judge's answer: the one line that says it, `VERDICT: MET` or `VERDICT: NOT_MET`, and the rest as its reason. None
@@ -608,6 +647,8 @@ pub fn read_verdict(answer: &str) -> Option<(bool, String)> {
         match plain.trim_end_matches('.') {
             "VERDICT:MET" => verdicts.push(true),
             "VERDICT:NOTMET" => verdicts.push(false),
+            // MC-459: the count of what is missing is said apart from the reason.
+            _ if open_line(line).is_some() => {}
             _ => {
                 reason.push_str(line);
                 reason.push('\n');
@@ -917,6 +958,10 @@ pub struct LoopRecord {
     /// merge follows by itself. None when no merge was asked for from the report (or once it merged).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_step: Option<MergeStep>,
+    /// MC-456: how many rounds a run of the loop gets, the `limits.maxIterations` it started with. Set the first time a loop that used
+    /// all its rounds is run again (다시 돌리기); each time it gets this many more. None until then: the limit is still the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_budget: Option<u32>,
 }
 
 /// MC-248: how often a conflict is resolved (and the criteria repaired after it) before the loop stops for the person.
@@ -1177,6 +1222,7 @@ impl LoopRecord {
             cut_off: None,
             completed_at: None,
             merge_step: None,
+            round_budget: None,
         }
     }
 
@@ -1205,10 +1251,36 @@ impl LoopRecord {
         self
     }
 
+    /// MC-462: paused by the quit between two turns: the agent's turn had ended and the app was checking the criteria or asking the judge.
+    /// No run of its pane is left to take back (MC-237), so it goes on by itself when the app is back, checking the folder as it is.
+    pub fn quit_between_turns(&self) -> bool {
+        self.state == LoopState::Paused
+            && self.pause_reason.as_deref() == Some(APP_CLOSED)
+            && !self.iterations.is_empty()
+            && matches!(self.phase, LoopPhase::Verify | LoopPhase::Judge)
+    }
+
     /// MC-136: where a paused loop goes on: one stopped before its first turn (a restart while it was being prepared or its criteria
     /// first ran) still sends its goal; checking the folder as it is could pass a loop that never worked on it.
     pub fn resume_start(&self, words: &PromptWords) -> Start {
         if self.iterations.is_empty() { Start::Goal(goal_prompt(&self.goal, &self.criteria, words)) } else { Start::Check }
+    }
+
+    /// MC-456: the rounds one run of the loop gets: the limit it started with.
+    pub fn rounds_per_run(&self) -> u32 {
+        self.round_budget.unwrap_or(self.limits.max_iterations).max(1)
+    }
+
+    /// MC-456: a loop that used all its rounds, run again (다시 돌리기): it gets as many rounds again as it started with, on the same bot
+    /// and worktree. A loop with rounds left keeps its limit.
+    pub fn grant_rounds(&mut self) {
+        let used = u32::try_from(self.iterations.len()).unwrap_or(u32::MAX);
+        if used < self.limits.max_iterations {
+            return;
+        }
+        let batch = self.rounds_per_run();
+        self.round_budget = Some(batch);
+        self.limits.max_iterations = used.saturating_add(batch);
     }
 
     /// Whether the criteria still are the ones approved at start.
@@ -1252,8 +1324,11 @@ impl LoopRecord {
         self.run_ids().pop()
     }
 
+    /// The criteria the person approved are as they were. MC-462: the ones the loop added by itself for the projects its changes reached
+    /// (MC-460, `area1`, …) are not the person's and not in the approved hash, so they do not count as a change.
     pub fn criteria_intact(&self) -> bool {
-        self.criteria_hash == criteria_hash(&self.criteria)
+        let approved: Vec<Criterion> = self.criteria.iter().filter(|c| !is_area(&c.id)).cloned().collect();
+        self.criteria_hash == criteria_hash(&approved)
     }
 
     /// The first criterion that failed last, for the pane's band.
@@ -1599,9 +1674,10 @@ pub struct DetectedCheck {
 }
 
 impl DetectedCheck {
-    /// Tests are what a loop is finished by; build, type and lint checks are offered but left off.
+    /// Tests are what a loop is finished by, and a type check is quick and catches what tests miss (MC-460); build and lint checks are
+    /// offered but left off.
     pub fn on_by_default(&self) -> bool {
-        self.kind == "tests"
+        matches!(self.kind, "tests" | "typecheck")
     }
 }
 
@@ -1646,7 +1722,8 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
         }
         if !cargo_found && dir.join("Cargo.toml").is_file() {
             cargo_found = true;
-            tests.push(found("tests", "Rust", "cargo test"));
+            // MC-460: nextest runs the test programs side by side (minutes instead of tens of minutes on a large workspace).
+            tests.push(found("tests", "Rust", if nextest_installed() { NEXTEST } else { "cargo test" }));
             checks.push(found("build", "Rust", "cargo check"));
         }
         if dir.join("go.mod").is_file() {
@@ -1678,6 +1755,19 @@ pub fn detect_checks(root: &std::path::Path) -> Vec<DetectedCheck> {
     checks.truncate(MAXIMUM_EACH);
     tests.extend(checks);
     tests
+}
+
+/// MC-460: the Rust test command when cargo-nextest is there. It runs no doctests; `cargo test --doc` fails on a crate without a library,
+/// so it is not added.
+pub const NEXTEST: &str = "cargo nextest run --workspace --no-fail-fast";
+
+/// MC-460: whether `cargo nextest` can run here: `cargo-nextest` on PATH or in `~/.cargo/bin` (where `cargo install` puts it).
+fn nextest_installed() -> bool {
+    let name = if cfg!(windows) { "cargo-nextest.exe" } else { "cargo-nextest" };
+    let on_path = std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()));
+    on_path
+        || std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .is_some_and(|home| std::path::Path::new(&home).join(".cargo").join("bin").join(name).is_file())
 }
 
 /// MC-273: the names a Python virtual environment's folder goes by.
@@ -3069,6 +3159,9 @@ pub struct PromptWords {
     pub guard_branch_changed: String,
     /// MC-138: the repair after a judge said no ("반복 {n}/{max}: … {reason}").
     pub judge_rejected: String,
+    /// MC-460: added to a judge's repair when the repair before it, asked for the same, added no test: each finding wants a test that
+    /// shows it (and fails) before the fix.
+    pub judge_no_test: String,
     /// MC-231: how a goal or repair turn's last answer is written: the final report shows the newest one, so it tells of the whole loop.
     pub final_report: String,
 }
@@ -3274,8 +3367,6 @@ pub trait LoopHost {
     fn changes(&mut self, runs: &[String]) -> impl Future<Output = Changes> + Send;
     /// What the person asked (read between steps).
     fn control(&mut self) -> Control;
-    /// Whether one more turn fits in today's budget.
-    fn budget_allows(&mut self) -> bool;
     /// Minutes since the loop started (paused time included).
     fn elapsed_minutes(&mut self) -> f64;
     fn now(&mut self) -> String;
@@ -3312,6 +3403,12 @@ pub trait LoopHost {
     fn person_acted(&mut self) -> bool {
         false
     }
+    /// MC-460: checks for the projects the loop's changes reached that no criterion runs yet (the tests and type check of a folder it
+    /// changed). The loop adds them to its criteria ([`add_area_criteria`]); none by default.
+    fn area_criteria(&mut self, record: &LoopRecord) -> impl Future<Output = Vec<Criterion>> + Send {
+        let _ = record;
+        std::future::ready(Vec::new())
+    }
     /// MC-138: another agent's judgement of the goal; None when it was cut off (the person's stop, the app closing).
     fn judge(&mut self, record: &LoopRecord) -> impl Future<Output = Option<Judgement>> + Send {
         let at = self.now();
@@ -3325,6 +3422,7 @@ pub trait LoopHost {
                 model: None,
                 same_agent: false,
                 cost_usd: 0.0,
+                open: None,
             })
         }
     }
@@ -3689,10 +3787,33 @@ fn same_files(a: &str, b: &str) -> bool {
     a.split(' ').next() == b.split(' ').next()
 }
 
-/// How many times in a row the newest judgements said no.
+/// How many times in a row the newest judgements said no without progress. MC-459: a "no" that found fewer parts of the goal missing
+/// than the one before it (both said how many) is progress, so the count starts again from it: a loop that keeps closing what the judge
+/// finds goes on repairing (its `maxIterations` still ends it), and only one that stalls pauses.
+/// MC-465: the judge's last judgement when it said no and no turn (a repair or an improvement) started after it.
+pub fn unanswered_rejection(record: &LoopRecord) -> Option<&Judgement> {
+    let last = record.judgements.last().filter(|j| j.verdict == Verdict::NotMet)?;
+    // The times are the host's, all in one format: they compare as text.
+    let started = record.iterations.iter().map(|i| i.started_at.as_str()).chain(record.improvements.iter().map(|i| i.started_at.as_str()));
+    let answered = started.into_iter().any(|at| at >= last.at.as_str());
+    (!answered).then_some(last)
+}
+
 fn rejections(record: &LoopRecord) -> usize {
     let since = record.judgements.get(record.judged_before..).unwrap_or_default();
-    since.iter().rev().take_while(|j| j.verdict == Verdict::NotMet).count()
+    let mut count = 0;
+    let mut newer: Option<&Judgement> = None;
+    for judgement in since.iter().rev() {
+        if judgement.verdict != Verdict::NotMet {
+            break;
+        }
+        if newer.is_some_and(|n| matches!((n.open, judgement.open), (Some(now), Some(before)) if now < before)) {
+            break;
+        }
+        count += 1;
+        newer = Some(judgement);
+    }
+    count
 }
 
 async fn judged<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Judged {
@@ -3787,10 +3908,7 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
             if host.person_acted() {
                 return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
             }
-            if !host.budget_allows() {
-                end = ImproveEnd::Budget;
-                break 'rounds;
-            }
+            // MC-455: the daily budget only warns (the ledger's notification); it ends no improvement round.
             let Some(before) = host.snapshot().await else {
                 end = ImproveEnd::NoSnapshot;
                 break 'rounds;
@@ -3859,9 +3977,7 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                         if host.control() == Control::Stop || host.person_acted() {
                             return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
                         }
-                        let budget_ok = host.budget_allows();
-                        if budget_ok
-                            && host.control() == Control::Go
+                        if host.control() == Control::Go
                             && switches < MAXIMUM_LIMIT_SWITCHES
                             && host.handle_usage_limit(record, &improve_text, resets_at.as_deref(), resets_at_epoch).await
                         {
@@ -3887,10 +4003,6 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                         }
                         if let Some(cut) = record.improvements.pop_if(|imp| imp.outcome == ImprovementOutcome::Running) {
                             record.cut_off = Some(CutOff { started_at: cut.started_at, runs: Vec::new(), cost_usd: cut.cost_usd });
-                        }
-                        if !budget_ok {
-                            end = ImproveEnd::Budget;
-                            break 'rounds;
                         }
                         record.pause_reason = Some("usageLimit".into());
                         record.limit_resets_at = resets_at;
@@ -4127,11 +4239,24 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
     record.stop_detail = None;
     // MC-139: going on after three refusals is the person's word to try again: without it the next refusal would pause it at once, with
     // no repair in between.
-    if record.pause_reason.take().as_deref() == Some("judgeRejected") {
+    let after_rejections = record.pause_reason.take().as_deref() == Some("judgeRejected");
+    if after_rejections {
         record.judged_before = record.judgements.len();
     }
     record.limit_resets_at = None;
+    // MC-459: going on after the judge said no three times repairs what it found at once: checking and judging the same files again
+    // would only hear the same "no" and spend one of the next three on it.
+    // MC-465: so does any loop that goes on (계속 after the rounds ran out, the app's restart) while the judge's last "no" has had no
+    // turn yet: checking and judging the same files again would only hear it once more.
+    let rejected_repair = match (&start, record.judgements.last()) {
+        (Start::Check, Some(last)) if after_rejections && last.verdict == Verdict::NotMet => Some(last.reason.clone()),
+        (Start::Check, _) => unanswered_rejection(record).map(|j| j.reason.clone()),
+        _ => None,
+    };
     let mut prompt = match start {
+        Start::Check if rejected_repair.is_some() => {
+            rejected_repair.map(|reason| judge_rejected_prompt(record.iterations.len() as u32 + 1, record, &reason, words))
+        }
         Start::Goal(prompt) => {
             // MC-128: the criteria as they stand before the goal: a loop whose deciding criteria all pass already must add a test.
             if record.baseline.is_none() {
@@ -4258,9 +4383,6 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                         if host.control() == Control::Stop || host.person_acted() {
                             return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
                         }
-                        if !host.budget_allows() {
-                            return finish(host, record, LoopState::Failed, Some(LoopStop::Budget));
-                        }
                         if host.control() == Control::Go
                             && switches < MAXIMUM_LIMIT_SWITCHES
                             && host.handle_usage_limit(record, &text, resets_at.as_deref(), resets_at_epoch).await
@@ -4296,6 +4418,12 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                 }
             }
             changed(host, record).await;
+            // MC-460: what the turn changed is checked where it changed: the tests and type check of a project it reached that no
+            // criterion runs yet join the loop's criteria.
+            let found = host.area_criteria(record).await;
+            if add_area_criteria(record, found) {
+                host.update(record);
+            }
         }
         // Verify.
         if host.control() == Control::Stop {
@@ -4472,8 +4600,8 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             Control::Stop => Some((LoopState::Stopped, LoopStop::Person)),
             _ if previous_hash.as_deref() == Some(hash.as_str()) => Some((LoopState::Failed, LoopStop::SameFailure)),
             _ if record.iterations.len() as u32 >= record.limits.max_iterations => Some((LoopState::Failed, LoopStop::MaxIterations)),
-            // MC-132: no cost limit; MC-150: nor a time limit (`maxMinutes` is when the page warns). Both stay words old records may carry.
-            _ if !host.budget_allows() => Some((LoopState::Failed, LoopStop::Budget)),
+            // MC-132: no cost limit; MC-150: nor a time limit (`maxMinutes` is when the page warns); MC-455: nor the daily budget, which
+            // only warns. All three stay words old records may carry.
             _ => None,
         };
         if let Some((state, reason)) = stop {
@@ -4495,13 +4623,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         }
         previous_hash = Some(hash);
         if let Some(reason) = rejected {
-            let n = record.iterations.len() as u32 + 1;
-            let text = words
-                .judge_rejected
-                .replace("{n}", &n.to_string())
-                .replace("{max}", &record.limits.max_iterations.to_string())
-                .replace("{reason}", &reason);
-            prompt = Some(asking_report(text, words));
+            prompt = Some(judge_rejected_prompt(record.iterations.len() as u32 + 1, record, &reason, words));
             continue;
         }
         let round = RoundResult {
@@ -4512,6 +4634,76 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         let n = record.iterations.len() as u32 + 1;
         prompt = Some(repair_prompt(n, record.limits.max_iterations, &record.guard, &summary, words));
     }
+}
+
+/// MC-460: the most criteria a loop adds by itself for the projects its changes reach.
+pub const MAXIMUM_AREA_CRITERIA: usize = 4;
+/// MC-460: the id prefix of a criterion the loop added by itself (`area1`, `area2`, …).
+pub const AREA_ID: &str = "area";
+
+/// Whether a criterion is one the loop added by itself (`area` and a number).
+pub fn is_area(id: &str) -> bool {
+    id.strip_prefix(AREA_ID).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether two criteria run the same command in the same folder.
+fn same_check(a: &Criterion, b: &Criterion) -> bool {
+    let folder = |c: &Criterion| c.check.cwd.as_deref().map(|d| d.trim_matches('/').to_string()).filter(|d| !d.is_empty() && d != ".");
+    let command = |c: &Criterion| c.check.command.as_deref().map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "));
+    command(a).is_some() && command(a) == command(b) && folder(a) == folder(b)
+}
+
+/// MC-460: adds the host's area criteria that no criterion runs yet, as deciding command checks with ids of their own, up to
+/// [`MAXIMUM_AREA_CRITERIA`] of them and [`MAXIMUM_CRITERIA`] in all. True when one was added.
+pub fn add_area_criteria(record: &mut LoopRecord, found: Vec<Criterion>) -> bool {
+    let mut added = false;
+    for mut c in found {
+        let area_count = record.criteria.iter().filter(|c| is_area(&c.id)).count();
+        if area_count >= MAXIMUM_AREA_CRITERIA || record.criteria.len() >= MAXIMUM_CRITERIA {
+            break;
+        }
+        if c.check.kind != CheckKind::Command || c.check.command.as_deref().is_none_or(|c| c.trim().is_empty()) {
+            continue;
+        }
+        if record.criteria.iter().any(|o| same_check(o, &c)) {
+            continue;
+        }
+        let mut n = area_count + 1;
+        while record.criteria.iter().any(|o| o.id == format!("{AREA_ID}{n}")) {
+            n += 1;
+        }
+        c.id = format!("{AREA_ID}{n}");
+        if c.text.is_empty() {
+            c.text = c.check.command.clone().unwrap_or_default();
+        }
+        c.status = CriterionStatus::Pending;
+        c.evidence = None;
+        record.criteria.push(c);
+        added = true;
+    }
+    added
+}
+
+/// The repair turn after a judge said no: its reason, and (MC-460) when the turn before was asked for the same and added no test, a
+/// word that each finding wants a test that shows it first.
+fn judge_rejected_prompt(n: u32, record: &LoopRecord, reason: &str, words: &PromptWords) -> String {
+    let mut text = words
+        .judge_rejected
+        .replace("{n}", &n.to_string())
+        .replace("{max}", &record.limits.max_iterations.to_string())
+        .replace("{reason}", reason);
+    let rejected_before = record.judgements.len() >= 2
+        && record.judgements[record.judgements.len() - 2].verdict == Verdict::NotMet
+        && record.iterations.last().is_some_and(|i| i.kind == IterationKind::Repair);
+    if rejected_before
+        && !record.guard.unavailable
+        && record.guard.tests_now <= record.guard.tests_at_start
+        && !words.judge_no_test.is_empty()
+    {
+        text.push_str("\n\n");
+        text.push_str(&words.judge_no_test);
+    }
+    asking_report(text, words)
 }
 
 #[cfg(test)]
@@ -4699,6 +4891,59 @@ mod tests {
     }
 
     #[test]
+    fn criteria_the_loop_added_by_itself_leave_the_approved_ones_intact() {
+        let mut record = LoopRecord::draft("l".into(), "p", "w", "goal", vec![command("c1", "npm test")]);
+        record.criteria_hash = criteria_hash(&record.criteria);
+        assert!(add_area_criteria(&mut record, vec![command("x", "npx tsc --noEmit")]));
+        assert_eq!(record.criteria.last().map(|c| c.id.as_str()), Some("area1"));
+        assert!(record.criteria_intact());
+        // A change to what the person approved still counts.
+        record.criteria[0].check.command = Some("true".into());
+        assert!(!record.criteria_intact());
+    }
+
+    #[test]
+    fn a_loop_the_quit_caught_between_turns_goes_on_by_itself() {
+        let mut record = LoopRecord::draft("l".into(), "p", "w", "goal", vec![command("c1", "true")]);
+        record.state = LoopState::Running;
+        record.iterations.push(Iteration {
+            n: 1,
+            kind: IterationKind::Repair,
+            run_id: None,
+            earlier_runs: Vec::new(),
+            started_at: "t".into(),
+            finished_at: None,
+            outcome: IterationOutcome::Running,
+            failed: vec![],
+            changed_files: 0,
+            added: 0,
+            removed: 0,
+            cost_usd: 0.0,
+            flaky: vec![],
+        });
+        for (phase, by_itself) in [
+            (LoopPhase::Verify, true),
+            (LoopPhase::Judge, true),
+            (LoopPhase::Repair, false),
+            (LoopPhase::Build, false),
+            (LoopPhase::Improve, false),
+        ] {
+            let mut quit = record.clone();
+            quit.phase = phase;
+            assert_eq!(quit.after_restart().quit_between_turns(), by_itself, "{phase:?}");
+        }
+        // One the person had asked to pause, or one before its first turn, waits as before.
+        let mut asked = record.clone();
+        asked.phase = LoopPhase::Verify;
+        asked.pausing = true;
+        assert!(!asked.after_restart().quit_between_turns());
+        let mut first = record.clone();
+        first.phase = LoopPhase::Verify;
+        first.iterations.clear();
+        assert!(!first.after_restart().quit_between_turns());
+    }
+
+    #[test]
     fn the_record_reads_back_as_the_contract_spells_it() {
         let mut record = LoopRecord::draft("loop-1".into(), "p", "w", "CI 초록불까지", vec![command("c1", "npm test")]);
         record.guard.flags.push(GuardFlag::SkipAdded);
@@ -4730,7 +4975,6 @@ mod tests {
         rechecked: usize,
         guards: VecDeque<Guard>,
         control: Vec<Control>,
-        budget: bool,
         minutes: f64,
         updates: usize,
     }
@@ -4782,9 +5026,6 @@ mod tests {
         fn control(&mut self) -> Control {
             if self.control.len() > 1 { self.control.remove(0) } else { self.control.first().copied().unwrap_or(Control::Go) }
         }
-        fn budget_allows(&mut self) -> bool {
-            self.budget
-        }
         fn elapsed_minutes(&mut self) -> f64 {
             self.minutes
         }
@@ -4835,7 +5076,7 @@ mod tests {
     /// needs more tests than at the start.
     #[test]
     fn criteria_green_at_the_start_need_a_new_test() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]); // the baseline
         host.checks.push_back(vec![result("c1", true, "")]); // after the goal turn: no new test yet
         host.guards.push_back(guard_tests(10, 10));
@@ -4857,7 +5098,7 @@ mod tests {
     /// A criterion red at the start is what the goal is about: no extra test is asked for.
     #[test]
     fn a_criterion_red_at_the_start_asks_for_no_extra_test() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", false, "1 failed")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         host.guards.push_back(guard_tests(10, 10));
@@ -4873,7 +5114,7 @@ mod tests {
     /// A guard that read the folder at the start and cannot after a turn pauses the loop: it never passes on what it did not see.
     #[test]
     fn a_guard_lost_after_a_turn_pauses_the_loop() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         host.guards.push_back(Guard {
@@ -4892,7 +5133,7 @@ mod tests {
     /// Without a guard (SSH, no git) the new test cannot be counted, so it is not asked of the pass.
     #[test]
     fn no_guard_no_new_test_flag() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         host.guards.push_back(Guard { unavailable: true, unavailable_reason: Some("noGit".into()), ..Guard::default() });
@@ -4984,7 +5225,7 @@ mod tests {
     /// MC-129: a criterion whose command cannot run here ends the loop at the baseline, before any turn.
     #[test]
     fn a_criterion_that_cannot_run_stops_before_the_goal() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![unrunnable_result(
             "c1",
             Some(254),
@@ -5054,13 +5295,14 @@ mod tests {
         assert_eq!(
             short,
             vec![
-                ("tests", "Rust", "cargo test", Some("core")),
+                ("tests", "Rust", if nextest_installed() { NEXTEST } else { "cargo test" }, Some("core")),
                 ("tests", "JS/TS", "npm test", Some("web")),
                 ("build", "Rust", "cargo check", Some("core")),
                 ("typecheck", "JS/TS", "npm run typecheck", Some("web")),
             ]
         );
-        assert!(found[0].on_by_default() && !found[2].on_by_default());
+        // MC-460: a type check is on by default, a build check is not.
+        assert!(found[0].on_by_default() && !found[2].on_by_default() && found[3].on_by_default());
         std::fs::write(root.join("package.json"), br#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#).unwrap();
         assert_eq!(detect_checks(&root).iter().filter(|c| c.kind == "tests").count(), 2, "npm's placeholder test script is no test");
         let _ = std::fs::remove_dir_all(&root);
@@ -5186,7 +5428,7 @@ mod tests {
     /// MC-132: a check that fails and then passes when run again is flaky: it passes, marked, and no repair is asked for it.
     #[test]
     fn a_check_that_passes_when_run_again_is_flaky_not_failed() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", false, "1 failed: timing"), result("c2", true, "")]);
         host.rechecks.push_back(vec![result("c1", true, "ok")]);
         let mut record = running(vec![command("c1", "npm test"), command("c2", "cargo test")]);
@@ -5200,7 +5442,7 @@ mod tests {
     /// MC-132: a check that outruns its time twice pauses the loop with a reason instead of asking the agent to repair it.
     #[test]
     fn a_check_that_times_out_twice_pauses_the_loop() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         let mut slow = result("c1", false, "");
         slow.commands[0].timed_out = true;
         slow.commands[0].exit_code = None;
@@ -5212,7 +5454,7 @@ mod tests {
         assert_eq!(host.turns.len(), 1, "no repair turn");
         assert_eq!(record.criteria[0].status, CriterionStatus::Failed);
         // Going on clears the reason.
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         block_on(drive(&mut host, &mut record, Start::Check, &words()));
         assert_eq!((record.state, record.pause_reason.clone()), (LoopState::Passed, None));
@@ -5220,7 +5462,7 @@ mod tests {
 
     #[test]
     fn a_loop_repairs_until_it_passes() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", false, "1 failed: adds")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         let mut record = running(vec![command("c1", "npm test")]);
@@ -5244,7 +5486,7 @@ mod tests {
 
     #[test]
     fn a_passing_check_with_a_dirty_guard_does_not_pass() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         let dirty = Guard { touched: vec!["a.test.ts".into()], flags: vec![GuardFlag::ProtectedChanged], ..Guard::default() };
@@ -5258,7 +5500,7 @@ mod tests {
 
     #[test]
     fn the_same_failure_twice_stops() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         for _ in 0..3 {
             host.checks.push_back(vec![result("c1", false, "error at line 12")]);
         }
@@ -5274,7 +5516,7 @@ mod tests {
     /// the failed criterion keeps its evidence from the start.
     #[test]
     fn an_unrunnable_criterion_is_named_in_the_stop_detail() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         let mut pytest = command("c2", "pytest");
         pytest.text = "Python 테스트".into();
         pytest.check.cwd = Some("server".into());
@@ -5342,7 +5584,7 @@ mod tests {
 
     #[test]
     fn the_same_failure_twice_is_named_with_its_last_output() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         for _ in 0..3 {
             host.checks.push_back(vec![result("c1", false, "error at line 12")]);
         }
@@ -5356,7 +5598,7 @@ mod tests {
 
     #[test]
     fn a_limit_names_what_still_fails() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, ""), result("c2", false, "failure kind a")]);
         host.checks.push_back(vec![result("c2", false, "failure kind b")]);
         let mut record = running(vec![command("c1", "npm test"), command("c2", "cargo test")]);
@@ -5367,13 +5609,6 @@ mod tests {
         assert_eq!((detail.phase, detail.iteration), (StopPhase::Iteration, Some(2)));
         assert_eq!(detail.criteria.len(), 1);
         assert_eq!((detail.criteria[0].command.as_deref(), detail.criteria[0].output.as_str()), (Some("cargo test"), "failure kind b"));
-        // Over the budget at a usage limit, with no round of its own: the failing criteria as the record has them.
-        let mut host = Fake { budget: false, ..Fake::default() };
-        host.checks.push_back(vec![result("c1", false, "x")]);
-        let mut record = running(vec![command("c1", "t")]);
-        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
-        let detail = record.stop_detail.as_ref().expect("why");
-        assert_eq!((detail.reason, detail.criteria.len()), (LoopStop::Budget, 1));
     }
 
     /// A turn that ended badly says how, when the host knows; the person's stop and a closed pane say only where.
@@ -5395,9 +5630,6 @@ mod tests {
             }
             fn control(&mut self) -> Control {
                 self.0.control()
-            }
-            fn budget_allows(&mut self) -> bool {
-                true
             }
             fn elapsed_minutes(&mut self) -> f64 {
                 0.0
@@ -5427,7 +5659,7 @@ mod tests {
         assert_eq!((detail.reason, detail.phase, detail.iteration), (LoopStop::RepairEnded, StopPhase::Iteration, Some(1)));
         assert_eq!(detail.message.as_deref(), Some("error: api key [redacted] rejected"));
 
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.outcomes.push_back(TurnOutcome::PaneClosed);
         let mut record = running(vec![command("c1", "t")]);
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
@@ -5435,7 +5667,7 @@ mod tests {
         assert_eq!((detail.reason, detail.phase, detail.criteria.len()), (LoopStop::PaneClosed, StopPhase::Iteration, 0));
 
         // A loop that passes has none, also when an earlier end had one.
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         let mut record = running(vec![command("c1", "t")]);
         record.stop_detail = Some(stop_detail_of(&record, LoopStop::Person));
@@ -5471,7 +5703,7 @@ mod tests {
 
     #[test]
     fn limits_stop_it() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         for n in 0..5 {
             host.checks.push_back(vec![result("c1", false, &format!("failure kind {}", ["a", "b", "c", "d", "e"][n]))]);
         }
@@ -5481,7 +5713,7 @@ mod tests {
         assert_eq!(record.stop_reason, Some(LoopStop::MaxIterations));
         assert_eq!(record.iterations.len(), 3);
 
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", false, "x")]);
         let mut record = running(vec![command("c1", "t")]);
         record.limits.max_cost_usd = 0.4;
@@ -5489,13 +5721,7 @@ mod tests {
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
         assert_ne!(record.stop_reason, Some(LoopStop::MaxCost), "MC-132: no cost limit for now");
 
-        let mut host = Fake { budget: false, ..Fake::default() };
-        host.checks.push_back(vec![result("c1", false, "x")]);
-        let mut record = running(vec![command("c1", "t")]);
-        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
-        assert_eq!(record.stop_reason, Some(LoopStop::Budget));
-
-        let mut host = Fake { budget: true, minutes: 500.0, ..Fake::default() };
+        let mut host = Fake { minutes: 500.0, ..Fake::default() };
         host.checks.push_back(vec![result("c1", false, "x")]);
         let mut record = running(vec![command("c1", "t")]);
         record.limits.max_iterations = 1;
@@ -5505,14 +5731,14 @@ mod tests {
 
     #[test]
     fn the_person_and_a_bad_turn_end_it() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.outcomes.push_back(TurnOutcome::Person);
         let mut record = running(vec![command("c1", "t")]);
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
         assert_eq!((record.state, record.stop_reason), (LoopState::Stopped, Some(LoopStop::Person)));
         assert_eq!(record.iterations[0].outcome, IterationOutcome::Stopped);
 
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.outcomes.push_back(TurnOutcome::Ended { run_id: Some("r1".into()), cost_usd: Some(0.2) });
         let mut record = running(vec![command("c1", "t")]);
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
@@ -5522,7 +5748,7 @@ mod tests {
 
     #[test]
     fn a_pause_waits_after_the_check_and_a_resume_checks_first() {
-        let mut host = Fake { budget: true, control: vec![Control::Go, Control::Go, Control::Pause], ..Fake::default() };
+        let mut host = Fake { control: vec![Control::Go, Control::Go, Control::Pause], ..Fake::default() };
         host.checks.push_back(vec![result("c1", false, "x")]);
         let mut record = running(vec![command("c1", "t")]);
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
@@ -5531,7 +5757,7 @@ mod tests {
         assert_eq!(host.turns.len(), 1, "no repair was sent");
 
         record.state = LoopState::Running;
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         block_on(drive(&mut host, &mut record, Start::Check, &words()));
         assert_eq!(record.state, LoopState::Passed);
@@ -5540,7 +5766,7 @@ mod tests {
 
     #[test]
     fn a_checklist_item_never_passes_a_loop_alone_nor_blocks_it() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         let mut undecided = result("c2", true, "");
         undecided.passed = None;
         host.checks.push_back(vec![result("c1", true, ""), undecided]);
@@ -5613,9 +5839,6 @@ mod routine_tests {
             } else {
                 self.control.front().copied().unwrap_or(Control::Go)
             }
-        }
-        fn budget_allows(&mut self) -> bool {
-            true
         }
         fn elapsed_minutes(&mut self) -> f64 {
             0.0
@@ -5817,6 +6040,8 @@ mod after_pass_tests {
         /// The tests counted for a value (10 unless listed).
         tests: BTreeMap<i32, usize>,
         verdicts: VecDeque<Verdict>,
+        /// The judges' `OPEN` counts, in order (none once they run out).
+        opens: VecDeque<u32>,
         judged_at: Vec<i32>,
         control: Control,
         /// Pressed once this many turns ran.
@@ -5848,6 +6073,7 @@ mod after_pass_tests {
             bad: vec![],
             tests: BTreeMap::new(),
             verdicts: VecDeque::new(),
+            opens: VecDeque::new(),
             judged_at: vec![],
             control: Control::Go,
             press: None,
@@ -5916,9 +6142,6 @@ mod after_pass_tests {
         fn control(&mut self) -> Control {
             self.control
         }
-        fn budget_allows(&mut self) -> bool {
-            true
-        }
         fn elapsed_minutes(&mut self) -> f64 {
             self.minutes
         }
@@ -5963,6 +6186,7 @@ mod after_pass_tests {
                 model: None,
                 same_agent: false,
                 cost_usd: 0.1,
+                open: self.opens.pop_front(),
             })
         }
     }
@@ -6188,18 +6412,21 @@ mod after_pass_tests {
         assert_eq!(host.prompts.len(), 3);
         assert!(record.improvements.is_empty(), "what does not reach the goal is not polished");
 
-        // The person goes on: a refusal asks for a repair again, and three more pause it again.
+        // The person goes on: what the judge last found is repaired at once (MC-459), without checking and judging the same files
+        // again first, and three more refusals pause it again.
         record.state = LoopState::Running;
-        let mut host = folder(&[4, 5]);
+        let mut host = folder(&[4, 5, 6]);
         host.now = 3;
         host.verdicts = VecDeque::from([Verdict::NotMet; 3]);
         run(&mut host, &mut record, Start::Check);
         assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("judgeRejected")));
-        assert_eq!((host.prompts.len(), record.judgements.len()), (2, 6));
+        assert_eq!(host.prompts[0], "judge 4/10: reason 3", "the first turn repairs what the last judge found");
+        assert_eq!(host.judged_at, [4, 5, 6], "the files the pause left are not judged again");
+        assert_eq!((host.prompts.len(), record.judgements.len()), (3, 6));
         record.state = LoopState::Running;
-        let mut host = folder(&[6]);
-        host.now = 5;
-        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::Met]);
+        let mut host = folder(&[7]);
+        host.now = 6;
+        host.verdicts = VecDeque::from([Verdict::Met]);
         record.improve = None;
         run(&mut host, &mut record, Start::Check);
         assert_eq!((record.state, record.pause_reason.clone()), (LoopState::Passed, None));
@@ -6210,6 +6437,132 @@ mod after_pass_tests {
         record.limits.max_iterations = 2;
         run(&mut host, &mut record, goal());
         assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::MaxIterations)));
+
+        // MC-465: the rounds ran out on the judge's "no" (judged after the last turn began). Run again, the loop repairs what it found
+        // at once instead of checking and judging the same files, which would only hear "no" once more.
+        record.judgements.last_mut().unwrap().at = "2026-11-29T00:00:01Z".into();
+        assert!(unanswered_rejection(&record).is_some());
+        (record.state, record.stop_reason) = (LoopState::Running, None);
+        record.grant_rounds();
+        record.judged_before = record.judgements.len();
+        let mut host = folder(&[3]);
+        host.now = 2;
+        host.verdicts = VecDeque::from([Verdict::Met]);
+        run(&mut host, &mut record, Start::Check);
+        assert_eq!(host.prompts[0], "judge 3/4: reason 2", "the first turn repairs what the last judge found");
+        assert_eq!((record.state, host.judged_at.as_slice()), (LoopState::Passed, &[3][..]));
+        // A "no" a turn already answered is not repaired again before checking.
+        assert!(unanswered_rejection(&record).is_none());
+        record.judgements.last_mut().unwrap().verdict = Verdict::NotMet;
+        record.judgements.last_mut().unwrap().at = "2026-11-28T00:00:00Z".into();
+        assert!(unanswered_rejection(&record).is_none(), "a turn started after it");
+    }
+
+    #[test]
+    fn a_judge_finding_less_missing_each_time_is_progress_not_a_refusal_to_pause_on() {
+        // MC-459: 4, 3, 2 parts still missing: three "no"s, but each one fewer, so the loop goes on repairing.
+        let mut host = folder(&[1, 2, 3, 4]);
+        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::NotMet, Verdict::NotMet, Verdict::Met]);
+        host.opens = VecDeque::from([4, 3, 2, 0]);
+        let mut record = record(&[], 0, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.pause_reason.clone()), (LoopState::Passed, None));
+        assert_eq!(host.judged_at, [1, 2, 3, 4]);
+        assert_eq!(record.judgements.iter().map(|j| j.open).collect::<Vec<_>>(), [Some(4), Some(3), Some(2), Some(0)]);
+
+        // The same count again is no progress: counted from there.
+        let mut host = folder(&[1, 2, 3, 4]);
+        host.verdicts = VecDeque::from([Verdict::NotMet; 4]);
+        host.opens = VecDeque::from([4, 3, 3, 3]);
+        let mut record = self::record(&[], 0, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("judgeRejected")));
+        assert_eq!(record.judgements.len(), 4, "3 → 3 → 3 is three refusals in a row");
+
+        // Without counts (an older judge), three in a row pause it as before.
+        let judgements = |opens: &[Option<u32>]| {
+            let mut record = self::record(&[], 0, true);
+            record.judgements = opens
+                .iter()
+                .map(|open| Judgement {
+                    at: String::new(),
+                    verdict: Verdict::NotMet,
+                    reason: String::new(),
+                    agent: None,
+                    model: None,
+                    same_agent: false,
+                    cost_usd: 0.0,
+                    open: *open,
+                })
+                .collect();
+            rejections(&record)
+        };
+        assert_eq!(judgements(&[None, None, None]), 3);
+        assert_eq!(judgements(&[Some(5), None, Some(1)]), 3, "a count beside a missing one says nothing");
+        assert_eq!(judgements(&[Some(5), Some(4), Some(4)]), 2);
+        assert_eq!(judgements(&[Some(2), Some(4)]), 2, "more missing is no progress");
+    }
+
+    #[test]
+    fn a_second_refusal_with_no_new_test_asks_for_one_first() {
+        // MC-460: the repair the judge's first "no" asked for added no test, and the judge said no again.
+        let mut host = folder(&[1, 2, 3]);
+        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::NotMet, Verdict::Met]);
+        host.tests = BTreeMap::from([(1, 5), (2, 5), (3, 6)]);
+        let mut record = record(&[], 0, true);
+        let words = PromptWords { judge_no_test: "test first".into(), ..words() };
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(drive(&mut host, &mut record, goal(), &words));
+        assert_eq!(record.state, LoopState::Passed);
+        assert_eq!(host.prompts[1], "judge 2/10: reason 1", "the first refusal: no word yet");
+        assert_eq!(host.prompts[2], "judge 3/10: reason 2\n\ntest first");
+
+        // A test was added: no word.
+        let mut host = folder(&[1, 2, 3]);
+        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::NotMet, Verdict::Met]);
+        let mut record = self::record(&[], 0, true);
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(drive(&mut host, &mut record, goal(), &words));
+        assert_eq!(host.prompts[2], "judge 3/10: reason 2");
+    }
+
+    #[test]
+    fn criteria_for_the_changed_projects_are_added_once_and_capped() {
+        let area = |cmd: &str, cwd: Option<&str>| {
+            let mut c = command_criterion("x", cmd);
+            c.check.cwd = cwd.map(str::to_string);
+            c.status = CriterionStatus::Passed;
+            c
+        };
+        let mut record = record(&[], 0, false);
+        // `npm test` at the root runs already (c1): only the one in web is new.
+        assert!(add_area_criteria(
+            &mut record,
+            vec![area("npm test", None), area("npm  test", Some("web")), area("npm test", Some("web/"))]
+        ));
+        let ids: Vec<_> = record.criteria.iter().map(|c| (c.id.as_str(), c.check.cwd.as_deref(), c.status)).collect();
+        assert_eq!(ids, [("c1", None, CriterionStatus::Pending), ("area1", Some("web"), CriterionStatus::Pending)]);
+        assert!(!add_area_criteria(&mut record, vec![area("npm test", Some("web"))]), "added once");
+        let mut checklist = area("", Some("a"));
+        checklist.check.kind = CheckKind::Checklist;
+        assert!(!add_area_criteria(&mut record, vec![checklist, area("  ", Some("b"))]), "only commands");
+        let found: Vec<_> = (0..9).map(|n| area("npm test", Some(&format!("p{n}")))).collect();
+        assert!(add_area_criteria(&mut record, found));
+        let areas: Vec<_> = record.criteria.iter().filter(|c| is_area(&c.id)).map(|c| c.id.clone()).collect();
+        assert_eq!(areas, ["area1", "area2", "area3", "area4"], "at most {MAXIMUM_AREA_CRITERIA}");
+        assert!(!is_area("areas") && !is_area("area") && is_area("area12"));
+    }
+
+    #[test]
+    fn a_judges_count_of_what_is_missing_and_its_unknown_are_read_apart() {
+        let answer = "Two parts are missing.\n**OPEN: 2**\nVERDICT: NOT_MET";
+        assert_eq!(read_open(answer), Some(2));
+        assert_eq!(read_verdict(answer), Some((false, "Two parts are missing.".into())), "the count is no part of the reason");
+        assert_eq!(read_open("OPEN: 1\nOPEN: 2"), None, "two counts say nothing");
+        assert_eq!(read_open("OPEN: many"), None);
+        assert_eq!(read_open("open: 0."), Some(0));
+        assert_eq!(read_unknown("could not run git\nVERDICT: UNKNOWN").as_deref(), Some("could not run git"));
+        assert_eq!(read_unknown("VERDICT: UNKNOWN\nVERDICT: MET"), None, "a verdict beside it decides");
+        assert_eq!(read_unknown("VERDICT: NOT_MET"), None);
+        assert_eq!(read_verdict("could not run git\nVERDICT: UNKNOWN"), None);
     }
 
     #[test]
@@ -6304,6 +6657,28 @@ mod after_pass_tests {
         // A loop in a pane of the person's has no branch of its own to merge.
         record.bot = None;
         assert!(!record.set_merged(Some("abc".into())));
+    }
+
+    #[test]
+    fn a_loop_run_again_gets_as_many_rounds_as_it_started_with() {
+        let round = |n: u32| -> Iteration {
+            serde_json::from_value(serde_json::json!({"n": n, "kind": "repair", "startedAt": "2026-12-17T00:00:00Z", "outcome": "failed"}))
+                .unwrap()
+        };
+        let mut record = record(&[], 0, false);
+        record.limits.max_iterations = 10;
+        record.iterations = (1..=4).map(round).collect();
+        record.grant_rounds();
+        assert_eq!((record.limits.max_iterations, record.round_budget), (10, None), "rounds left: the limit stays");
+        assert!(serde_json::to_value(&record).unwrap().get("roundBudget").is_none());
+        record.iterations = (1..=10).map(round).collect();
+        record.grant_rounds();
+        assert_eq!((record.limits.max_iterations, record.round_budget), (20, Some(10)), "11 to 20");
+        assert_eq!(serde_json::to_value(&record).unwrap()["roundBudget"], 10);
+        // Run again once more: another 10, not 20.
+        record.iterations = (1..=20).map(round).collect();
+        record.grant_rounds();
+        assert_eq!((record.limits.max_iterations, record.rounds_per_run()), (30, 10));
     }
 
     #[test]
@@ -6514,9 +6889,6 @@ mod after_pass_tests {
             fn control(&mut self) -> Control {
                 Control::Go
             }
-            fn budget_allows(&mut self) -> bool {
-                true
-            }
             fn elapsed_minutes(&mut self) -> f64 {
                 0.0
             }
@@ -6633,9 +7005,6 @@ mod after_pass_tests {
             fn control(&mut self) -> Control {
                 Control::Go
             }
-            fn budget_allows(&mut self) -> bool {
-                true
-            }
             fn elapsed_minutes(&mut self) -> f64 {
                 1.0
             }
@@ -6664,6 +7033,7 @@ mod after_pass_tests {
                     model: None,
                     same_agent: false,
                     cost_usd: 0.05,
+                    open: None,
                 })
             }
         }
@@ -6725,9 +7095,6 @@ mod after_pass_tests {
             }
             fn control(&mut self) -> Control {
                 Control::Go
-            }
-            fn budget_allows(&mut self) -> bool {
-                true
             }
             fn elapsed_minutes(&mut self) -> f64 {
                 1.0

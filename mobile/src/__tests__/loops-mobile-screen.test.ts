@@ -456,6 +456,9 @@ describe('mobile loop control API, store, and create-form rules', () => {
     expect(loopMatches(l1, 'unmatched-xyz')).toBe(false);
     expect(loopContinues(makeLoop({ state: 'stopped', stopReason: 'person' }), true)).toBe(true);
     expect(loopContinues(makeLoop({ state: 'stopped', stopReason: 'person' }), false)).toBe(false);
+    // MC-456 parity: a loop out of rounds runs again (다시 돌리기).
+    expect(loopContinues(makeLoop({ state: 'failed', stopReason: 'maxIterations' }), true)).toBe(true);
+    expect(loopContinues(makeLoop({ state: 'failed', stopReason: 'sameFailure' }), true)).toBe(false);
     expect(offersDiscard(makeLoop({ state: 'passed', mergedCommit: null }), true)).toBe(true);
     expect(offersDiscard(makeLoop({ state: 'passed', mergedCommit: 'abc12345' }), true)).toBe(false);
 

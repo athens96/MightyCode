@@ -673,8 +673,9 @@ mod preview {
                 state.refresh(&[], false, 0.);
                 pet.set_card(Some(task("empty", "idle")), false);
                 let anchor = pointer(&mut pet);
-                for (count, expected) in
-                    [Panel::Progress, Panel::Preview, Panel::Closed, Panel::Progress, Panel::Preview, Panel::Closed].into_iter().enumerate()
+                for (count, expected) in [Panel::Progress, Panel::Preview, Panel::Progress, Panel::Preview, Panel::Progress, Panel::Preview]
+                    .into_iter()
+                    .enumerate()
                 {
                     let at = pointer(&mut pet);
                     assert!(

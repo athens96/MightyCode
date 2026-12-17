@@ -391,7 +391,7 @@ pub enum StopReason {
     MaxRounds,
     /// The failure was the same as the round before.
     SameFailure,
-    /// Another repair would go past the daily budget.
+    /// Another repair would have gone past the daily budget (before MC-455; the budget only warns now, so only old receipts say it).
     Budget,
     /// The person sent something or stopped the run.
     Person,
@@ -479,14 +479,12 @@ pub enum RepairOutcome {
     Person,
 }
 
-/// What the loop needs from the host: run a round, know whether the person stepped in or the budget is spent, send the repair
+/// What the loop needs from the host: run a round, know whether the person stepped in, send the repair
 /// request to the same agent and wait for its turn to end, and show the receipt as it changes.
 pub trait VerifyHost {
     fn verify(&mut self) -> impl Future<Output = RoundResult> + Send;
     /// Whether the person sent anything to the pane or stopped its run since the loop began.
     fn person_stepped_in(&mut self) -> bool;
-    /// Whether one more agent turn fits in today's budget.
-    fn budget_allows(&mut self) -> bool;
     fn repair(&mut self, prompt: String) -> impl Future<Output = RepairOutcome> + Send;
     fn update(&mut self, receipt: &VerifyReceipt);
 }
@@ -509,8 +507,9 @@ pub fn repair_prompt(header: &str, round: u32, max: u32, summary: &str) -> Strin
 }
 
 /// Verifies; while it fails, asks the agent to repair and verifies again. Stops at a pass; after `max_rounds` repairs; when the
-/// failure is the same as the round before; when another turn would go past the budget; when the person steps in; when a repair turn
-/// does not end well; at once when automatic repair is off. The receipt is passed to `host.update` after each step.
+/// failure is the same as the round before; when the person steps in; when a repair turn does not end well; at once when automatic
+/// repair is off. MC-455: the daily budget only warns (the usage ledger's notification); it stops no repair. The receipt is passed
+/// to `host.update` after each step.
 pub async fn run_loop<H: VerifyHost>(
     host: &mut H,
     receipt: &mut VerifyReceipt,
@@ -538,8 +537,6 @@ pub async fn run_loop<H: VerifyHost>(
             Some(StopReason::SameFailure)
         } else if receipt.repairs >= settings.max_rounds {
             Some(StopReason::MaxRounds)
-        } else if !host.budget_allows() {
-            Some(StopReason::Budget)
         } else {
             None
         };
