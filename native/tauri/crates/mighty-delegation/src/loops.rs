@@ -1324,8 +1324,11 @@ impl LoopRecord {
         self.run_ids().pop()
     }
 
+    /// The criteria the person approved are as they were. MC-462: the ones the loop added by itself for the projects its changes reached
+    /// (MC-460, `area1`, …) are not the person's and not in the approved hash, so they do not count as a change.
     pub fn criteria_intact(&self) -> bool {
-        self.criteria_hash == criteria_hash(&self.criteria)
+        let approved: Vec<Criterion> = self.criteria.iter().filter(|c| !is_area(&c.id)).cloned().collect();
+        self.criteria_hash == criteria_hash(&approved)
     }
 
     /// The first criterion that failed last, for the pane's band.
@@ -4873,6 +4876,18 @@ mod tests {
         assert_eq!(back.state, LoopState::Paused);
         assert_eq!(back.stop_reason, None);
         assert_eq!(back.iterations[0].outcome, IterationOutcome::Stopped);
+    }
+
+    #[test]
+    fn criteria_the_loop_added_by_itself_leave_the_approved_ones_intact() {
+        let mut record = LoopRecord::draft("l".into(), "p", "w", "goal", vec![command("c1", "npm test")]);
+        record.criteria_hash = criteria_hash(&record.criteria);
+        assert!(add_area_criteria(&mut record, vec![command("x", "npx tsc --noEmit")]));
+        assert_eq!(record.criteria.last().map(|c| c.id.as_str()), Some("area1"));
+        assert!(record.criteria_intact());
+        // A change to what the person approved still counts.
+        record.criteria[0].check.command = Some("true".into());
+        assert!(!record.criteria_intact());
     }
 
     #[test]
