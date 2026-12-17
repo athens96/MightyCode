@@ -463,6 +463,12 @@ async fn github(host: &Arc<Host>, job: &Job, events: &[GitHubEvent], repo: Optio
         if answer.status == 304 {
             continue;
         }
+        // MC-445: an empty or broken answer is a look that failed (its ETag not kept, so the next look reads it afresh).
+        if !super::github::readable(*event, &answer.body) {
+            host.log.line(&format!("automation: GitHub trigger '{}' {}: no readable answer", job.name(), event.name()));
+            failed += 1;
+            continue;
+        }
         let found = super::github::events_of(*event, &gh.repo, &answer.body);
         let fresh = super::with_state(|state| {
             state.etags.entry(key.clone()).or_default().set(&endpoint, answer.etag());

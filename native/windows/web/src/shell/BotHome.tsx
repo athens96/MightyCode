@@ -18,7 +18,7 @@ import { BotThread } from './BotThread';
 import { JobChecksView } from './BotJobChecks';
 import { OnceWaitingView, revealEntry } from './OnceRequests';
 import { RerunConfirm } from './ReportBox';
-import type { RerunPreview } from './reportRules';
+import { rerunConfirmArgs, type RerunPreview } from './reportRules';
 
 /** The event that opens it: its detail the bot's pane. */
 export const openBotHomeEvent = 'mighty:open-bot-home';
@@ -480,8 +480,9 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
           );
         },
         onRerunConfirm: (record) => {
+          const shown = rerun?.record === record ? rerun.preview : {};
           setRerun(null);
-          ask(record, 'botHomeRerun', { paneId: pane, record }, t('bot.report.rerunStarted', { handle: home.handle }));
+          ask(record, 'botHomeRerun', rerunConfirmArgs({ paneId: pane, record }, shown), t('bot.report.rerunStarted', { handle: home.handle }));
         },
         onRerunCancel: () => setRerun(null),
         onOpenQuestion: (target, entry) => { openPane(target); revealEntry(target, entry); },

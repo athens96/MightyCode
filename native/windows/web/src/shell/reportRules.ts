@@ -203,6 +203,8 @@ export interface RerunPreview {
   changes: string[];
   /** What stops it now (it must not run until fixed). */
   blocked: string[];
+  /** MC-441: the version of the job this preview showed; the yes carries it back so a job changed meanwhile is refused. */
+  version?: string | null;
   error?: string;
 }
 
@@ -210,4 +212,10 @@ export interface RerunPreview {
 export function rerunChoice(preview: RerunPreview): 'bot.report.rerunSame' | 'bot.report.rerunNow' | null {
   if (preview.blocked.length > 0) return null;
   return preview.same ? 'bot.report.rerunSame' : 'bot.report.rerunNow';
+}
+
+/** MC-441: what the yes to a 다시 실행 preview sends: its own arguments and the version of the job the preview showed, so the host
+ *  refuses a job that changed while the check was open instead of running what the person did not see. */
+export function rerunConfirmArgs<T extends object>(args: T, preview: Pick<RerunPreview, 'version'>): T & { version?: string } {
+  return preview.version ? { ...args, version: preview.version } : { ...args };
 }

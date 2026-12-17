@@ -685,7 +685,15 @@ pub fn retry_preview(host: &Arc<Host>, record_id: &str) -> Result<serde_json::Va
         "same": changes.is_empty(),
         "changes": changes,
         "blocked": blocked,
+        // MC-441: the version this preview showed; the yes to it carries it back, so a job changed meanwhile does not run unseen.
+        "version": job_version(&job),
     }))
+}
+
+/// MC-441: whether the job changed after the preview the person said yes to (`shown`, its version): then the run is refused, so what
+/// starts is never what the person did not see. A yes from a screen too old to carry a version is taken as it was.
+pub(crate) fn changed_since_shown(shown: Option<&str>, now: &str) -> bool {
+    shown.is_some_and(|shown| shown != now)
 }
 
 /// MC-441: what a 다시 실행 of `job` looks at now: the preview shows it and [`retry`] refuses on what it says blocks, so the person's
@@ -952,8 +960,9 @@ pub fn digest_today() -> mighty_core::automation::records::Digest {
     lock(&automation().history).digest(&since)
 }
 
-/// 다시 실행: the record's job fired again (a trigger's with the event it had).
-pub async fn retry(host: &Arc<Host>, record_id: &str) -> Result<(), String> {
+/// 다시 실행: the record's job fired again (a trigger's with the event it had). MC-441: `shown` is the version of the job the preview
+/// showed; a job changed since is refused with words asking to look again.
+pub async fn retry(host: &Arc<Host>, record_id: &str, shown: Option<&str>) -> Result<(), String> {
     let l = host.locale;
     let runnable: Vec<Job> = jobs().into_iter().filter(Job::runnable).collect();
     let references: Vec<mighty_core::automation::engine::JobRef> = runnable.iter().map(Job::reference).collect();
@@ -963,6 +972,9 @@ pub async fn retry(host: &Arc<Host>, record_id: &str) -> Result<(), String> {
     };
     let (key, record) = found.map_err(|_| l.get("automation.retry.gone"))?;
     let job = runnable.into_iter().find(|j| j.key == key).ok_or_else(|| l.get("automation.retry.gone"))?;
+    if changed_since_shown(shown, &job_version(&job)) {
+        return Err(l.get("automation.retry.changedSinceShown"));
+    }
     // MC-441: what the preview said blocks it blocks it here too: a refused 다시 실행 starts nothing.
     if let Some(why) = rerun_refusal(&l, retry_look(host, &job, None, "", false)) {
         return Err(why);
@@ -1578,5 +1590,17 @@ mod skipped_while_closed_tests {
         assert_eq!(marks.len(), 1, "the skip waits for its own fire");
         let due = Due::Fire { key: "summary".into(), at: at("2026-12-17T00:00:00Z"), late: true };
         assert!(skipped_by_person(&mut marks, &due));
+    }
+}
+
+#[cfg(test)]
+mod shown_version_tests {
+    /// MC-441: a yes to a 다시 실행 preview runs only the job that preview showed: one changed while the check was open is refused;
+    /// a yes from a screen too old to carry a version is taken as it was.
+    #[test]
+    fn a_job_changed_after_its_preview_is_refused() {
+        assert!(super::changed_since_shown(Some("a1b2c3"), "ffee00"));
+        assert!(!super::changed_since_shown(Some("a1b2c3"), "a1b2c3"));
+        assert!(!super::changed_since_shown(None, "ffee00"));
     }
 }

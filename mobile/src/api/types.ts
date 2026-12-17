@@ -696,6 +696,8 @@ export interface MobileRerunPreview {
   changes: string[];
   /** What stops it now: it must not run until fixed. */
   blocked: string[];
+  /** MC-441: the version of the job the preview showed; the yes sends it back, so a job changed meanwhile is refused. */
+  version?: string;
   /** Why there is nothing to run again. */
   error?: string;
 }

@@ -1,6 +1,6 @@
 # v0.8 봇 일감 (MC-438 묶음, MC-439~448) 구현 위치와 검증
 
-> 기준일: 2026-12-17. 기준 커밋 `5869b5db5` 이후 이 브랜치의 커밋 `b6036a46a`, `6e615b270`, `018ec63e7`, `566f8ce2e`, `dcb777b19`와 판정 8회차(`a8567d9b8`)·9회차(`870b87584`)·10회차(`89146f61d`)·11회차(`c45f1e12c`)·12회차(`9ab3f8f60`)·13회차(`61cf0f072`)·14회차(`e266cea81`)·15회차(`253c0e1e6`)·16회차(루프 멈춤 뒤 판정 15회차 지적) 수정.
+> 기준일: 2026-12-17. 기준 커밋 `5869b5db5` 이후 이 브랜치의 커밋 `b6036a46a`, `6e615b270`, `018ec63e7`, `566f8ce2e`, `dcb777b19`와 판정 8회차(`a8567d9b8`)·9회차(`870b87584`)·10회차(`89146f61d`)·11회차(`c45f1e12c`)·12회차(`9ab3f8f60`)·13회차(`61cf0f072`)·14회차(`e266cea81`)·15회차(`253c0e1e6`)·16회차(`780de4611`)·17회차(루프 반복 15) 수정.
 > 각 일감의 체크리스트 항목마다 그 일을 하는 코드와 그것을 확인하는 테스트를 적었다. 경로는 저장소 루트 기준이다.
 > Rust 테스트는 `cd native/tauri && cargo nextest run --workspace`, 웹은 `cd native/windows/web && npx vitest run`, 휴대폰은 `cd mobile && npm test`로 돈다.
 
@@ -13,7 +13,17 @@
 | `web/` | `native/windows/web/src/` |
 | `mobile/` | `mobile/` |
 
-## 판정 16회차(루프 반복 14를 본 판정)가 찾은 결함과 수정 (이번 커밋)
+## 판정 17회차(루프 반복 15)가 찾은 결함과 수정 (이번 커밋)
+
+판정은 MC-439·440·442·443·444·447·448을 충족으로 보았다.
+
+| 일감 | 판정이 찾은 결함 | 수정 | 테스트 |
+|---|---|---|---|
+| MC-441 | 미리보기 뒤에 바뀐 작업을 다시 검사하지 않아, 확인창이 열린 사이 작업이 바뀌면 확인하지 않은 내용이 실행되었다 | 미리보기가 보여 준 작업 버전을 함께 보낸다(`host/automation/mod.rs:689`). 확인에 그 버전을 되돌려 받아, 지금 버전과 다르면 실행하지 않고 "확인한 뒤에 이 작업이 바뀌었어요. 다시 실행을 다시 눌러…"라고 알린다(:695 `changed_since_shown`, :975). 보고함과 봇 홈(`web/shell/reportRules.ts` `rerunConfirmArgs`), 휴대폰(`host/phone_bots.rs:330` `shown_version`, 휴대폰 앱이 `version`을 보냄)이 모두 그렇게 한다. 버전을 보내지 못하는 예전 화면의 확인은 전처럼 받는다 | `shown_version_tests::a_job_changed_after_its_preview_is_refused`, `rerun_version_tests::a_rerun_carries_the_version_its_preview_showed`, `web/shell/rerunVersion.test.ts`, `mobile/src/__tests__/bot-rerun-version.test.ts` |
+| MC-445 | GitHub가 200으로 빈 응답이나 깨진 JSON을 주면 빈 목록으로 바뀌어 "새 소식 없음"으로 기록되었다 | GitHub가 주는 목록 모양(CI 실행은 `workflow_runs`, 나머지는 목록 자체)이 아닌 2xx 응답은 읽지 못한 것으로 본다(`host/automation/github.rs:132` `readable`). 감시(`host/automation/triggers.rs:467`)는 그 응답을 실패로 세어 "확인 불가"로 기록하고 ETag도 남기지 않는다. 빈 목록 `[]`는 진짜 "새 소식 없음"이다 | `github::readable_tests::an_empty_or_broken_answer_is_not_nothing_new` |
+| MC-446 | "내일 오전 12시"를 정오로 읽고 확정 시각으로 처리해, 부탁보다 12시간 늦게 끝났다 | 오전 12시(12 a.m., 午前12時)는 그날을 여는 자정으로 읽고, 사람마다 다르게 쓰는 말이라 확정하지 않고 카드에서 확인을 받는다(`core/automation/once.rs:271`). 오후 12시·12 p.m.은 그대로 정오다 | `tests::twelve_in_the_morning_is_midnight_proposed_for_confirming` |
+
+## 판정 16회차(루프 반복 14를 본 판정)가 찾은 결함과 수정 (커밋 `780de4611`)
 
 판정은 MC-439·440·441·442·443·444·447·448을 충족으로 보았다.
 

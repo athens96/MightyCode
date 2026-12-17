@@ -24,7 +24,7 @@ import {
 import {
   clockOf, filterReports, foldSameResults, groupByDay, isSameResults, lengthWords, noticeCounts, noticeDays, noticeMarks, openingTab, statusCounts, statusMarks,
   rerunChoice, type BotReport, type Notice, type NoticeFilter, type NoticeStatus, type NoticeTab, type ReportFilter, type ReportStatus,
-  type RerunPreview, type SameResults,
+  rerunConfirmArgs, type RerunPreview, type SameResults,
 } from './reportRules';
 import {
   blocked, findingKey, proposalTitleKey, proposalWhyKey, proposalsFor, reasonLine, reasonMax, type BotProposal,
@@ -610,9 +610,9 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
       () => setNote(t('automation.retry.gone')),
     );
   };
-  const rerunConfirmed = (report: BotReport) => {
+  const rerunConfirmed = (report: BotReport, preview: RerunPreview) => {
     setRerunning(true);
-    void bridge.call<{ ok?: boolean; error?: string }>('botReportRerun', { id: report.id }).then(
+    void bridge.call<{ ok?: boolean; error?: string }>('botReportRerun', rerunConfirmArgs({ id: report.id }, preview)).then(
       (answer) => setNote(answer.error ?? t('bot.report.rerunStarted', { handle: report.handle })),
       () => setNote(t('automation.retry.gone')),
     ).finally(() => { setRerunning(false); setRerunAsk(null); });
@@ -830,7 +830,7 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
       {note && <div className="report-box-note" role="status">{note}</div>}
       {rerunAsk && (
         <RerunConfirm report={rerunAsk.report} preview={rerunAsk.preview} busy={rerunning}
-          onRun={() => rerunConfirmed(rerunAsk.report)} onCancel={() => setRerunAsk(null)} />
+          onRun={() => rerunConfirmed(rerunAsk.report, rerunAsk.preview)} onCancel={() => setRerunAsk(null)} />
       )}
       <div className="report-box-body" ref={bodyRef}>
         {tab === 'bots' && briefing && !handle && <details className="report-card" open>

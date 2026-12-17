@@ -369,7 +369,7 @@ export function parseRerunPreview(value: unknown): MobileRerunPreview | undefine
   const what = text(raw.what);
   if (!what) return undefined;
   const out: MobileRerunPreview = { name: text(raw.name) ?? '', what, same: raw.same === true, changes: strings(raw.changes), blocked: strings(raw.blocked) };
-  for (const key of ['workspace', 'folder', 'subject'] as const) {
+  for (const key of ['workspace', 'folder', 'subject', 'version'] as const) {
     const value = text(raw[key]);
     if (value) out[key] = value;
   }

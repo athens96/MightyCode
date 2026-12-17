@@ -4442,6 +4442,7 @@
   "automation.reason.changed": "The check's output changed",
   "automation.reason.replay": "Test run",
   "automation.retry.gone": "This schedule or trigger cannot run now.",
+  "automation.retry.changedSinceShown": "This job changed after you checked it. Press \"Run again\" once more to see what changed.",
   "automation.retryPreview.changedJob": "The job changed since then. It runs as it is set now.",
   "automation.retryPreview.unknownVersion": "It cannot be confirmed the conditions are the same as last time. It runs as it is set now.",
   "automation.retryPreview.paneGone": "The last window is closed, so it runs in a new one.",

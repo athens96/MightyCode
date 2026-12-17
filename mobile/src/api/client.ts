@@ -440,7 +440,8 @@ export interface MobileClient {
   /** MC-183: 모두 멈춤, the emergency stop (`stop`: and the runs going on now), and its release. */
   botPause(stop: boolean, signal?: AbortSignal): Promise<MobileBotAnswer>;
   botResume(signal?: AbortSignal): Promise<MobileBotAnswer>;
-  botReport(reportId: string, verb: BotReportVerb, signal?: AbortSignal): Promise<MobileBotAnswer>;
+  /** MC-441: `version`, with `rerun`, is the job version its preview showed (the desktop refuses a job changed since). */
+  botReport(reportId: string, verb: BotReportVerb, signal?: AbortSignal, version?: string): Promise<MobileBotAnswer>;
   /** MC-107: 실행 or 건너뛰기 on an approval waiting. */
   botApproval(approvalId: string, verb: BotApprovalVerb, signal?: AbortSignal): Promise<MobileBotAnswer>;
   /** MC-158 ("loops"): the host's loops and whether the feature switch is on. */
@@ -943,8 +944,13 @@ export function createClient(channel: RelayChannel): MobileClient {
 
     botResume: (signal) => request<MobileBotAnswer>('POST', '/m1/bots/_all/resume', {}, signal),
 
-    botReport: (reportId, verb, signal) =>
-      request<MobileBotAnswer>('POST', `/m1/bot-reports/${encodeURIComponent(reportId)}/${verb}`, {}, signal),
+    botReport: (reportId, verb, signal, version) =>
+      request<MobileBotAnswer>(
+        'POST',
+        `/m1/bot-reports/${encodeURIComponent(reportId)}/${verb}`,
+        verb === 'rerun' && version ? { version } : {},
+        signal,
+      ),
 
     botApproval: (approvalId, verb, signal) =>
       request<MobileBotAnswer>('POST', `/m1/bot-approvals/${encodeURIComponent(approvalId)}/${verb}`, {}, signal),

@@ -356,9 +356,12 @@ export function ReportRow({
   // never while something blocks it.
   const capabilities = useCapabilities(hostId, client);
   const [ask, setAsk] = useState<RerunAsk | null>(null);
+  // The version of the job the preview showed: the yes sends it back, so the desktop refuses a job changed while this was open.
+  const [shown, setShown] = useState<string | undefined>(undefined);
   const rerun = () => {
     if (!client || busy) return;
     if (!hasCapability(capabilities, 'rerunPreview')) {
+      setShown(undefined);
       setAsk(rerunAsk(undefined, report, t));
       return;
     }
@@ -366,7 +369,9 @@ export function ReportRow({
     client
       .botReport(report.id, 'rerun-preview')
       .then((answer) => {
-        const next = rerunAsk(parseRerunPreview(answer.preview) ?? { name: '', what: '', same: false, changes: [], blocked: [], error: t('automation.retry.gone') }, report, t);
+        const preview = parseRerunPreview(answer.preview);
+        setShown(preview?.version);
+        const next = rerunAsk(preview ?? { name: '', what: '', same: false, changes: [], blocked: [], error: t('automation.retry.gone') }, report, t);
         if (next.error) showToast(next.error, 'error');
         else setAsk(next);
       })
@@ -377,7 +382,7 @@ export function ReportRow({
     if (!client) return;
     setBusy(true);
     client
-      .botReport(report.id, 'rerun')
+      .botReport(report.id, 'rerun', undefined, shown)
       .then(() => showToast(t('bot.report.rerunStarted', { handle: report.handle }), 'success'))
       .catch((error: unknown) => showToast(describeError(error), 'error'))
       .finally(() => {

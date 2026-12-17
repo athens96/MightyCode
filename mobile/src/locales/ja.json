@@ -4442,6 +4442,7 @@
   "automation.reason.changed": "チェック結果が変わった",
   "automation.reason.replay": "テスト実行",
   "automation.retry.gone": "このスケジュールやトリガーは今は実行できません。",
+  "automation.retry.changedSinceShown": "確認したあとでこのジョブが変更されました。もう一度「もう一度実行」を押して、変更内容を確認してください。",
   "automation.retryPreview.changedJob": "その後、作業の内容か時間が変わりました。今の設定で実行します。",
   "automation.retryPreview.unknownVersion": "前回と同じ条件か確認できません。今の設定で実行します。",
   "automation.retryPreview.paneGone": "前回のウィンドウが閉じているため、新しいウィンドウで実行します。",

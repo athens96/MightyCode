@@ -348,7 +348,7 @@ pub fn register(methods: &mut Registry) {
         let Some(record) = own_record(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "record").unwrap_or_default()) else {
             return Ok(json!({ "error": host.locale.get("automation.retry.gone") }));
         };
-        Ok(match crate::automation::retry(&host, &record).await {
+        Ok(match crate::automation::retry(&host, &record, arg(&args, "version")).await {
             Ok(()) => json!({ "ok": true }),
             Err(error) => json!({ "error": error }),
         })

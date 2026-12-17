@@ -275,6 +275,9 @@ pub const ALL: &str = "_all";
 /// The route and body read: `bots/{handle}/run|sleep|wake|mute|unmute`, `bots/_all/pause|resume` (`pause` may take `stop`), `bot-reports/{id}/read|rerun`, `bot-approvals/{id}/approve|skip`; only
 /// `run` takes a body member (`job`, a name), every other member is refused.
 pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, MobileError> {
+    if body.get("version").is_some_and(|v| !v.is_string()) {
+        return Err(refusal(400, "Invalid request body."));
+    }
     let [scope, id, verb] = route else { return Err(unknown()) };
     let id = id.trim();
     if id.is_empty() {
@@ -287,7 +290,9 @@ pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, M
     };
     let takes_job = scope == "bots" && matches!(verb.as_str(), "run" | "enable" | "disable");
     let takes_stop = scope == "bots" && id == ALL && verb == "pause";
-    if body.keys().any(|k| !((takes_job && k == "job") || (takes_stop && k == "stop"))) {
+    // MC-441: a report's 다시 실행 carries the version its preview showed ([`shown_version`]).
+    let takes_version = scope == "bot-reports" && verb == "rerun";
+    if body.keys().any(|k| !((takes_job && k == "job") || (takes_stop && k == "stop") || (takes_version && k == "version"))) {
         return Err(refusal(400, "Invalid request body."));
     }
     let stop = match body.get("stop") {
@@ -319,6 +324,11 @@ pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, M
         ("bot-approvals", "skip") => BotAction::Decide { id, run: false },
         _ => return Err(unknown()),
     })
+}
+
+/// MC-441: the version of the job a report's 다시 실행 preview showed, sent back with the yes; None from a phone too old to send it.
+pub fn shown_version(body: &Map<String, Value>) -> Option<&str> {
+    body.get("version").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
 }
 
 /// What the phone sees, as an action is checked against it.
@@ -628,7 +638,7 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileBotReq
             None
         }
         (BotAction::ReportRerun(_), Target::Report(id)) => {
-            crate::bot_report::rerun(host, &id).await.map_err(busy)?;
+            crate::bot_report::rerun(host, &id, shown_version(&request.body)).await.map_err(busy)?;
             None
         }
         (BotAction::Decide { run, .. }, Target::Approval(id)) => {
@@ -1054,5 +1064,23 @@ mod rerun_preview_tests {
         assert_eq!(code(check(&BotAction::ReportRerunPreview("r2".into()), &seen, "phone-1", &l)), 409, "no run to fire again");
         assert_eq!(code(check(&BotAction::ReportRerunPreview("r9".into()), &seen, "phone-1", &l)), 404);
         assert_eq!(RERUN_PREVIEW, "rerunPreview");
+    }
+}
+
+#[cfg(test)]
+mod rerun_version_tests {
+    use super::*;
+
+    /// MC-441: the phone's yes to a 다시 실행 carries the version its preview showed; only a rerun takes it, and only as words.
+    #[test]
+    fn a_rerun_carries_the_version_its_preview_showed() {
+        let route = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let body = |value: Value| value.as_object().cloned().unwrap_or_default();
+        let with = body(json!({"version": "a1b2c3"}));
+        assert_eq!(parse(&route(&["bot-reports", "r1", "rerun"]), &with).unwrap(), BotAction::ReportRerun("r1".into()));
+        assert_eq!(shown_version(&with), Some("a1b2c3"));
+        assert_eq!(shown_version(&Map::new()), None);
+        assert!(parse(&route(&["bot-reports", "r1", "read"]), &with).is_err(), "only a rerun takes a version");
+        assert!(parse(&route(&["bot-reports", "r1", "rerun"]), &body(json!({"version": 3}))).is_err());
     }
 }

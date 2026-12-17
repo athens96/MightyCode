@@ -267,6 +267,8 @@ fn resolve(found: &Found, now: NaiveDateTime) -> Said {
     let (time, clear_time) = match found.hour {
         Some(hour) if hour <= 23 && found.minute <= 59 => {
             let (hour, sure) = match hour {
+                // MC-446: 오전 12시 / 12 a.m. is midnight, never noon; people say it both ways, so it is proposed for confirming.
+                12 if found.am && !found.pm => (0, false),
                 0 | 12..=23 => (hour, true),
                 h if pm => (h + 12, true),
                 h if found.am || found.full_clock => (h, true),
@@ -1007,6 +1009,18 @@ mod tests {
         }
         for said in ["", "새 글이 올라오면 알려줘", "오늘 아침", "a saturated market", "25시"] {
             assert_eq!(read_when(said, now()), Said::Unknown, "{said}");
+        }
+    }
+
+    /// MC-446: 오전 12시 (12 a.m.) is the midnight that starts that day, never its noon, and as people say it both ways it is proposed
+    /// for confirming instead of taken as sure; 오후 12시 and 12 p.m. stay noon.
+    #[test]
+    fn twelve_in_the_morning_is_midnight_proposed_for_confirming() {
+        for said in ["내일 오전 12시", "tomorrow 12am", "明日午前12時"] {
+            assert_eq!(read_when(said, now()), Said::Vague(wall("2026-12-18 00:00")), "{said}");
+        }
+        for said in ["내일 오후 12시", "tomorrow 12pm"] {
+            assert_eq!(read_when(said, now()), Said::Exact(wall("2026-12-18 12:00")), "{said}");
         }
     }
 

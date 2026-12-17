@@ -737,11 +737,11 @@ pub fn mark_read(host: &Arc<Host>, id: Option<&str>) {
 }
 
 /// 다시 실행: the run the report `id` came from, fired again (its words when it cannot be).
-pub async fn rerun(host: &Arc<Host>, id: &str) -> Result<(), String> {
+pub async fn rerun(host: &Arc<Host>, id: &str, shown: Option<&str>) -> Result<(), String> {
     let Some(report) = find(host, id) else { return Err(host.locale.get("automation.retry.gone")) };
     let kept = report.record.as_deref().and_then(crate::automation::record);
     let record = rerun_record(&report, kept.as_ref()).map_err(|key| host.locale.get(key))?;
-    crate::automation::retry(host, &record).await
+    crate::automation::retry(host, &record, shown).await
 }
 
 /// MC-439: the record a report's 다시 실행 fires, or the words key saying why it does not: it has none, or the record kept is another
@@ -992,7 +992,7 @@ pub fn register(methods: &mut Registry) {
     });
     // 다시 실행: the run the report came from, fired again.
     methods.add("botReportRerun", |host: Arc<Host>, args| async move {
-        Ok(match rerun(&host, arg(&args, "id").unwrap_or_default()).await {
+        Ok(match rerun(&host, arg(&args, "id").unwrap_or_default(), arg(&args, "version")).await {
             Ok(()) => json!({ "ok": true }),
             Err(words) => json!({ "error": words }),
         })

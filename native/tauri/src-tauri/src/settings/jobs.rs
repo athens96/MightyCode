@@ -968,7 +968,7 @@ fn history_row(host: &Arc<Host>, ui: &mut Ui, record: &RunRecord, index: usize) 
             Box::new(move || {
                 let (host, id) = (to.clone(), id.clone());
                 crate::native::act(&to, async move {
-                    let said = automation::retry(&host, &id).await.err();
+                    let said = automation::retry(&host, &id, None).await.err();
                     automation::say(&host, said);
                     Ok(())
                 });

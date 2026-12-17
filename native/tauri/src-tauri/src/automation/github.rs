@@ -127,6 +127,15 @@ fn pr_number_of(url: &str) -> Option<u64> {
 }
 
 /// The events an answer of `repo` holds, newest first as GitHub lists them.
+/// MC-445: whether a 2xx answer for `event` is a list GitHub gives (`workflow_runs` for CI runs, the list itself for the others).
+/// An empty or broken body (read as null) or any other shape is no answer: the look could not see, never "nothing new".
+pub fn readable(event: GitHubEvent, body: &Value) -> bool {
+    match event {
+        GitHubEvent::CiFailed => body.get("workflow_runs").is_some_and(Value::is_array),
+        _ => body.is_array(),
+    }
+}
+
 pub fn events_of(event: GitHubEvent, repo: &str, body: &Value) -> Vec<TriggerEvent> {
     let source = format!("github:{repo}");
     events_in(event, body)
@@ -465,5 +474,26 @@ mod tests {
         );
         let issues = serde_json::json!([{"number": 7, "title": "t", "user": {"login": "park"}}]);
         assert_eq!(envelope(GitHubEvent::IssueOpened, issues), ("github.issue.opened".into(), "issue#7".into(), Some("park".into())));
+    }
+}
+
+#[cfg(test)]
+mod readable_tests {
+    use super::*;
+
+    /// MC-445: an empty or broken 2xx answer (read as null) or one of another shape is no answer, so the look is noted as one that
+    /// could not see, never as nothing new; an empty list GitHub gives is a real answer with nothing in it.
+    #[test]
+    fn an_empty_or_broken_answer_is_not_nothing_new() {
+        let broken = parse_include(b"HTTP/2.0 200 OK\r\nEtag: \"x\"\r\n\r\n{not json").unwrap();
+        let empty = parse_include(b"HTTP/2.0 200 OK\r\nEtag: \"x\"\r\n\r\n").unwrap();
+        for event in [GitHubEvent::PrOpened, GitHubEvent::CiFailed, GitHubEvent::ReviewRequested] {
+            assert!(!readable(event, &broken.body));
+            assert!(!readable(event, &empty.body));
+        }
+        assert!(readable(GitHubEvent::PrOpened, &serde_json::json!([])));
+        assert!(!readable(GitHubEvent::PrOpened, &serde_json::json!({"message": "Not Found"})));
+        assert!(readable(GitHubEvent::CiFailed, &serde_json::json!({"total_count": 0, "workflow_runs": []})));
+        assert!(!readable(GitHubEvent::CiFailed, &serde_json::json!([])));
     }
 }
