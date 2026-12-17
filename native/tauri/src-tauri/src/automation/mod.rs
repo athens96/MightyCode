@@ -998,13 +998,36 @@ pub fn bot_spent_today(handle: &str) -> f64 {
     with_state(|state| state.bot_spend.get(&PaneBot::key(handle)).map(|s| s.on(&day)).unwrap_or(0.0))
 }
 
-/// A bot's finished run: its cost on `day` added to the bot's count.
-pub fn add_bot_spend(host: &Host, handle: &str, day: &str, usd: f64) {
-    with_state(|state| state.bot_spend.entry(PaneBot::key(handle)).or_default().add(day, usd));
+/// A bot's finished run: its cost on `day` added to the bot's count. MC-455: the run that takes the bot past its own daily budget
+/// tells the person once (the OS and the phone); the bot goes on working.
+pub fn add_bot_spend(host: &Arc<Host>, handle: &str, day: &str, usd: f64) {
+    let (before, after) = with_state(|state| {
+        let spend = state.bot_spend.entry(PaneBot::key(handle)).or_default();
+        let before = spend.on(day);
+        spend.add(day, usd);
+        (before, spend.on(day))
+    });
     save_state(host);
+    let bot = host.view().snapshot.bot_pane(handle).and_then(|p| p.bot.clone());
+    let Some(bot) = bot else { return };
+    if let Some(budget) = bot.budget_per_day.filter(|budget| crossed_budget(before, after, *budget)) {
+        let args = [("handle", bot.handle.as_str()), ("spent", &format!("${after:.2}")), ("budget", &format!("${budget:.2}"))];
+        let title = host.locale.get_with("bot.budget.crossedTitle", &args);
+        let body = host.locale.get_with("bot.budget.crossedBody", &args);
+        host.log.line(&format!("automation: @{} passed its daily budget (${after:.2} of ${budget:.2}): a warning only", bot.handle));
+        crate::notifications::notify_custom(host, title.clone(), body.clone());
+        if let Some(push) = crate::mobile::push(host) {
+            let _ = push.send_custom(mighty_remote::push::message::BUDGET, &title, &body, "budget");
+        }
+    }
 }
 
-/// Why the bot `handle` may not take work now: asleep, or its own daily budget spent. The words saying so.
+/// MC-455: whether a run took the day's spend from under `budget` to it or past it (once a day, not at every later run).
+fn crossed_budget(before: f64, after: f64, budget: f64) -> bool {
+    budget.is_finite() && budget > 0.0 && before < budget && after >= budget
+}
+
+/// Why the bot `handle` may not take work now: asleep. The words saying so. MC-455: its daily budget only warns.
 pub fn bot_unavailable(host: &Host, handle: &str) -> Option<String> {
     bot_unavailable_for(host, handle, true)
 }
@@ -1015,20 +1038,10 @@ pub fn bot_asleep(host: &Host, handle: &str) -> bool {
 }
 
 /// [`bot_unavailable`], sleep counted only when `asleep_counts`: a person's own 다시 실행 or 지금 실행 reaches a sleeping bot, as
-/// what they type into its pane does (MC-84); its daily budget still holds.
+/// what they type into its pane does (MC-84). MC-455: a bot past its own daily budget still takes work (it was warned).
 pub fn bot_unavailable_for(host: &Host, handle: &str, asleep_counts: bool) -> Option<String> {
     let bot = host.view().snapshot.bot_pane(handle).and_then(|p| p.bot.clone())?;
-    if asleep_counts && bot.is_asleep() {
-        return Some(host.locale.get_with("bot.asleep.refused", &[("handle", &bot.handle)]));
-    }
-    let budget = bot.budget_per_day?;
-    let spent = bot_spent_today(&bot.handle);
-    (spent >= budget).then(|| {
-        host.locale.get_with(
-            "bot.budget.spent",
-            &[("handle", &bot.handle), ("spent", &format!("${spent:.2}")), ("budget", &format!("${budget:.2}"))],
-        )
-    })
+    (asleep_counts && bot.is_asleep()).then(|| host.locale.get_with("bot.asleep.refused", &[("handle", &bot.handle)]))
 }
 
 /// MC-97: what a trigger listens to and which of its events it takes (its `where`), in a few words.
@@ -1100,6 +1113,22 @@ fn trigger_words(locale: &Locale, source: &TriggerSource) -> String {
             let short: String = url.chars().take(48).collect();
             locale.get_with("automation.web.summary", &[("url", &short), ("minutes", &every_minutes.to_string())])
         }
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::crossed_budget;
+
+    /// MC-455: the run that takes a bot to or past its budget warns once; later runs that day and runs under it do not.
+    #[test]
+    fn a_bot_is_warned_once_when_it_crosses_its_budget() {
+        assert!(crossed_budget(0.8, 1.2, 1.0));
+        assert!(crossed_budget(0.5, 1.0, 1.0), "reaching it is crossing it");
+        assert!(!crossed_budget(1.2, 1.5, 1.0), "already past: no second warning");
+        assert!(!crossed_budget(0.1, 0.4, 1.0));
+        assert!(!crossed_budget(0.0, 5.0, 0.0), "no budget, no warning");
+        assert!(!crossed_budget(0.0, 5.0, f64::NAN));
     }
 }
 

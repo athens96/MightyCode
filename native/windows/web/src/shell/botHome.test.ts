@@ -33,7 +33,7 @@ describe('the bot home (MC-144)', () => {
   it('its head says what holds the bot back first, then what comes next', () => {
     expect(headLine(home({ paused: true, asleep: true }), t, now)).toBe('Everything paused');
     expect(headLine(home({ asleep: true }), t, now)).toBe(t('bot.sidebar.asleep'));
-    expect(headLine(home({ budget: 0.5 }), t, now)).toBe("Today's budget is spent");
+    expect(headLine(home({ budget: 0.5 }), t, now)).toBe("Over today's budget (warning only)");
     expect(headLine(home(), t, now)).toBe('Next today 09:00 · standup');
     expect(headLine(home({ jobs: [job({ next: null, schedule: false })] }), t, now)).toBe('Waiting for an event');
     expect(headLine(home({ jobs: [job({ next: null, runnable: false })] }), t, now)).toBe('Nothing planned');

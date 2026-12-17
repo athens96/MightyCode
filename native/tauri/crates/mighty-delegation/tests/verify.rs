@@ -126,7 +126,6 @@ enum Agent {
 struct FakeHost {
     folder: PathBuf,
     agent: Agent,
-    budget_turns: u32,
     prompts: Vec<String>,
     updates: Vec<VerifyStatus>,
     person: bool,
@@ -134,7 +133,7 @@ struct FakeHost {
 
 impl FakeHost {
     fn new(name: &str, agent: Agent) -> FakeHost {
-        FakeHost { folder: support::place::temp(name), agent, budget_turns: 99, prompts: vec![], updates: vec![], person: false }
+        FakeHost { folder: support::place::temp(name), agent, prompts: vec![], updates: vec![], person: false }
     }
 
     fn check(&self) -> &'static str {
@@ -169,14 +168,6 @@ impl VerifyHost for FakeHost {
 
     fn person_stepped_in(&mut self) -> bool {
         self.person
-    }
-
-    fn budget_allows(&mut self) -> bool {
-        if self.budget_turns == 0 {
-            return false;
-        }
-        self.budget_turns -= 1;
-        true
     }
 
     async fn repair(&mut self, prompt: String) -> RepairOutcome {
@@ -278,13 +269,7 @@ async fn max_rounds_bounds_the_repairs() {
 
 #[cfg(any(windows, target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_budget_the_person_a_bad_turn_and_the_toggle_stop_it() {
-    let mut budget = FakeHost::new("verify-budget", Agent::Varies);
-    budget.budget_turns = 1;
-    let receipt = run(&mut budget, 5, true).await;
-    assert_eq!(receipt.stop_reason, Some(StopReason::Budget));
-    assert_eq!(receipt.repairs, 1);
-
+async fn the_person_a_bad_turn_and_the_toggle_stop_it() {
     let mut person = FakeHost::new("verify-person", Agent::PersonSends);
     let receipt = run(&mut person, 5, true).await;
     assert_eq!(receipt.stop_reason, Some(StopReason::Person));
@@ -298,7 +283,7 @@ async fn the_budget_the_person_a_bad_turn_and_the_toggle_stop_it() {
     let receipt = run(&mut off, 3, false).await;
     assert_eq!(receipt.stop_reason, Some(StopReason::RepairOff));
     assert!(off.prompts.is_empty());
-    for host in [budget, person, failed, off] {
+    for host in [person, failed, off] {
         support::place::remove_folder(&host.folder);
     }
 }

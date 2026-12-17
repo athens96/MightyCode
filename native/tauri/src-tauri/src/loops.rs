@@ -1136,12 +1136,6 @@ impl LoopHost for AppLoopHost {
         view.panes.get(&self.ctx.pane).is_some_and(|ui| ui.submission != self.submission || !ui.queue.items().is_empty())
     }
 
-    fn budget_allows(&mut self) -> bool {
-        let (records, spent, budget) = crate::usage_report::budget_reading(&self.host);
-        let estimate = mighty_delegation::compare::estimate_run_cost(&records, &self.ctx.provider, self.ctx.model.as_deref());
-        mighty_delegation::compare::budget_warning(spent, budget, &[estimate]).is_none()
-    }
-
     fn elapsed_minutes(&mut self) -> f64 {
         self.before_minutes + self.started.elapsed().as_secs_f64() / 60.0
     }

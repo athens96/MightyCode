@@ -51,9 +51,6 @@ impl LoopHost for Host {
     fn control(&mut self) -> Control {
         Control::Go
     }
-    fn budget_allows(&mut self) -> bool {
-        true
-    }
     fn elapsed_minutes(&mut self) -> f64 {
         0.0
     }

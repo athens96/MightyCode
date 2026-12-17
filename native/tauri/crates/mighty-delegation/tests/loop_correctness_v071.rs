@@ -63,10 +63,6 @@ impl LoopHost for L5CheckHost {
         Control::Go
     }
 
-    fn budget_allows(&mut self) -> bool {
-        true
-    }
-
     fn elapsed_minutes(&mut self) -> f64 {
         1.0
     }
@@ -206,10 +202,6 @@ impl LoopHost for FilesChangeWhileJudgedHost {
 
     fn control(&mut self) -> Control {
         Control::Go
-    }
-
-    fn budget_allows(&mut self) -> bool {
-        true
     }
 
     fn elapsed_minutes(&mut self) -> f64 {

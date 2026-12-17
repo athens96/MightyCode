@@ -398,12 +398,6 @@ impl VerifyHost for AppVerifyHost {
             || host.view().panes.get(pane).is_some_and(|ui| !ui.queue.items().is_empty())
     }
 
-    fn budget_allows(&mut self) -> bool {
-        let (records, spent, budget) = crate::usage_report::budget_reading(&self.host);
-        let estimate = mighty_delegation::compare::estimate_run_cost(&records, &self.ctx.provider, self.ctx.model.as_deref());
-        mighty_delegation::compare::budget_warning(spent, budget, &[estimate]).is_none()
-    }
-
     async fn repair(&mut self, prompt: String) -> RepairOutcome {
         let (sender, mut receiver) = oneshot::channel();
         if let Some(active) = panes().get_mut(&self.ctx.pane).and_then(|p| p.active.as_mut()) {

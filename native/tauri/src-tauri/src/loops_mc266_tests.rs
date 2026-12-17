@@ -353,10 +353,6 @@ impl LoopHost for ConcurrentHost {
         Control::Go
     }
 
-    fn budget_allows(&mut self) -> bool {
-        true
-    }
-
     fn elapsed_minutes(&mut self) -> f64 {
         0.1
     }

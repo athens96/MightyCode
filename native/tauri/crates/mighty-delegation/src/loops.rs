@@ -3274,8 +3274,6 @@ pub trait LoopHost {
     fn changes(&mut self, runs: &[String]) -> impl Future<Output = Changes> + Send;
     /// What the person asked (read between steps).
     fn control(&mut self) -> Control;
-    /// Whether one more turn fits in today's budget.
-    fn budget_allows(&mut self) -> bool;
     /// Minutes since the loop started (paused time included).
     fn elapsed_minutes(&mut self) -> f64;
     fn now(&mut self) -> String;
@@ -3787,10 +3785,7 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
             if host.person_acted() {
                 return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
             }
-            if !host.budget_allows() {
-                end = ImproveEnd::Budget;
-                break 'rounds;
-            }
+            // MC-455: the daily budget only warns (the ledger's notification); it ends no improvement round.
             let Some(before) = host.snapshot().await else {
                 end = ImproveEnd::NoSnapshot;
                 break 'rounds;
@@ -3859,9 +3854,7 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                         if host.control() == Control::Stop || host.person_acted() {
                             return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
                         }
-                        let budget_ok = host.budget_allows();
-                        if budget_ok
-                            && host.control() == Control::Go
+                        if host.control() == Control::Go
                             && switches < MAXIMUM_LIMIT_SWITCHES
                             && host.handle_usage_limit(record, &improve_text, resets_at.as_deref(), resets_at_epoch).await
                         {
@@ -3887,10 +3880,6 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                         }
                         if let Some(cut) = record.improvements.pop_if(|imp| imp.outcome == ImprovementOutcome::Running) {
                             record.cut_off = Some(CutOff { started_at: cut.started_at, runs: Vec::new(), cost_usd: cut.cost_usd });
-                        }
-                        if !budget_ok {
-                            end = ImproveEnd::Budget;
-                            break 'rounds;
                         }
                         record.pause_reason = Some("usageLimit".into());
                         record.limit_resets_at = resets_at;
@@ -4258,9 +4247,6 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                         if host.control() == Control::Stop || host.person_acted() {
                             return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
                         }
-                        if !host.budget_allows() {
-                            return finish(host, record, LoopState::Failed, Some(LoopStop::Budget));
-                        }
                         if host.control() == Control::Go
                             && switches < MAXIMUM_LIMIT_SWITCHES
                             && host.handle_usage_limit(record, &text, resets_at.as_deref(), resets_at_epoch).await
@@ -4472,8 +4458,8 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             Control::Stop => Some((LoopState::Stopped, LoopStop::Person)),
             _ if previous_hash.as_deref() == Some(hash.as_str()) => Some((LoopState::Failed, LoopStop::SameFailure)),
             _ if record.iterations.len() as u32 >= record.limits.max_iterations => Some((LoopState::Failed, LoopStop::MaxIterations)),
-            // MC-132: no cost limit; MC-150: nor a time limit (`maxMinutes` is when the page warns). Both stay words old records may carry.
-            _ if !host.budget_allows() => Some((LoopState::Failed, LoopStop::Budget)),
+            // MC-132: no cost limit; MC-150: nor a time limit (`maxMinutes` is when the page warns); MC-455: nor the daily budget, which
+            // only warns. All three stay words old records may carry.
             _ => None,
         };
         if let Some((state, reason)) = stop {
@@ -4730,7 +4716,6 @@ mod tests {
         rechecked: usize,
         guards: VecDeque<Guard>,
         control: Vec<Control>,
-        budget: bool,
         minutes: f64,
         updates: usize,
     }
@@ -4782,9 +4767,6 @@ mod tests {
         fn control(&mut self) -> Control {
             if self.control.len() > 1 { self.control.remove(0) } else { self.control.first().copied().unwrap_or(Control::Go) }
         }
-        fn budget_allows(&mut self) -> bool {
-            self.budget
-        }
         fn elapsed_minutes(&mut self) -> f64 {
             self.minutes
         }
@@ -4835,7 +4817,7 @@ mod tests {
     /// needs more tests than at the start.
     #[test]
     fn criteria_green_at_the_start_need_a_new_test() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]); // the baseline
         host.checks.push_back(vec![result("c1", true, "")]); // after the goal turn: no new test yet
         host.guards.push_back(guard_tests(10, 10));
@@ -4857,7 +4839,7 @@ mod tests {
     /// A criterion red at the start is what the goal is about: no extra test is asked for.
     #[test]
     fn a_criterion_red_at_the_start_asks_for_no_extra_test() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", false, "1 failed")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         host.guards.push_back(guard_tests(10, 10));
@@ -4873,7 +4855,7 @@ mod tests {
     /// A guard that read the folder at the start and cannot after a turn pauses the loop: it never passes on what it did not see.
     #[test]
     fn a_guard_lost_after_a_turn_pauses_the_loop() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         host.guards.push_back(Guard {
@@ -4892,7 +4874,7 @@ mod tests {
     /// Without a guard (SSH, no git) the new test cannot be counted, so it is not asked of the pass.
     #[test]
     fn no_guard_no_new_test_flag() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         host.guards.push_back(Guard { unavailable: true, unavailable_reason: Some("noGit".into()), ..Guard::default() });
@@ -4984,7 +4966,7 @@ mod tests {
     /// MC-129: a criterion whose command cannot run here ends the loop at the baseline, before any turn.
     #[test]
     fn a_criterion_that_cannot_run_stops_before_the_goal() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![unrunnable_result(
             "c1",
             Some(254),
@@ -5186,7 +5168,7 @@ mod tests {
     /// MC-132: a check that fails and then passes when run again is flaky: it passes, marked, and no repair is asked for it.
     #[test]
     fn a_check_that_passes_when_run_again_is_flaky_not_failed() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", false, "1 failed: timing"), result("c2", true, "")]);
         host.rechecks.push_back(vec![result("c1", true, "ok")]);
         let mut record = running(vec![command("c1", "npm test"), command("c2", "cargo test")]);
@@ -5200,7 +5182,7 @@ mod tests {
     /// MC-132: a check that outruns its time twice pauses the loop with a reason instead of asking the agent to repair it.
     #[test]
     fn a_check_that_times_out_twice_pauses_the_loop() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         let mut slow = result("c1", false, "");
         slow.commands[0].timed_out = true;
         slow.commands[0].exit_code = None;
@@ -5212,7 +5194,7 @@ mod tests {
         assert_eq!(host.turns.len(), 1, "no repair turn");
         assert_eq!(record.criteria[0].status, CriterionStatus::Failed);
         // Going on clears the reason.
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         block_on(drive(&mut host, &mut record, Start::Check, &words()));
         assert_eq!((record.state, record.pause_reason.clone()), (LoopState::Passed, None));
@@ -5220,7 +5202,7 @@ mod tests {
 
     #[test]
     fn a_loop_repairs_until_it_passes() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", false, "1 failed: adds")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         let mut record = running(vec![command("c1", "npm test")]);
@@ -5244,7 +5226,7 @@ mod tests {
 
     #[test]
     fn a_passing_check_with_a_dirty_guard_does_not_pass() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         host.checks.push_back(vec![result("c1", true, "")]);
         let dirty = Guard { touched: vec!["a.test.ts".into()], flags: vec![GuardFlag::ProtectedChanged], ..Guard::default() };
@@ -5258,7 +5240,7 @@ mod tests {
 
     #[test]
     fn the_same_failure_twice_stops() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         for _ in 0..3 {
             host.checks.push_back(vec![result("c1", false, "error at line 12")]);
         }
@@ -5274,7 +5256,7 @@ mod tests {
     /// the failed criterion keeps its evidence from the start.
     #[test]
     fn an_unrunnable_criterion_is_named_in_the_stop_detail() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         let mut pytest = command("c2", "pytest");
         pytest.text = "Python 테스트".into();
         pytest.check.cwd = Some("server".into());
@@ -5342,7 +5324,7 @@ mod tests {
 
     #[test]
     fn the_same_failure_twice_is_named_with_its_last_output() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         for _ in 0..3 {
             host.checks.push_back(vec![result("c1", false, "error at line 12")]);
         }
@@ -5356,7 +5338,7 @@ mod tests {
 
     #[test]
     fn a_limit_names_what_still_fails() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, ""), result("c2", false, "failure kind a")]);
         host.checks.push_back(vec![result("c2", false, "failure kind b")]);
         let mut record = running(vec![command("c1", "npm test"), command("c2", "cargo test")]);
@@ -5367,13 +5349,6 @@ mod tests {
         assert_eq!((detail.phase, detail.iteration), (StopPhase::Iteration, Some(2)));
         assert_eq!(detail.criteria.len(), 1);
         assert_eq!((detail.criteria[0].command.as_deref(), detail.criteria[0].output.as_str()), (Some("cargo test"), "failure kind b"));
-        // Over the budget at a usage limit, with no round of its own: the failing criteria as the record has them.
-        let mut host = Fake { budget: false, ..Fake::default() };
-        host.checks.push_back(vec![result("c1", false, "x")]);
-        let mut record = running(vec![command("c1", "t")]);
-        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
-        let detail = record.stop_detail.as_ref().expect("why");
-        assert_eq!((detail.reason, detail.criteria.len()), (LoopStop::Budget, 1));
     }
 
     /// A turn that ended badly says how, when the host knows; the person's stop and a closed pane say only where.
@@ -5395,9 +5370,6 @@ mod tests {
             }
             fn control(&mut self) -> Control {
                 self.0.control()
-            }
-            fn budget_allows(&mut self) -> bool {
-                true
             }
             fn elapsed_minutes(&mut self) -> f64 {
                 0.0
@@ -5427,7 +5399,7 @@ mod tests {
         assert_eq!((detail.reason, detail.phase, detail.iteration), (LoopStop::RepairEnded, StopPhase::Iteration, Some(1)));
         assert_eq!(detail.message.as_deref(), Some("error: api key [redacted] rejected"));
 
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.outcomes.push_back(TurnOutcome::PaneClosed);
         let mut record = running(vec![command("c1", "t")]);
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
@@ -5435,7 +5407,7 @@ mod tests {
         assert_eq!((detail.reason, detail.phase, detail.criteria.len()), (LoopStop::PaneClosed, StopPhase::Iteration, 0));
 
         // A loop that passes has none, also when an earlier end had one.
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         let mut record = running(vec![command("c1", "t")]);
         record.stop_detail = Some(stop_detail_of(&record, LoopStop::Person));
@@ -5471,7 +5443,7 @@ mod tests {
 
     #[test]
     fn limits_stop_it() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         for n in 0..5 {
             host.checks.push_back(vec![result("c1", false, &format!("failure kind {}", ["a", "b", "c", "d", "e"][n]))]);
         }
@@ -5481,7 +5453,7 @@ mod tests {
         assert_eq!(record.stop_reason, Some(LoopStop::MaxIterations));
         assert_eq!(record.iterations.len(), 3);
 
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", false, "x")]);
         let mut record = running(vec![command("c1", "t")]);
         record.limits.max_cost_usd = 0.4;
@@ -5489,13 +5461,7 @@ mod tests {
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
         assert_ne!(record.stop_reason, Some(LoopStop::MaxCost), "MC-132: no cost limit for now");
 
-        let mut host = Fake { budget: false, ..Fake::default() };
-        host.checks.push_back(vec![result("c1", false, "x")]);
-        let mut record = running(vec![command("c1", "t")]);
-        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
-        assert_eq!(record.stop_reason, Some(LoopStop::Budget));
-
-        let mut host = Fake { budget: true, minutes: 500.0, ..Fake::default() };
+        let mut host = Fake { minutes: 500.0, ..Fake::default() };
         host.checks.push_back(vec![result("c1", false, "x")]);
         let mut record = running(vec![command("c1", "t")]);
         record.limits.max_iterations = 1;
@@ -5505,14 +5471,14 @@ mod tests {
 
     #[test]
     fn the_person_and_a_bad_turn_end_it() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.outcomes.push_back(TurnOutcome::Person);
         let mut record = running(vec![command("c1", "t")]);
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
         assert_eq!((record.state, record.stop_reason), (LoopState::Stopped, Some(LoopStop::Person)));
         assert_eq!(record.iterations[0].outcome, IterationOutcome::Stopped);
 
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.outcomes.push_back(TurnOutcome::Ended { run_id: Some("r1".into()), cost_usd: Some(0.2) });
         let mut record = running(vec![command("c1", "t")]);
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
@@ -5522,7 +5488,7 @@ mod tests {
 
     #[test]
     fn a_pause_waits_after_the_check_and_a_resume_checks_first() {
-        let mut host = Fake { budget: true, control: vec![Control::Go, Control::Go, Control::Pause], ..Fake::default() };
+        let mut host = Fake { control: vec![Control::Go, Control::Go, Control::Pause], ..Fake::default() };
         host.checks.push_back(vec![result("c1", false, "x")]);
         let mut record = running(vec![command("c1", "t")]);
         block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
@@ -5531,7 +5497,7 @@ mod tests {
         assert_eq!(host.turns.len(), 1, "no repair was sent");
 
         record.state = LoopState::Running;
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         host.checks.push_back(vec![result("c1", true, "")]);
         block_on(drive(&mut host, &mut record, Start::Check, &words()));
         assert_eq!(record.state, LoopState::Passed);
@@ -5540,7 +5506,7 @@ mod tests {
 
     #[test]
     fn a_checklist_item_never_passes_a_loop_alone_nor_blocks_it() {
-        let mut host = Fake { budget: true, ..Fake::default() };
+        let mut host = Fake::default();
         let mut undecided = result("c2", true, "");
         undecided.passed = None;
         host.checks.push_back(vec![result("c1", true, ""), undecided]);
@@ -5613,9 +5579,6 @@ mod routine_tests {
             } else {
                 self.control.front().copied().unwrap_or(Control::Go)
             }
-        }
-        fn budget_allows(&mut self) -> bool {
-            true
         }
         fn elapsed_minutes(&mut self) -> f64 {
             0.0
@@ -5915,9 +5878,6 @@ mod after_pass_tests {
         }
         fn control(&mut self) -> Control {
             self.control
-        }
-        fn budget_allows(&mut self) -> bool {
-            true
         }
         fn elapsed_minutes(&mut self) -> f64 {
             self.minutes
@@ -6514,9 +6474,6 @@ mod after_pass_tests {
             fn control(&mut self) -> Control {
                 Control::Go
             }
-            fn budget_allows(&mut self) -> bool {
-                true
-            }
             fn elapsed_minutes(&mut self) -> f64 {
                 0.0
             }
@@ -6633,9 +6590,6 @@ mod after_pass_tests {
             fn control(&mut self) -> Control {
                 Control::Go
             }
-            fn budget_allows(&mut self) -> bool {
-                true
-            }
             fn elapsed_minutes(&mut self) -> f64 {
                 1.0
             }
@@ -6725,9 +6679,6 @@ mod after_pass_tests {
             }
             fn control(&mut self) -> Control {
                 Control::Go
-            }
-            fn budget_allows(&mut self) -> bool {
-                true
             }
             fn elapsed_minutes(&mut self) -> f64 {
                 1.0

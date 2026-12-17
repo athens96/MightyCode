@@ -524,7 +524,7 @@ pub(crate) fn on_run_finished(
         let Some(active) = active.filter(|a| !a.prompt.trim().is_empty()) else {
             return false;
         };
-        // Respect bot sleep (for automated runs) and daily spending cap before switching to another paid provider.
+        // Respect bot sleep (for automated runs) before switching to another paid provider. MC-455: the budget only warns.
         if crate::automation::bot_unavailable_for(host, &bot.handle, !active.human).is_some() {
             state().attempts.clear(&active.chain_id);
             return false;
@@ -809,12 +809,12 @@ async fn continue_standalone_bot(
     let redactor = |text: &str| crate::verify::redact_with(text, &env_secrets);
     let handoff = conversation::usage_limit_handoff_summary(pane.title(), &pane, &orig_provider, Some(prompt), &files, &redactor);
 
-    // Check daily budget before acquiring the snapshot update lock (`bot_unavailable_for` reads `host.view()`).
+    // Check the bot's sleep before acquiring the snapshot update lock (`bot_unavailable_for` reads `host.view()`).
     let bot_handle_now = {
         let view = host.view();
         view.snapshot.session(pane_id).and_then(|s| s.bot.as_ref()).map(|b| b.handle.clone())
     };
-    let budget_or_sleep_blocked =
+    let sleep_blocked =
         bot_handle_now.as_deref().is_some_and(|handle| crate::automation::bot_unavailable_for(host, handle, !human).is_some());
 
     let now = now_epoch();
@@ -853,7 +853,7 @@ async fn continue_standalone_bot(
                     planned_provider: &choice.provider,
                     is_running: s.status() == "running",
                     bot_asleep: !human && live_bot.is_asleep(),
-                    bot_budget_exceeded: budget_or_sleep_blocked,
+                    bot_budget_exceeded: sleep_blocked,
                 });
                 let Some(validated) = validated else { break };
                 // Preserve the earliest primary origin across multi-hop fallbacks (A -> B -> C still returns to A), in no more than the
