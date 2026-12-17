@@ -55,6 +55,7 @@
     <TextView
         android:id="@+id/glance_reset"
         style="@style/MightyGlanceCaption"
+        android:gravity="center_horizontal"
         android:maxWidth="84dp"
         android:textSize="10sp" />
 </LinearLayout>
