@@ -371,3 +371,47 @@ async fn a_cut_window_or_a_second_box_gives_no_reply_or_no_transcript() {
     let (_, frame) = locate(&mut f, "Work").await.unwrap();
     assert_eq!(reply_issue(&frame), Some(NOT_BLANK));
 }
+
+// MC-419: a message that mentions a password or a one-time code is what someone wrote, not a sign-in prompt.
+#[tokio::test]
+async fn a_message_about_a_password_is_read_but_a_sign_in_window_is_not() {
+    use super::super::PRIVATE;
+    let read = |page: Value, room: &str| {
+        let title = room.to_string();
+        async move {
+            let mut f = Fixture {
+                windows: vec![json!({"windows":[window(1,"KakaoTalk"),window(2,&title)]}); 4].into(),
+                frames: vec![page].into(),
+                ..Fixture::default()
+            };
+            let result = locate(&mut f, &title).await.map(|(_, frame)| messages(&frame, 30).unwrap());
+            assert!(f.actions.is_empty());
+            result
+        }
+    };
+    // The words sit in the text area of a cell and in the link inside it: the room is read and that message redacted.
+    let words = kakao_mac("k1", "", "비밀번호 바꿨어, OTP 는 문자로 와");
+    assert_eq!(read(words, "Work").await.unwrap(), ["older", "[redacted]"]);
+    let mut english = kakao_mac("k1", "", "what is the wifi password?");
+    english["elements"][1]["label"] = json!("Your verification code is below");
+    assert_eq!(read(english, "Work").await.unwrap(), ["older", "[redacted]"]);
+
+    // A secure text field refuses the window wherever it sits, also inside a cell.
+    let mut secure = kakao_mac("k1", "", "newest");
+    secure["elements"][10]["role"] = json!("AXSecureTextField");
+    assert_eq!(read(secure, "Work").await.err(), Some(PRIVATE));
+    let mut secure = kakao_mac("k1", "", "newest");
+    secure["elements"].as_array_mut().unwrap().push(json!({"role":"AXTextField","subrole":"AXSecureTextField","index":14,"parent":4}));
+    assert_eq!(read(secure, "Work").await.err(), Some(PRIVATE));
+    // A sign-in prompt outside the cells, or a code field inside one, still refuses it.
+    let mut prompt = kakao_mac("k1", "", "newest");
+    prompt["elements"].as_array_mut().unwrap().push(json!({"role":"AXStaticText","index":14,"parent":0,"label":"비밀번호"}));
+    assert_eq!(read(prompt, "Work").await.err(), Some(PRIVATE));
+    let mut code = kakao_mac("k1", "", "newest");
+    code["elements"].as_array_mut().unwrap().push(json!({"role":"AXTextField","index":14,"parent":4,"label":"인증번호"}));
+    assert_eq!(read(code, "Work").await.err(), Some(PRIVATE));
+    // A window whose title is a sign-in prompt is refused before anything in it is looked at.
+    let mut titled = kakao_mac("k1", "", "newest");
+    titled["elements"][0]["label"] = json!("Enter your password");
+    assert_eq!(read(titled, "Enter your password").await.err(), Some(PRIVATE));
+}
