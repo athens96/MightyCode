@@ -17,6 +17,8 @@ import './botHome.css';
 import { BotThread } from './BotThread';
 import { JobChecksView } from './BotJobChecks';
 import { OnceWaitingView, revealEntry } from './OnceRequests';
+import { RerunConfirm } from './ReportBox';
+import type { RerunPreview } from './reportRules';
 
 /** The event that opens it: its detail the bot's pane. */
 export const openBotHomeEvent = 'mighty:open-bot-home';
@@ -57,6 +59,11 @@ export interface BotHomeActions {
   onCancelOnce?: (key: string) => void;
   /** MC-447: the chat a one-time request was asked in, at its question. */
   onOpenQuestion?: (pane: string, entry: string | null) => void;
+  /** MC-441: 다시 실행 of a run that could not start (its record): what it would start comes first, nothing runs yet. */
+  onRerun?: (record: string) => void;
+  /** MC-441: the person's yes to that preview. */
+  onRerunConfirm?: (record: string) => void;
+  onRerunCancel?: () => void;
   onClose: () => void;
 }
 
@@ -69,6 +76,7 @@ export function BotHomeView({
   thread,
   dryRun = null,
   onDismissDryRun,
+  rerun = null,
 }: {
   home: BotHomeModel;
   note: string | null;
@@ -77,6 +85,8 @@ export function BotHomeView({
   thread?: React.ReactNode;
   dryRun?: DryRunResult | null;
   onDismissDryRun?: () => void;
+  /** MC-441: the 다시 실행 asked for (its record) and what the host says it would start. */
+  rerun?: { record: string; preview: RerunPreview } | null;
 }) {
   const { t } = useServices();
   const now = nowCards(home);
@@ -151,8 +161,13 @@ export function BotHomeView({
                   <div className="report-actions">
                     {action === 'answer' && run.pane && <button type="button" className="btn primary" data-testid="bot-home-now-answer" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.answer')}</button>}
                     {action === 'open' && run.pane && <button type="button" className="btn" data-testid="bot-home-now-open" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.open')}</button>}
-                    {action === 'runAgain' && jobKey && <button type="button" className="btn" disabled={busy === jobKey || home.paused} data-testid="bot-home-now-run" onClick={() => actions.onRun(jobKey)}>{t('bot.report.rerun')}</button>}
+                    {action === 'runAgain' && jobKey && actions.onRerun && <button type="button" className="btn" disabled={busy === run.id || home.paused || rerun?.record === run.id} data-testid="bot-home-now-run" onClick={() => actions.onRerun!(run.id)}>{t('bot.report.rerun')}</button>}
                   </div>
+                )}
+                {/* MC-441: as in the report box, 다시 실행 says what it starts and what changed or blocks it, and runs only on a yes. */}
+                {rerun?.record === run.id && (
+                  <RerunConfirm report={{ handle: home.handle }} preview={rerun.preview} busy={busy === run.id}
+                    onRun={() => actions.onRerunConfirm?.(run.id)} onCancel={() => actions.onRerunCancel?.()} />
                 )}
               </article>
             ))}
@@ -351,6 +366,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [dryRun, setDryRun] = useState<DryRunResult | null>(null);
+  const [rerun, setRerun] = useState<{ record: string; preview: RerunPreview } | null>(null);
   // Read again whenever something it shows may have moved.
   const version = useStoreSelector((state) => state.shell?.eventInboxVersion ?? 0);
   const approvals = useStoreSelector((state) => state.shell?.automationApprovals ?? 0);
@@ -402,6 +418,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
         busy={busy}
         dryRun={dryRun}
         onDismissDryRun={() => setDryRun(null)}
+        rerun={rerun}
         actions={{
           onRun: (key) => ask(key, 'botHomeRun', { paneId: pane, key }, null),
           onDryRun: runDryRun,
@@ -452,7 +469,22 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
         onSkipOnce: (key, at, undo) => ask(key, 'botHomeSkipOnce', { paneId: pane, key, at, undo }, undo ? null : t('botHome.skipOnce.noted')),
         onCancelWaiting: (record) => ask(record, 'botHomeCancelWaiting', { paneId: pane, record }, t('botHome.cancel.done')),
         onCancelOnce: (key) => ask(key, 'botOnceCancel', { paneId: pane, key }, null),
-        onOpenQuestion: (target, entry) => { openPane(target); window.setTimeout(() => revealEntry(entry), 300); },
+        onRerun: (record) => {
+          setNote(null);
+          void bridge.call<RerunPreview>('botHomeRerunPreview', { paneId: pane, record }).then(
+            (preview) => {
+              if (!preview || preview.error) setNote(preview?.error ?? t('automation.retry.gone'));
+              else setRerun({ record, preview: { ...preview, changes: preview.changes ?? [], blocked: preview.blocked ?? [] } });
+            },
+            () => setNote(t('automation.retry.gone')),
+          );
+        },
+        onRerunConfirm: (record) => {
+          setRerun(null);
+          ask(record, 'botHomeRerun', { paneId: pane, record }, t('bot.report.rerunStarted', { handle: home.handle }));
+        },
+        onRerunCancel: () => setRerun(null),
+        onOpenQuestion: (target, entry) => { openPane(target); revealEntry(target, entry); },
         onExample: (text) => {
           store.dispatch({ kind: 'choose', paneId: pane });
           void bridge.call('selectSession', { id: pane }).catch(() => {});

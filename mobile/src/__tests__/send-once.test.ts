@@ -71,4 +71,14 @@ describe('send once (MC-444)', () => {
     expect(withFile).not.toBe(bare);
     expect(ids.idFor('pane', '봐 줘', filesKey([{ name: 'a.png', size: 10 }]))).toBe(withFile);
   });
+
+  it('tells apart two different files of the same name and size by where each was picked from', () => {
+    let n = 0;
+    const ids = new SendIds(() => `s-${++n}`);
+    const first = ids.idFor('pane', '봐 줘', filesKey([{ uri: 'file:///cache/A1/a.png', name: 'a.png', size: 10 }]));
+    const other = ids.idFor('pane', '봐 줘', filesKey([{ uri: 'file:///cache/B2/a.png', name: 'a.png', size: 10 }]));
+    expect(other).not.toBe(first);
+    // The same picked file sent again after a failure keeps its id.
+    expect(ids.idFor('pane', '봐 줘', filesKey([{ uri: 'file:///cache/A1/a.png', name: 'a.png', size: 10 }]))).toBe(first);
+  });
 });

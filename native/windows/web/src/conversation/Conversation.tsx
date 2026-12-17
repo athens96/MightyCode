@@ -12,6 +12,8 @@ import { usePageOverlay } from '../shell/overlay';
 import { Pending, PendingBars } from '../pending/Pending';
 import { heldInConversation, requestState, shownInConversation, type PendingRequest } from '../pending/requests';
 import { submitScroll } from '../pending/submitScroll';
+import { escapeCssAttr } from '../app/cssEscape';
+import { onRevealAsked, revealDone, revealStep, revealTop, wantedEntry } from './reveal';
 
 interface MenuState {
   x: number;
@@ -285,6 +287,25 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     element.scrollTop = top;
     setView((current) => (current.top === element.scrollTop ? current : { ...current, top: element.scrollTop }));
   });
+
+  // MC-447: an entry asked for (원래 질문 보기) is scrolled to by its place in the whole list, drawn or not; one older than the
+  // entries held is asked for from the host first, and the ask kept until they come.
+  const [revealAsks, setRevealAsks] = useState(0);
+  useEffect(() => onRevealAsked((pane) => { if (pane === session.id) setRevealAsks((n) => n + 1); }), [session.id]);
+  useLayoutEffect(() => {
+    const entry = wantedEntry(session.id);
+    const element = scroller.current;
+    if (!entry || !element || !shown) return;
+    const step = revealStep(logs, entry, logsBefore);
+    if (step.kind === 'older') { loadOlder(); return; }
+    revealDone(session.id);
+    if (step.kind === 'gone') return;
+    following.current = false;
+    element.scrollTop = revealTop(offsets, step.index, bodyTop, element.clientHeight);
+    setView((current) => (current.top === element.scrollTop ? current : { ...current, top: element.scrollTop }));
+    // Once drawn and measured, the row itself is put in the middle.
+    requestAnimationFrame(() => element.querySelector<HTMLElement>(`[data-entry-id="${escapeCssAttr(entry)}"]`)?.scrollIntoView({ block: 'center' }));
+  }, [revealAsks, session.id, shown, logs, logsBefore, offsets, bodyTop, loadOlder]);
 
   const onScroll = useCallback(() => {
     const element = scroller.current;

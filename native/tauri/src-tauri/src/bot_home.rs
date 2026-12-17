@@ -72,6 +72,8 @@ pub fn run_row(l: &Locale, record: &RunRecord) -> Value {
         "costUsd": record.cost_usd,
         "url": link(&record.url).or_else(|| link(&record.event_url)),
         "pane": record.pane,
+        // MC-442: a skip the person chose (not a run that could not start).
+        "chosen": record.state == RecordState::Skipped && crate::automation::chosen_skip(&record.id),
         // MC-187: what each step of a recipe came to.
         "steps": record.steps,
         // MC-179: non-Git folder snapshot changes & revert metadata.
@@ -272,6 +274,15 @@ fn job_of(host: &Host, pane: &str, key: &str) -> Option<Job> {
     crate::automation::job(key).filter(|j| j.action().bot().is_some_and(|b| PaneBot::key(&b) == PaneBot::key(&handle)))
 }
 
+/// MC-441: the record `id` when it is a run of one of the pane's bot's jobs.
+fn own_record(host: &Host, pane: &str, id: &str) -> Option<String> {
+    let record = crate::automation::record(id)?;
+    let job = crate::automation::jobs()
+        .into_iter()
+        .find(|j| j.workspace == record.workspace && j.origin.name() == record.origin && j.name() == record.name)?;
+    job_of(host, pane, &job.key).map(|_| record.id)
+}
+
 pub fn register(methods: &mut Registry) {
     methods.add("botHome", |host: Arc<Host>, args| async move { Ok(model(&host, arg(&args, "paneId").unwrap_or_default())) });
     // 지금 실행 (or MC-179 one-shot execution from Dry Run with `once: true`, which also runs a currently-disabled job once).
@@ -307,6 +318,24 @@ pub fn register(methods: &mut Registry) {
             return Ok(json!({ "error": host.locale.get("bot.report.rerunMismatch") }));
         }
         Ok(crate::automation::retry_preview(&host, &record).unwrap_or_else(|error| json!({ "error": error })))
+    });
+    // MC-441: the bot home's own 다시 실행 (a run that could not start): what it would start first, as the report box's does; only a run
+    // of this pane's bot's jobs.
+    methods.add("botHomeRerunPreview", |host: Arc<Host>, args| async move {
+        let Some(record) = own_record(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "record").unwrap_or_default()) else {
+            return Ok(json!({ "error": host.locale.get("automation.retry.gone") }));
+        };
+        Ok(crate::automation::retry_preview(&host, &record).unwrap_or_else(|error| json!({ "error": error })))
+    });
+    // MC-441: …and the run itself, on the person's yes to that preview (refused, as the preview said, while something blocks it).
+    methods.add("botHomeRerun", |host: Arc<Host>, args| async move {
+        let Some(record) = own_record(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "record").unwrap_or_default()) else {
+            return Ok(json!({ "error": host.locale.get("automation.retry.gone") }));
+        };
+        Ok(match crate::automation::retry(&host, &record).await {
+            Ok(()) => json!({ "ok": true }),
+            Err(error) => json!({ "error": error }),
+        })
     });
     // MC-440: 이번만 건너뛰기 (`at`: the coming fire), or with `undo` the skip taken back.
     methods.add("botHomeSkipOnce", |host: Arc<Host>, args| async move {

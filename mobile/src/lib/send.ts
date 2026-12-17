@@ -26,8 +26,8 @@ export interface SendRequest {
   upload?: () => Promise<UploadOutcome>;
   /**
    * MC-444: the send's own id, given only to a "sendOnce" host. It goes with attachments too:
-   * the host knows a send by its words and its files' names, types and sizes, not by upload ids,
-   * so a resend that uploaded the same files again is the same send.
+   * the host knows a send by its words and its files' names, types and contents, not by upload ids,
+   * so a resend that uploaded the same files again is the same send, and other files are another.
    */
   sendId?: string;
 }
@@ -119,7 +119,8 @@ export class SendIds {
   }
 }
 
-/** MC-444: which files go along with a send, as `SendIds` tells sends apart: their names and sizes in order. */
-export function filesKey(files: readonly { name: string; size: number }[]): string {
-  return files.map((file) => `${file.name}:${file.size}`).join('|');
+/** MC-444: which files go along with a send, as `SendIds` tells sends apart: where each was picked from, its name and size, in order
+ *  (another file of the same name and size is another send). */
+export function filesKey(files: readonly { uri?: string; name: string; size: number }[]): string {
+  return files.map((file) => `${file.uri ?? ''}\u0000${file.name}:${file.size}`).join('|');
 }

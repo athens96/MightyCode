@@ -599,7 +599,7 @@ export interface MobileBotMetrics {
 
 /** MC-183: one run of a bot's home. */
 /** MC-442: where a bot's run stands, by the desktop bot home's rule. */
-export type BotRunPhase = 'accepted' | 'waitingTurn' | 'running' | 'needsYou' | 'done' | 'startFailed' | 'failed' | 'stopped';
+export type BotRunPhase = 'accepted' | 'waitingTurn' | 'running' | 'needsYou' | 'done' | 'startFailed' | 'failed' | 'stopped' | 'skipped';
 
 export interface MobileBotRun {
   name: string;

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useServices } from '../app/context';
 import { startVisibleInterval } from '../app/visibility';
-import { escapeCssAttr } from '../app/cssEscape';
+import { askReveal } from '../conversation/reveal';
 import {
   fieldTime, isOnceView, onceAnswered, onceAnswers, onceLines, onceOpen, onceStatusDots, onceStatusKeys,
   type OnceAnswers, type OnceDraftCard, type OnceView, type OnceWaitingCard,
@@ -12,10 +12,10 @@ import {
 import './reportBox.css';
 import './onceRequest.css';
 
-/** Scrolls the chat to the question `entry` once it is drawn. */
-export function revealEntry(entry: string | null | undefined) {
-  if (!entry || typeof document === 'undefined') return;
-  document.querySelector<HTMLElement>(`[data-entry-id="${escapeCssAttr(entry)}"]`)?.scrollIntoView({ block: 'center' });
+/** MC-447: the chat of `pane` goes to the question `entry`, also when it is far up a long chat and not drawn (conversation/reveal.ts). */
+export function revealEntry(pane: string, entry: string | null | undefined) {
+  if (!entry) return;
+  askReveal(pane, entry);
 }
 
 /** The draft's card: its sentence and facts, the questions still open, its warnings, 이대로 시작 / 고치기 / 취소. */
@@ -149,7 +149,7 @@ export function OnceRequests({ paneId, tick }: { paneId: string; tick: string })
       {view.waiting.map((card) => (
         <OnceWaitingView key={card.key} card={card} busy={busy}
           onCancel={() => act('botOnceCancel', { key: card.key })}
-          onOpenQuestion={card.entry ? () => revealEntry(card.entry) : undefined}
+          onOpenQuestion={card.entry ? () => revealEntry(paneId, card.entry) : undefined}
           onOpenUrl={(url) => { void bridge.call('openUrl', { url }).catch(() => {}); }} />
       ))}
     </section>

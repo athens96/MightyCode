@@ -95,10 +95,11 @@ pub struct Fired {
 }
 
 /// A fire that does not run (missed while the app was closed with `catchUp: skip`): its record and event.
-pub fn skip(host: &Host, job: &Job, reason: String, scheduled_for: Option<DateTime<Utc>>) {
+pub fn skip(host: &Host, job: &Job, reason: String, scheduled_for: Option<DateTime<Utc>>) -> String {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let record = with_history(host, |h| engine::skip(h, &job.reference(), reason, scheduled_for, id, Utc::now()));
     publish(host, "skipped", &record);
+    record.id
 }
 
 /// Whether the run would pass the daily budget: the words saying so.
@@ -200,7 +201,8 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     if !asked && super::paused() {
         let words = host.locale.get("automation.paused.skip");
         if action.kind != ActionKind::Emit && event.is_none() {
-            skip(host, &job, words.clone(), scheduled_for);
+            let id = skip(host, &job, words.clone(), scheduled_for);
+            super::note_chosen_skip(host, &id);
             super::checks::note_job(host, &job, CheckKind::Paused, None, false);
         }
         return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
@@ -241,7 +243,8 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
         // Paused while the precheck ran.
         if super::paused() {
             let words = host.locale.get("automation.paused.skip");
-            skip(host, &job, words.clone(), scheduled_for);
+            let id = skip(host, &job, words.clone(), scheduled_for);
+            super::note_chosen_skip(host, &id);
             super::checks::note_job(host, &job, CheckKind::Paused, None, false);
             return Fired { id: String::new(), outcome: FireOutcome::Quiet(words) };
         }
@@ -267,6 +270,9 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     super::note_version(host, &id, &job);
     if record.state == RecordState::Skipped {
         publish(host, "skipped", &record);
+        if asleep {
+            super::note_chosen_skip(host, &record.id);
+        }
         // MC-445: what held it, noted (one that could not look makes its own ❌ report).
         super::checks::note_job(host, &job, held, Some(&record.id), !asleep);
         // MC-73: a bot's run skipped over its budget is a ❌ report saying why. MC-84: one skipped because the person put the bot

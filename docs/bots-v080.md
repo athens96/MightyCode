@@ -1,6 +1,6 @@
 # v0.8 봇 일감 (MC-438 묶음, MC-439~448) 구현 위치와 검증
 
-> 기준일: 2026-12-17. 기준 커밋 `5869b5db5` 이후 이 브랜치의 커밋 `b6036a46a`, `6e615b270`, `018ec63e7`, `566f8ce2e`, `dcb777b19`와 판정 8회차 수정.
+> 기준일: 2026-12-17. 기준 커밋 `5869b5db5` 이후 이 브랜치의 커밋 `b6036a46a`, `6e615b270`, `018ec63e7`, `566f8ce2e`, `dcb777b19`와 판정 8회차(`a8567d9b8`)·9회차 수정.
 > 각 일감의 체크리스트 항목마다 그 일을 하는 코드와 그것을 확인하는 테스트를 적었다. 경로는 저장소 루트 기준이다.
 > Rust 테스트는 `cd native/tauri && cargo nextest run --workspace`, 웹은 `cd native/windows/web && npx vitest run`, 휴대폰은 `cd mobile && npm test`로 돈다.
 
@@ -13,7 +13,17 @@
 | `web/` | `native/windows/web/src/` |
 | `mobile/` | `mobile/` |
 
-## 판정 8회차가 찾은 결함과 수정 (이번 커밋)
+## 판정 9회차가 찾은 결함과 수정 (이번 커밋)
+
+| 일감 | 판정이 찾은 결함 | 수정 | 테스트 |
+|---|---|---|---|
+| MC-441 | 봇 홈의 다시 실행 버튼은 미리보기·확인 없이 바로 실행했다 | 봇 홈의 다시 실행도 `web/shell/BotHome.tsx:474` → 호스트 `botHomeRerunPreview`(`host/bot_home.rs:324`, 그 봇의 실행 기록만, `own_record` :278)로 무엇을 시작하는지·달라진 점·막는 것을 먼저 받아 보고함과 같은 `RerunConfirm`으로 보여 주고, 예를 눌러야 `botHomeRerun`(:331 → `retry`, 막히면 거절)이 실행한다. 버튼은 더 이상 `onRun`(지금 실행)을 부르지 않는다 | `web/shell/botHomeRerunSkip.test.ts` (MC-441 묶음 4개) |
+| MC-442 | 사람이 일부러 건너뛴 예약도 시작 실패로 보이고 다시 실행을 권했다 | 이번만 건너뛰기(`host/automation/mod.rs` 스케줄러), 모두 멈춤·잠든 봇(`host/automation/fire.rs`), 이전 실행이 이미 한 따라잡기(`host/automation/checks.rs` `skip_covered`)로 남긴 건너뜀 기록은 `note_chosen_skip`(:616)으로 표시되고(상태 파일 `chosenSkips`), 실행 줄에 `chosen`(`host/bot_home.rs:76`)이 붙는다. 화면(`web/shell/botHomeRules.ts:309` `runPhase`)과 휴대폰(`host/phone_bots.rs:443`)은 이것을 `건너뜀`으로 부르고, 지금 카드도 다시 실행도 만들지 않으며, 앞선 실패를 지우지도 않는다. 켜져 있지 않아 놓친 예약·예산 초과는 그대로 시작 실패다 | `botHomeRerunSkip.test.ts` (MC-442 묶음 4개), `chosen_skip_tests::a_chosen_skip_is_skipped_not_could_not_start`, `chosen_skips_tests::the_chosen_skips_are_kept_with_the_state` |
+| MC-444 | 첨부를 이름·크기로만 구별해, 같은 이름·크기의 다른 파일이 이전 전송으로 처리될 수 있었다 | 호스트 `host/phone.rs:662` `send_fingerprint`가 각 파일을 이름·형식·**내용 해시**로 구별한다. 휴대폰 `mobile/src/lib/send.ts:124` `filesKey`는 고른 파일의 위치(`uri`)까지 넣어, 다른 파일이면 새 전송 번호를 받는다 | `send_fingerprint_tests::two_files_of_the_same_name_and_size_are_two_sends`, `mobile/src/__tests__/send-once.test.ts` |
+| MC-446 | 사전 확인은 전체 페이지를 자동 모드로 읽고, 실제 감시는 지정된 모드·CSS 선택자로 읽었다 | `host/bot_once.rs:97` `look_later`·`look_of`(:121)가 초안의 `mode`·`selector`로 읽는다(감시 `host/automation/web.rs`와 같은 `parse_response(mode, selector, …)`). 결과는 주소·모드·선택자가 그대로일 때만 초안에 붙는다 | `look_tests::the_look_reads_only_the_part_the_watch_watches`, `look_tests::a_feed_watch_is_looked_at_as_a_feed` |
+| MC-447 | 원래 질문 보기는 이미 그려진 줄만 찾아, 긴 대화에서 화면 밖 질문으로 가지 못했다 | 새 `web/conversation/reveal.ts`: 이동 요청을 창별로 남기고, `web/conversation/Conversation.tsx:299`가 그려졌는지와 상관없이 전체 목록에서의 위치(높이 누적)로 스크롤한다. 호스트가 아직 보내지 않은 더 오래된 줄이면 `extendLogWindow`로 더 받아 온 뒤 간다. 봇 홈·대화 위 카드 둘 다 이것을 쓴다 | `web/conversation/reveal.test.ts` |
+
+## 판정 8회차가 찾은 결함과 수정 (커밋 `a8567d9b8`)
 
 | 일감 | 판정이 찾은 결함 | 수정 | 테스트 |
 |---|---|---|---|
@@ -28,14 +38,14 @@
 | 일감 | 하는 코드 | 실제 동작에 연결된 자리 | 대표 테스트 |
 |---|---|---|---|
 | MC-439 | `host/bot_report.rs:268` `same_run`, `:750` `rerun_record` | `botReportRerun` 메서드 → `rerun_record` | `two_jobs_saying_the_same_stay_two_reports_each_with_its_own_rerun` |
-| MC-440 | `host/automation/mod.rs:730` `skip_once`, `:751` `cancel_waiting` | 스케줄러 `skipped_once` 분기, `host/composer.rs:623` 대기열 출발 | `taking_out_one_of_two_same_requests_is_that_one_alone` |
-| MC-441 | `host/automation/mod.rs:629` `retry_preview`, `:947` `started` | `web/shell/ReportBox.tsx:605`가 미리보기를 먼저 부른다 | `a_rerun_tells_what_changed_and_what_blocks_it` |
-| MC-442 | `web/shell/botHomeRules.ts:306` `runPhase`, `:333` `nowCards` | `host/bot_home.rs:84` `mark_queued`, `host/phone_bots.rs:443` `run_phase` | `a_run_s_phase_is_the_desktop_s`, `botHomeNow.test.ts` |
+| MC-440 | `host/automation/mod.rs:752` `skip_once`, `:773` `cancel_waiting` | 스케줄러 `skipped_once` 분기, `host/composer.rs:623` 대기열 출발 | `taking_out_one_of_two_same_requests_is_that_one_alone` |
+| MC-441 | `host/automation/mod.rs:651` `retry_preview`, `:970` `started` | `web/shell/ReportBox.tsx:605`와 `web/shell/BotHome.tsx:474`가 미리보기를 먼저 부른다 | `a_rerun_tells_what_changed_and_what_blocks_it` |
+| MC-442 | `web/shell/botHomeRules.ts:309` `runPhase`, `:336` `nowCards` | `host/bot_home.rs:86` `mark_queued`, `:76` `chosen`, `host/phone_bots.rs:443` `run_phase` | `a_run_s_phase_is_the_desktop_s`, `botHomeNow.test.ts` |
 | MC-443 | `host/bot_report.rs:696` `newest_of`, `:704` `digest` | `host/phone_bots.rs:139` `onComputer` | `a_result_counted_again_after_fifty_others_is_still_the_newest` |
-| MC-444 | `host/send_dedupe.rs:78` `Sends::claim` | `host/phone.rs:669` `submit_once`, `mobile/src/lib/send.ts:97` `SendIds` | `the_same_send_twice_at_once_runs_once_and_both_get_its_answer` |
-| MC-445 | `core/automation/checks.rs:73` `of_answer`, `:240` `already_covered` | `host/automation/mod.rs:832,848` 스케줄러, `host/bot_home.rs:49` `"checks"` | `an_empty_answer_is_no_answer_and_only_a_said_nothing_is_nothing_new` |
-| MC-446 | `core/automation/web_watch.rs:1113` `fresh_lines`, `host/bot_once.rs:267` `start` | `host/bot.rs:36` → `bot_once::propose` | `what_the_card_says_is_what_is_registered` |
-| MC-447 | `core/automation/once.rs:826` `arrive`, `host/bot_once.rs:359` `arrived` | `host/automation/triggers.rs:218`, `web/pane/PaneView.tsx:166` | `the_same_notice_is_one_result_and_a_gone_chat_keeps_it_in_the_reports` |
+| MC-444 | `host/send_dedupe.rs:78` `Sends::claim` | `host/phone.rs:673` `submit_once`, `mobile/src/lib/send.ts:97` `SendIds` | `the_same_send_twice_at_once_runs_once_and_both_get_its_answer` |
+| MC-445 | `core/automation/checks.rs:73` `of_answer`, `:240` `already_covered` | `host/automation/mod.rs:855,871` 스케줄러, `host/bot_home.rs:49` `"checks"` | `an_empty_answer_is_no_answer_and_only_a_said_nothing_is_nothing_new` |
+| MC-446 | `core/automation/web_watch.rs:1113` `fresh_lines`, `host/bot_once.rs:271` `start` | `host/bot.rs:36` → `bot_once::propose` | `what_the_card_says_is_what_is_registered` |
+| MC-447 | `core/automation/once.rs:826` `arrive`, `host/bot_once.rs:363` `arrived` | `host/automation/triggers.rs:218`, `web/pane/PaneView.tsx:166` | `the_same_notice_is_one_result_and_a_gone_chat_keeps_it_in_the_reports` |
 | MC-448 | `core/bot_memory.rs` `Notes::told`, `APPLIED_BYTES` | `host/bot_memory.rs:203`(실제 전달)와 `:581`(미리보기)이 같은 `told`를 쓴다 | `chosen_notes_are_told_first_and_never_crowded_out` |
 
 ### 핵심 코드 발췌 (MC-444~448, 커밋 `dcb777b19` 기준. `/* … */`는 줄인 부분)
@@ -61,7 +71,7 @@ if !previous.state.finished() { return true; }
 previous.scheduled_for.as_deref().and_then(parse).is_some_and(|handled| handled >= at)
 ```
 
-MC-446: 처음 본 줄을 기준으로 삼고, 그 뒤 새로 생긴 줄만 돌려준다. 등록 뒤 실제 등록 내용이 카드와 다르면 지우고 실패한다 (`web_watch.rs:1113`, `bot_once.rs:304`).
+MC-446: 처음 본 줄을 기준으로 삼고, 그 뒤 새로 생긴 줄만 돌려준다. 등록 뒤 실제 등록 내용이 카드와 다르면 지우고 실패한다 (`web_watch.rs:1113`, `bot_once.rs:308`).
 
 ```rust
 if !before.contains(hash.as_str()) { fresh.push(line); }
@@ -72,7 +82,7 @@ if registered.as_ref() != Some(&draft.terms()) {
 }
 ```
 
-MC-447: 같은 결과는 한 번만 전달하고, 원래 대화가 없으면 같은 봇의 보고함에 둔다 (`host/bot_once.rs:359`).
+MC-447: 같은 결과는 한 번만 전달하고, 원래 대화가 없으면 같은 봇의 보고함에 둔다 (`host/bot_once.rs:363`).
 
 ```rust
 match arrival {

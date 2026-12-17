@@ -22,7 +22,7 @@ const home = (over: Partial<BotHomeModel> = {}): BotHomeModel => ({
 const none = () => {};
 const actions: BotHomeActions = {
   onRun: none, onTurn: none, onEnable: none, onDecide: none, onMute: none, onSleep: none, onResume: none, onSettings: none, onOpenPane: none,
-  onOpenUrl: none, onClose: none, onExample: none,
+  onOpenUrl: none, onClose: none, onExample: none, onRerun: none,
 };
 const draw = (model: BotHomeModel) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t } as unknown as AppServices },
   createElement(BotHomeView, { home: model, note: null, busy: null, actions })));

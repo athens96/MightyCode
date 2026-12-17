@@ -204,7 +204,7 @@ export function SameResultsLine({ group, open, onToggle }: { group: SameResults;
 /** MC-441: before 다시 실행: the job, where it works, what it does, what changed since that run and what blocks it now; it runs only on
  *  the person's yes, the same conditions or the job as it is now, and never while something blocks it. */
 export function RerunConfirm({ report, preview, busy, onRun, onCancel }: {
-  report: BotReport; preview: RerunPreview; busy: boolean; onRun: () => void; onCancel: () => void;
+  report: Pick<BotReport, 'handle'>; preview: RerunPreview; busy: boolean; onRun: () => void; onCancel: () => void;
 }) {
   const { t } = useServices();
   const choice = rerunChoice(preview);

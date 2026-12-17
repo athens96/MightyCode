@@ -5948,6 +5948,7 @@
   "botHome.phase.startFailed": "Could not start",
   "botHome.phase.failed": "Failed on the way",
   "botHome.phase.stopped": "Stopped",
+  "botHome.phase.skipped": "Skipped · as you chose, it sat this one out",
   "botHome.examples.title": "Try asking like this",
   "botHome.examples.hint": "Picking one only puts it in the input. Change it, then send.",
   "botHome.example.summary": "Summarize the attached notice in three lines",

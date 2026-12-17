@@ -3,7 +3,7 @@
 //! states, MC-98's MCP items and MC-99's policy counts) and `history.json` (the run records, `mighty_core::automation::records`). Each is written whole (a temporary file renamed
 //! over it), only where the app writes its profile.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use mighty_core::automation::checks::CheckLog;
@@ -122,6 +122,10 @@ pub struct State {
     /// the person when the job changed since.
     #[serde(default, rename = "runVersions", skip_serializing_if = "HashMap::is_empty")]
     pub run_versions: HashMap<String, String>,
+    /// MC-442: the skipped runs (by record id) the person chose: 이번만 건너뛰기, 모두 멈춤, a bot put to sleep, or a catch-up its previous
+    /// run already had. The bot home tells them apart from a run that could not start, and offers no 다시 실행 for them.
+    #[serde(default, rename = "chosenSkips", skip_serializing_if = "HashSet::is_empty")]
+    pub chosen_skips: HashSet<String>,
     /// MC-445: each job's looks (by its key): what each came to, and the windows it could not look in, told once.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub checks: HashMap<String, CheckLog>,
@@ -263,5 +267,23 @@ mod tests {
         std::fs::write(state_path(&dir), b"[").unwrap();
         assert_eq!(load_state(&dir), State::default());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod chosen_skips_tests {
+    use super::*;
+
+    /// MC-442: the skips the person chose outlive a restart (kept with the scheduler's state), and an older state without them reads.
+    #[test]
+    fn the_chosen_skips_are_kept_with_the_state() {
+        let mut state = State::default();
+        state.chosen_skips.insert("rec-1".into());
+        let text = serde_json::to_string(&state).unwrap();
+        assert!(text.contains("\"chosenSkips\":[\"rec-1\"]"), "{text}");
+        let back: State = serde_json::from_str(&text).unwrap();
+        assert!(back.chosen_skips.contains("rec-1"));
+        let older: State = serde_json::from_str("{}").unwrap();
+        assert!(older.chosen_skips.is_empty());
     }
 }

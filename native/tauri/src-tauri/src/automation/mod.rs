@@ -611,6 +611,28 @@ pub fn job_version(job: &Job) -> String {
 }
 
 /// MC-441: keeps the version of the job record `id` ran; versions of records no longer kept go when the list grows.
+/// MC-442: the skipped run `id` was the person's choice (이번만 건너뛰기, 모두 멈춤, a bot asleep, a catch-up already had), so the bot home
+/// does not call it a run that could not start. Ids of records no longer kept are dropped as the list grows.
+pub(crate) fn note_chosen_skip(host: &Host, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let kept: Option<HashSet<String>> = with_state(|state| state.chosen_skips.len() >= 2 * mighty_core::automation::records::MAX_RECORDS)
+        .then(|| lock(&automation().history).records.iter().map(|r| r.id.clone()).collect());
+    with_state(|state| {
+        if let Some(kept) = &kept {
+            state.chosen_skips.retain(|id| kept.contains(id));
+        }
+        state.chosen_skips.insert(id.to_string());
+    });
+    save_state(host);
+}
+
+/// MC-442: whether the skipped run `id` was the person's choice ([`note_chosen_skip`]).
+pub fn chosen_skip(id: &str) -> bool {
+    with_state(|state| state.chosen_skips.contains(id))
+}
+
 pub(crate) fn note_version(host: &Host, id: &str, job: &Job) {
     let version = job_version(job);
     let kept: Option<HashSet<String>> = with_state(|state| state.run_versions.len() >= 2 * mighty_core::automation::records::MAX_RECORDS)
@@ -824,7 +846,8 @@ async fn scheduler(weak: Weak<Host>) {
                 Due::Fire { at, .. } if with_state(|state| skipped_once(&mut state.skip_once, &job.key, at)) => {
                     // MC-440: the person skipped this fire alone: a record says so, the next fire runs.
                     save_state(&host);
-                    fire::skip(&host, &job, l.get("automation.reason.skippedOnce"), Some(at));
+                    let id = fire::skip(&host, &job, l.get("automation.reason.skippedOnce"), Some(at));
+                    note_chosen_skip(&host, &id);
                     checks::note_job(&host, &job, mighty_core::automation::checks::CheckKind::Paused, None, false);
                 }
                 // MC-445: a catch-up after a restart is compared with the job's previous run first, so work it may have done is

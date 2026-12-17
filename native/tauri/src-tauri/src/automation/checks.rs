@@ -81,7 +81,8 @@ pub(crate) fn covered(job: &Job, at: DateTime<Utc>) -> bool {
 /// A catch-up fire not run again: a record says the previous run had it.
 pub(crate) fn skip_covered(host: &Host, job: &Job, at: DateTime<Utc>) {
     host.log.line(&format!("automation: '{}' catch-up not run again: its previous run had it", job.name()));
-    fire::skip(host, job, host.locale.get("automation.reason.covered"), Some(at));
+    let id = fire::skip(host, job, host.locale.get("automation.reason.covered"), Some(at));
+    super::note_chosen_skip(host, &id);
 }
 
 fn local(at: &str) -> String {

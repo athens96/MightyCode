@@ -657,9 +657,13 @@ fn send_id_of(body: &serde_json::Map<String, Value>) -> Result<Option<String>, M
     }
 }
 
-/// MC-444: what one send's words and files are, so a send id never stands for two requests.
+/// MC-444: what one send's words and files are, so a send id never stands for two requests: each file by its name, type and contents
+/// (two files of the same name and size are two sends).
 fn send_fingerprint(text: &str, files: &[RunAttachment]) -> u64 {
-    let files: Vec<String> = files.iter().map(|f| format!("{}\0{}\0{}", f.name, f.media_type, f.data_base64.len())).collect();
+    let files: Vec<String> = files
+        .iter()
+        .map(|f| format!("{}\0{}\0{:016x}", f.name, f.media_type, crate::send_dedupe::fingerprint(&f.data_base64, &[])))
+        .collect();
     crate::send_dedupe::fingerprint(text, &files)
 }
 
@@ -2159,5 +2163,24 @@ mod tests {
     #[test]
     fn the_phone_hears_this_hosts_platform() {
         assert_eq!(m1_platform(), if cfg!(windows) { "win32" } else { "darwin" });
+    }
+}
+
+#[cfg(test)]
+mod send_fingerprint_tests {
+    use super::*;
+
+    fn file(name: &str, data: &str) -> RunAttachment {
+        RunAttachment { id: String::new(), name: name.into(), media_type: "image/png".into(), data_base64: data.into() }
+    }
+
+    /// MC-444: a send id stands for one send's words and files: another file of the same name, type and size is another send.
+    #[test]
+    fn two_files_of_the_same_name_and_size_are_two_sends() {
+        let first = send_fingerprint("봐 줘", &[file("a.png", "AAAA")]);
+        assert_eq!(first, send_fingerprint("봐 줘", &[file("a.png", "AAAA")]));
+        assert_ne!(first, send_fingerprint("봐 줘", &[file("a.png", "BBBB")]));
+        assert_ne!(first, send_fingerprint("봐 줘", &[]));
+        assert_ne!(first, send_fingerprint("봐 줘", &[file("b.png", "AAAA")]));
     }
 }

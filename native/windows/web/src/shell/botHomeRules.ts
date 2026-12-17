@@ -105,6 +105,8 @@ export interface BotHomeRun {
   snapshot?: FolderSnapshotSummary | null;
   /** MC-442: its request waits for its turn in the pane's queue. */
   queued?: boolean;
+  /** MC-442: a skip the person chose (이번만 건너뛰기, 모두 멈춤, the bot asleep, a catch-up already had), not a run that could not start. */
+  chosen?: boolean;
 }
 
 /** MC-187: one step's line of a run. */
@@ -289,8 +291,8 @@ export function snapshotSkipText(snapshot: FolderSnapshotSummary, t: Translate):
 }
 
 /** MC-442: where a run stands, as the person reads it: taken (no pane yet), waiting its turn, going on, waiting for the person, done,
- *  could not start, failed on the way, or stopped. */
-export type RunPhase = 'accepted' | 'waitingTurn' | 'running' | 'needsYou' | 'done' | 'startFailed' | 'failed' | 'stopped';
+ *  could not start, failed on the way, stopped, or skipped as the person chose. */
+export type RunPhase = 'accepted' | 'waitingTurn' | 'running' | 'needsYou' | 'done' | 'startFailed' | 'failed' | 'stopped' | 'skipped';
 
 export const phaseKeys: Record<RunPhase, string> = {
   accepted: 'botHome.phase.accepted',
@@ -301,14 +303,15 @@ export const phaseKeys: Record<RunPhase, string> = {
   startFailed: 'botHome.phase.startFailed',
   failed: 'botHome.phase.failed',
   stopped: 'botHome.phase.stopped',
+  skipped: 'botHome.phase.skipped',
 };
 
-export function runPhase(run: Pick<BotHomeRun, 'state' | 'pane' | 'queued'>): RunPhase {
+export function runPhase(run: Pick<BotHomeRun, 'state' | 'pane' | 'queued' | 'chosen'>): RunPhase {
   switch (run.state) {
     case 'running': return run.queued ? 'waitingTurn' : run.pane ? 'running' : 'accepted';
     case 'blocked': return 'needsYou';
     case 'done': return 'done';
-    case 'skipped': return 'startFailed';
+    case 'skipped': return run.chosen ? 'skipped' : 'startFailed';
     case 'failed': return run.pane ? 'failed' : 'startFailed';
     case 'stopped': return 'stopped';
   }
@@ -331,9 +334,10 @@ export interface NowCard {
 /** MC-442: what stands now, for the head of the bot home: what waits for the person first, then what goes on, then each job's newest
  *  run when it could not start or failed (a later run of the same job that went well clears it). Waiting alone asks nothing. */
 export function nowCards(home: Pick<BotHomeModel, 'runs' | 'jobs'>): NowCard[] {
-  const order: Record<RunPhase, number> = { needsYou: 0, startFailed: 1, failed: 2, accepted: 3, waitingTurn: 4, running: 5, done: 9, stopped: 9 };
+  const order: Record<RunPhase, number> = { needsYou: 0, startFailed: 1, failed: 2, accepted: 3, waitingTurn: 4, running: 5, done: 9, stopped: 9, skipped: 9 };
   const newestOfJob = new Map<string, BotHomeRun>();
-  for (const run of [...home.runs].sort((a, b) => b.at.localeCompare(a.at))) {
+  // A skip the person chose is no card and offers no 다시 실행; nor does it clear an earlier failure, as it did not run.
+  for (const run of [...home.runs].filter((r) => runPhase(r) !== 'skipped').sort((a, b) => b.at.localeCompare(a.at))) {
     if (!newestOfJob.has(run.name)) newestOfJob.set(run.name, run);
   }
   const cards: NowCard[] = [];

@@ -449,6 +449,7 @@ fn run_phase(row: &Value) -> Option<&'static str> {
         "running" => "accepted",
         "blocked" => "needsYou",
         "done" => "done",
+        "skipped" if row.get("chosen").and_then(Value::as_bool) == Some(true) => "skipped",
         "skipped" => "startFailed",
         "failed" if pane => "failed",
         "failed" => "startFailed",
@@ -996,5 +997,18 @@ mod mc442_phase_tests {
         assert_eq!(phase(json!({"state":"done","pane":"p"})), Some("done"));
         assert_eq!(phase(json!({"state":"stopped"})), Some("stopped"));
         assert_eq!(phase(json!({"state":"later"})), None);
+    }
+}
+
+#[cfg(test)]
+mod chosen_skip_tests {
+    use super::*;
+
+    /// MC-442: the phone, as the desktop, names a skip the person chose apart from a run that could not start.
+    #[test]
+    fn a_chosen_skip_is_skipped_not_could_not_start() {
+        assert_eq!(run_phase(&json!({"state":"skipped","chosen":true})), Some("skipped"));
+        assert_eq!(run_phase(&json!({"state":"skipped","chosen":false})), Some("startFailed"));
+        assert_eq!(run_phase(&json!({"state":"skipped"})), Some("startFailed"));
     }
 }

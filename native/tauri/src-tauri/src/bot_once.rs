@@ -84,39 +84,43 @@ pub fn propose(host: &Arc<Host>, caller: &str, value: &str) -> Option<Value> {
     let now = LocalZone.wall(Utc::now());
     let id = uuid::Uuid::new_v4().simple().to_string();
     let draft = OnceDraft::from_trigger(&id, &handle, caller, entry, &question, &spec.triggers[0], now, &LocalZone);
-    let url = draft.url.clone();
+    let (url, mode, selector) = (draft.url.clone(), draft.mode, draft.selector.clone());
     drafts().insert(caller.to_string(), draft);
     host.log.line(&format!("bot once: @{handle} proposed a one-time request"));
-    look_later(host, caller, &id, &url);
+    look_later(host, caller, &id, &url, mode, selector);
     host.schedule();
     Some(json!({ "pending": true, "message": host.locale.get("botOnce.pending") }))
 }
 
-/// One read-only look at the address for the draft `id` of `pane`: whether it can tell new posts apart or needs a sign-in.
-fn look_later(host: &Arc<Host>, pane: &str, id: &str, url: &str) {
+/// One read-only look at the address for the draft `id` of `pane`: whether it can tell new posts apart or needs a sign-in. MC-446: read
+/// as the watch will read it (its mode and CSS selector), so posts outside the part it watches never pass the look.
+fn look_later(host: &Arc<Host>, pane: &str, id: &str, url: &str, mode: WebMode, selector: Option<String>) {
     if web_watch::validate_url(url).is_err() {
         return;
     }
     let (host, pane, id, url) = (host.clone(), pane.to_string(), id.to_string(), url.to_string());
     tauri::async_runtime::spawn(async move {
-        let look = look_at(&url).await;
-        if let Some(draft) = drafts().get_mut(&pane).filter(|d| d.id == id && d.url == url) {
+        let look = look_at(&url, mode, selector.as_deref()).await;
+        if let Some(draft) = drafts().get_mut(&pane).filter(|d| d.id == id && d.url == url && d.mode == mode && d.selector == selector) {
             draft.look = Some(look);
         }
         host.schedule();
     });
 }
 
-async fn look_at(url: &str) -> Look {
+async fn look_at(url: &str, mode: WebMode, selector: Option<&str>) -> Look {
     match fetch_with_policy(url, None, None, IpPolicy::PublicOnly).await {
-        Ok(FetchAnswer::Ok { content_type, body, .. }) => {
-            let parsed = web_watch::parse_response(WebMode::Auto, None, content_type.as_deref(), &body);
-            once::assess(200, &String::from_utf8_lossy(&body), &parsed)
-        }
+        Ok(FetchAnswer::Ok { content_type, body, .. }) => look_of(mode, selector, content_type.as_deref(), &body),
         Ok(FetchAnswer::NotModified { .. }) => Look::Items { items: 0, feed: false },
         Err(error) if ["HTTP 401", "HTTP 403", "HTTP 407"].iter().any(|code| error.starts_with(code)) => Look::Login,
         Err(reason) => Look::Failed { reason },
     }
+}
+
+/// MC-446: what one page read says, read with the watch's own mode and selector (automation/web.rs reads it the same way).
+fn look_of(mode: WebMode, selector: Option<&str>, content_type: Option<&str>, body: &[u8]) -> Look {
+    let parsed = web_watch::parse_response(mode, selector, content_type, body);
+    once::assess(200, &String::from_utf8_lossy(body), &parsed)
 }
 
 /// The local minute `text` (`2026-12-18 18:00`) in words.
@@ -275,7 +279,7 @@ pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) ->
         if draft.url != before {
             // A new address is looked at anew: the old one's look says nothing of it.
             draft.look = None;
-            look_later(host, pane, id, &draft.url.clone());
+            look_later(host, pane, id, &draft.url.clone(), draft.mode, draft.selector.clone());
         }
         draft.clone()
     };
@@ -584,5 +588,32 @@ mod start_refusal_tests {
         assert_eq!(start_refusal(&d), Some("botOnce.error.blocked"));
         d.look = Some(Look::Items { items: 5, feed: false });
         assert_eq!(start_refusal(&d), None);
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    /// MC-446: the look before 이대로 시작 reads the page as the watch will: posts outside the part the selector watches do not pass it.
+    #[test]
+    fn the_look_reads_only_the_part_the_watch_watches() {
+        let page = br#"<html><body>
+            <div id="news"><p>Opening hours changed</p><p>New parking rules</p><p>Holiday notice</p></div>
+            <div id="posts"></div>
+        </body></html>"#;
+        let ct = Some("text/html");
+        assert!(matches!(look_of(WebMode::Auto, None, ct, page), Look::Items { .. }), "the whole page has posts");
+        assert_eq!(look_of(WebMode::Page, Some("#posts"), ct, page), Look::NoItems, "the watched part has none");
+        assert!(matches!(look_of(WebMode::Page, Some("#news"), ct, page), Look::Items { .. }));
+    }
+
+    /// MC-446: a feed watch is looked at as a feed: a page that is no feed says it has nothing to tell apart.
+    #[test]
+    fn a_feed_watch_is_looked_at_as_a_feed() {
+        let page = b"<html><body><p>one</p><p>two</p><p>three</p></body></html>";
+        assert!(matches!(look_of(WebMode::Auto, None, Some("text/html"), page), Look::Items { .. }));
+        let feed = look_of(WebMode::Feed, None, Some("text/html"), page);
+        assert!(!matches!(feed, Look::Items { feed: true, .. }), "{feed:?}");
     }
 }

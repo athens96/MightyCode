@@ -5948,6 +5948,7 @@
   "botHome.phase.startFailed": "未能开始",
   "botHome.phase.failed": "进行中失败",
   "botHome.phase.stopped": "已停止",
+  "botHome.phase.skipped": "已跳过 · 按你的选择，这次没有运行",
   "botHome.examples.title": "试着这样请求",
   "botHome.examples.hint": "点一下只会放进输入框。修改后再发送。",
   "botHome.example.summary": "把附件里的通知总结成三行",

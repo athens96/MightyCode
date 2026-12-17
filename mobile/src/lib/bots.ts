@@ -181,6 +181,7 @@ export const PHASE_KEYS: Record<BotRunPhase, string> = {
   startFailed: 'botHome.phase.startFailed',
   failed: 'botHome.phase.failed',
   stopped: 'botHome.phase.stopped',
+  skipped: 'botHome.phase.skipped',
 };
 
 /** MC-442: what a recent run's line says it is: the phase as the desktop says it, else the host's own word (an older host). */

@@ -5948,6 +5948,7 @@
   "botHome.phase.startFailed": "시작하지 못했어요",
   "botHome.phase.failed": "진행 중에 실패했어요",
   "botHome.phase.stopped": "중지됨",
+  "botHome.phase.skipped": "건너뜀 · 내가 고른 대로 이번엔 쉬었어요",
   "botHome.examples.title": "이렇게 부탁해 보세요",
   "botHome.examples.hint": "누르면 입력창에 넣기만 해요. 고친 뒤 보내세요.",
   "botHome.example.summary": "첨부한 안내문을 세 줄로 요약해 줘",
