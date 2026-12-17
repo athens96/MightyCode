@@ -557,6 +557,9 @@ pub struct OnceDraft {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// MC-446: what the look before it started saw, the watch's starting point (all of it old); None until a look that read the page.
+    #[serde(skip)]
+    pub baseline: Option<web_watch::WebWatchState>,
 }
 
 /// Whether `trigger` (of an `update_bot` spec) asks for a one-time web watch: a web source started at most once, that asks its bot
@@ -627,6 +630,7 @@ impl OnceDraft {
             every_minutes: every_minutes.clamp(web_watch::MIN_WEB_MINUTES, web_watch::MAX_WEB_MINUTES),
             prompt: trigger.prompt.trim().to_string(),
             look: None,
+            baseline: None,
         }
     }
 
@@ -654,6 +658,7 @@ impl OnceDraft {
             if url != self.url {
                 self.url = url.to_string();
                 self.look = None;
+                self.baseline = None;
             }
         }
         if let Some(until) = answers.until.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
@@ -754,6 +759,8 @@ pub enum OnceStatus {
     Expired,
     /// Still on, but its last look failed.
     Unreachable,
+    /// MC-447: its watch is off for now (its trigger turned off, its bot asleep, or 모두 멈춤): it looks at nothing until it is on again.
+    Paused,
 }
 
 impl OnceStatus {
@@ -828,8 +835,9 @@ impl OnceRecord {
         wait::deadline(&self.terms.until, zone)
     }
 
-    /// How it stands at `now`: `registered` whether its trigger is still listed, `problem` whether its last look failed.
-    pub fn status(&self, registered: bool, problem: bool, now: DateTime<Utc>, zone: &dyn Zone) -> OnceStatus {
+    /// How it stands at `now`: `registered` whether its trigger is still listed, `on` whether its watch looks now (MC-447: not turned
+    /// off, its bot awake, no 모두 멈춤), `problem` whether its last look failed.
+    pub fn status(&self, registered: bool, on: bool, problem: bool, now: DateTime<Utc>, zone: &dyn Zone) -> OnceStatus {
         if self.cancelled_at.is_some() {
             OnceStatus::Cancelled
         } else if self.result.is_some() {
@@ -838,6 +846,8 @@ impl OnceRecord {
             OnceStatus::Expired
         } else if !registered {
             OnceStatus::Cancelled
+        } else if !on {
+            OnceStatus::Paused
         } else if problem {
             OnceStatus::Unreachable
         } else {
@@ -1167,21 +1177,35 @@ mod tests {
         let r = record();
         let before = utc("2026-12-17T02:00:00Z");
         let after = utc("2026-12-18T09:00:00Z");
-        assert_eq!(r.status(true, false, before, &Seoul), OnceStatus::Watching);
-        assert_eq!(r.status(true, true, before, &Seoul), OnceStatus::Unreachable);
-        assert_eq!(r.status(false, false, before, &Seoul), OnceStatus::Cancelled, "a trigger gone is no longer watching");
-        assert_eq!(r.status(true, false, after, &Seoul), OnceStatus::Expired);
+        assert_eq!(r.status(true, true, false, before, &Seoul), OnceStatus::Watching);
+        assert_eq!(r.status(true, true, true, before, &Seoul), OnceStatus::Unreachable);
+        assert_eq!(r.status(false, true, false, before, &Seoul), OnceStatus::Cancelled, "a trigger gone is no longer watching");
+        assert_eq!(r.status(true, true, false, after, &Seoul), OnceStatus::Expired);
         let mut cancelled = r.clone();
         cancelled.cancelled_at = Some(before.to_rfc3339());
-        assert_eq!(cancelled.status(true, false, before, &Seoul), OnceStatus::Cancelled);
+        assert_eq!(cancelled.status(true, true, false, before, &Seoul), OnceStatus::Cancelled);
         let mut met = r.clone();
         assert_eq!(met.arrive("h1", "Sign-up open", Some("https://swim.example.com/1"), "web:swim", before, true, &Seoul), Arrival::ToChat);
-        assert_eq!(met.status(true, false, after, &Seoul), OnceStatus::Met);
+        assert_eq!(met.status(true, true, false, after, &Seoul), OnceStatus::Met);
         assert!(OnceStatus::Met.ended() && !OnceStatus::Unreachable.ended());
 
         let mut looked = r;
         looked.looked(before, 60);
         assert_eq!(looked.next_check.as_deref(), Some("2026-12-17T03:00:00+00:00"));
+    }
+
+    /// MC-447: a request whose watch is off (turned off, its bot asleep, 모두 멈춤) is not shown as watching; a problem while it is off
+    /// does not matter, and an end still wins.
+    #[test]
+    fn a_request_whose_watch_is_off_is_paused_not_watching() {
+        let r = record();
+        let at = utc("2026-12-17T03:00:00Z");
+        assert_eq!(r.status(true, true, false, at, &Seoul), OnceStatus::Watching);
+        assert_eq!(r.status(true, false, false, at, &Seoul), OnceStatus::Paused);
+        assert_eq!(r.status(true, false, true, at, &Seoul), OnceStatus::Paused);
+        assert_eq!(r.status(false, false, false, at, &Seoul), OnceStatus::Cancelled);
+        assert_eq!(r.status(true, false, false, utc("2026-12-19T00:00:00Z"), &Seoul), OnceStatus::Expired);
+        assert!(!OnceStatus::Paused.ended(), "it may be cancelled, and goes on when on again");
     }
 
     #[test]

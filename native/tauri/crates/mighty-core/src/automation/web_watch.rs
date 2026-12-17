@@ -1273,6 +1273,15 @@ impl WebWatchState {
     }
 
     /// Applies an already-parsed response (from [`parse_response`]) to this persisted state and returns any new [`TriggerEvent`]s.
+    /// MC-446: the state a watch starts from when one read was made before it started (a one-time request's look before 이대로
+    /// 시작): all `parsed` showed then is old, so what is posted after it, even before the watch's first look, is new.
+    pub fn baseline(url: &str, parsed: ParsedWebResponse, etag: Option<&str>, last_modified: Option<&str>) -> WebWatchState {
+        let mut state = WebWatchState::default();
+        state.apply_parsed(url, &[], parsed);
+        state.update_validators(etag, last_modified);
+        state
+    }
+
     pub fn apply_parsed(&mut self, url: &str, keywords: &[String], parsed: ParsedWebResponse) -> Vec<TriggerEvent> {
         let host = Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "web".into());
         let source = format!("web:{}", outside::clean(&host));

@@ -134,6 +134,42 @@ fn watch_shape(job: &Job) -> String {
 
 /// MC-140: how often a trigger that waits no more sees whether it was armed again.
 const OVER_LOOK: Duration = Duration::from_secs(60);
+/// How often a watch sees whether 모두 멈춤 was lifted.
+const PAUSED_LOOK: Duration = Duration::from_secs(60);
+
+/// MC-445: the looks a watch did not take while 모두 멈춤 held: one noted each time a look of its own pace came due, so the windows it
+/// could not look in show in its check log (and the next report), counted as the looks it missed rather than once a minute.
+#[derive(Debug, Default)]
+struct PausedLooks {
+    due: Option<std::time::Instant>,
+}
+
+impl PausedLooks {
+    /// Whether a look of `pace` came due at `now` while paused (the first at once); the next is due a pace later.
+    fn came_due(&mut self, now: std::time::Instant, pace: Duration) -> bool {
+        if self.due.is_some_and(|due| now < due) {
+            return false;
+        }
+        self.due = Some(now + pace);
+        true
+    }
+
+    /// 모두 멈춤 lifted: the next pause starts counting afresh.
+    fn lifted(&mut self) {
+        self.due = None;
+    }
+}
+
+/// The pace of a watch that 모두 멈춤 holds (its own `every_minutes`).
+fn paused_pace(on: &TriggerSource) -> Duration {
+    let minutes = match on {
+        TriggerSource::Standing { every_minutes, .. }
+        | TriggerSource::Mcp { every_minutes, .. }
+        | TriggerSource::Web { every_minutes, .. } => *every_minutes,
+        _ => 60,
+    };
+    Duration::from_secs(u64::from(minutes.max(1)) * 60)
+}
 
 async fn watch(weak: Weak<Host>, job: Job) {
     let Item::Trigger(trigger) = &job.item else { return };
@@ -144,6 +180,7 @@ async fn watch(weak: Weak<Host>, job: Job) {
     }
     tokio::time::sleep(FIRST_LOOK).await;
     let mut backoff = Backoff::default();
+    let mut paused_looks = PausedLooks::default();
     loop {
         let Some(host) = weak.upgrade() else { return };
         if host.closing() {
@@ -155,11 +192,18 @@ async fn watch(weak: Weak<Host>, job: Job) {
             tokio::time::sleep(OVER_LOOK).await;
             continue;
         }
+        if !super::paused() {
+            paused_looks.lifted();
+        }
         let wait = match &trigger.on {
             // MC-144: 모두 멈춤 runs no check and calls no tool; GitHub and Linear are looked at on, so what came meanwhile is known
             // (and noted as skipped) instead of starting all at once afterwards.
+            // MC-445: each look that came due meanwhile is noted as one it could not take (paused), never left out of the log.
             TriggerSource::Standing { .. } | TriggerSource::Mcp { .. } | TriggerSource::Web { .. } if super::paused() => {
-                Duration::from_secs(60)
+                if paused_looks.came_due(std::time::Instant::now(), paused_pace(&trigger.on)) {
+                    super::checks::note_job(&host, &job, mighty_core::automation::checks::CheckKind::Paused, None, false);
+                }
+                PAUSED_LOOK
             }
             TriggerSource::Standing { command, every_minutes, daily_cap } => {
                 standing(&host, &job, command, *daily_cap).await;
@@ -857,5 +901,33 @@ mod tests {
         for (_, (_, handle)) in tasks.drain() {
             handle.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod paused_looks_tests {
+    use std::time::{Duration, Instant};
+
+    use super::PausedLooks;
+
+    /// MC-445: while 모두 멈춤 holds, a watch notes one look it could not take each time one of its own pace comes due (the first at
+    /// once), not one each minute it waits; lifted, the next pause counts afresh.
+    #[test]
+    fn a_paused_watch_notes_each_look_it_missed_once() {
+        let mut looks = PausedLooks::default();
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        assert!(looks.came_due(start, hour), "the first look it skips");
+        let minutes: Vec<bool> = (1..60).map(|m| looks.came_due(start + Duration::from_secs(60 * m), hour)).collect();
+        assert!(minutes.iter().all(|due| !due), "not each minute it waits");
+        assert!(looks.came_due(start + hour, hour), "the next look of its pace");
+        looks.lifted();
+        assert!(looks.came_due(start + hour + Duration::from_secs(60), hour), "a new pause notes at once");
+        assert_eq!(
+            super::paused_pace(
+                &serde_json::from_value(serde_json::json!({"type": "web", "url": "https://a.example", "everyMinutes": 30})).unwrap()
+            ),
+            Duration::from_secs(1800)
+        );
     }
 }

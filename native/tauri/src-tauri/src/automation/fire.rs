@@ -130,7 +130,17 @@ pub(crate) fn heartbeat_pane(host: &Host, workspace: &str, title: &str) -> Optio
 }
 
 fn fail(host: &Arc<Host>, id: &str, error: String) {
-    if let Some(record) = with_history(host, |h| engine::fail(h, id, &error, Utc::now())) {
+    settle_failed(host, with_history(host, |h| engine::fail(h, id, &error, Utc::now())));
+}
+
+/// MC-442: the record `id`'s request was refused by the window it was sent to: it never started there (a start failure, not a run that
+/// failed).
+fn not_started(host: &Arc<Host>, id: &str, error: String) {
+    settle_failed(host, with_history(host, |h| engine::not_started(h, id, &error, Utc::now())));
+}
+
+fn settle_failed(host: &Arc<Host>, record: Option<RunRecord>) {
+    if let Some(record) = record {
         host.log.line(&format!("automation: '{}' failed to start", record.name));
         publish(host, "finished", &record);
         // MC-73: a bot's run that could not start is a ❌ report.
@@ -461,7 +471,7 @@ async fn send(host: &Arc<Host>, id: &str, pane: &str, prompt: &str) -> FireOutco
         }
         Ok(_) => FireOutcome::Started,
         Err((_, message)) => {
-            fail(host, id, message.clone());
+            not_started(host, id, message.clone());
             FireOutcome::Failed(message)
         }
     }

@@ -27,7 +27,7 @@ export interface OnceDraftCard {
   keywords: string[];
 }
 
-export type OnceStatus = 'watching' | 'met' | 'cancelled' | 'expired' | 'unreachable';
+export type OnceStatus = 'watching' | 'met' | 'cancelled' | 'expired' | 'unreachable' | 'paused';
 
 export interface OnceResult {
   title: string;
@@ -84,15 +84,16 @@ export const onceStatusKeys: Record<OnceStatus, string> = {
   cancelled: 'botOnce.status.cancelled',
   expired: 'botOnce.status.expired',
   unreachable: 'botOnce.status.unreachable',
+  paused: 'botOnce.status.paused',
 };
 
 export const onceStatusDots: Record<OnceStatus, string> = {
-  watching: 'dot-run', met: 'dot-done', cancelled: 'dot-idle', expired: 'dot-wait', unreachable: 'dot-err',
+  watching: 'dot-run', met: 'dot-done', cancelled: 'dot-idle', expired: 'dot-wait', unreachable: 'dot-err', paused: 'dot-idle',
 };
 
 /** Whether the request still waits (and so may be cancelled). */
 export function onceOpen(card: OnceWaitingCard): boolean {
-  return card.status === 'watching' || card.status === 'unreachable';
+  return card.status === 'watching' || card.status === 'unreachable' || card.status === 'paused';
 }
 
 /** The lines a waiting card says, in order: what it waits for, its looks or how it ended, and where its result went. */
@@ -106,6 +107,11 @@ export function onceLines(card: OnceWaitingCard, t: Translate, now: Date = new D
       if (card.status === 'unreachable' && card.why) lines.push(t('botOnce.wait.unreachable', { why: card.why }));
       if (card.lastCheck && card.nextCheck) lines.push(t('botOnce.wait.checked', { last: when(card.lastCheck), next: when(card.nextCheck) }));
       else if (card.nextCheck) lines.push(t('botOnce.wait.first', { next: when(card.nextCheck) }));
+      lines.push(t('botOnce.wait.until', { until: card.untilWords }));
+      break;
+    // MC-447: its watch is off for now (turned off, its bot asleep, 모두 멈춤): no look is said to come.
+    case 'paused':
+      lines.push(t('botOnce.wait.paused', { place: card.place, what: card.what }));
       lines.push(t('botOnce.wait.until', { until: card.untilWords }));
       break;
     case 'met':

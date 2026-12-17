@@ -145,6 +145,15 @@ pub fn set_steps(history: &mut History, id: &str, steps: Vec<super::steps::StepR
 }
 
 /// A fire that could not start (no pane, the send refused).
+/// MC-442: the record `id` whose request its window refused (or never took): it did not start there, so it keeps no window and reads
+/// as a run that could not start, never as one that failed while it ran.
+pub fn not_started(history: &mut History, id: &str, error: &str, now: DateTime<Utc>) -> Option<RunRecord> {
+    if let Some(record) = history.get_mut(id) {
+        record.pane = None;
+    }
+    fail(history, id, error, now)
+}
+
 pub fn fail(history: &mut History, id: &str, error: &str, now: DateTime<Utc>) -> Option<RunRecord> {
     let record = history.get_mut(id)?;
     record.state = RecordState::Failed;
@@ -278,6 +287,22 @@ mod tests {
             (RecordState::Done, Some(0.4), Some("https://github.com/acme/app/pull/12"))
         );
         assert!(finish(&mut history, "p1", "completed", Some(1.0), "", now).is_none(), "settled records do not move");
+    }
+
+    /// MC-442: a request its window refused never started there: it keeps no window, so it reads as could not start, not as a run that
+    /// failed; one that failed after it started keeps its window.
+    #[test]
+    fn a_request_its_window_refused_is_a_start_that_failed() {
+        let mut history = History::default();
+        let now = utc(2026, 11, 23, 14, 0);
+        begin(&mut history, &job(), Begin { reason: "schedule".into(), ..Begin::default() }, "r1".into(), now);
+        attach(&mut history, "r1", "p1");
+        let refused = not_started(&mut history, "r1", "the window refused it", now).unwrap();
+        assert_eq!((refused.state, refused.pane.as_deref()), (RecordState::Failed, None));
+        begin(&mut history, &job(), Begin { reason: "schedule".into(), ..Begin::default() }, "r2".into(), now);
+        attach(&mut history, "r2", "p2");
+        let ran = fail(&mut history, "r2", "it broke", now).unwrap();
+        assert_eq!(ran.pane.as_deref(), Some("p2"));
     }
 
     #[test]

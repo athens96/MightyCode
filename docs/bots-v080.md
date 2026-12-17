@@ -1,6 +1,6 @@
 # v0.8 봇 일감 (MC-438 묶음, MC-439~448) 구현 위치와 검증
 
-> 기준일: 2026-12-17. 기준 커밋 `5869b5db5` 이후 이 브랜치의 커밋 `b6036a46a`, `6e615b270`, `018ec63e7`, `566f8ce2e`, `dcb777b19`와 판정 8회차(`a8567d9b8`)·9회차(`870b87584`)·10회차(`89146f61d`)·11회차(`c45f1e12c`)·12회차(`9ab3f8f60`)·13회차(루프 반복 12) 수정.
+> 기준일: 2026-12-17. 기준 커밋 `5869b5db5` 이후 이 브랜치의 커밋 `b6036a46a`, `6e615b270`, `018ec63e7`, `566f8ce2e`, `dcb777b19`와 판정 8회차(`a8567d9b8`)·9회차(`870b87584`)·10회차(`89146f61d`)·11회차(`c45f1e12c`)·12회차(`9ab3f8f60`)·13회차(`61cf0f072`)·14회차(루프 반복 13) 수정.
 > 각 일감의 체크리스트 항목마다 그 일을 하는 코드와 그것을 확인하는 테스트를 적었다. 경로는 저장소 루트 기준이다.
 > Rust 테스트는 `cd native/tauri && cargo nextest run --workspace`, 웹은 `cd native/windows/web && npx vitest run`, 휴대폰은 `cd mobile && npm test`로 돈다.
 
@@ -13,7 +13,18 @@
 | `web/` | `native/windows/web/src/` |
 | `mobile/` | `mobile/` |
 
-## 판정 13회차(루프 반복 12)가 찾은 결함과 수정 (이번 커밋)
+## 판정 14회차(루프 반복 13)가 찾은 결함과 수정 (이번 커밋)
+
+판정은 MC-439·440·441·443·444·448을 충족으로 보았다.
+
+| 일감 | 판정이 찾은 결함 | 수정 | 테스트 |
+|---|---|---|---|
+| MC-442 | 전송 전에 실행 기록에 창을 붙여 두어서, 창이 전송을 거절해 시작하지 못한 실행도 "진행 중 실패"로 보였다 | 창이 요청을 받지 않으면 `host/automation/fire.rs:474`가 `not_started`(:138 → `core/automation/engine.rs:150`)로 기록에서 창을 떼고 실패로 닫는다. 화면(`web/shell/botHomeRules.ts` `runPhase`)과 휴대폰(`host/phone_bots.rs` `run_phase`)은 창이 없는 실패를 "시작하지 못함"으로 부르므로, 이런 실행은 시작 실패로 보이고 같은 이유와 다시 실행이 제시된다. 시작한 뒤 실패한 실행은 창이 그대로 남는다 | `engine::tests::a_request_its_window_refused_is_a_start_that_failed` |
+| MC-445 | 모두 멈춤 동안 웹 감시(와 상시 점검·MCP 감시)는 60초씩 기다리기만 하고 확인 기록을 남기지 않았다 | `host/automation/triggers.rs:203`이 멈춘 동안 그 감시의 원래 간격마다 한 번씩 "멈춤으로 확인 못 함"(`Paused`)을 기록한다(`PausedLooks` :143). 1분마다가 아니라 원래 확인 간격으로 세므로 놓친 횟수가 맞고, 다음 보고의 놓친 구간에도 나온다. 멈춤이 풀리면 다시 센다 | `paused_looks_tests::a_paused_watch_notes_each_look_it_missed_once` |
+| MC-446 | 시작 전 페이지 확인 결과를 기준으로 보관하지 않아, 시작 후 20초 뒤 첫 감시가 기준을 새로 만들면서 그 사이 올라온 글을 기존 글로 처리했다 | 시작 전 확인(`host/bot_once.rs:149` `seen_of`)이 읽을 수 있는 페이지면 그때 본 내용을 감시의 출발점(`core/automation/web_watch.rs:1278` `WebWatchState::baseline`, ETag 포함)으로 초안에 보관하고(`core/automation/once.rs:562`), 이대로 시작 때 그 트리거의 감시 상태로 넣는다(`host/bot_once.rs:357`). 그래서 확인 뒤 올라온 글은 첫 감시에서 새 글이다. 주소를 고치면 출발점도 버리고, 로그인 페이지처럼 읽지 못한 페이지는 출발점을 만들지 않는다 | `look_tests::the_look_before_the_start_is_the_watch_s_starting_point` |
+| MC-447 | 감시 작업을 꺼도 등록 여부만 보아 대기 카드가 계속 "감시 중"이고 이전 다음 확인 시각도 보였다 | 요청 상태(`core/automation/once.rs:840` `status`)가 감시가 실제로 도는지(`on`)를 받아, 꺼진 트리거, 잠든 봇, 모두 멈춤이면 "멈춤"(`Paused` :763)이 된다(`host/bot_once.rs:241` `status_of`). 카드는 다음 확인 시각을 감시 중일 때만 보내고(:230), 화면(`web/shell/onceRequestRules.ts:113`)은 "감시가 지금 꺼져 있어 확인하지 않아요"라고 말하며 취소는 그대로 할 수 있다 | `tests::a_request_whose_watch_is_off_is_paused_not_watching`, `web/shell/onceRequestPaused.test.ts` |
+
+## 판정 13회차(루프 반복 12)가 찾은 결함과 수정 (커밋 `61cf0f072`)
 
 판정은 MC-439·440·441·442·443·444·448을 충족으로 보았다.
 

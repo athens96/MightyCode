@@ -109,27 +109,55 @@ fn look_later(host: &Arc<Host>, pane: &str, id: &str, url: &str, mode: WebMode, 
     }
     let (host, pane, id, url) = (host.clone(), pane.to_string(), id.to_string(), url.to_string());
     tauri::async_runtime::spawn(async move {
-        let look = look_at(&url, mode, selector.as_deref()).await;
+        let (look, baseline) = look_at(&url, mode, selector.as_deref()).await;
         if let Some(draft) = drafts().get_mut(&pane).filter(|d| d.id == id && d.url == url && d.mode == mode && d.selector == selector) {
             draft.look = Some(look);
+            draft.baseline = baseline;
         }
         host.schedule();
     });
 }
 
-async fn look_at(url: &str, mode: WebMode, selector: Option<&str>) -> Look {
+/// The look at `url` before a request starts, and (MC-446) what it saw as the watch's starting point when it could read the page.
+async fn look_at(url: &str, mode: WebMode, selector: Option<&str>) -> (Look, Option<web_watch::WebWatchState>) {
     match fetch_with_policy(url, None, None, IpPolicy::PublicOnly).await {
-        Ok(FetchAnswer::Ok { content_type, body, .. }) => look_of(mode, selector, content_type.as_deref(), &body),
-        Ok(FetchAnswer::NotModified { .. }) => Look::Items { items: 0, feed: false },
-        Err(error) if ["HTTP 401", "HTTP 403", "HTTP 407"].iter().any(|code| error.starts_with(code)) => Look::Login,
-        Err(reason) => Look::Failed { reason },
+        Ok(FetchAnswer::Ok { content_type, body, etag, last_modified }) => {
+            let seen = Seen { url, etag: etag.as_deref(), last_modified: last_modified.as_deref() };
+            seen_of(&seen, mode, selector, content_type.as_deref(), &body)
+        }
+        Ok(FetchAnswer::NotModified { .. }) => (Look::Items { items: 0, feed: false }, None),
+        Err(error) if ["HTTP 401", "HTTP 403", "HTTP 407"].iter().any(|code| error.starts_with(code)) => (Look::Login, None),
+        Err(reason) => (Look::Failed { reason }, None),
     }
 }
 
+/// Where a look read and what the page said of its version.
+struct Seen<'a> {
+    url: &'a str,
+    etag: Option<&'a str>,
+    last_modified: Option<&'a str>,
+}
+
 /// MC-446: what one page read says, read with the watch's own mode and selector (automation/web.rs reads it the same way).
+#[cfg(test)]
 fn look_of(mode: WebMode, selector: Option<&str>, content_type: Option<&str>, body: &[u8]) -> Look {
+    seen_of(&Seen { url: "", etag: None, last_modified: None }, mode, selector, content_type, body).0
+}
+
+/// MC-446: [`look_of`], and what the page showed as the watch's starting point (all of it old) when the look found it readable: the
+/// request's watch starts from it, so a post that comes between the look and the watch's first look is new, not taken as old.
+fn seen_of(
+    seen: &Seen,
+    mode: WebMode,
+    selector: Option<&str>,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> (Look, Option<web_watch::WebWatchState>) {
     let parsed = web_watch::parse_response(mode, selector, content_type, body);
-    once::assess(200, &String::from_utf8_lossy(body), &parsed)
+    let look = once::assess(200, &String::from_utf8_lossy(body), &parsed);
+    let readable = matches!(look, Look::Items { .. }) && !web_watch::says_nothing(&parsed);
+    let baseline = readable.then(|| web_watch::WebWatchState::baseline(seen.url, parsed, seen.etag, seen.last_modified));
+    (look, baseline)
 }
 
 /// The local minute `text` (`2026-12-18 18:00`) in words.
@@ -198,7 +226,8 @@ pub fn waiting_card(l: &Locale, record: &OnceRecord, status: OnceStatus, why: Op
         "until": record.deadline(&LocalZone).map(|at| at.to_rfc3339()),
         "untilWords": minute_words(l, &terms.until),
         "lastCheck": record.last_check,
-        "nextCheck": record.next_check.as_ref().filter(|_| !status.ended()),
+        // MC-447: a next look only while it looks: none once it ended or while its watch is off.
+        "nextCheck": record.next_check.as_ref().filter(|_| matches!(status, OnceStatus::Watching | OnceStatus::Unreachable)),
         "why": why.filter(|_| status == OnceStatus::Unreachable),
         "question": record.question,
         "entry": record.entry,
@@ -209,10 +238,13 @@ pub fn waiting_card(l: &Locale, record: &OnceRecord, status: OnceStatus, why: Op
     })
 }
 
-fn status_of(record: &OnceRecord) -> (OnceStatus, Option<String>) {
-    let registered = crate::automation::job(&record.key).is_some();
+fn status_of(host: &Host, record: &OnceRecord) -> (OnceStatus, Option<String>) {
+    let job = crate::automation::job(&record.key);
+    // MC-447: listed is not watching: a trigger turned off, its bot asleep or 모두 멈춤 looks at nothing.
+    let on =
+        job.as_ref().is_some_and(|j| j.runnable() && crate::automation::folder::bot_watch_active(host, j)) && !crate::automation::paused();
     let problem = crate::automation::triggers::problem_of(&record.key);
-    (record.status(registered, problem.is_some(), Utc::now(), &LocalZone), problem)
+    (record.status(job.is_some(), on, problem.is_some(), Utc::now(), &LocalZone), problem)
 }
 
 fn records() -> Vec<OnceRecord> {
@@ -228,7 +260,7 @@ pub fn waiting_cards(host: &Host, handle: &str) -> Vec<Value> {
         .into_iter()
         .filter(|r| same_bot(&r.handle, handle))
         .map(|r| {
-            let (status, why) = status_of(&r);
+            let (status, why) = status_of(host, &r);
             waiting_card(&l, &r, status, why, chat_alive(host, &r))
         })
         .collect()
@@ -244,7 +276,7 @@ fn view(host: &Host, pane: &str) -> Value {
         .into_iter()
         .filter(|r| r.pane == pane)
         .filter_map(|r| {
-            let (status, why) = status_of(&r);
+            let (status, why) = status_of(host, &r);
             let recent = |at: &Option<String>| {
                 at.as_deref()
                     .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok())
@@ -320,6 +352,10 @@ pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) ->
     }
     let record = OnceRecord::of(&draft, &job.key, now);
     crate::automation::with_state(|s| {
+        // MC-446: the watch starts from what the look before 이대로 시작 saw, so what is posted from then on is new.
+        if let Some(baseline) = draft.baseline.clone() {
+            s.web.insert(job.key.clone(), baseline);
+        }
         s.once.insert(job.key.clone(), record);
         once::prune(&mut s.once, now, &LocalZone);
     });
@@ -624,5 +660,29 @@ mod look_tests {
         assert!(matches!(look_of(WebMode::Auto, None, Some("text/html"), page), Look::Items { .. }));
         let feed = look_of(WebMode::Feed, None, Some("text/html"), page);
         assert!(!matches!(feed, Look::Items { feed: true, .. }), "{feed:?}");
+    }
+
+    /// MC-446: what the look before 이대로 시작 saw is the watch's starting point: a post that comes after it, before the watch's first
+    /// look, is new; a page it could not read gives none (the watch then starts from its own first look, as before).
+    #[test]
+    fn the_look_before_the_start_is_the_watch_s_starting_point() {
+        let url = "https://swim.example.com/notice";
+        let before = b"<html><body><p>Opening hours changed</p><p>Holiday notice</p></body></html>";
+        let seen = Seen { url, etag: Some("\"v1\""), last_modified: None };
+        let (look, baseline) = seen_of(&seen, WebMode::Auto, None, Some("text/html"), before);
+        assert!(matches!(look, Look::Items { .. }));
+        let mut state = baseline.expect("a readable page is the starting point");
+        assert_eq!(state.etag.as_deref(), Some("\"v1\""));
+        let after =
+            b"<html><body><p>Opening hours changed</p><p>Holiday notice</p><p>Swimming class sign-up opens Friday</p></body></html>";
+        let events = state.observe(url, WebMode::Auto, None, &["sign-up".into()], Some("text/html"), after);
+        assert_eq!(events.len(), 1, "the post that came after the look is new");
+        let mut fresh = web_watch::WebWatchState::default();
+        assert!(
+            fresh.observe(url, WebMode::Auto, None, &["sign-up".into()], Some("text/html"), after).is_empty(),
+            "without it, taken as old"
+        );
+        let login = b"<html><body><form><input type=\"password\"></form></body></html>";
+        assert!(seen_of(&seen, WebMode::Auto, None, Some("text/html"), login).1.is_none());
     }
 }
