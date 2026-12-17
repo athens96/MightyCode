@@ -177,3 +177,22 @@ fn a_fork_the_cli_cannot_find_falls_back_to_the_summary() {
     assert!(!link.pending() && link.mode.as_deref() == Some(ForkedFrom::HANDOFF));
     assert_eq!(link.handoff.as_deref(), Some("summary"), "the next request carries it");
 }
+
+/// MC-426: the person's way on after Claude Code stopped a conversation another sign-in began: `--allow-account-switch` resumes the
+/// same session on the current sign-in, only when there is a session to resume, and never together with `--fork-session`.
+#[test]
+fn claude_continues_on_the_current_sign_in_only_when_asked() {
+    let mut switch = request("claude", "acceptEdits", false);
+    switch.allow_account_switch = true;
+    let args = arguments(&switch);
+    assert!(args.iter().any(|a| a == "--allow-account-switch") && !args.iter().any(|a| a == "--fork-session"), "{args:?}");
+    assert!(!arguments(&request("claude", "acceptEdits", false)).iter().any(|a| a == "--allow-account-switch"), "never by itself");
+    let mut both = request("claude", "acceptEdits", true);
+    both.allow_account_switch = true;
+    let args = arguments(&both);
+    assert!(args.iter().any(|a| a == "--fork-session") && !args.iter().any(|a| a == "--allow-account-switch"), "a copy needs no switch");
+    let mut fresh = request("claude", "acceptEdits", false);
+    fresh.allow_account_switch = true;
+    fresh.resume_id = None;
+    assert!(!arguments(&fresh).iter().any(|a| a == "--allow-account-switch"), "nothing to continue without a session");
+}

@@ -14,7 +14,7 @@ import { isMarked, yesNoEmphasis } from './terminalPrompt';
 import { Pending } from '../pending/Pending';
 import { usePendingAction, type ActionResult } from '../pending/usePending';
 import type {
-  AntigravityCard, BackgroundCard, Card, LoginCard, NextActionsCard, PermissionCard, PlanCard, PlanHistoryCard, QuestionnaireCard,
+  AccountSwitchCard, AntigravityCard, BackgroundCard, Card, LoginCard, NextActionsCard, PermissionCard, PlanCard, PlanHistoryCard, QuestionnaireCard,
   StatusLineCard, TerminalPromptCard,
 } from './types';
 
@@ -101,6 +101,7 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
           case 'planHistory': return <PlanHistory key="history" card={card} />;
           case 'background': return hideBackground ? null : <Background key="background" card={card} call={call} />;
           case 'terminalPrompt': return <TerminalPrompt key={card.promptId} card={card} reply={reply} />;
+          case 'accountSwitch': return <AccountSwitch key="accountSwitch" card={card} call={call} />;
           default: return null;
         }
       })}
@@ -693,6 +694,36 @@ const TerminalPrompt = memo(function TerminalPrompt({ card, reply }: { card: Ter
         )}
       </div>
       <span className="card-hint">{t('terminalPrompt.help')}</span>
+    </div>
+  );
+});
+
+/**
+ * MC-426: Claude Code stopped before going on with a conversation another sign-in began. Nothing goes until the person picks a way
+ * on: the same conversation on the current sign-in (`--allow-account-switch`) or a copy (`--fork-session`).
+ */
+export const AccountSwitch = memo(function AccountSwitch({ card, call }: { card: AccountSwitchCard; call: Call }) {
+  const { t } = useServices();
+  const [sending, setSending] = useState(false);
+  const act = (action: 'continue' | 'fork' | 'dismiss') => {
+    setSending(true);
+    void call('accountSwitchAction', { action }).finally(() => setSending(false));
+  };
+  return (
+    <div className="login-card" data-card="accountSwitch">
+      <div className="login-words" role="status">
+        <div className="login-title">{card.title}</div>
+        {card.lines.map((line, index) => <div key={index} className="login-line tone-ink2">{line}</div>)}
+        {card.note && <div className="login-line tone-wait">{card.note}</div>}
+      </div>
+      <div className="login-buttons">
+        <button type="button" className="card-button prominent" disabled={sending} title={t('accountSwitch.continueHelp')}
+          onClick={() => act('continue')}>{t('accountSwitch.continue')}</button>
+        <button type="button" className="card-button" disabled={sending} title={t('accountSwitch.forkHelp')}
+          onClick={() => act('fork')}>{t('accountSwitch.fork')}</button>
+        <button type="button" className="card-icon-button login-dismiss" disabled={sending} title={t('accountSwitch.dismiss')}
+          aria-label={t('accountSwitch.dismiss')} onClick={() => act('dismiss')}>×</button>
+      </div>
     </div>
   );
 });

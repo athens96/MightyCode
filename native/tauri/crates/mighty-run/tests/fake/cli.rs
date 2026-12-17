@@ -446,6 +446,17 @@ fn claude_with_prompts(record: &str) {
                 }
                 say(&answer.to_string());
             }
+            // MC-426: Claude Code's stop before a conversation another sign-in began goes on under this one. Only its closing hint is
+            // known word for word (read from the 2.1.352 CLI); the sentence before it here stands in for the CLI's own.
+            Some("user") if line.contains("account switch fixture") => {
+                let words = "This conversation is from a Claude plan and would continue on a Console API key. To continue on the current sign-in, add --allow-account-switch (same session) or --fork-session (a copy)";
+                if line.contains("stderr account switch fixture") {
+                    eprintln!("Error: {words}");
+                } else {
+                    say(&json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "result": words}).to_string());
+                }
+                std::process::exit(1);
+            }
             Some("user") if line.contains("sign-in fixture") => {
                 let words = if line.contains("expired sign-in fixture") {
                     "Failed to authenticate: OAuth session expired and could not be refreshed"

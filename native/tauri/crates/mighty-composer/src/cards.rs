@@ -125,6 +125,14 @@ pub struct LoginInput {
     pub account_wait: bool,
 }
 
+/// MC-426: a Claude run stopped before a conversation another sign-in began went on under this one (`account_switch.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountSwitchInput {
+    pub provider: String,
+    /// Why the last try to go on did not start, when it did not.
+    pub note: Option<String>,
+}
+
 /// A status line run, already coloured (`AnsiSegment` with the terminal colour `MainWindow.StatusLine.Terminal` gives, W6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusRun {
@@ -174,6 +182,8 @@ pub struct CardInputs<'a> {
     pub terminal_prompt: Option<&'a TerminalPromptInput>,
     pub login: Option<&'a LoginInput>,
     pub status_line: Option<&'a StatusLineInput>,
+    /// MC-426.
+    pub account_switch: Option<&'a AccountSwitchInput>,
 }
 
 // ── the page's cards ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -260,6 +270,7 @@ pub enum Card {
     TerminalPrompt(TerminalPromptCard),
     Login(LoginCard),
     StatusLine(StatusLineCard),
+    AccountSwitch(AccountSwitchCard),
 }
 
 impl Card {
@@ -276,6 +287,7 @@ impl Card {
             Card::TerminalPrompt(c) => c.kind,
             Card::Login(c) => c.kind,
             Card::StatusLine(c) => c.kind,
+            Card::AccountSwitch(c) => c.kind,
         }
     }
 }
@@ -405,6 +417,18 @@ pub struct LoginCard {
     pub asks_for_code: bool,
     pub buttons: Vec<&'static str>,
     pub login_enabled: bool,
+    pub kind: &'static str,
+}
+
+/// MC-426: the two ways on after Claude Code stopped a conversation another sign-in began. The page's buttons send
+/// `accountSwitchAction` with `continue` (`--allow-account-switch`), `fork` (`--fork-session`) or `dismiss`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSwitchCard {
+    pub title: String,
+    pub lines: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub kind: &'static str,
 }
 
@@ -704,6 +728,17 @@ pub fn login_card(login: &LoginInput, l: &Locale) -> LoginCard {
     }
 }
 
+/// MC-426: the card after Claude Code stopped before going on with a conversation another sign-in began.
+pub fn account_switch_card(input: &AccountSwitchInput, l: &Locale) -> AccountSwitchCard {
+    let provider = mighty_core::normalize::provider_name(&input.provider);
+    AccountSwitchCard {
+        title: l.get_with("accountSwitch.title", &[("provider", provider)]),
+        lines: vec![l.get("accountSwitch.detail"), l.get("accountSwitch.choices")],
+        note: input.note.as_ref().map(|reason| l.get_with("accountSwitch.notStarted", &[("reason", reason)])),
+        kind: "accountSwitch",
+    }
+}
+
 /// `StatusLineSupport.MaximumLines`.
 pub const STATUS_LINE_MAXIMUM_LINES: usize = 6;
 
@@ -804,6 +839,9 @@ pub fn cards(i: &CardInputs) -> (Vec<Card>, bool) {
     }
     if let Some(login) = i.login {
         cards.push(Card::Login(login_card(login, &i.locale)));
+    }
+    if let Some(switch) = i.account_switch.filter(|_| !i.busy) {
+        cards.push(Card::AccountSwitch(account_switch_card(switch, &i.locale)));
     }
     if let Some(line) = i.status_line.and_then(|s| status_line_card(s, &i.locale)) {
         cards.push(Card::StatusLine(line));

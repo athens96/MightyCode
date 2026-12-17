@@ -83,6 +83,11 @@ pub struct StartRunRequest {
     /// never resumes. Set when the run is accepted for a forked pane's first run ([`crate::providers::cli_fork`]); never saved,
     /// never read from a remote's JSON.
     pub fork_session: bool,
+    /// MC-426: Claude Code (2.1.348+) stopped this pane's last `--print --resume` because the conversation began on another sign-in
+    /// (a Claude plan's chat on a Console API key, or another account or organization), and the person chose to go on with it on the
+    /// current one (`--allow-account-switch`). Set only by that choice on the pane's card; never saved, never read from a remote's JSON,
+    /// never set for a bot's or a loop's run on its own.
+    pub allow_account_switch: bool,
     /// MC-196: `resume_id` is a session that ran in Claude Code's Code Mode, which Claude Code continues only with Code Mode on: this
     /// run has it on ([`crate::code_mode::Surface::Continued`]). Set as the run starts, from the session's record on this computer
     /// ([`crate::code_mode::recorded`]); never saved, never read from a remote's JSON.
@@ -167,6 +172,7 @@ impl StartRunRequest {
             receipt: None,
             memory_context: None,
             fork_session: false,
+            allow_account_switch: false,
             code_mode: false,
             pane_code_mode: false,
             adopted: false,

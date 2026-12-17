@@ -392,11 +392,12 @@ struct CardWorld {
     login: Option<LoginInput>,
     status: Option<StatusLineInput>,
     draft: Option<PlanDraft>,
+    switch: Option<mighty_composer::cards::AccountSwitchInput>,
 }
 
 impl CardWorld {
     fn new(p: RunSession) -> Self {
-        CardWorld { pane: p, requests: vec![], rows: vec![], login: None, status: None, draft: None }
+        CardWorld { pane: p, requests: vec![], rows: vec![], login: None, status: None, draft: None, switch: None }
     }
     fn inputs(&self, busy: bool, styled: bool, diagram_draws_plan: bool, open: bool) -> CardInputs<'_> {
         CardInputs {
@@ -415,6 +416,7 @@ impl CardWorld {
             terminal_prompt: None,
             login: self.login.as_ref(),
             status_line: self.status.as_ref(),
+            account_switch: self.switch.as_ref(),
         }
     }
 }
@@ -1104,4 +1106,23 @@ fn a_draft_can_join_behind_a_starting_queue_head_but_cannot_fork_it() {
     assert_eq!(state.placeholder_key, "composer.placeholder.busyQueue");
     view.stopping = true;
     assert!(!composer::composer_state(&inputs(&pane, &ws, Some(&runtime), &levels, &view, &window)).primary_enabled);
+}
+
+/// MC-426: after Claude Code stopped a conversation another sign-in began, an idle pane shows the card with the two ways on; a busy
+/// one does not, and a try that did not start says why.
+#[test]
+fn the_account_switch_card_waits_for_the_person() {
+    let l = ko();
+    let mut world = CardWorld::new(RunSession { provider: Some("claude".into()), ..RunSession::default() });
+    world.switch = Some(mighty_composer::cards::AccountSwitchInput { provider: "claude".into(), note: None });
+    let (shown, _) = cards::cards(&world.inputs(false, false, false, false));
+    let card = serde_json::to_value(shown.last().unwrap()).unwrap();
+    assert_eq!(card["kind"], "accountSwitch");
+    assert_eq!(card["lines"], json!([l.get("accountSwitch.detail"), l.get("accountSwitch.choices")]));
+    assert!(card.get("note").is_none());
+    assert!(cards::cards(&world.inputs(true, false, false, false)).0.iter().all(|c| c.kind() != "accountSwitch"), "not while busy");
+    world.switch.as_mut().unwrap().note = Some("why".into());
+    let (shown, _) = cards::cards(&world.inputs(false, false, false, false));
+    let card = serde_json::to_value(shown.last().unwrap()).unwrap();
+    assert_eq!(card["note"], l.get_with("accountSwitch.notStarted", &[("reason", "why")]));
 }

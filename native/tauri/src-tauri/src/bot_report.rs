@@ -451,6 +451,34 @@ pub fn missed(host: &Arc<Host>, handle: &str, job: &str, words: String) {
     keep(host, report);
 }
 
+/// MC-426: the bot's pane `pane` stopped on something only the person may decide (`words`): a ⚠️ report saying so, with its run.
+pub fn needs_on_pane(host: &Arc<Host>, pane: &str, words: String) {
+    let handle = host.view().snapshot.session(pane).and_then(|p| p.bot.as_ref().map(|b| b.handle.clone()));
+    let Some(handle) = handle else { return };
+    let report = Report {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        handle,
+        pane: Some(pane.to_string()),
+        status: "needs".into(),
+        summary: cut(&words, SUMMARY_CHARS),
+        items: vec![],
+        at: Utc::now().to_rfc3339(),
+        record: None,
+        job: None,
+        reason: None,
+        cost_usd: None,
+        seconds: None,
+        event_url: None,
+        read: false,
+        thumb: None,
+        thumb_reason: None,
+        repeat: 1,
+        run: newest_run(host, Some(pane)),
+        snapshot: None,
+    };
+    keep(host, report);
+}
+
 /// A schedule's or a trigger's run of a bot settled (finished, failed or skipped): fills in the report it filed, or makes one.
 pub fn on_record(host: &Arc<Host>, record: &RunRecord) {
     let Some(handle) = handle_of(host, record) else { return };

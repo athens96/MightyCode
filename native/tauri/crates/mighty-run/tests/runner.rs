@@ -1082,6 +1082,54 @@ async fn the_idle_close_waits_for_the_turn_the_cli_still_runs() {
     common::remove_when_free(&directory).await;
 }
 
+/// MC-426: Claude Code's stop before a conversation another sign-in began goes on (from its error result or its stderr) ends the
+/// run with its own reason, never a lost sign-in's; and the way on the person picks reaches the CLI as its flag.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_account_switch_stop_has_its_own_reason() {
+    use mighty_run::failure;
+    common::korean();
+    let directory = common::temp("account-switch");
+    let workspace = workspace(&directory);
+    let plugin = common::plugin(&directory);
+    for prompt in ["account switch fixture", "stderr account switch fixture"] {
+        let record = directory.join(prompt.split(' ').next().unwrap());
+        let catalog = common::fake_catalog(&["--fake-cli", "claude", &record.to_string_lossy()]);
+        let events = Events::default();
+        let mut options = RunManagerOptions::new(&plugin, resolve(&workspace), events.emit());
+        options.permission_requested = Some(Arc::new(|_| {}));
+        let manager = RunManager::new(catalog, options);
+        manager.start(request("claude-pane", &workspace, "claude", prompt)).await.unwrap();
+        common::until(
+            || events.all().iter().any(|e| e.kind == "status" && matches!(e.status.as_deref(), Some("completed" | "error" | "stopped"))),
+            20000,
+            "the run ends",
+        )
+        .await;
+        manager.dispose().await;
+        let all = events.all();
+        let last = all.iter().rev().find(|e| e.kind == "status").unwrap();
+        assert_eq!(last.status.as_deref(), Some("error"), "{prompt}");
+        assert_eq!(last.reason.as_deref(), Some(failure::ACCOUNT_SWITCH_REASON), "{prompt}");
+    }
+    common::remove_when_free(&directory).await;
+
+    assert!(failure::claude_account_switch_text(
+        "Error: That session belongs to another sign-in. To continue on the current sign-in, add --allow-account-switch (same session) or --fork-session (a copy)"
+    ));
+    assert!(
+        !failure::claude_account_switch_text("To continue in a copy on the current sign-in, add --fork-session."),
+        "a copy's hint alone is another stop"
+    );
+    assert!(!failure::claude_account_switch_text("Usage: claude --allow-account-switch"), "the flag's mere name is not the stop");
+    assert!(!failure::claude_account_switch_text("Please run /login"));
+    let result = common::json(
+        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"x. To continue on the current sign-in, add --allow-account-switch (same session)"}"#,
+    );
+    assert!(failure::claude_account_switch(&result) && !failure::claude(&result), "the stop is not a lost sign-in");
+    let fine = common::json(r#"{"type":"result","subtype":"success","is_error":false,"result":"add --allow-account-switch"}"#);
+    assert!(!failure::claude_account_switch(&fine), "a successful turn that quotes the hint is no stop");
+}
+
 /// CliLoginRecoveryVerification.ClaudeFakeCliRunKeepsTheReasonWhenTheResultRepeatsTheMarkedFailure.
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_fake_cli_run_keeps_the_reason_when_the_result_repeats_the_marked_failure() {
