@@ -197,18 +197,22 @@ impl Follower {
     }
 
     /// When progress is empty the app supplies the currently selected conversation, never a random finished pane.
+    /// MC-461: presses take turns between progress and the preview and never put the bubble away; the preview's close button,
+    /// a finished run's notice timing out and the settings still do.
     pub fn advance_from(&mut self, source: Option<&str>) {
         if self.interrupt.is_some() {
             return;
         }
         self.hide_at = None;
         match self.panel {
-            Panel::Closed => self.panel = Panel::Progress,
+            Panel::Closed | Panel::Preview => {
+                self.panel = Panel::Progress;
+                self.preview_source = None;
+            }
             Panel::Progress => {
                 self.panel = Panel::Preview;
                 self.preview_source = source.map(str::to_string);
             }
-            Panel::Preview => self.close(),
         }
     }
 

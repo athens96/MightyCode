@@ -70,7 +70,8 @@ fn every_click_advances_even_when_idle_and_the_notice_setting_is_off() {
     for show in [false, true] {
         let mut follower = Follower::default();
         assert_eq!(follower.refresh(&[], show, 0.0).panel, Panel::Closed);
-        for panel in [Panel::Progress, Panel::Preview, Panel::Closed, Panel::Progress] {
+        // MC-461: presses take turns between progress and the preview; they never put the bubble away.
+        for panel in [Panel::Progress, Panel::Preview, Panel::Progress, Panel::Preview, Panel::Progress] {
             follower.advance();
             assert_eq!(follower.refresh(&[], show, 1.0).panel, panel);
         }
@@ -101,7 +102,7 @@ fn preview_keeps_its_source_through_new_work_and_user_requests() {
     assert_eq!(follower.refresh_with_requests(&changed, &[], true, 16.0).panel, Panel::Preview);
     assert_eq!(follower.preview_source(), Some("a"));
     follower.advance();
-    assert_eq!(follower.refresh(&changed, true, 17.0).panel, Panel::Closed);
+    assert_eq!(follower.refresh(&changed, true, 17.0).panel, Panel::Progress, "a press on the preview goes back to progress");
     assert_eq!(follower.preview_source(), None);
 }
 
