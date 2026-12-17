@@ -652,17 +652,23 @@ impl OnceDraft {
     }
 
     /// The person's answers taken in; an answer that is no time or no address is refused with why.
+    /// MC-446: every answer is checked before any is taken, so one refused (a time that is not ahead) leaves the draft as it was: never
+    /// a new address kept without the look that goes with it.
     pub fn answer(&mut self, answers: &Answers, now: NaiveDateTime, zone: &dyn Zone) -> Result<(), String> {
-        if let Some(url) = answers.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        let url = answers.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        if let Some(url) = url {
             web_watch::validate_url(url)?;
-            if url != self.url {
-                self.url = url.to_string();
-                self.look = None;
-                self.baseline = None;
-            }
         }
-        if let Some(until) = answers.until.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-            let at = wall_of(until, zone).filter(|at| *at > now).ok_or_else(|| format!("'{until}' is no time ahead"))?;
+        let until = match answers.until.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            Some(until) => Some(wall_of(until, zone).filter(|at| *at > now).ok_or_else(|| format!("'{until}' is no time ahead"))?),
+            None => None,
+        };
+        if let Some(url) = url.filter(|url| *url != self.url) {
+            self.url = url.to_string();
+            self.look = None;
+            self.baseline = None;
+        }
+        if let Some(at) = until {
             self.until = Some(minute_text(at));
             self.until_sure = true;
         } else if answers.confirm_until && self.until.is_some() {
@@ -1211,6 +1217,24 @@ mod tests {
         let mut worded = OnceDraft::from_trigger("b", "kong", "p1", None, "금요일 저녁", &trigger(POOL), now(), &Seoul);
         worded.answer(&Answers { any_new: true, ..Answers::default() }, now(), &Seoul).unwrap();
         assert_eq!(worded.keywords, vec!["신청".to_string()], "never widened past the words it had");
+    }
+
+    /// MC-446: a new address sent with an end that is not ahead is refused whole: the address stays the one looked at, so the next
+    /// answer that brings the new address is a change and is looked at, never kept unlooked with 이대로 시작 held off for good.
+    #[test]
+    fn a_refused_end_does_not_keep_the_new_address_beside_it() {
+        let mut draft = OnceDraft::from_trigger("a", "kong", "p1", None, "금요일 저녁", &trigger(POOL), now(), &Seoul);
+        let before = draft.url.clone();
+        let answers =
+            Answers { url: Some("https://pool.example.com/board".into()), until: Some("2026-12-01 10:00".into()), ..Answers::default() };
+        assert!(draft.answer(&answers, now(), &Seoul).is_err());
+        assert_eq!(draft.url, before, "nothing taken from a refused answer");
+        assert!(!draft.until_sure);
+        let answers =
+            Answers { url: Some("https://pool.example.com/board".into()), until: Some("2026-12-18 18:00".into()), ..Answers::default() };
+        draft.answer(&answers, now(), &Seoul).unwrap();
+        assert_eq!(draft.url, "https://pool.example.com/board", "the address changes once the answer is taken, so it is looked at");
+        assert!(draft.look.is_none());
     }
 
     /// MC-447: a request whose watch is off (turned off, its bot asleep, 모두 멈춤) is not shown as watching; a problem while it is off

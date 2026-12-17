@@ -352,6 +352,23 @@ fn mcp_check(changes: Option<usize>) -> CheckKind {
     }
 }
 
+/// MC-445: what a GitHub or Linear look comes to in its check log: a look that failed could not look, and so could one where only
+/// some of its endpoints answered and none of them brought anything; a look that brought something is something found.
+fn tracker_check(outcome: PollOutcome, partly_failed: bool) -> CheckKind {
+    match outcome {
+        PollOutcome::Changed => CheckKind::Found,
+        PollOutcome::Failed => CheckKind::Unreachable,
+        PollOutcome::Unchanged if partly_failed => CheckKind::Unreachable,
+        PollOutcome::Unchanged => CheckKind::NothingNew,
+    }
+}
+
+/// MC-445: a GitHub or Linear look noted in the job's check log; what it came to, for its backoff.
+fn noted(host: &Arc<Host>, job: &Job, outcome: PollOutcome, partly_failed: bool) -> PollOutcome {
+    super::checks::note_job(host, job, tracker_check(outcome, partly_failed), None, false);
+    outcome
+}
+
 async fn standing(host: &Arc<Host>, job: &Job, command: &str, cap: u32) {
     let folder = std::path::Path::new(&job.workspace_path);
     if !folder.is_dir() {
@@ -419,14 +436,14 @@ async fn github(host: &Arc<Host>, job: &Job, events: &[GitHubEvent], repo: Optio
         Some(repo) => super::github::Gh::for_repo(host, repo),
         None => match workspace(host, &job.workspace) {
             Some(found) => super::github::Gh::for_workspace(host, &found).await,
-            None => return PollOutcome::Failed,
+            None => return noted(host, job, PollOutcome::Failed, false),
         },
     };
     let gh = match gh {
         Ok(gh) => gh,
         Err(error) => {
             host.log.line(&format!("automation: GitHub trigger '{}': {error}", job.name()));
-            return PollOutcome::Failed;
+            return noted(host, job, PollOutcome::Failed, false);
         }
     };
     let (mut changed, mut failed) = (false, 0);
@@ -469,20 +486,21 @@ async fn github(host: &Arc<Host>, job: &Job, events: &[GitHubEvent], repo: Optio
         }
         changed |= passed > 0;
     }
-    if failed == events.len() && failed > 0 {
+    let outcome = if failed == events.len() && failed > 0 {
         PollOutcome::Failed
     } else if changed {
         PollOutcome::Changed
     } else {
         PollOutcome::Unchanged
-    }
+    };
+    noted(host, job, outcome, failed > 0)
 }
 
 // ── Linear ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 async fn linear(host: &Arc<Host>, job: &Job, states: &[String]) -> PollOutcome {
     use crate::trackers::IssueTracker as _;
-    let Some(found) = workspace(host, &job.workspace) else { return PollOutcome::Failed };
+    let Some(found) = workspace(host, &job.workspace) else { return noted(host, job, PollOutcome::Failed, false) };
     let listed = match crate::trackers::tracker_for(host, &found, "linear").await {
         Ok(tracker) => tracker.list(&crate::trackers::IssueQuery { filter: "all".into(), text: String::new() }).await,
         Err(error) => Err(error),
@@ -491,7 +509,7 @@ async fn linear(host: &Arc<Host>, job: &Job, states: &[String]) -> PollOutcome {
         Ok(issues) => issues,
         Err(error) => {
             host.log.line(&format!("automation: Linear trigger '{}': {error}", job.name()));
-            return PollOutcome::Failed;
+            return noted(host, job, PollOutcome::Failed, false);
         }
     };
     let pairs: Vec<(String, String)> = issues.iter().map(|i| (i.key.clone(), i.state.clone().unwrap_or_default())).collect();
@@ -521,7 +539,7 @@ async fn linear(host: &Arc<Host>, job: &Job, states: &[String]) -> PollOutcome {
         .with_envelope("linear", "linear.issue.state_changed", &issue.key, None);
         passed += deliver(host, std::slice::from_ref(job), event, passed >= MAX_FIRES_A_LOOK, |_, _| {});
     }
-    if passed > 0 { PollOutcome::Changed } else { PollOutcome::Unchanged }
+    noted(host, job, if passed > 0 { PollOutcome::Changed } else { PollOutcome::Unchanged }, false)
 }
 
 // ── MC-98: an MCP tool ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -976,5 +994,17 @@ mod look_checks_tests {
         assert_eq!(super::mcp_check(None), CheckKind::Unreachable);
         assert_eq!(super::mcp_check(Some(0)), CheckKind::NothingNew);
         assert_eq!(super::mcp_check(Some(2)), CheckKind::Found);
+    }
+
+    /// MC-445: a GitHub or Linear look reaches the check log too: one that failed, or where some endpoints did not answer and the
+    /// rest brought nothing, could not look; one that answered and brought nothing is nothing new; one that brought something found it.
+    #[test]
+    fn a_github_or_linear_look_tells_a_failed_look_from_one_with_nothing_new() {
+        use mighty_core::automation::watch::PollOutcome;
+        assert_eq!(super::tracker_check(PollOutcome::Failed, false), CheckKind::Unreachable);
+        assert_eq!(super::tracker_check(PollOutcome::Unchanged, true), CheckKind::Unreachable);
+        assert_eq!(super::tracker_check(PollOutcome::Unchanged, false), CheckKind::NothingNew);
+        assert_eq!(super::tracker_check(PollOutcome::Changed, true), CheckKind::Found);
+        assert_eq!(super::tracker_check(PollOutcome::Changed, false), CheckKind::Found);
     }
 }
