@@ -1,5 +1,5 @@
 import { CAPABILITIES, type SubmitOptions, type SubmitResponse } from '@/api/types';
-import { SendIds, sendWithAttachments, type SendClient } from '@/lib/send';
+import { SendIds, filesKey, sendWithAttachments, type SendClient } from '@/lib/send';
 
 /** MC-444: a send keeps its id across a retry after an unclear failure, and a resend the host already had says so. */
 
@@ -44,8 +44,13 @@ describe('send once (MC-444)', () => {
     expect(again).toMatchObject({ ok: true, repeat: true, answer: { entryId: 'e1' } });
   });
 
-  it('leaves the id out when files go along, since a resend uploads them again', async () => {
-    const { fake, sent } = client([{ protocol: 1, accepted: 'started' }]);
+  it('sends the id with files too, and lets the fresh uploads go when the host already had the send', async () => {
+    const cancelled: string[] = [];
+    const { fake, sent } = client([{ protocol: 1, accepted: 'started', entryId: 'e1', sendId: 's-9', repeat: true }]);
+    fake.cancelUpload = (uploadId) => {
+      cancelled.push(uploadId);
+      return Promise.resolve(undefined);
+    };
     const result = await sendWithAttachments({
       client: fake,
       sessionId: 'p',
@@ -53,8 +58,17 @@ describe('send once (MC-444)', () => {
       sendId: 's-9',
       upload: () => Promise.resolve({ ok: true, uploadIds: ['u'], attachmentIds: ['a'] }),
     });
-    expect(result).toMatchObject({ ok: true });
-    expect(result).not.toHaveProperty('repeat');
-    expect(sent[0]).toEqual({ attachments: ['a'] });
+    expect(sent[0]).toEqual({ attachments: ['a'], sendId: 's-9' });
+    expect(result).toMatchObject({ ok: true, repeat: true });
+    expect(cancelled).toEqual(['u']);
+  });
+
+  it('tells a send with other files from the same words alone', () => {
+    let n = 0;
+    const ids = new SendIds(() => `s-${++n}`);
+    const bare = ids.idFor('pane', '봐 줘');
+    const withFile = ids.idFor('pane', '봐 줘', filesKey([{ name: 'a.png', size: 10 }]));
+    expect(withFile).not.toBe(bare);
+    expect(ids.idFor('pane', '봐 줘', filesKey([{ name: 'a.png', size: 10 }]))).toBe(withFile);
   });
 });

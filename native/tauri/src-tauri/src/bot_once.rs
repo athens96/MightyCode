@@ -248,6 +248,21 @@ fn view(host: &Host, pane: &str) -> Value {
     json!({ "drafts": draft.map(|d| vec![draft_card(&l, &d, &computer)]).unwrap_or_default(), "waiting": waiting })
 }
 
+/// MC-446: why the draft must not be registered yet (a locale key); None when it may. An item still open, an address still being looked
+/// at (nothing is registered on a look that has not come back), one that is no address, or a look that found a sign-in or no posts
+/// to tell apart all hold it.
+pub(crate) fn start_refusal(draft: &OnceDraft) -> Option<&'static str> {
+    if !draft.gaps().is_empty() {
+        return Some("botOnce.error.gaps");
+    }
+    match &draft.look {
+        None if web_watch::validate_url(&draft.url).is_ok() => Some("botOnce.error.looking"),
+        None => Some("botOnce.error.blocked"),
+        Some(look) if look.blocks() => Some("botOnce.error.blocked"),
+        Some(_) => None,
+    }
+}
+
 /// 이대로 시작: the draft `id` of `pane` with the person's answers, registered as its card says, then kept as a waiting request.
 pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) -> Result<String, String> {
     let l = host.locale;
@@ -258,15 +273,14 @@ pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) ->
         let before = draft.url.clone();
         draft.answer(answers, LocalZone.wall(now), &LocalZone)?;
         if draft.url != before {
+            // A new address is looked at anew: the old one's look says nothing of it.
+            draft.look = None;
             look_later(host, pane, id, &draft.url.clone());
         }
         draft.clone()
     };
-    if !draft.gaps().is_empty() {
-        return Err(l.get("botOnce.error.gaps"));
-    }
-    if draft.look.as_ref().is_some_and(Look::blocks) {
-        return Err(l.get("botOnce.error.blocked"));
+    if let Some(key) = start_refusal(&draft) {
+        return Err(l.get(key));
     }
     if handle_of(host, pane).is_none_or(|h| !same_bot(&h, &draft.handle)) {
         return Err(l.get("botOnce.error.gone"));
@@ -368,6 +382,23 @@ pub fn arrived(host: &Arc<Host>, job: &Job, event: &TriggerEvent) -> Option<Stri
             Some(l.get("botOnce.wait.toReports"))
         }
     }
+}
+
+/// MC-447: the run that was to tell `event` in a one-time request's chat came to nothing (its policy skipped it, a budget held it,
+/// the person declined it, or it failed to start; `job` its trigger): the result goes to the bot's report box instead and the request
+/// ends, so it is still told once and never shown as told when it was not. Nothing for a trigger that is no request.
+pub fn not_run(host: &Arc<Host>, job: &Job, event: &TriggerEvent) {
+    let title = found_line(event);
+    let hash = web_watch::short_hash(&title);
+    let record = crate::automation::with_state(|s| {
+        let record = s.once.get_mut(&job.key)?;
+        record.told_elsewhere(&hash).then(|| record.clone())
+    });
+    let Some(record) = record else { return };
+    crate::automation::save_state(host);
+    keep_in_reports(host, &record, job, &title, event.url.as_deref());
+    crate::automation::remove_own(host, &job.workspace, true, job.name());
+    host.schedule();
 }
 
 /// The result of `record` kept in its own bot's report box, told once.
@@ -522,5 +553,36 @@ mod tests {
         assert_eq!(found_line(&event), "Pool notices");
         event.fields.insert("web.diff".into(), "\n  December sign-up open \nmore".into());
         assert_eq!(found_line(&event), "December sign-up open");
+    }
+}
+
+#[cfg(test)]
+mod start_refusal_tests {
+    use super::start_refusal;
+    use mighty_core::automation::once::{Look, OnceDraft};
+    use mighty_core::automation::recurrence::LocalZone;
+    use mighty_core::bot_spec::BotSpec;
+
+    fn draft(url: &str) -> OnceDraft {
+        let spec = format!(
+            r#"{{"name":"kong","addJobs":true,"triggers":[{{"on":{{"type":"web","url":"{url}","keywords":["sign-up"]}},"prompt":"","policy":{{"maxRuns":1,"until":"2026-12-18 18:00"}}}}]}}"#
+        );
+        let spec = BotSpec::parse(&spec).unwrap();
+        let now = chrono::NaiveDateTime::parse_from_str("2026-12-17 10:00", "%Y-%m-%d %H:%M").unwrap();
+        OnceDraft::from_trigger("abcdef1234", "kong", "p1", None, "", &spec.triggers[0], now, &LocalZone)
+    }
+
+    /// MC-446: nothing is registered while the address is still being looked at, nor on a look that found a sign-in or no posts to
+    /// tell apart; a look that found posts lets it start.
+    #[test]
+    fn nothing_starts_before_the_look_or_on_a_blocking_one() {
+        let mut d = draft("https://example.com/notice");
+        assert_eq!(start_refusal(&d), Some("botOnce.error.looking"), "the look has not come back");
+        d.look = Some(Look::Login);
+        assert_eq!(start_refusal(&d), Some("botOnce.error.blocked"));
+        d.look = Some(Look::NoItems);
+        assert_eq!(start_refusal(&d), Some("botOnce.error.blocked"));
+        d.look = Some(Look::Items { items: 5, feed: false });
+        assert_eq!(start_refusal(&d), None);
     }
 }

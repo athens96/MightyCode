@@ -318,6 +318,8 @@ fn act(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String, verdict:
             let words = skip_words(&l, &skip);
             host.log.line(&format!("automation: '{}' skips {} ({})", job.name(), event.subject, skip.words()));
             crate::event_inbox::note(host, &inbox, TriggerOutcome { reason: Some(words), ..TriggerOutcome::new(job, Outcome::Skipped) });
+            // MC-447: a one-time request's result whose run will not happen is kept in the report box instead.
+            crate::bot_once::not_run(host, job, &event);
         }
         Verdict::Hold => {
             let n = running(host, job);
@@ -356,6 +358,7 @@ fn start(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
     tauri::async_runtime::spawn(async move {
         let subject = event.subject.clone();
         let reason = event.title.clone();
+        let told = event.clone();
         let request =
             super::fire::FireRequest { job: job.clone(), reason, scheduled_for: None, event: Some(event), retry_of: None, asked: false };
         let fired = super::fire::fire(&host, request).await;
@@ -369,6 +372,8 @@ fn start(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
         ) {
             super::with_state(|s| s.policy.entry(job.key.clone()).or_default().unstarted());
             super::save_state(&host);
+            // MC-447: a one-time request's result whose run did not start (a budget, a sleeping bot) is kept in the report box.
+            crate::bot_once::not_run(&host, &job, &told);
         }
         // A start that failed lets a later event about the subject try again.
         if matches!(fired.outcome, super::fire::FireOutcome::Failed(_)) {
@@ -493,6 +498,10 @@ pub fn decide(host: &Arc<Host>, id: &str, run: bool) -> Result<String, String> {
     if !run {
         host.log.line(&format!("automation: '{}' skipped by the person ({})", approval.name, approval.event.subject));
         note_of(host, &approval, Outcome::Skipped, l.get("automation.policy.declined"));
+        // MC-447: the person declined the run that was to tell a one-time request's result: it is kept in the report box instead.
+        if let Some(job) = super::job(&approval.key) {
+            crate::bot_once::not_run(host, &job, &approval.event);
+        }
         return Ok(l.get_with("automation.policy.declinedNote", &[("name", &approval.name)]));
     }
     let Some(job) = super::job(&approval.key).filter(Job::runnable) else {

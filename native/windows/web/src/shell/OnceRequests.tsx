@@ -33,7 +33,8 @@ export function OnceDraftView({ card, busy, onStart, onFix, onCancel }: {
   const [anyNew, setAnyNew] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const form = { url, until, words, anyNew, confirm };
-  const ready = !card.blocked && onceAnswered(card, form);
+  // MC-446: nothing starts while the address is still being looked at; the host refuses it too.
+  const ready = !card.blocked && !card.looking && onceAnswered(card, form);
   return (
     <article className="report-card once-card" data-testid="once-draft">
       <div className="report-card-head">

@@ -851,6 +851,19 @@ impl OnceRecord {
         if chat_alive { Arrival::ToChat } else { Arrival::ToReports }
     }
 
+    /// MC-447: the run that was to tell the result `hash` in its chat came to nothing (refused by its policy, over a budget, declined
+    /// by the person): the result goes to the bot's report box instead, so it is still told once and never lost or held as told.
+    /// Whether it was that result, still meant for the chat.
+    pub fn told_elsewhere(&mut self, hash: &str) -> bool {
+        match &mut self.result {
+            Some(result) if result.hash == hash && result.to == Delivered::Chat => {
+                result.to = Delivered::Reports;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// When it ended, for keeping it a while: its result's time, its cancel's, else its end once passed.
     fn ended_at(&self, now: DateTime<Utc>, zone: &dyn Zone) -> Option<DateTime<Utc>> {
         self.cancelled_at
@@ -1161,5 +1174,52 @@ mod tests {
         }
         prune(&mut records, utc("2026-12-17T02:00:00Z"), &Seoul);
         assert_eq!(records.len(), MAX_RECORDS);
+    }
+}
+
+#[cfg(test)]
+mod not_run_tests {
+    use super::*;
+
+    /// MC-447: a result whose run in the chat did not start is moved to the report box once; another result, or one already kept
+    /// there, is left as it is.
+    #[test]
+    fn a_result_whose_run_did_not_start_goes_to_the_reports_once() {
+        let mut r = OnceRecord {
+            id: "a".into(),
+            key: "k".into(),
+            handle: "kong".into(),
+            pane: "p1".into(),
+            entry: None,
+            question: String::new(),
+            terms: OnceTerms {
+                url: "https://swim.example.com/notice".into(),
+                keywords: vec!["sign-up".into()],
+                until: "2026-12-18 18:00".into(),
+                max_runs: 1,
+                chat: "@kong".into(),
+                every_minutes: 60,
+                selector: None,
+            },
+            asked_at: "2026-12-17T01:00:00Z".into(),
+            last_check: None,
+            next_check: None,
+            cancelled_at: None,
+            result: None,
+        };
+        assert!(!r.told_elsewhere("h1"), "nothing found yet");
+        let at = DateTime::parse_from_rfc3339("2026-12-17T02:00:00Z").unwrap().with_timezone(&Utc);
+        r.result = Some(OnceResult {
+            title: "Sign-up open".into(),
+            url: None,
+            source: "web:swim".into(),
+            at: at.to_rfc3339(),
+            hash: "h1".into(),
+            to: Delivered::Chat,
+        });
+        assert!(!r.told_elsewhere("h2"), "another notice");
+        assert!(r.told_elsewhere("h1"));
+        assert_eq!(r.result.as_ref().unwrap().to, Delivered::Reports);
+        assert!(!r.told_elsewhere("h1"), "kept there once");
     }
 }

@@ -25,8 +25,9 @@ export interface SendRequest {
   /** Runs the chunked upload; left out when nothing is attached. */
   upload?: () => Promise<UploadOutcome>;
   /**
-   * MC-444: the send's own id, given only to a "sendOnce" host. It goes out only without
-   * attachments: a resend uploads the files again under new ids, so it would not be the same send.
+   * MC-444: the send's own id, given only to a "sendOnce" host. It goes with attachments too:
+   * the host knows a send by its words and its files' names, types and sizes, not by upload ids,
+   * so a resend that uploaded the same files again is the same send.
    */
   sendId?: string;
 }
@@ -53,13 +54,17 @@ export async function sendWithAttachments(request: SendRequest): Promise<SendRes
     if (outcome.attachmentIds.length > 0) options.attachments = outcome.attachmentIds;
   }
 
-  if (request.sendId && !options.attachments) options.sendId = request.sendId;
+  if (request.sendId) options.sendId = request.sendId;
 
   try {
     const result = await request.client.submit(request.sessionId, request.text, options);
     const accepted = typeof result?.accepted === 'string' ? result.accepted : '';
     // MC-444: a send that had already arrived says so, so the screen tells the person nothing ran twice.
-    if (result?.repeat === true) return { ok: true, accepted, answer: parseSubmitResponse(result), repeat: true };
+    if (result?.repeat === true) {
+      // The files of a send the host already had are not needed again: let their uploads go (best effort).
+      await Promise.all(uploadIds.map((uploadId) => request.client.cancelUpload(uploadId).catch(() => undefined)));
+      return { ok: true, accepted, answer: parseSubmitResponse(result), repeat: true };
+    }
     return { ok: true, accepted, answer: parseSubmitResponse(result) };
   } catch (error) {
     // Best effort: an upload the host already forgot answers 404, which changes nothing.
@@ -94,13 +99,13 @@ export class SendIds {
 
   constructor(private readonly mint: () => string) {}
 
-  private static key(sessionId: string, text: string): string {
-    return `${sessionId}\u0000${text.trim()}`;
+  private static key(sessionId: string, text: string, files: string): string {
+    return `${sessionId}\u0000${text.trim()}\u0000${files}`;
   }
 
-  /** The id for sending `text` to `sessionId` now. */
-  idFor(sessionId: string, text: string): string {
-    const key = SendIds.key(sessionId, text);
+  /** The id for sending `text` (with the files `files` names, '' without any) to `sessionId` now. */
+  idFor(sessionId: string, text: string, files = ''): string {
+    const key = SendIds.key(sessionId, text, files);
     const kept = this.open.get(key);
     if (kept) return kept;
     const id = this.mint();
@@ -109,7 +114,12 @@ export class SendIds {
   }
 
   /** The send got an answer (`answered`): its id is spent. Without one it stays for the next try. */
-  settle(sessionId: string, text: string, answered: boolean): void {
-    if (answered) this.open.delete(SendIds.key(sessionId, text));
+  settle(sessionId: string, text: string, answered: boolean, files = ''): void {
+    if (answered) this.open.delete(SendIds.key(sessionId, text, files));
   }
+}
+
+/** MC-444: which files go along with a send, as `SendIds` tells sends apart: their names and sizes in order. */
+export function filesKey(files: readonly { name: string; size: number }[]): string {
+  return files.map((file) => `${file.name}:${file.size}`).join('|');
 }

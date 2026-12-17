@@ -130,7 +130,7 @@ import {
   type PendingRequest,
 } from '@/lib/pending-requests';
 import { parseSubmitResponse, type PendingState } from '@/lib/pending';
-import { SendIds, sendWithAttachments, type SendRequest } from '@/lib/send';
+import { SendIds, filesKey, sendWithAttachments, type SendRequest } from '@/lib/send';
 import { submitScroll } from '@/lib/submit-scroll';
 import { panelContent, panelShownExpanded, settingsSummary, toggledPanel } from '@/lib/session-panel';
 import { useForgetRefusedSecret } from '@/store/hosts';
@@ -643,12 +643,13 @@ export default function SessionScreen() {
           // attempt fail before it started.
           const request: SendRequest = { client, sessionId, text: value };
           if (mode) request.mode = mode;
+          const goingFiles = sendsFiles ? filesKey(attachFiles) : '';
           if (sendsFiles && attachFiles.length > 0) {
             request.upload = () => uploadAttachments(client, sessionId);
           }
-          if (canSendOnce) request.sendId = sendIds.idFor(sessionId, value);
+          if (canSendOnce) request.sendId = sendIds.idFor(sessionId, value, goingFiles);
           const result = await sendWithAttachments(request);
-          if (canSendOnce) sendIds.settle(sessionId, value, result.ok);
+          if (canSendOnce) sendIds.settle(sessionId, value, result.ok, goingFiles);
           // The user went to another pane meanwhile: nothing of this answer belongs there.
           if (shownSession.current !== sessionId) return;
           const fail = (message: string, cancelled: boolean) => {
@@ -692,7 +693,7 @@ export default function SessionScreen() {
         }
       })();
     },
-    [attachFiles.length, canSendOnce, clearAttachments, client, poll, sendsFiles, sessionId, updatePending, uploadAttachments],
+    [attachFiles, canSendOnce, clearAttachments, client, poll, sendsFiles, sessionId, updatePending, uploadAttachments],
   );
 
   const sendSavedPrompt = useCallback(

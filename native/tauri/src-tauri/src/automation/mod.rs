@@ -638,18 +638,7 @@ pub fn retry_preview(host: &Arc<Host>, record_id: &str) -> Result<serde_json::Va
     let job = runnable.into_iter().find(|j| j.key == key).ok_or_else(|| l.get("automation.retry.gone"))?;
     let used = with_state(|state| state.run_versions.get(record_id).cloned());
     let pane_gone = record.pane.as_deref().is_some_and(|p| host.view().snapshot.session(p).is_none());
-    let folder_gone = !job.workspace_path.is_empty() && !std::path::Path::new(&job.workspace_path).is_dir();
-    let (changes, blocked) = retry_changes(
-        &l,
-        RetryLook {
-            used: used.as_deref(),
-            now: &job_version(&job),
-            pane_gone,
-            folder_gone,
-            held: held_words(&l, &job, paused()),
-            budget: fire::over_budget(host, &job),
-        },
-    );
+    let (changes, blocked) = retry_changes(&l, retry_look(host, &job, used.as_deref(), &job_version(&job), pane_gone));
     let event = (record.kind != "schedule").then(|| mighty_core::automation::watch::TriggerEvent {
         title: record.reason.clone(),
         url: record.event_url.clone(),
@@ -666,6 +655,27 @@ pub fn retry_preview(host: &Arc<Host>, record_id: &str) -> Result<serde_json::Va
         "changes": changes,
         "blocked": blocked,
     }))
+}
+
+/// MC-441: what a 다시 실행 of `job` looks at now: the preview shows it and [`retry`] refuses on what it says blocks, so the person's
+/// 다시 실행 never goes past 모두 멈춤, a bot the person put to sleep, a job turned off or unapproved, a gone folder or a budget.
+fn retry_look<'a>(host: &Arc<Host>, job: &Job, used: Option<&'a str>, now: &'a str, pane_gone: bool) -> RetryLook<'a> {
+    let l = host.locale;
+    let asleep = job.action().bot().filter(|handle| bot_asleep(host, handle)).map(|_| l.get("automation.retryPreview.asleep"));
+    RetryLook {
+        used,
+        now,
+        pane_gone,
+        folder_gone: !job.workspace_path.is_empty() && !std::path::Path::new(&job.workspace_path).is_dir(),
+        held: held_words(&l, job, paused()).or(asleep),
+        budget: fire::over_budget(host, job),
+    }
+}
+
+/// MC-441: why a 다시 실행 must not start now, in words; None when nothing blocks it (a change since the run does not).
+pub(crate) fn rerun_refusal(l: &Locale, look: RetryLook<'_>) -> Option<String> {
+    let (_, blocked) = retry_changes(l, look);
+    (!blocked.is_empty()).then(|| blocked.join(" "))
 }
 
 /// MC-441: what a 다시 실행 looks at.
@@ -912,6 +922,10 @@ pub async fn retry(host: &Arc<Host>, record_id: &str) -> Result<(), String> {
     };
     let (key, record) = found.map_err(|_| l.get("automation.retry.gone"))?;
     let job = runnable.into_iter().find(|j| j.key == key).ok_or_else(|| l.get("automation.retry.gone"))?;
+    // MC-441: what the preview said blocks it blocks it here too: a refused 다시 실행 starts nothing.
+    if let Some(why) = rerun_refusal(&l, retry_look(host, &job, None, "", false)) {
+        return Err(why);
+    }
     let event = (record.kind != "schedule").then(|| mighty_core::automation::watch::TriggerEvent {
         title: record.reason.clone(),
         url: record.event_url.clone(),
@@ -956,7 +970,8 @@ pub fn held_words(l: &Locale, job: &Job, paused: bool) -> Option<String> {
 
 /// 지금 실행: a job fired now, out of its schedule (a trigger without an event).
 pub async fn run_now(host: &Arc<Host>, key: &str) -> Result<(), String> {
-    run_now_outcome(host, key).await.map(|_| ())
+    // MC-442: a run held by the budget, a sleeping bot or a pane that could not take it is no success (the phone's 지금 실행 too).
+    run_now_outcome(host, key).await.and_then(started)
 }
 
 /// MC-144: [`run_now`], with what came of it.
@@ -1471,5 +1486,27 @@ mod retry_preview_tests {
             let words = l.get(&format!("automation.retryPreview.{key}"));
             assert!(!words.starts_with("automation."), "{key} has words");
         }
+    }
+}
+
+#[cfg(test)]
+mod rerun_refusal_tests {
+    use super::{RetryLook, rerun_refusal};
+    use mighty_core::locale::Locale;
+
+    /// MC-441: a 다시 실행 is refused, before anything starts, while 모두 멈춤 is on, while its bot sleeps, over a budget or with its
+    /// folder gone; a job that only changed since the run is not refused (the preview told the person, who chose to run it).
+    #[test]
+    fn a_rerun_is_refused_while_paused_asleep_or_over_budget() {
+        let l = Locale::new("ko");
+        let look = || RetryLook { used: Some("v1"), now: "v2", pane_gone: true, folder_gone: false, held: None, budget: None };
+        assert_eq!(rerun_refusal(&l, look()), None);
+        let paused = l.get("automation.paused.short");
+        assert_eq!(rerun_refusal(&l, RetryLook { held: Some(paused.clone()), ..look() }), Some(paused));
+        let asleep = l.get("automation.retryPreview.asleep");
+        assert!(!asleep.starts_with("automation."), "the asleep words exist");
+        assert_eq!(rerun_refusal(&l, RetryLook { held: Some(asleep.clone()), ..look() }), Some(asleep));
+        assert_eq!(rerun_refusal(&l, RetryLook { budget: Some("over".into()), ..look() }), Some("over".into()));
+        assert!(rerun_refusal(&l, RetryLook { folder_gone: true, ..look() }).is_some());
     }
 }
