@@ -1213,6 +1213,24 @@ pub fn says_nothing(parsed: &ParsedWebResponse) -> bool {
     }
 }
 
+/// Fewer distinct lines than this, with a password field, is a page that asks to sign in rather than one that shows something.
+pub const SIGN_IN_MAX_LINES: usize = 40;
+
+/// Whether the body `raw` has a password field.
+pub fn has_password_field(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    lower.contains("type=\"password\"") || lower.contains("type='password'") || lower.contains("type=password")
+}
+
+/// MC-445/447: whether a page that came back (HTTP 200) asks to sign in instead of showing what is watched: a password field on a
+/// page of few lines. The start's look ([`super::once::assess`]) and every later look tell it alike, so a sign-in page met while
+/// watching is a look that could not read the page, never "nothing new" and never a new post.
+pub fn asks_to_sign_in(raw: &str, parsed: &ParsedWebResponse) -> bool {
+    let ParsedWebResponse::Page(page) = parsed else { return false };
+    let lines = page.text.lines().filter(|l| !l.trim().is_empty()).collect::<std::collections::HashSet<_>>().len();
+    lines < SIGN_IN_MAX_LINES && has_password_field(raw)
+}
+
 impl WebWatchState {
     /// Updates ETag and Last-Modified headers returned by the server.
     pub fn update_validators(&mut self, etag: Option<&str>, last_modified: Option<&str>) {
@@ -1698,5 +1716,26 @@ mod judged_tenth_tests {
         assert!(diff.chars().count() <= MAX_DIFF_CHARS);
         assert_eq!(matching_lines_first("a\nb hit\nc", &[]), "a\nb hit\nc", "without words, page order");
         assert_eq!(matching_lines_first("a\nb hit\nc\nd HIT", &["hit".into()]), "b hit\nd HIT\na\nc");
+    }
+
+    /// MC-445/447: a watched page that comes back 200 as a sign-in form (with the watched word in its text) asks to sign in: the look
+    /// could not read the page. A real page of the same words, or one with many lines and a small login box, does not.
+    #[test]
+    fn a_sign_in_page_met_while_watching_is_told_apart() {
+        let login =
+            "<html><body><p>Members: sign in to see sign-up notices</p><form><input name=id><input type=\"password\"></form></body></html>";
+        let parsed = parse_response(WebMode::Page, None, Some("text/html"), login.as_bytes());
+        assert!(!says_nothing(&parsed), "it is not empty");
+        assert!(asks_to_sign_in(login, &parsed));
+        let notice = "<html><body><p>Swimming class sign-up opens Friday</p><p>Lane 3 closed</p></body></html>";
+        assert!(!asks_to_sign_in(notice, &parse_response(WebMode::Page, None, Some("text/html"), notice.as_bytes())));
+        let long: String = (0..SIGN_IN_MAX_LINES).map(|n| format!("<p>Notice {n}</p>")).collect();
+        let board = format!("<html><body>{long}<form><input type=password></form></body></html>");
+        assert!(
+            !asks_to_sign_in(&board, &parse_response(WebMode::Page, None, Some("text/html"), board.as_bytes())),
+            "a board with a login box"
+        );
+        let feed = "<rss><channel><item><title>a</title></item></channel></rss><input type=password>";
+        assert!(!asks_to_sign_in(feed, &parse_response(WebMode::Feed, None, Some("application/rss+xml"), feed.as_bytes())));
     }
 }

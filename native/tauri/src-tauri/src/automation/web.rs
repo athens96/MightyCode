@@ -309,11 +309,14 @@ async fn look(
             // Parse HTML/CSS/XML on a blocking worker thread outside the global state lock.
             let sel = selector.map(str::to_string);
             let ct = content_type.clone();
-            let parsed =
-                tauri::async_runtime::spawn_blocking(move || web_watch::parse_response(mode, sel.as_deref(), ct.as_deref(), &body))
-                    .await
-                    .map_err(|_| "web response parsing task failed".to_string());
-            let Ok(parsed) = parsed else {
+            let parsed = tauri::async_runtime::spawn_blocking(move || {
+                let parsed = web_watch::parse_response(mode, sel.as_deref(), ct.as_deref(), &body);
+                let sign_in = web_watch::asks_to_sign_in(&String::from_utf8_lossy(&body), &parsed);
+                (parsed, sign_in)
+            })
+            .await
+            .map_err(|_| "web response parsing task failed".to_string());
+            let Ok((parsed, sign_in)) = parsed else {
                 super::triggers::set_problem_for(host, job, &source, "web.poll.failed", Some(host.locale.get("web.poll.empty")));
                 super::checks::note_job(host, job, CheckKind::NoAnswer, None, false);
                 let wait_minutes =
@@ -325,6 +328,15 @@ async fn look(
             // what was seen before stays the baseline, and so do its ETag and Last-Modified: the same empty page is fetched whole
             // again next time, never answered 304 and read as "nothing new". MC-447: the trigger's problem says it, so a one-time
             // request's card says it could not check rather than that it watches.
+            // MC-445/447: a page that asks to sign in (it came back 200, a login form in place of what is watched) could not be read
+            // either: no new post is found in it and it is not "nothing new"; the baseline and validators stay as they were.
+            if sign_in {
+                super::triggers::set_problem_for(host, job, &source, "web.poll.failed", Some(host.locale.get("web.poll.login")));
+                super::checks::note_job(host, job, CheckKind::Unreachable, None, false);
+                let wait_minutes = super::with_state(|state| empty_look(state.web.entry(job.key.clone()).or_default(), every_minutes));
+                super::save_state(host);
+                return wait_minutes;
+            }
             if web_watch::says_nothing(&parsed) {
                 super::triggers::set_problem_for(host, job, &source, "web.poll.failed", Some(host.locale.get("web.poll.empty")));
                 super::checks::note_job(host, job, CheckKind::NoAnswer, None, false);
@@ -567,6 +579,8 @@ mod next_look_tests {
                 chat: "@kong".into(),
                 every_minutes: 60,
                 selector: None,
+                mode: mighty_core::automation::web_watch::WebMode::Auto,
+                prompt: String::new(),
             },
             asked_at: "2026-12-17T01:00:00Z".into(),
             last_check: None,

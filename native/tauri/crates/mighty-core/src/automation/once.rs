@@ -380,25 +380,21 @@ pub fn assess(status: u16, raw: &str, parsed: &ParsedWebResponse) -> Look {
     if matches!(status, 401 | 403 | 407) {
         return Look::Login;
     }
-    let lower = raw.to_lowercase();
-    let password = lower.contains("type=\"password\"") || lower.contains("type='password'") || lower.contains("type=password");
+    if web_watch::asks_to_sign_in(raw, parsed) {
+        return Look::Login;
+    }
     match parsed {
         ParsedWebResponse::Feed(feed) if !feed.items.is_empty() => Look::Items { items: feed.items.len(), feed: true },
         ParsedWebResponse::Feed(_) => Look::NoItems,
         ParsedWebResponse::Page(page) => {
             let lines = page.text.lines().filter(|l| !l.trim().is_empty()).collect::<std::collections::HashSet<_>>().len();
-            if password && lines < 40 {
-                Look::Login
-            } else if lines < MIN_ITEMS {
-                Look::NoItems
-            } else {
-                Look::Items { items: lines, feed: false }
-            }
+            if lines < MIN_ITEMS { Look::NoItems } else { Look::Items { items: lines, feed: false } }
         }
     }
 }
 
-/// What the screen shows and the registered trigger must say alike: the address, the words, the end, once, the chat, the pace.
+/// What the screen shows and the registered trigger must say alike: the address, the words, the end, once, the chat, the pace, the
+/// part of the page read (its selector and how it is read) and what the bot is asked when it finds one (MC-446).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnceTerms {
@@ -412,12 +408,21 @@ pub struct OnceTerms {
     pub every_minutes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
+    /// How the page is read (a feed, a page, or told by what comes back).
+    #[serde(default)]
+    pub mode: WebMode,
+    /// What the bot is asked when one is found.
+    #[serde(default)]
+    pub prompt: String,
 }
+
+/// The most characters of the request a card shows.
+pub const MAX_PROMPT_FACT_CHARS: usize = 300;
 
 impl OnceTerms {
     /// The terms a registered trigger carries; None when it is no one-time web watch.
     pub fn of(trigger: &TriggerSpec) -> Option<OnceTerms> {
-        let TriggerSource::Web { url, every_minutes, selector, keywords, .. } = &trigger.on else { return None };
+        let TriggerSource::Web { url, mode, every_minutes, selector, keywords } = &trigger.on else { return None };
         Some(OnceTerms {
             url: url.clone(),
             keywords: keywords.clone(),
@@ -426,6 +431,8 @@ impl OnceTerms {
             chat: trigger.action.pane.clone()?,
             every_minutes: *every_minutes,
             selector: selector.clone(),
+            mode: *mode,
+            prompt: trigger.action.prompt.clone(),
         })
     }
 
@@ -465,7 +472,20 @@ impl OnceTerms {
         });
         facts.push(l.get_with("botOnce.fact.computer", &[("computer", computer)]));
         facts.push(l.get_with("botOnce.fact.scope", &[("url", &self.url)]));
+        // MC-446: the part of the page it reads and how, as it is registered.
+        if let Some(selector) = self.selector.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            facts.push(l.get_with("botOnce.fact.selector", &[("selector", selector)]));
+        }
+        if self.mode == WebMode::Feed {
+            facts.push(l.get("botOnce.fact.feed"));
+        }
         facts.push(l.get_with("botOnce.fact.chat", &[("handle", self.chat.trim_start_matches('@'))]));
+        // MC-446: what the bot is asked when it finds one, as it is registered.
+        if !self.prompt.trim().is_empty() {
+            let prompt: String = self.prompt.trim().chars().take(MAX_PROMPT_FACT_CHARS).collect();
+            let more = if self.prompt.trim().chars().count() > MAX_PROMPT_FACT_CHARS { "…" } else { "" };
+            facts.push(l.get_with("botOnce.fact.prompt", &[("prompt", &format!("{prompt}{more}"))]));
+        }
         facts
     }
 }
@@ -665,6 +685,8 @@ impl OnceDraft {
             chat: format!("@{}", self.handle),
             every_minutes: self.every_minutes,
             selector: self.selector.clone(),
+            mode: self.mode,
+            prompt: self.prompt.clone(),
         }
     }
 
@@ -1031,6 +1053,8 @@ mod tests {
         let mut draft = OnceDraft::from_trigger("abcdef1234", "kong", "p1", None, "금요일 저녁", &trigger(POOL), now(), &Seoul);
         draft.answer(&Answers { confirm_until: true, ..Answers::default() }, now(), &Seoul).unwrap();
         assert!(draft.gaps().is_empty());
+        // The app decides the request before the card shows (bot_once::propose): the card and the registration say the same one.
+        draft.prompt = "새 신청 글을 한 줄로 알려 주세요".into();
         let spec = BotSpec { name: Some("kong".into()), add_jobs: true, triggers: vec![draft.trigger("fallback")], ..BotSpec::default() };
         spec.validate(&["claude"], crate::normalize::permission_modes).unwrap();
         let (_, registered) = spec.jobs("kong");
@@ -1039,7 +1063,11 @@ mod tests {
         assert_eq!(terms.max_runs, 1);
         assert_eq!(terms.chat, "@kong");
         assert_eq!(registered[0].name, "once-abcdef12");
-        assert_eq!(registered[0].action.prompt, "fallback");
+        assert_eq!(registered[0].action.prompt, "새 신청 글을 한 줄로 알려 주세요");
+        // MC-446: a registration that asks another thing, or reads the page another way, is not what the card said.
+        assert_ne!(OnceTerms { prompt: "something else".into(), ..terms.clone() }, draft.terms());
+        assert_ne!(OnceTerms { mode: WebMode::Feed, ..terms.clone() }, draft.terms());
+        assert_ne!(OnceTerms { selector: Some("#other".into()), ..terms.clone() }, draft.terms());
         let l = Locale::new("ko");
         let summary = terms.summary(&l);
         assert_eq!(summary, draft.terms().summary(&l));
@@ -1049,6 +1077,12 @@ mod tests {
         );
         let facts = terms.facts(&l, "Mac");
         assert!(facts.iter().any(|f| f.contains("1시간마다")), "{facts:?}");
+        assert!(facts.iter().any(|f| f.contains("새 신청 글을 한 줄로 알려 주세요")), "the request it asks, as registered: {facts:?}");
+        assert!(!facts.iter().any(|f| f.contains("botOnce")), "{facts:?}");
+        let narrow = OnceTerms { selector: Some("#notices .new".into()), mode: WebMode::Feed, ..terms.clone() };
+        let facts = narrow.facts(&l, "Mac");
+        assert!(facts.iter().any(|f| f.contains("#notices .new")), "the part it reads: {facts:?}");
+        assert_eq!(facts.len(), terms.facts(&l, "Mac").len() + 2, "the selector and the feed each said: {facts:?}");
         assert!(facts.iter().any(|f| f.contains("Mac")) && facts.iter().any(|f| f.contains("@kong")), "{facts:?}");
         for language in LANGUAGES {
             let summary = terms.summary(&Locale::new(language));
@@ -1214,6 +1248,8 @@ mod not_run_tests {
                 chat: "@kong".into(),
                 every_minutes: 60,
                 selector: None,
+                mode: WebMode::Auto,
+                prompt: String::new(),
             },
             asked_at: "2026-12-17T01:00:00Z".into(),
             last_check: None,

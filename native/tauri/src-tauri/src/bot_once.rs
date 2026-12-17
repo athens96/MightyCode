@@ -88,7 +88,11 @@ pub fn propose(host: &Arc<Host>, caller: &str, value: &str) -> Option<Value> {
     let (entry, question) = question_of(host, caller);
     let now = LocalZone.wall(Utc::now());
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let draft = OnceDraft::from_trigger(&id, &handle, caller, entry, &question, &spec.triggers[0], now, &LocalZone);
+    let mut draft = OnceDraft::from_trigger(&id, &handle, caller, entry, &question, &spec.triggers[0], now, &LocalZone);
+    // MC-446: what the bot is asked when one is found, decided now so the card shows it and the registration is checked against it.
+    if draft.prompt.is_empty() {
+        draft.prompt = host.locale.get("botOnce.prompt");
+    }
     let (url, mode, selector) = (draft.url.clone(), draft.mode, draft.selector.clone());
     drafts().insert(caller.to_string(), draft);
     host.log.line(&format!("bot once: @{handle} proposed a one-time request"));
