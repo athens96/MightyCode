@@ -3790,6 +3790,15 @@ fn same_files(a: &str, b: &str) -> bool {
 /// How many times in a row the newest judgements said no without progress. MC-459: a "no" that found fewer parts of the goal missing
 /// than the one before it (both said how many) is progress, so the count starts again from it: a loop that keeps closing what the judge
 /// finds goes on repairing (its `maxIterations` still ends it), and only one that stalls pauses.
+/// MC-465: the judge's last judgement when it said no and no turn (a repair or an improvement) started after it.
+pub fn unanswered_rejection(record: &LoopRecord) -> Option<&Judgement> {
+    let last = record.judgements.last().filter(|j| j.verdict == Verdict::NotMet)?;
+    // The times are the host's, all in one format: they compare as text.
+    let started = record.iterations.iter().map(|i| i.started_at.as_str()).chain(record.improvements.iter().map(|i| i.started_at.as_str()));
+    let answered = started.into_iter().any(|at| at >= last.at.as_str());
+    (!answered).then_some(last)
+}
+
 fn rejections(record: &LoopRecord) -> usize {
     let since = record.judgements.get(record.judged_before..).unwrap_or_default();
     let mut count = 0;
@@ -4237,8 +4246,11 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
     record.limit_resets_at = None;
     // MC-459: going on after the judge said no three times repairs what it found at once: checking and judging the same files again
     // would only hear the same "no" and spend one of the next three on it.
+    // MC-465: so does any loop that goes on (계속 after the rounds ran out, the app's restart) while the judge's last "no" has had no
+    // turn yet: checking and judging the same files again would only hear it once more.
     let rejected_repair = match (&start, record.judgements.last()) {
         (Start::Check, Some(last)) if after_rejections && last.verdict == Verdict::NotMet => Some(last.reason.clone()),
+        (Start::Check, _) => unanswered_rejection(record).map(|j| j.reason.clone()),
         _ => None,
     };
     let mut prompt = match start {
@@ -6425,6 +6437,25 @@ mod after_pass_tests {
         record.limits.max_iterations = 2;
         run(&mut host, &mut record, goal());
         assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::MaxIterations)));
+
+        // MC-465: the rounds ran out on the judge's "no" (judged after the last turn began). Run again, the loop repairs what it found
+        // at once instead of checking and judging the same files, which would only hear "no" once more.
+        record.judgements.last_mut().unwrap().at = "2026-11-29T00:00:01Z".into();
+        assert!(unanswered_rejection(&record).is_some());
+        (record.state, record.stop_reason) = (LoopState::Running, None);
+        record.grant_rounds();
+        record.judged_before = record.judgements.len();
+        let mut host = folder(&[3]);
+        host.now = 2;
+        host.verdicts = VecDeque::from([Verdict::Met]);
+        run(&mut host, &mut record, Start::Check);
+        assert_eq!(host.prompts[0], "judge 3/4: reason 2", "the first turn repairs what the last judge found");
+        assert_eq!((record.state, host.judged_at.as_slice()), (LoopState::Passed, &[3][..]));
+        // A "no" a turn already answered is not repaired again before checking.
+        assert!(unanswered_rejection(&record).is_none());
+        record.judgements.last_mut().unwrap().verdict = Verdict::NotMet;
+        record.judgements.last_mut().unwrap().at = "2026-11-28T00:00:00Z".into();
+        assert!(unanswered_rejection(&record).is_none(), "a turn started after it");
     }
 
     #[test]

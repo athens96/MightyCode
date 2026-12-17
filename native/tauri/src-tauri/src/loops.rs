@@ -3722,6 +3722,9 @@ fn taken_up(records: &mut [LoopRecord], id: &str, ended: bool) -> Option<LoopRec
         record.stop_detail = None;
         record.finished_at = None;
         record.phase = loops::LoopPhase::Verify;
+        // MC-465: going on is the person's word to try again, as after "judgeRejected": the judge's earlier refusals no longer count
+        // toward the three that pause it.
+        record.judged_before = record.judgements.len();
     }
     if record.iterations.is_empty() {
         record.phase = loops::LoopPhase::Prepare;
@@ -4895,11 +4898,15 @@ diff --git a/tests/login.rs b/tests/login.rs\n+#[test] fn t() {}\n";
         kept[0].iterations = (1..=2)
             .map(|n| serde_json::from_value(json!({ "n": n, "kind": "repair", "startedAt": "t", "outcome": "failed" })).unwrap())
             .collect();
+        kept[0].judgements = (0..2).map(|_| serde_json::from_value(json!({ "at": "t", "verdict": "notMet" })).unwrap()).collect();
+        kept[0].judged_before = 0;
         let again = taken_up(&mut kept, "l", true).expect("a loop out of rounds runs again");
         assert_eq!(
             (again.state, again.stop_reason, again.limits.max_iterations, again.round_budget, again.phase),
             (LoopState::Running, None, 4, Some(2), loops::LoopPhase::Verify)
         );
+        // MC-465: the judge's refusals before it count no more toward the three that pause it.
+        assert_eq!(again.judged_before, 2);
         kept[0].state = LoopState::Failed;
         kept[0].stop_reason = Some(LoopStop::MaxIterations);
         kept[0].completed_at = Some("t".into());
