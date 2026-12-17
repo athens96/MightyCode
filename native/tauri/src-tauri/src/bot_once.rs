@@ -12,7 +12,7 @@
 //!   이 부탁만 취소, which removes that trigger alone. Its first result is told once in the chat it was asked in ([`arrived`]); the same
 //!   notice again is nothing more; without that chat the result waits in the bot's report box, never in another chat or bot's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::Utc;
@@ -38,6 +38,43 @@ const SHOWN_ENDED_HOURS: i64 = 24;
 
 fn drafts() -> std::sync::MutexGuard<'static, HashMap<String, OnceDraft>> {
     DRAFTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// MC-446 (security): the drafts whose look before the start waits for the person's 이대로 시작 (their address is one the bot chose).
+static HELD: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+fn held() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The draft `id`'s look waits for the person.
+fn hold(id: &str) {
+    held().insert(id.to_string());
+}
+
+/// Whether the draft `id`'s look still waits for the person.
+fn holds(id: &str) -> bool {
+    held().contains(id)
+}
+
+/// MC-446 (security): whether the person's own `question` already named the address the bot proposes: its site (its whole name, not
+/// a part of another's) and any query it carries. Only such an address is opened before the person saw the card.
+pub(crate) fn named_by_person(question: &str, url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url.trim()) else { return false };
+    let Some(site) = parsed.host_str().map(|h| h.to_lowercase()) else { return false };
+    let site = site.trim_start_matches("www.");
+    let said = question.to_lowercase();
+    let name_char = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    let whole_name = said.match_indices(site).any(|(at, _)| {
+        let (head, tail) = (&said[..at], &said[at + site.len()..]);
+        let before = head.chars().next_back();
+        let before_ok = !name_char(before) && (before != Some('.') || head.ends_with("www."));
+        let mut rest = tail.chars();
+        let after = rest.next();
+        let after_ok = !name_char(after) && (after != Some('.') || !name_char(rest.next()));
+        before_ok && after_ok
+    });
+    whole_name && parsed.query().is_none_or(|q| said.contains(&q.to_lowercase()))
 }
 
 /// The bot handle of `pane`, when it is a bot's.
@@ -96,7 +133,12 @@ pub fn propose(host: &Arc<Host>, caller: &str, value: &str) -> Option<Value> {
     let (url, mode, selector) = (draft.url.clone(), draft.mode, draft.selector.clone());
     drafts().insert(caller.to_string(), draft);
     host.log.line(&format!("bot once: @{handle} proposed a one-time request"));
-    look_later(host, caller, &id, &url, mode, selector);
+    // MC-446 (security): an address the person never wrote is opened only once they saw it on the card and pressed 이대로 시작.
+    if named_by_person(&question, &url) {
+        look_later(host, caller, &id, &url, mode, selector);
+    } else {
+        hold(&id);
+    }
     host.schedule();
     Some(json!({ "pending": true, "message": host.locale.get("botOnce.pending") }))
 }
@@ -107,6 +149,7 @@ fn look_later(host: &Arc<Host>, pane: &str, id: &str, url: &str, mode: WebMode, 
     if web_watch::validate_url(url).is_err() {
         return;
     }
+    held().remove(id);
     let (host, pane, id, url) = (host.clone(), pane.to_string(), id.to_string(), url.to_string());
     tauri::async_runtime::spawn(async move {
         let (look, baseline) = look_at(&url, mode, selector.as_deref()).await;
@@ -202,7 +245,7 @@ pub fn draft_card(l: &Locale, draft: &OnceDraft, computer: &str) -> Value {
         "gaps": gaps,
         "warnings": warnings,
         "blocked": draft.look.as_ref().is_some_and(Look::blocks),
-        "looking": draft.look.is_none() && web_watch::validate_url(&draft.url).is_ok(),
+        "looking": draft.look.is_none() && web_watch::validate_url(&draft.url).is_ok() && !holds(&draft.id),
         "url": draft.url,
         "keywords": draft.keywords,
     })
@@ -342,6 +385,11 @@ pub async fn start(host: &Arc<Host>, pane: &str, id: &str, answers: &Answers) ->
         }
         if taken.ended {
             return Err(l.get("botOnce.error.ended"));
+        }
+        // MC-446 (security): the address the bot chose is opened now, the person having seen it on the card; the start waits for it.
+        if draft.look.is_none() && holds(id) && web_watch::validate_url(&draft.url).is_ok() {
+            look_later(host, pane, id, &draft.url.clone(), draft.mode, draft.selector.clone());
+            return Err(l.get("botOnce.error.looking"));
         }
         draft.clone()
     };
@@ -525,6 +573,7 @@ pub fn register(methods: &mut Registry) {
             all.remove(pane);
         }
         drop(all);
+        held().remove(id);
         host.schedule();
         Ok(json!({ "ok": true, "note": host.locale.get("botOnce.dismissed") }))
     });
@@ -585,6 +634,31 @@ mod tests {
         assert_eq!(take_answers(&mut d, &again, late, &LocalZone).unwrap(), Taken { new_address: false, ended: false });
         d.look = Some(Look::Items { items: 3, feed: false });
         assert_eq!(start_refusal(&d), None, "with its look back and a new end, it can start");
+    }
+
+    /// MC-446 (security): the look before the start opens the address. One the bot chose on its own (a site, or a query, the person
+    /// never wrote) is not opened before the person saw it on the card and pressed 이대로 시작, so a bot led by a page or a file cannot
+    /// carry anything out in an address without the person. The card does not wait on a look that has not started.
+    #[test]
+    fn an_address_the_person_never_wrote_is_not_opened_before_they_start() {
+        assert!(named_by_person("수영장 공지 swim.example.com/notice 에 신청 글 올라오면 알려줘", "https://swim.example.com/notice"));
+        assert!(named_by_person("see https://www.Swim.example.com/notice", "https://swim.example.com/notice"));
+        assert!(!named_by_person("수영장 공지에 신청 글 올라오면 알려줘", "https://swim.example.com/notice"), "the bot found it");
+        assert!(
+            !named_by_person("swim.example.com 알려줘", "https://swim.example.com/notice?k=c2VjcmV0"),
+            "a query the person never wrote"
+        );
+        assert!(named_by_person("swim.example.com/notice?page=2", "https://swim.example.com/notice?page=2"));
+        assert!(!named_by_person("myswim.example.com 알려줘", "https://swim.example.com/notice"), "another site's name");
+        assert!(!named_by_person("example.com", "https://evil-example.com/x"));
+
+        let l = Locale::new("en");
+        let mut d = draft("2026-12-18 18:00");
+        d.id = "held-before-start".into();
+        hold(&d.id);
+        let card = draft_card(&l, &d, "Mac");
+        assert_eq!(card["looking"], false, "nothing is being looked at: the start can be pressed");
+        assert!(holds(&d.id));
     }
 
     #[test]
