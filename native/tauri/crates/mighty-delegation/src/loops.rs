@@ -917,6 +917,10 @@ pub struct LoopRecord {
     /// merge follows by itself. None when no merge was asked for from the report (or once it merged).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_step: Option<MergeStep>,
+    /// MC-456: how many rounds a run of the loop gets, the `limits.maxIterations` it started with. Set the first time a loop that used
+    /// all its rounds is run again (다시 돌리기); each time it gets this many more. None until then: the limit is still the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_budget: Option<u32>,
 }
 
 /// MC-248: how often a conflict is resolved (and the criteria repaired after it) before the loop stops for the person.
@@ -1177,6 +1181,7 @@ impl LoopRecord {
             cut_off: None,
             completed_at: None,
             merge_step: None,
+            round_budget: None,
         }
     }
 
@@ -1209,6 +1214,23 @@ impl LoopRecord {
     /// first ran) still sends its goal; checking the folder as it is could pass a loop that never worked on it.
     pub fn resume_start(&self, words: &PromptWords) -> Start {
         if self.iterations.is_empty() { Start::Goal(goal_prompt(&self.goal, &self.criteria, words)) } else { Start::Check }
+    }
+
+    /// MC-456: the rounds one run of the loop gets: the limit it started with.
+    pub fn rounds_per_run(&self) -> u32 {
+        self.round_budget.unwrap_or(self.limits.max_iterations).max(1)
+    }
+
+    /// MC-456: a loop that used all its rounds, run again (다시 돌리기): it gets as many rounds again as it started with, on the same bot
+    /// and worktree. A loop with rounds left keeps its limit.
+    pub fn grant_rounds(&mut self) {
+        let used = u32::try_from(self.iterations.len()).unwrap_or(u32::MAX);
+        if used < self.limits.max_iterations {
+            return;
+        }
+        let batch = self.rounds_per_run();
+        self.round_budget = Some(batch);
+        self.limits.max_iterations = used.saturating_add(batch);
     }
 
     /// Whether the criteria still are the ones approved at start.
@@ -6264,6 +6286,28 @@ mod after_pass_tests {
         // A loop in a pane of the person's has no branch of its own to merge.
         record.bot = None;
         assert!(!record.set_merged(Some("abc".into())));
+    }
+
+    #[test]
+    fn a_loop_run_again_gets_as_many_rounds_as_it_started_with() {
+        let round = |n: u32| -> Iteration {
+            serde_json::from_value(serde_json::json!({"n": n, "kind": "repair", "startedAt": "2026-12-17T00:00:00Z", "outcome": "failed"}))
+                .unwrap()
+        };
+        let mut record = record(&[], 0, false);
+        record.limits.max_iterations = 10;
+        record.iterations = (1..=4).map(round).collect();
+        record.grant_rounds();
+        assert_eq!((record.limits.max_iterations, record.round_budget), (10, None), "rounds left: the limit stays");
+        assert!(serde_json::to_value(&record).unwrap().get("roundBudget").is_none());
+        record.iterations = (1..=10).map(round).collect();
+        record.grant_rounds();
+        assert_eq!((record.limits.max_iterations, record.round_budget), (20, Some(10)), "11 to 20");
+        assert_eq!(serde_json::to_value(&record).unwrap()["roundBudget"], 10);
+        // Run again once more: another 10, not 20.
+        record.iterations = (1..=20).map(round).collect();
+        record.grant_rounds();
+        assert_eq!((record.limits.max_iterations, record.rounds_per_run()), (30, 10));
     }
 
     #[test]

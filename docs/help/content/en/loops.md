@@ -71,6 +71,8 @@ A loop may also pause itself: when a check command ran out of time twice, when t
 
 A loop ends without passing when it reaches the iteration limit, the same failure happens twice, a criterion's command cannot run in this folder, or the worktree could not be prepared. Passing the daily budget only warns you; it never stops a loop.
 
+A loop that ended at the iteration limit can be run again with {{ui:loop.ui.action.rerun}} in its detail. It runs as many rounds again as you first chose (rounds 11–20 for 10), on the same bot and worktree: the folder is checked as it is first, then failing criteria are repaired. A loop whose bot pane is closed, or that you finished with {{ui:loop.ui.action.complete}}, cannot run again.
+
 A finished loop's detail shows a {{ui:loop.ui.why.title}} card: which criterion's command failed, in which folder and how, the end of its output, and how to fix it. The {{ui:loop.ui.why.restart}} button opens a new loop with the same goal. When a Python project has a virtual environment (`.venv`, `venv`), the checks use its commands, and the bot's worktree is linked to it. A linked environment shares its packages with your own: what the bot installs or removes with `pip install` changes yours too. When the bot runs `uv sync` or `pip install -e .` in the worktree and files of your own environment end up pointing at the worktree, they are put back before each check and when the loop ends, and the bot's pane says so. The programs the checks run from a virtual environment and from `node_modules/.bin` are compared with how they were when the loop started. When the agent changes one of them or makes a new virtual environment, a check that would use it is not run and fails.
 
 > [!tip]

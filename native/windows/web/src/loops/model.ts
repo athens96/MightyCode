@@ -312,10 +312,21 @@ export function loopOfBotPane(loops: readonly LoopRecord[], paneId: string): Loo
 }
 
 /** MC-208: a loop the person stopped, or whose turn ended badly, goes on from its report (checked first, then repaired) while its pane is
- *  there: the host's `resumable_end`. */
+ *  there: the host's `resumable_end`. MC-456: so does one that used all its rounds (다시 돌리기), with as many rounds again. */
 export function loopContinues(loop: Pick<LoopRecord, 'state' | 'stopReason' | 'completedAt'>, paneOpen: boolean): boolean {
   // MC-249: a completed loop (루프 완료) only waits to be deleted; it never runs again.
-  return paneOpen && !loop.completedAt && (loop.state === 'stopped' || loop.state === 'failed') && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded');
+  return paneOpen && !loop.completedAt && (loop.state === 'stopped' || loop.state === 'failed')
+    && (loop.stopReason === 'person' || loop.stopReason === 'repairEnded' || loop.stopReason === 'maxIterations');
+}
+
+/** MC-456: a loop that goes on because it used all its rounds is run again (다시 돌리기) rather than continued. */
+export function loopRunsAgain(loop: Pick<LoopRecord, 'state' | 'stopReason' | 'completedAt'>, paneOpen: boolean): boolean {
+  return loopContinues(loop, paneOpen) && loop.stopReason === 'maxIterations';
+}
+
+/** MC-456: how many more rounds 다시 돌리기 gives: the rounds the loop started with (`LoopRecord::rounds_per_run`). */
+export function roundsPerRun(loop: Pick<LoopRecord, 'limits' | 'roundBudget'>): number {
+  return Math.max(1, loop.roundBudget ?? loop.limits.maxIterations);
 }
 
 /** MC-191: whether a finished loop's bot may hold unmerged changes to discard, beside merging them. */

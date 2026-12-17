@@ -3272,7 +3272,10 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
             let text = l.get_with("loop.host.note.ended", &[("title", &record.title), ("n", &n), ("reason", &reason)]);
             crate::pane_worktree::append_system_note(host, &record.pane_id, text);
             // MC-208: what the person does in this pane now is not the loop's; it goes on from the loop's report.
-            if resumable_end(record) {
+            if record.stop_reason == Some(LoopStop::MaxIterations) && resumable_end(record) {
+                let n = record.rounds_per_run().to_string();
+                crate::pane_worktree::append_system_note(host, &record.pane_id, l.get_with("loop.host.note.canRerun", &[("n", &n)]));
+            } else if resumable_end(record) {
                 crate::pane_worktree::append_system_note(host, &record.pane_id, l.get("loop.host.note.canContinue"));
             }
             if record.state == LoopState::Failed {
@@ -3544,10 +3547,11 @@ fn find_lost_turn(host: &Host, record: LoopRecord) -> LoopRecord {
 /// MC-208: a loop that ended by the person's hand, or because its turn ended badly, rather than by its own rule: it can go on from
 /// where it is (checked first, then repaired), once the person has fixed what stopped it.
 /// MC-249: never once the person completed it (루프 완료): a completed loop is a kept record that only waits to be deleted.
+/// MC-456: one that used all its rounds is run again the same way (다시 돌리기), with as many rounds again ([`LoopRecord::grant_rounds`]).
 pub fn resumable_end(record: &LoopRecord) -> bool {
     record.completed_at.is_none()
         && matches!(record.state, LoopState::Stopped | LoopState::Failed)
-        && matches!(record.stop_reason, Some(LoopStop::Person | LoopStop::RepairEnded))
+        && matches!(record.stop_reason, Some(LoopStop::Person | LoopStop::RepairEnded | LoopStop::MaxIterations))
 }
 
 /// MC-149: the paused loop `id` made running again, for the one caller that gets it; None when it is paused no more. MC-208: with
@@ -3568,6 +3572,7 @@ fn taken_up(records: &mut [LoopRecord], id: &str, ended: bool) -> Option<LoopRec
     record.pausing = false;
     if ended {
         // It is not over: what ended it is cleared; it checks the folder as it is first.
+        record.grant_rounds();
         record.stop_reason = None;
         record.stop_detail = None;
         record.finished_at = None;
@@ -4656,6 +4661,7 @@ diff --git a/tests/login.rs b/tests/login.rs\n+#[test] fn t() {}\n";
         assert!(taken_up(&mut kept, "l", true).is_none());
         for (state, reason, goes_on) in [
             (LoopState::Failed, Some(LoopStop::RepairEnded), true),
+            (LoopState::Failed, Some(LoopStop::MaxIterations), true),
             (LoopState::Stopped, Some(LoopStop::PaneClosed), false),
             (LoopState::Failed, Some(LoopStop::SameFailure), false),
             (LoopState::Passed, Some(LoopStop::Passed), false),
@@ -4664,6 +4670,23 @@ diff --git a/tests/login.rs b/tests/login.rs\n+#[test] fn t() {}\n";
             kept[0].stop_reason = reason;
             assert_eq!(resumable_end(&kept[0]), goes_on, "{state:?} {reason:?}");
         }
+        // MC-456: one that used all its rounds runs again (다시 돌리기) with as many rounds again; completed, it does not.
+        kept[0].state = LoopState::Failed;
+        kept[0].stop_reason = Some(LoopStop::MaxIterations);
+        kept[0].limits.max_iterations = 2;
+        kept[0].iterations = (1..=2)
+            .map(|n| serde_json::from_value(json!({ "n": n, "kind": "repair", "startedAt": "t", "outcome": "failed" })).unwrap())
+            .collect();
+        let again = taken_up(&mut kept, "l", true).expect("a loop out of rounds runs again");
+        assert_eq!(
+            (again.state, again.stop_reason, again.limits.max_iterations, again.round_budget, again.phase),
+            (LoopState::Running, None, 4, Some(2), loops::LoopPhase::Verify)
+        );
+        kept[0].state = LoopState::Failed;
+        kept[0].stop_reason = Some(LoopStop::MaxIterations);
+        kept[0].completed_at = Some("t".into());
+        assert!(!resumable_end(&kept[0]) && taken_up(&mut kept, "l", true).is_none());
+        kept[0].completed_at = None;
         let good = json!({ "maxIterations": 5, "maxMinutes": 30, "maxCostUsd": 1.0 });
         assert_eq!(parse_limits(&good), Some(Limits { max_iterations: 5, max_minutes: 30, max_cost_usd: 1.0 }));
         for bad in [

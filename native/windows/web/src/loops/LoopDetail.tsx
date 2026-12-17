@@ -17,7 +17,7 @@ import { LoopFinishBar } from './LoopFinish';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
-  buildLoopFallbackOptions, drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopFallbackAgents, loopMergeAction,
+  buildLoopFallbackOptions, drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopRunsAgain, roundsPerRun, loopFallbackAgents, loopMergeAction,
   loopOffersResolve, MAXIMUM_AGENT_NOTE_CHARS, mergeStepActive, mergeStepLine, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, progressShown, ranLong, sanitizeDisplayText, stateChip, stopReasonWords,
   supportsLoopUsageLimitFallback, whyProgressNow,
 } from './model';
@@ -658,11 +658,14 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               )}
               {discards && loop.state !== 'passed' && discardButton}
               {/* MC-208: stopped by the person (or a turn that ended badly), fixed in the bot's pane: the loop goes on from here. */}
+              {/* MC-456: one that used all its rounds runs again on the same bot and worktree, with as many rounds again. */}
               {loopContinues(loop, paneOpen) && (
                 <button type="button" className="loop-btn primary" data-testid="loop-continue" disabled={busy !== null || botWorking}
-                  title={t(botWorking ? 'loop.ui.action.continueBusy' : 'loop.ui.action.continueHelp')} onClick={() => void runAction('resume', 'loopResume')}>
+                  title={botWorking ? t('loop.ui.action.continueBusy')
+                    : loopRunsAgain(loop, paneOpen) ? t('loop.ui.action.rerunHelp', { n: roundsPerRun(loop) }) : t('loop.ui.action.continueHelp')}
+                  onClick={() => void runAction('resume', 'loopResume')}>
                   <Icon name="play" size={12} weight={2.2} />
-                  <span>{t('loop.ui.action.continue')}</span>
+                  <span>{t(loopRunsAgain(loop, paneOpen) ? 'loop.ui.action.rerun' : 'loop.ui.action.continue')}</span>
                 </button>
               )}
               {/* MC-231: a loop that passed is finished from the bar under its report; when discard already handles loop+bot deletion, avoid showing duplicate delete buttons. */}

@@ -252,6 +252,8 @@ export interface LoopRecord {
   mergedBaseBranch?: string | null;
   /** MC-248: the merge as a step of the loop: a conflict goes to the bot, the criteria are checked again, then it is merged. */
   mergeStep?: LoopMergeStep | null;
+  /** MC-456: the rounds one run gets, set once a loop out of rounds is run again (다시 돌리기). */
+  roundBudget?: number | null;
   /** MC-249: when the person completed it (루프 완료): its bot and pane are gone; it stays in the 완료 group until deleted. */
   completedAt?: string | null;
   /** MC-345: each build, repair and improvement turn starts a new provider conversation. */

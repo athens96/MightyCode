@@ -23,7 +23,7 @@ import {
   firstFailingCriterion, formFromDraft, formatLimitUsd, formatMinutes, formatUsd, groupLoops,
   iterationProgress, loopCounts, loopGroup, loopMatches, loopRowText, meterFraction,
   defaultAfter, improvementChip, loopEntryAllowed, loopLenses, pauseReasonWords, removeDraftCriterion, RUBRIC_CHARS, rowChip, stateChip, type LoopAfter, toggleDraftCriterion, toggleLens,
-  formatElapsed, loopContinues, loopMergeAction, MERGE_ATTEMPTS, mergeStepActive, mergeStepLine, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressShown, progressWords, verdictChip,
+  formatElapsed, loopContinues, loopRunsAgain, roundsPerRun, loopMergeAction, MERGE_ATTEMPTS, mergeStepActive, mergeStepLine, loopOfBotPane, loopOffersResolve, loopReview, offersDiscard, loopStages, progressLine, progressShown, progressWords, verdictChip,
 } from './model';
 import { buildLoopReport } from './report';
 import type { LoopIteration, LoopRecord } from './types';
@@ -795,6 +795,15 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
     expect(loopContinues({ ...stopped, stopReason: 'paneClosed' }, true)).toBe(false);
     expect(loopContinues({ ...stopped, state: 'failed', stopReason: 'sameFailure' }, true)).toBe(false);
     expect(loopContinues({ ...stopped, state: 'passed', stopReason: 'passed' }, true)).toBe(false);
+    // MC-456: one that used all its rounds runs again (다시 돌리기) with as many rounds as it started with.
+    const outOfRounds = { ...stopped, state: 'failed' as const, stopReason: 'maxIterations' as const };
+    expect(loopContinues(outOfRounds, true)).toBe(true);
+    expect(loopRunsAgain(outOfRounds, true)).toBe(true);
+    expect(loopRunsAgain({ ...stopped, state: 'failed', stopReason: 'repairEnded' }, true)).toBe(false);
+    expect(loopRunsAgain(outOfRounds, false)).toBe(false);
+    expect(loopRunsAgain({ ...outOfRounds, completedAt: '2026-12-17T00:00:00Z' }, true)).toBe(false);
+    expect(roundsPerRun({ limits: { ...outOfRounds.limits, maxIterations: 10 } })).toBe(10);
+    expect(roundsPerRun({ limits: { ...outOfRounds.limits, maxIterations: 20 }, roundBudget: 10 })).toBe(10);
 
     const store = new Store();
     store.dispatch({

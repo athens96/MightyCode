@@ -932,7 +932,7 @@ export default function LoopDetailScreen() {
                   <Button
                     compact
                     tone="primary"
-                    label={t('loop.ui.action.continue')}
+                    label={t(loop.stopReason === 'maxIterations' ? 'loop.ui.action.rerun' : 'loop.ui.action.continue')}
                     busy={busy === 'resume'}
                     disabled={!client || busy !== null || botWorking}
                     onPress={() => runAction('resume')}
