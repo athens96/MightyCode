@@ -202,8 +202,8 @@ fn loops(host: &Host, snapshot: &AppSnapshot, sources: &[Source]) -> HashMap<Str
     by_pane
 }
 
-/// Auto titles and loop names are derived from user prompts. Only explicit pane names and bot
-/// handles may be opted in to the desktop surface, just as on the phone's home screen.
+/// Who does a task: only explicit pane names and bot handles, never an auto title or a loop goal (those are prompts), just as on the
+/// phone's home screen. What the task does, prompt words included, is [`doing`]'s, under the same opt-in.
 fn task_name(pane: &mighty_core::model::RunSession, handle: Option<&str>, details: bool) -> Option<String> {
     if !details {
         return None;
@@ -214,6 +214,19 @@ fn task_name(pane: &mighty_core::model::RunSession, handle: Option<&str>, detail
     let prompt_titled = child || pane.continued_from.is_some();
     let fixed = (pane.title_mode.as_deref() == Some(mighty_core::rename::FIXED) && !prompt_titled).then(|| pane.title());
     short(handle.or(fixed)?)
+}
+
+/// MC-457: what a task does, the row's title once names are opted in (`task_name`'s rule, widened at the user's request): its newest
+/// request's step in progress, else the pane's title unless that is only its name, else the card's "지금" line. A step or a title is
+/// the user's own words, so the same filter as every other name applies, and a line it refuses falls through to the next.
+fn doing(pane: &mighty_core::model::RunSession, name: Option<&str>, locale: &Locale) -> Option<String> {
+    let progress = mighty_companion::progress::CompanionProgress::newest(pane.graph_runs(), 0, DateTimeOffset::now(), locale);
+    let progress = progress.as_ref();
+    progress
+        .and_then(|p| p.current_step())
+        .and_then(short)
+        .or_else(|| short(pane.title()).filter(|t| Some(t.as_str()) != name))
+        .or_else(|| progress?.now.as_ref().and_then(|line| short(&line.text)))
 }
 
 fn activities(host: &Host, snapshot: &AppSnapshot, sources: &[Source], details: bool, requests: &[String]) -> Vec<Task> {
@@ -262,10 +275,15 @@ fn activities(host: &Host, snapshot: &AppSnapshot, sources: &[Source], details: 
         let kind = host.locale.get(kind);
         // A loop's pane is titled from its goal (`loop.host.bot.title`, fixed by `automation_pane`): the loop row never uses it.
         let named = if task_loop.is_some() { None } else { task_name(pane, handle, details) };
-        let title = named.unwrap_or_else(|| kind.clone());
         let provider = provider_label(pane.provider());
-        let detail =
-            if title == kind { format!("{} · {provider}", source.label) } else { format!("{} · {kind} · {provider}", source.label) };
+        // MC-457: the row says what the task does; who does it (the name and its kind) moves to the line under it.
+        let doing = if details { doing(pane, named.as_deref(), &host.locale) } else { None };
+        let (title, detail) = match (doing, named) {
+            (Some(doing), Some(name)) => (doing, format!("{name} · {kind} · {} · {provider}", source.label)),
+            (Some(doing), None) => (doing, format!("{kind} · {} · {provider}", source.label)),
+            (None, Some(name)) => (name, format!("{} · {kind} · {provider}", source.label)),
+            (None, None) => (kind, format!("{} · {provider}", source.label)),
+        };
         tasks.push(Task { target, title, detail, waiting, stamp, opens: true });
     }
     // Paused loops survive the closure of their pane. Open the loop detail directly in that case.
@@ -675,6 +693,20 @@ mod tests {
         });
         assert!(task_name(&pane, None, true).is_none());
         assert_eq!(task_name(&pane, Some("Bot"), true).as_deref(), Some("Bot"));
+    }
+
+    #[test]
+    fn a_task_reads_as_what_it_does_its_title_without_steps_never_only_its_name_or_an_unsafe_line() {
+        use mighty_core::model::RunSession;
+        let ko = Locale::new("ko");
+        let mut pane = RunSession { title: Some("펫 작업 목록 고치기".into()), ..Default::default() };
+        assert_eq!(doing(&pane, Some("두부"), &ko).as_deref(), Some("펫 작업 목록 고치기"));
+        pane.title = Some("두부".into());
+        assert!(doing(&pane, Some("두부"), &ko).is_none(), "a title that is only the bot's name says nothing new");
+        pane.title = Some("Fix /Users/dev/secret.txt".into());
+        assert!(doing(&pane, None, &ko).is_none());
+        pane.title = None;
+        assert!(doing(&pane, None, &ko).is_none());
     }
 
     #[test]
