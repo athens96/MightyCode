@@ -91,9 +91,9 @@ pub fn mark_queued(runs: &mut [Value], waiting: &std::collections::HashSet<Strin
     }
 }
 
-/// Whether `record` is a run of one of `jobs`.
+/// Whether `record` is a run of one of `jobs` (MC-440/442: its kind too, never another bot's job of the same name).
 fn is_of(jobs: &[Job], record: &RunRecord) -> bool {
-    jobs.iter().any(|j| j.workspace == record.workspace && j.origin.name() == record.origin && j.name() == record.name)
+    job_of_record(jobs, record).is_some()
 }
 
 /// MC-442: the key of the job `record` is a run of: by its workspace, origin and name and its kind too, so a schedule and a trigger
@@ -305,10 +305,8 @@ pub fn report_rerun_preview(host: &Arc<Host>, id: &str) -> Value {
 /// MC-441: the record `id` when it is a run of one of the pane's bot's jobs.
 fn own_record(host: &Host, pane: &str, id: &str) -> Option<String> {
     let record = crate::automation::record(id)?;
-    let job = crate::automation::jobs()
-        .into_iter()
-        .find(|j| j.workspace == record.workspace && j.origin.name() == record.origin && j.name() == record.name)?;
-    job_of(host, pane, &job.key).map(|_| record.id)
+    let key = job_of_record(&crate::automation::jobs(), &record)?;
+    job_of(host, pane, &key).map(|_| record.id)
 }
 
 pub fn register(methods: &mut Registry) {
@@ -592,5 +590,34 @@ mod job_of_record_tests {
         let rows = run_rows(&l, &jobs, &[record("b", &kind), record("a", "schedule")]);
         let named: Vec<&str> = rows.iter().map(|r| r["job"].as_str().unwrap()).collect();
         assert_eq!(named, ["k-trigger", "k-schedule"]);
+    }
+
+    /// MC-440/442/445: a bot whose job is only the schedule never takes the same-named trigger's run as its own (to list, cancel or
+    /// count), and each job finds only its own runs and its own record of looks.
+    #[test]
+    fn a_job_of_the_same_name_and_another_kind_is_not_the_bots() {
+        let schedule = job(
+            "k-schedule",
+            Item::Schedule(ScheduleSpec { name: "Receipts".into(), cron: Some("0 9 * * *".into()), ..ScheduleSpec::default() }),
+        );
+        let trigger: TriggerSpec = serde_json::from_value(json!({
+            "name": "Receipts", "on": {"type": "web", "url": "https://shop.example/receipts"}, "prompt": "p"
+        }))
+        .unwrap();
+        let trigger = job("k-trigger", Item::Trigger(trigger));
+        let kind = trigger.kind().to_string();
+        let theirs = record("t", &kind);
+        let mine = record("s", "schedule");
+        let jobs = [schedule.clone()];
+        assert!(!is_of(&jobs, &theirs));
+        assert!(is_of(&jobs, &mine));
+        assert!(schedule.is_run(&mine) && !schedule.is_run(&theirs));
+        assert!(trigger.is_run(&theirs) && !trigger.is_run(&mine));
+        let rows = run_rows(&Locale::new("en"), &jobs, &[theirs.clone(), mine.clone()]);
+        let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["s"]);
+        let history = mighty_core::automation::records::History { records: vec![mine, theirs] };
+        assert_eq!(history.last_of("w", "app", "Receipts", "schedule").map(|r| r.id.as_str()), Some("s"));
+        assert_eq!(history.last_of("w", "app", "Receipts", &kind).map(|r| r.id.as_str()), Some("t"));
     }
 }

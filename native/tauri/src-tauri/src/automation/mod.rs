@@ -133,6 +133,15 @@ impl Job {
         self.approved && self.error.is_none() && self.enabled()
     }
 
+    /// Whether `record` is a run of this job: its workspace, origin and name and its kind too (MC-440/442/445: a schedule and a
+    /// trigger of the same name are two jobs, as `retry_target` tells them apart).
+    pub fn is_run(&self, record: &RunRecord) -> bool {
+        self.workspace == record.workspace
+            && self.origin.name() == record.origin
+            && self.name() == record.name
+            && self.kind() == record.kind
+    }
+
     /// What the history keeps of the job.
     pub fn reference(&self) -> mighty_core::automation::engine::JobRef {
         mighty_core::automation::engine::JobRef {
@@ -933,7 +942,7 @@ pub fn record(id: &str) -> Option<RunRecord> {
 }
 
 pub fn last_of(job: &Job) -> Option<RunRecord> {
-    lock(&automation().history).last_of(&job.workspace, job.origin.name(), job.name()).cloned()
+    lock(&automation().history).last_of(&job.workspace, job.origin.name(), job.name(), job.kind()).cloned()
 }
 
 /// Today's digest (since local midnight).
@@ -1059,9 +1068,10 @@ pub fn open(host: &Arc<Host>, record_id: &str) {
     }
 }
 
-/// MC-73: the bot a run record's job sends to (`@handle`), by its workspace and name.
+/// MC-73: the bot a run record's job sends to (`@handle`), by its workspace, origin, name and kind (a schedule and a trigger of the
+/// same name are two jobs).
 pub fn bot_of_record(record: &RunRecord) -> Option<String> {
-    jobs().into_iter().find(|j| j.workspace == record.workspace && j.name() == record.name).and_then(|j| j.action().bot())
+    jobs().into_iter().find(|j| j.is_run(record)).and_then(|j| j.action().bot())
 }
 
 /// A record's event on the bus (`automation.fired`, `.skipped`, `.blocked`, `.finished`).

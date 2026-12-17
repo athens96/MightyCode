@@ -1096,6 +1096,18 @@ pub fn matches_keywords(haystack: &str, keywords: &[String]) -> bool {
     active.iter().any(|kw| lower.contains(&kw.to_lowercase()))
 }
 
+/// MC-446/447: the lines of `added` that match a keyword first (in page order), then the rest, so what an event carries (cut to its
+/// first characters) and its first line are what met the trigger's words, however many lines came before them. Unchanged without
+/// keywords.
+pub fn matching_lines_first(added: &str, keywords: &[String]) -> String {
+    if keywords.iter().all(|k| k.trim().is_empty()) {
+        return added.to_string();
+    }
+    let (hits, rest): (Vec<&str>, Vec<&str>) =
+        added.lines().filter(|l| !l.trim().is_empty()).partition(|line| matches_keywords(line, keywords));
+    hits.into_iter().chain(rest).collect::<Vec<_>>().join("\n")
+}
+
 /// Computes a concise summary of added/changed lines between `previous` and `current`.
 pub fn summarize_diff(previous: &str, current: &str) -> String {
     added_text(previous, current).chars().take(MAX_DIFF_CHARS).collect()
@@ -1278,7 +1290,7 @@ impl WebWatchState {
         if added.trim().is_empty() || !matches_keywords(&added, keywords) {
             return vec![];
         }
-        let diff: String = added.chars().take(MAX_DIFF_CHARS).collect();
+        let diff: String = matching_lines_first(&added, keywords).chars().take(MAX_DIFF_CHARS).collect();
         let page_title = extracted.title.unwrap_or_else(|| host.to_string());
 
         let summary: String = extracted.text.chars().take(MAX_SUMMARY_CHARS).collect();
@@ -1666,5 +1678,25 @@ mod judged_tenth_tests {
         let events = state.observe(url, WebMode::Page, None, &keywords, Some("text/html"), page(&long).as_bytes());
         assert_eq!(events.len(), 1, "the word past the first characters is found");
         assert!(events[0].fields["web.diff"].chars().count() <= MAX_DIFF_CHARS, "what it carries is still cut");
+    }
+
+    /// MC-446/447: of many lines a look added, the one that met the words leads what the event carries, so it is never cut away and a
+    /// one-time request's result is that line, not the first new line that has nothing to do with it.
+    #[test]
+    fn the_line_that_met_the_words_leads_what_is_carried() {
+        let mut state = WebWatchState::default();
+        let page = |extra: &str| format!("<html><body><p>Opening hours</p>{extra}</body></html>");
+        let keywords = vec!["sign-up".to_string()];
+        let url = "https://pool.example/notices";
+        assert!(state.observe(url, WebMode::Page, None, &keywords, Some("text/html"), page("").as_bytes()).is_empty(), "the baseline");
+        let unrelated: String = (0..60).map(|n| format!("<p>Lane {n} closes for cleaning on its usual day.</p>")).collect();
+        let added = format!("{unrelated}<p>Swimming class sign-up opens Friday</p>");
+        let events = state.observe(url, WebMode::Page, None, &keywords, Some("text/html"), page(&added).as_bytes());
+        assert_eq!(events.len(), 1);
+        let diff = &events[0].fields["web.diff"];
+        assert_eq!(diff.lines().next(), Some("Swimming class sign-up opens Friday"));
+        assert!(diff.chars().count() <= MAX_DIFF_CHARS);
+        assert_eq!(matching_lines_first("a\nb hit\nc", &[]), "a\nb hit\nc", "without words, page order");
+        assert_eq!(matching_lines_first("a\nb hit\nc\nd HIT", &["hit".into()]), "b hit\nd HIT\na\nc");
     }
 }

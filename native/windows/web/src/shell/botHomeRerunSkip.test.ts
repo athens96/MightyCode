@@ -17,7 +17,7 @@ const at = (minutes: number) => new Date(Date.UTC(2026, 11, 16, 0, minutes)).toI
 const job = (over: Partial<BotHomeJob> = {}): BotHomeJob => ({
   key: 'k-receipts', name: 'Receipts', kind: 'Schedule', schedule: true, what: '0 9 * * *', enabled: true, own: true, runnable: true, ...over,
 });
-const run = (over: Partial<BotHomeRun> = {}): BotHomeRun => ({ id: 'r', name: 'Receipts', state: 'done', word: 'Done', reason: 'Schedule', at: at(0), times: 1, ...over });
+const run = (over: Partial<BotHomeRun> = {}): BotHomeRun => ({ id: 'r', name: 'Receipts', job: 'k-receipts', state: 'done', word: 'Done', reason: 'Schedule', at: at(0), times: 1, ...over });
 const home = (over: Partial<BotHomeModel> = {}): BotHomeModel => ({
   pane: 'p', handle: 'kong', title: 'kong', agent: 'Claude Code', permission: 'Ask', wide: false, asleep: false, muted: false, paused: false,
   spent: 0, approvals: [], jobs: [job()], runs: [], ...over,

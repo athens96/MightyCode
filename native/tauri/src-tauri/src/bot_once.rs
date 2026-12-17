@@ -45,6 +45,11 @@ fn handle_of(host: &Host, pane: &str) -> Option<String> {
     host.view().snapshot.session(pane).and_then(|p| p.bot.as_ref().map(|b| b.handle.clone()))
 }
 
+/// MC-447: whether the job `key` is a one-time request still waiting (its watch goes on without its chat).
+pub(crate) fn waits(key: &str) -> bool {
+    crate::automation::with_state(|s| s.once.get(key).is_some_and(|r| r.waiting(Utc::now(), &LocalZone)))
+}
+
 fn same_bot(a: &str, b: &str) -> bool {
     PaneBot::key(a) == PaneBot::key(b)
 }

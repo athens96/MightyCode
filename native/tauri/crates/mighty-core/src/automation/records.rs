@@ -178,9 +178,10 @@ impl History {
         self.records.iter_mut().rev().find(|r| !r.state.finished() && r.pane.as_deref() == Some(pane))
     }
 
-    /// The newest record of one schedule or trigger.
-    pub fn last_of(&self, workspace: &str, origin: &str, name: &str) -> Option<&RunRecord> {
-        self.records.iter().rev().find(|r| r.workspace == workspace && r.origin == origin && r.name == name)
+    /// The newest record of one schedule or trigger: by its workspace, origin and name and its kind too, so a schedule and a trigger
+    /// of the same name keep their own records.
+    pub fn last_of(&self, workspace: &str, origin: &str, name: &str, kind: &str) -> Option<&RunRecord> {
+        self.records.iter().rev().find(|r| r.workspace == workspace && r.origin == origin && r.name == name && r.kind == kind)
     }
 
     /// The newest `n` records (newest first), of one workspace or all.

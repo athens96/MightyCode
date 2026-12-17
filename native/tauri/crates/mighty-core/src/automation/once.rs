@@ -873,6 +873,11 @@ impl OnceRecord {
         }
     }
 
+    /// Whether it still waits: no result, not cancelled, its end not passed.
+    pub fn waiting(&self, now: DateTime<Utc>, zone: &dyn Zone) -> bool {
+        self.ended_at(now, zone).is_none()
+    }
+
     /// When it ended, for keeping it a while: its result's time, its cancel's, else its end once passed.
     fn ended_at(&self, now: DateTime<Utc>, zone: &dyn Zone) -> Option<DateTime<Utc>> {
         self.cancelled_at

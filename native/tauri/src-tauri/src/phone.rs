@@ -856,8 +856,10 @@ async fn start(
     crate::automation::fire::queue_item_starting(id, queue_id);
     let started = start_request(host, id, text, files, override_mode, queue_id.is_some(), continuation).await;
     // MC-444: the user entry the queue item became, so what asked for that item reads its own answer.
-    if let (Some(item), Started::Now(Some(entry), _)) = (queue_id, &started) {
-        crate::send_dedupe::item_started(id, item, entry);
+    match (queue_id, &started) {
+        (Some(item), Started::Now(Some(entry), _)) => crate::send_dedupe::item_started(id, item, entry),
+        (Some(item), Started::Now(None, _) | Started::Released) => crate::send_dedupe::item_began(id, item),
+        _ => {}
     }
     let (answer, revoke) = answer_start(started, card.is_some(), &l);
     // A continuation that could not start leaves the queue with its rules, as the desktop's drain drops it (S-L3).
@@ -1024,6 +1026,7 @@ fn steer_queued(host: &Host, id: &str, row: Option<&str>) -> bool {
     if !runs.service.try_steer(id, &next.text) {
         return false;
     }
+    crate::send_dedupe::item_began(id, &next.id);
     if let Some(ui) = host.view().panes.get_mut(id) {
         ui.queue.remove(&next.id);
         ui.forget_unqueued();
@@ -1138,6 +1141,7 @@ async fn run_queued_now(host: &Arc<Host>, id: &str, item: &str) -> Result<Action
                     .cloned()
                     .filter(|row| !queue::is_continuation(row))
                     .ok_or_else(refused)?;
+                crate::send_dedupe::item_began(id, item);
                 ui.queue.remove(item);
                 ui.forget_unqueued();
                 ui.dirty = true;

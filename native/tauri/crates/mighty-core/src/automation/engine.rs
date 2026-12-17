@@ -94,7 +94,7 @@ pub fn skip_quietly(
     id: String,
     now: DateTime<Utc>,
 ) -> RunRecord {
-    let same = |r: &RunRecord| r.workspace == job.workspace && r.origin == job.origin && r.name == job.name;
+    let same = |r: &RunRecord| r.workspace == job.workspace && r.origin == job.origin && r.name == job.name && r.kind == job.kind;
     let newest = history.records.iter().rposition(same);
     let alike = newest.filter(|at| {
         let record = &history.records[*at];

@@ -130,7 +130,7 @@ fn running(host: &Host, job: &Job) -> usize {
         history
             .records
             .iter()
-            .filter(|r| r.workspace == job.workspace && r.origin == job.origin.name() && r.name == job.name() && !r.state.finished())
+            .filter(|r| job.is_run(r) && !r.state.finished())
             // A pane still there, or one made moments ago (a bot's develop child appears a little after its record names it).
             .filter(|r| {
                 let recent = DateTime::parse_from_rfc3339(&r.fired_at)
@@ -533,10 +533,7 @@ pub fn decide(host: &Arc<Host>, id: &str, run: bool) -> Result<String, String> {
 
 /// A run of a trigger ended (fire.rs): its next waiting event may start.
 pub(crate) fn released(host: &Arc<Host>, record: &mighty_core::automation::records::RunRecord) {
-    let key = super::jobs()
-        .into_iter()
-        .find(|j| j.workspace == record.workspace && j.origin.name() == record.origin && j.name() == record.name)
-        .map(|j| j.key);
+    let key = super::jobs().into_iter().find(|j| j.is_run(record)).map(|j| j.key);
     if let Some(key) = key {
         drain(host, &key);
     }

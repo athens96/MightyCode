@@ -630,8 +630,10 @@ fn drain_selected(host: Arc<Host>, id: String, selected: Option<String>) {
                 crate::automation::fire::queue_item_starting(&id, None);
             }
             // MC-444: the turn this queued item became, so a bot request drained here reads its own answer.
-            if let Ok(Some((Some(entry), _))) = &outcome {
-                crate::send_dedupe::item_started(&id, &next.id, entry);
+            match &outcome {
+                Ok(Some((Some(entry), _))) => crate::send_dedupe::item_started(&id, &next.id, entry),
+                Ok(Some((None, _))) => crate::send_dedupe::item_began(&id, &next.id),
+                _ => {}
             }
             let failed_card = {
                 let mut view = host.view();
@@ -1314,6 +1316,7 @@ pub fn register(methods: &mut Registry) {
                     && host.engine()?.service.try_steer(&id, &row.text)
                     && let Some(ui) = host.view().panes.get_mut(&id)
                 {
+                    crate::send_dedupe::item_began(&id, &row.id);
                     ui.queue.remove(&row.id);
                     ui.dirty = true;
                 }
@@ -1329,6 +1332,7 @@ pub fn register(methods: &mut Registry) {
                     let Ok(ui) = panes::ui(&mut view, &id) else { return Ok(Value::Null) };
                     let row = ui.queue.items().iter().find(|q| q.id == item).cloned().filter(|row| offered && !queue::is_continuation(row));
                     if let Some(row) = &row {
+                        crate::send_dedupe::item_began(&id, &row.id);
                         ui.queue.remove(&row.id);
                         ui.forget_unqueued();
                         ui.dirty = true;

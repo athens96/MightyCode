@@ -47,10 +47,7 @@ pub(crate) fn note_job(host: &Host, job: &Job, kind: CheckKind, record: Option<&
 
 /// The key of the job `record` is a run of.
 fn key_of(record: &RunRecord) -> Option<String> {
-    super::jobs()
-        .into_iter()
-        .find(|j| j.workspace == record.workspace && j.origin.name() == record.origin && j.name() == record.name)
-        .map(|j| j.key)
+    super::jobs().into_iter().find(|j| j.is_run(record)).map(|j| j.key)
 }
 
 /// A settled run of a bot's job came to `kind`; `told` when it made its own report, `by_hand` when the person asked for it.

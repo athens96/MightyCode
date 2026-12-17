@@ -800,13 +800,15 @@ fn locate(logs: &[mighty_core::model::LogEntry], entry: &str) -> Option<Turn> {
 }
 
 /// The turn of `request` in its pane's `logs`: by the user entry it started as (or its queue item became, `item_entry`); while its
-/// queue item is still `queued`, Queued; else the one request after its newest-before of its words that no other request holds
-/// (`claimed`), and only when exactly one is.
+/// queue item is still `queued`, Queued; a queue item that left the queue without starting (`item_started` false: taken out) has no
+/// turn, so a later request of the same words is never its; else the one request after its newest-before of its words that no other
+/// request holds (`claimed`), and only when exactly one is.
 fn turn_of(
     request: &BotRequest,
     logs: &[mighty_core::model::LogEntry],
     queued: bool,
     item_entry: Option<&str>,
+    item_started: bool,
     claimed: &[String],
 ) -> Turn {
     if let Some(entry) = request.entry.as_deref().or(item_entry) {
@@ -814,6 +816,9 @@ fn turn_of(
     }
     if queued {
         return Turn::Queued;
+    }
+    if request.item.is_some() && !item_started {
+        return Turn::Unconfirmed;
     }
     let start = match request.after.as_deref() {
         Some(after) => match logs.iter().position(|e| e.kind() == "user" && e.id() == after) {
@@ -839,6 +844,7 @@ fn turn_now(host: &Host, pane: &str, id: &str) -> Option<Turn> {
         (request, claimed)
     };
     let item_entry = request.item.as_deref().and_then(|item| crate::send_dedupe::entry_of_item(pane, item));
+    let item_started = request.item.as_deref().is_some_and(|item| crate::send_dedupe::item_has_started(pane, item));
     let turn = {
         let view = host.view();
         let queued = request
@@ -846,7 +852,7 @@ fn turn_now(host: &Host, pane: &str, id: &str) -> Option<Turn> {
             .as_deref()
             .is_some_and(|item| view.panes.get(pane).is_some_and(|ui| ui.queue.items().iter().any(|q| q.id == item)));
         let session = view.snapshot.session(pane)?;
-        turn_of(&request, session.logs(), queued, item_entry.as_deref(), &claimed)
+        turn_of(&request, session.logs(), queued, item_entry.as_deref(), item_started, &claimed)
     };
     if let Turn::Found { entry, .. } = &turn
         && request.entry.is_none()
@@ -1454,15 +1460,15 @@ mod request_tests {
     fn the_answer_stays_the_requests_own_when_the_next_request_comes() {
         let a = request("A", "caller", Some("uA"), None, "summary", None);
         let mut logs = vec![entry("uA", "user", "summary"), entry("a1", "assistant", "A's answer")];
-        let turn = turn_of(&a, &logs, false, None, &[]);
+        let turn = turn_of(&a, &logs, false, None, true, &[]);
         assert!(matches!(turn, Turn::Found { latest: true, .. }));
         assert_eq!(answer_in(&logs, &turn), "A's answer");
         logs.push(entry("uB", "user", "another request"));
-        let turn = turn_of(&a, &logs, false, None, &[]);
+        let turn = turn_of(&a, &logs, false, None, true, &[]);
         assert!(matches!(turn, Turn::Found { latest: false, .. }), "a later request followed: A's turn is over");
         assert_eq!(answer_in(&logs, &turn), "A's answer", "not empty");
         logs.push(entry("b1", "assistant", "B's answer"));
-        assert_eq!(answer_in(&logs, &turn_of(&a, &logs, false, None, &[])), "A's answer", "never B's");
+        assert_eq!(answer_in(&logs, &turn_of(&a, &logs, false, None, true, &[])), "A's answer", "never B's");
     }
 
     /// Two requests of the same words to one bot, finished in any order: each reads the turn of its own user entry.
@@ -1476,10 +1482,10 @@ mod request_tests {
         ];
         let a = request("A", "one", Some("u1"), None, "check the build", None);
         let b = request("B", "two", None, Some("item-b"), "check the build", Some("u1"));
-        assert_eq!(answer_in(&logs, &turn_of(&a, &logs, false, None, &[])), "first: red");
-        assert_eq!(answer_in(&logs, &turn_of(&b, &logs, false, Some("u2"), &[])), "second: green", "its item became u2");
+        assert_eq!(answer_in(&logs, &turn_of(&a, &logs, false, None, true, &[])), "first: red");
+        assert_eq!(answer_in(&logs, &turn_of(&b, &logs, false, Some("u2"), true, &[])), "second: green", "its item became u2");
         // Read before A: B still finds only its own.
-        assert_eq!(answer_in(&logs, &turn_of(&b, &logs, false, None, &["u1".into()])), "second: green", "u1 is A's");
+        assert_eq!(answer_in(&logs, &turn_of(&b, &logs, false, None, true, &["u1".into()])), "second: green", "u1 is A's");
     }
 
     /// While its queue item waits it is queued; once out of the queue without a known entry, it is found only when exactly one request
@@ -1488,16 +1494,32 @@ mod request_tests {
     fn a_queued_request_is_never_guessed_onto_another_answer() {
         let b = request("B", "caller", None, Some("item"), "summary", Some("u0"));
         let mut logs = vec![entry("u0", "user", "earlier"), entry("a0", "assistant", "earlier answer")];
-        assert_eq!(turn_of(&b, &logs, true, None, &[]), Turn::Queued);
-        assert_eq!(turn_of(&b, &logs, false, None, &[]), Turn::Unconfirmed, "taken out before it started");
+        assert_eq!(turn_of(&b, &logs, true, None, true, &[]), Turn::Queued);
+        assert_eq!(turn_of(&b, &logs, false, None, false, &[]), Turn::Unconfirmed, "taken out before it started");
         logs.extend([entry("u1", "user", "summary"), entry("a1", "assistant", "the summary")]);
-        assert_eq!(answer_in(&logs, &turn_of(&b, &logs, false, None, &[])), "the summary");
+        // Started as an entry the app could not tell: the one request of its words after it.
+        assert_eq!(answer_in(&logs, &turn_of(&b, &logs, false, None, true, &[])), "the summary");
         logs.extend([entry("u2", "user", "summary"), entry("a2", "assistant", "the person's own")]);
-        assert_eq!(turn_of(&b, &logs, false, None, &[]), Turn::Unconfirmed, "two of the same words: not guessed");
+        assert_eq!(turn_of(&b, &logs, false, None, true, &[]), Turn::Unconfirmed, "two of the same words: not guessed");
         let gone = request("G", "caller", None, Some("item"), "summary", Some("trimmed"));
-        assert_eq!(turn_of(&gone, &logs, false, None, &[]), Turn::Unconfirmed, "the conversation before it is gone");
+        assert_eq!(turn_of(&gone, &logs, false, None, true, &[]), Turn::Unconfirmed, "the conversation before it is gone");
         let lost = request("L", "caller", Some("nowhere"), None, "summary", None);
-        assert_eq!(turn_of(&lost, &logs, false, None, &[]), Turn::Unconfirmed);
+        assert_eq!(turn_of(&lost, &logs, false, None, true, &[]), Turn::Unconfirmed);
+    }
+
+    /// MC-444: a request whose queue item was taken out before it started never reads the answer of a request of the same words sent
+    /// straight after it (a person's own, or another asker's): it has no turn.
+    #[test]
+    fn a_request_taken_out_of_the_queue_never_takes_a_later_answer_of_its_words() {
+        let cancelled = request("C", "caller", None, Some("item-c"), "summary", Some("u0"));
+        let logs = vec![
+            entry("u0", "user", "earlier"),
+            entry("a0", "assistant", "earlier answer"),
+            entry("u1", "user", "summary"),
+            entry("a1", "assistant", "the person's own summary"),
+        ];
+        assert_eq!(turn_of(&cancelled, &logs, false, None, false, &[]), Turn::Unconfirmed);
+        assert_eq!(answer_in(&logs, &turn_of(&cancelled, &logs, false, None, true, &[])), "the person's own summary", "had it started");
     }
 
     /// A request is read only by its own asker, for its own bot pane; without a name, the asker's latest to that bot.

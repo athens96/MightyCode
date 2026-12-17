@@ -105,7 +105,7 @@ export interface BotHomeRun {
   snapshot?: FolderSnapshotSummary | null;
   /** MC-442: its request waits for its turn in the pane's queue. */
   queued?: boolean;
-  /** MC-442: the key of the job it is a run of (a schedule and a trigger of the same name are two); none from an older host. */
+  /** MC-442: the key of the job it is a run of (a schedule and a trigger of the same name are two); without it no job is its own. */
   job?: string | null;
   /** MC-442: a skip the person chose (이번만 건너뛰기, 모두 멈춤, the bot asleep, a catch-up already had), not a run that could not start. */
   chosen?: boolean;
@@ -338,8 +338,9 @@ export interface NowCard {
 export function nowCards(home: Pick<BotHomeModel, 'runs' | 'jobs'>): NowCard[] {
   const order: Record<RunPhase, number> = { needsYou: 0, startFailed: 1, failed: 2, accepted: 3, waitingTurn: 4, running: 5, done: 9, stopped: 9, skipped: 9 };
   const newestOfJob = new Map<string, BotHomeRun>();
-  // Runs are told apart by their job's key (a schedule and a trigger of the same name are two jobs; an older host sends only names).
-  const jobOf = (run: BotHomeRun) => run.job ?? `name:${run.name}`;
+  // Runs are told apart by their job's key (a schedule and a trigger of the same name are two jobs). A run the host names no job of
+  // stands alone: it is never matched to a job by its name, which another bot's job may share.
+  const jobOf = (run: BotHomeRun) => run.job ?? `run:${run.id}`;
   // A skip the person chose is no card and offers no 다시 실행; nor does it clear an earlier failure, as it did not run.
   for (const run of [...home.runs].filter((r) => runPhase(r) !== 'skipped').sort((a, b) => b.at.localeCompare(a.at))) {
     if (!newestOfJob.has(jobOf(run))) newestOfJob.set(jobOf(run), run);
@@ -350,7 +351,7 @@ export function nowCards(home: Pick<BotHomeModel, 'runs' | 'jobs'>): NowCard[] {
     const live = phase === 'needsYou' || phase === 'accepted' || phase === 'waitingTurn' || phase === 'running';
     const broke = (phase === 'startFailed' || phase === 'failed') && newestOfJob.get(jobOf(run)) === run;
     if (!live && !broke) continue;
-    const jobs = run.job ? home.jobs.filter((j) => j.key === run.job) : home.jobs.filter((j) => j.name === run.name);
+    const jobs = run.job ? home.jobs.filter((j) => j.key === run.job) : [];
     const job = jobs.length === 1 && jobs[0]?.runnable ? jobs[0] : undefined;
     const action: NowAction = phase === 'needsYou' ? (run.pane ? 'answer' : null)
       : phase === 'failed' ? (run.pane ? 'open' : null)

@@ -341,15 +341,25 @@ fn bot_is_running(host: &Host, job: &Job) -> bool {
     host.runs().is_some_and(|runs| runs.service.is_session_running(&pane_id))
 }
 
-/// Whether `job`'s bot (if any) is still present and awake.
+/// Whether `job`'s bot (if any) is still present and awake. MC-447: a one-time request's watch goes on without its chat, so what it
+/// finds is still kept in the bot's report box.
 pub(crate) fn bot_watch_active(host: &Host, job: &Job) -> bool {
     let Some(handle) = job.action().bot() else {
         return true;
     };
-    let view = host.view();
-    match view.snapshot.bot_pane(&handle) {
-        Some(pane) => !pane.bot.as_ref().is_some_and(mighty_core::model::PaneBot::is_asleep),
-        None => false,
+    let asleep = {
+        let view = host.view();
+        view.snapshot.bot_pane(&handle).map(|pane| pane.bot.as_ref().is_some_and(mighty_core::model::PaneBot::is_asleep))
+    };
+    watch_goes_on(asleep, crate::bot_once::waits(&job.key))
+}
+
+/// Whether a bot's watch goes on: `asleep` is its pane's (None: the pane is gone); `waiting_request` when the watch is a one-time
+/// request still waiting, which goes on without its chat.
+fn watch_goes_on(asleep: Option<bool>, waiting_request: bool) -> bool {
+    match asleep {
+        Some(asleep) => !asleep,
+        None => waiting_request,
     }
 }
 
@@ -980,5 +990,18 @@ mod tests {
             guard.observe_event(&rf.path, "hash-user", rf.first_event_ms, rf.last_event_ms, 11_500, suppressed),
             Some(FolderEventKind::Added)
         );
+    }
+}
+
+#[cfg(test)]
+mod watch_goes_on_tests {
+    /// MC-447: a bot's watch stops while it sleeps and once its chat is gone, but a one-time request still waiting watches on
+    /// without its chat (what it finds goes to the report box).
+    #[test]
+    fn a_waiting_request_watches_on_without_its_chat() {
+        assert!(super::watch_goes_on(Some(false), false));
+        assert!(!super::watch_goes_on(Some(true), true), "asleep: no look");
+        assert!(!super::watch_goes_on(None, false), "an ordinary watch ends with its bot");
+        assert!(super::watch_goes_on(None, true), "a request waits on");
     }
 }

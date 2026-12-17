@@ -14,7 +14,7 @@ const at = (minutes: number) => new Date(Date.UTC(2026, 11, 16, 0, minutes)).toI
 const job = (over: Partial<BotHomeJob> = {}): BotHomeJob => ({
   key: 'k-receipts', name: 'Receipts', kind: 'Schedule', schedule: true, what: '0 9 * * *', enabled: true, own: true, runnable: true, ...over,
 });
-const run = (over: Partial<BotHomeRun> = {}): BotHomeRun => ({ id: 'r', name: 'Receipts', state: 'done', word: 'Done', reason: 'Schedule', at: at(0), times: 1, ...over });
+const run = (over: Partial<BotHomeRun> = {}): BotHomeRun => ({ id: 'r', name: 'Receipts', job: 'k-receipts', state: 'done', word: 'Done', reason: 'Schedule', at: at(0), times: 1, ...over });
 const home = (over: Partial<BotHomeModel> = {}): BotHomeModel => ({
   pane: 'p', handle: 'kong', title: 'kong', agent: 'Claude Code', permission: 'Ask', wide: false, asleep: false, muted: false, paused: false,
   spent: 0, approvals: [], jobs: [job()], runs: [], ...over,
@@ -53,11 +53,11 @@ describe('where a request stands (MC-442)', () => {
     const cards = nowCards(home({
       runs: [
         run({ id: 'going', state: 'running', pane: 'p', at: at(9) }),
-        run({ id: 'queued', name: 'Notices', state: 'running', pane: 'p', queued: true, at: at(8) }),
+        run({ id: 'queued', name: 'Notices', job: 'k-notices', state: 'running', pane: 'p', queued: true, at: at(8) }),
         run({ id: 'asks', name: 'Summary', state: 'blocked', pane: 'p', at: at(7) }),
         run({ id: 'budget', name: 'Summary', state: 'skipped', why: 'Today’s budget is spent', at: at(6) }),
         run({ id: 'old-failure', name: 'Receipts', state: 'failed', pane: 'p', at: at(1) }),
-        run({ id: 'ok', name: 'Notices', state: 'done', pane: 'p', at: at(0) }),
+        run({ id: 'ok', name: 'Notices', job: 'k-notices', state: 'done', pane: 'p', at: at(0) }),
       ],
     }));
     expect(cards.map((c) => [c.run.id, c.phase, c.action])).toEqual([
@@ -70,14 +70,18 @@ describe('where a request stands (MC-442)', () => {
   it('offers 다시 실행 for a run that could not start only when its job is one and can run', () => {
     const failed = run({ id: 'skipped', state: 'skipped', why: 'Today’s budget is spent' });
     expect(nowCards(home({ runs: [failed] }))[0]).toMatchObject({ phase: 'startFailed', action: 'runAgain', jobKey: 'k-receipts' });
+    // A schedule and a trigger of the same name: the run's own job is the one it runs again; a run the host names no job of, none.
     const twoNamed = [job(), job({ key: 'k-trigger', kind: 'GitHub', schedule: false })];
-    expect(nowCards(home({ runs: [failed], jobs: twoNamed }))[0]).toMatchObject({ action: null });
+    expect(nowCards(home({ runs: [failed], jobs: twoNamed }))[0]).toMatchObject({ action: 'runAgain', jobKey: 'k-receipts' });
+    expect(nowCards(home({ runs: [run({ ...failed, job: 'k-trigger' })], jobs: twoNamed }))[0]).toMatchObject({ action: 'runAgain', jobKey: 'k-trigger' });
+    expect(nowCards(home({ runs: [run({ ...failed, job: null })], jobs: twoNamed }))[0]).toMatchObject({ action: null });
+    expect(nowCards(home({ runs: [run({ ...failed, job: undefined })] }))[0]).toMatchObject({ action: null });
     expect(nowCards(home({ runs: [failed], jobs: [job({ runnable: false })] }))[0]).toMatchObject({ action: null });
     expect(nowCards(home({ runs: [run({ state: 'failed', pane: 'p' })] }))[0]).toMatchObject({ phase: 'failed', action: 'open' });
   });
 
   it('draws the now section with its reason and one action, and its runs with their state in words', () => {
-    const html = draw(home({ runs: [run({ id: 'b', state: 'skipped', why: 'Today’s budget is spent' }), run({ id: 'g', name: 'Notices', state: 'running', pane: 'p', at: at(5) })] }));
+    const html = draw(home({ runs: [run({ id: 'b', state: 'skipped', why: 'Today’s budget is spent' }), run({ id: 'g', name: 'Notices', job: 'k-notices', state: 'running', pane: 'p', at: at(5) })] }));
     expect(html).toContain('data-testid="bot-home-now"');
     expect(html).toContain(t('botHome.phase.startFailed'));
     expect(html).toContain(t('botHome.now.why', { why: 'Today’s budget is spent' }));

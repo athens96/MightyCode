@@ -590,8 +590,12 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileBotReq
             None
         }
         (BotAction::Run { handle, .. }, Target::Bot { job: Some(name), .. }) => {
-            let key = crate::automation::jobs_of_bot(handle).into_iter().find(|j| j.name() == name).map(|j| j.key);
-            let key = key.ok_or_else(|| busy(l.get("automation.retry.gone")))?;
+            // By its name alone only when one job of the bot has it: a schedule and a trigger of the same name are two jobs.
+            let named: Vec<_> = crate::automation::jobs_of_bot(handle).into_iter().filter(|j| j.name() == name).collect();
+            let key = match named.as_slice() {
+                [job] => job.key.clone(),
+                _ => return Err(busy(l.get("automation.retry.gone"))),
+            };
             crate::automation::run_now(host, &key).await.map_err(busy)?;
             host.log.line(&format!("phone: @{handle} ran '{name}' now"));
             None
