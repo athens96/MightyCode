@@ -4434,6 +4434,7 @@
   "checks.window.noAnswer": "Could not tell {when}: the answer was empty, so it is not known whether there was anything new.",
   "checks.window.count": "({count} times)",
   "checks.noAnswer.report": "The answer was empty, so it is not known whether there was anything new.",
+  "web.poll.empty": "The page had nothing to read, or the part being watched is gone",
   "checks.byHand.nothing": "{target}: checked at {at}, nothing new.",
   "automation.reason.retry": "Retry",
   "automation.reason.manual": "Run now",

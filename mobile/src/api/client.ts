@@ -310,6 +310,8 @@ export interface MobileClient {
     promptId: string,
     mode?: SubmitMode,
     signal?: AbortSignal,
+    /** MC-444 ("sendOnce"): the send's own id, the same when it goes again after an unclear failure. */
+    sendId?: string,
   ): Promise<MobilePromptSendResponse>;
   /** Sends one guided style action ("mighty"); the host builds the prompt. */
   guided(sessionId: string, input: GuidedRequest, signal?: AbortSignal): Promise<SubmitResponse>;
@@ -704,8 +706,8 @@ export function createClient(channel: RelayChannel): MobileClient {
       }
     },
 
-    sendSavedPrompt: (sessionId, promptId, mode, signal) => {
-      const body: Record<string, unknown> = { promptId, ...(mode ? { mode } : {}) };
+    sendSavedPrompt: (sessionId, promptId, mode, signal, sendId) => {
+      const body: Record<string, unknown> = { promptId, ...(mode ? { mode } : {}), ...(sendId ? { sendId } : {}) };
       return request<MobilePromptSendResponse>(
         'POST',
         `/m1/sessions/${encodeURIComponent(sessionId)}/prompt-send`,

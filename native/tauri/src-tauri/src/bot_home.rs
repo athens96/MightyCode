@@ -96,6 +96,15 @@ fn is_of(jobs: &[Job], record: &RunRecord) -> bool {
     jobs.iter().any(|j| j.workspace == record.workspace && j.origin.name() == record.origin && j.name() == record.name)
 }
 
+/// MC-442: the key of the job `record` is a run of: by its workspace, origin and name and its kind too, so a schedule and a trigger
+/// of the same name are two jobs (as `retry_target` tells them apart).
+pub fn job_of_record(jobs: &[Job], record: &RunRecord) -> Option<String> {
+    jobs.iter()
+        .map(Job::reference)
+        .find(|j| j.workspace == record.workspace && j.origin == record.origin && j.name == record.name && j.kind == record.kind)
+        .map(|j| j.key)
+}
+
 /// MC-183: the bot's figures over the last 7 and 30 days.
 pub fn metrics(jobs: &[Job], records: &[RunRecord], now: DateTime<Utc>) -> Value {
     let own: Vec<&RunRecord> = records.iter().filter(|r| is_of(jobs, r)).collect();
@@ -155,7 +164,8 @@ pub fn run_rows(l: &Locale, jobs: &[Job], records: &[RunRecord]) -> Vec<Value> {
         let count = record.times.max(1) as usize;
         let alike = out.last().is_some_and(|(last, _)| {
             last.state == RecordState::Skipped
-                && (last.state, &last.name, &last.error, &last.reason) == (record.state, &record.name, &record.error, &record.reason)
+                && (last.state, &last.name, &last.kind, &last.error, &last.reason)
+                    == (record.state, &record.name, &record.kind, &record.error, &record.reason)
         });
         if alike && let Some((_, times)) = out.last_mut() {
             *times += count;
@@ -169,6 +179,8 @@ pub fn run_rows(l: &Locale, jobs: &[Job], records: &[RunRecord]) -> Vec<Value> {
         .map(|(record, times)| {
             let mut row = run_row(l, record);
             row["times"] = json!(times);
+            // MC-442: which job it is a run of, so the bot home never lets one job's run stand for another's of the same name.
+            row["job"] = json!(job_of_record(jobs, record));
             row
         })
         .collect()
@@ -529,5 +541,56 @@ mod tests {
         mark_queued(&mut runs, &waiting);
         let marks: Vec<bool> = runs.iter().map(|r| r["queued"].as_bool().unwrap()).collect();
         assert_eq!(marks, [true, false, false]);
+    }
+}
+
+#[cfg(test)]
+mod job_of_record_tests {
+    use mighty_core::automation::spec::{ScheduleSpec, TriggerSpec};
+
+    use super::*;
+
+    fn job(key: &str, item: Item) -> Job {
+        Job {
+            key: key.into(),
+            workspace: "w".into(),
+            workspace_name: "Shop".into(),
+            workspace_path: "/w".into(),
+            origin: Origin::App,
+            approved: true,
+            item,
+            error: None,
+        }
+    }
+
+    fn record(id: &str, kind: &str) -> RunRecord {
+        serde_json::from_value(json!({
+            "id": id, "workspace": "w", "name": "Receipts", "origin": "app", "kind": kind, "reason": "r",
+            "firedAt": "2026-11-29T09:00:00Z", "state": "done"
+        }))
+        .unwrap()
+    }
+
+    /// MC-442: a schedule and a trigger of the same name are two jobs: each run row says which one it is a run of, so the bot home
+    /// never lets one's good run hide the other's failure.
+    #[test]
+    fn a_run_row_names_its_own_job_among_two_of_the_same_name() {
+        let schedule = job(
+            "k-schedule",
+            Item::Schedule(ScheduleSpec { name: "Receipts".into(), cron: Some("0 9 * * *".into()), ..ScheduleSpec::default() }),
+        );
+        let trigger: TriggerSpec = serde_json::from_value(json!({
+            "name": "Receipts", "on": {"type": "web", "url": "https://shop.example/receipts"}, "prompt": "p"
+        }))
+        .unwrap();
+        let trigger = job("k-trigger", Item::Trigger(trigger));
+        let kind = trigger.kind().to_string();
+        let jobs = [schedule, trigger];
+        assert_eq!(job_of_record(&jobs, &record("a", "schedule")).as_deref(), Some("k-schedule"));
+        assert_eq!(job_of_record(&jobs, &record("b", &kind)).as_deref(), Some("k-trigger"));
+        let l = Locale::new("en");
+        let rows = run_rows(&l, &jobs, &[record("b", &kind), record("a", "schedule")]);
+        let named: Vec<&str> = rows.iter().map(|r| r["job"].as_str().unwrap()).collect();
+        assert_eq!(named, ["k-trigger", "k-schedule"]);
     }
 }

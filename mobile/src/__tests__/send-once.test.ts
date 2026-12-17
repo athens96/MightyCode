@@ -1,5 +1,7 @@
 import { CAPABILITIES, type SubmitOptions, type SubmitResponse } from '@/api/types';
-import { SendIds, filesKey, sendWithAttachments, type SendClient } from '@/lib/send';
+import { SendIds, filesKey, savedPromptKey, sendWithAttachments, type SendClient } from '@/lib/send';
+import { createClient } from '@/api/client';
+import type { RelayChannel } from '@/api/client';
 
 /** MC-444: a send keeps its id across a retry after an unclear failure, and a resend the host already had says so. */
 
@@ -80,5 +82,32 @@ describe('send once (MC-444)', () => {
     expect(other).not.toBe(first);
     // The same picked file sent again after a failure keeps its id.
     expect(ids.idFor('pane', '봐 줘', filesKey([{ uri: 'file:///cache/A1/a.png', name: 'a.png', size: 10 }]))).toBe(first);
+  });
+});
+
+describe('a saved prompt sends once too (MC-444)', () => {
+  it('keeps its send id across a retry, apart from the same words typed, and gets a new one once answered', () => {
+    let n = 0;
+    const ids = new SendIds(() => `s-${++n}`);
+    const first = ids.idFor('pane', savedPromptKey('daily'));
+    expect(ids.idFor('pane', savedPromptKey('daily'))).toBe(first);
+    expect(ids.idFor('pane', 'daily')).not.toBe(first);
+    expect(ids.idFor('pane', savedPromptKey('weekly'))).not.toBe(first);
+    ids.settle('pane', savedPromptKey('daily'), true);
+    expect(ids.idFor('pane', savedPromptKey('daily'))).not.toBe(first);
+  });
+
+  it('carries the send id to the host with the prompt, and reads the host saying it already had it', async () => {
+    const calls: { method: string; path: string; body: unknown }[] = [];
+    const channel: RelayChannel = {
+      request: (method, path, body) => {
+        calls.push({ method, path, body });
+        return Promise.resolve({ status: 202, body: { protocol: 1, accepted: 'started', outcome: 'started', text: 'hi', sendId: 's-1', repeat: true } });
+      },
+      onNotify: () => () => undefined,
+    };
+    const answer = await createClient(channel).sendSavedPrompt('pane', 'daily', undefined, undefined, 's-1');
+    expect(calls).toEqual([{ method: 'POST', path: '/m1/sessions/pane/prompt-send', body: { promptId: 'daily', sendId: 's-1' } }]);
+    expect(answer.repeat).toBe(true);
   });
 });

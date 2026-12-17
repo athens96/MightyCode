@@ -119,6 +119,12 @@ export class SendIds {
   }
 }
 
+/** MC-444: what `SendIds` knows a saved prompt's send by (its id, apart from any words typed): sent again after an unclear
+ *  failure it keeps its send id, so the host runs it once. */
+export function savedPromptKey(promptId: string): string {
+  return `\u0001saved-prompt:${promptId}`;
+}
+
 /** MC-444: which files go along with a send, as `SendIds` tells sends apart: where each was picked from, its name and size, in order
  *  (another file of the same name and size is another send). */
 export function filesKey(files: readonly { uri?: string; name: string; size: number }[]): string {

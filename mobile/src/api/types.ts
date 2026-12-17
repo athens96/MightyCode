@@ -1850,6 +1850,9 @@ export interface MobilePromptSendResponse {
   text: string;
   entryId?: string;
   runId?: string;
+  /** MC-444 ("sendOnce"): the send id this answers, and whether it answered a send that already arrived (nothing ran again). */
+  sendId?: string;
+  repeat?: boolean;
 }
 
 /**

@@ -4434,6 +4434,7 @@
   "checks.window.noAnswer": "{when}回复为空,无法确定是否有新内容。",
   "checks.window.count": "({count} 次)",
   "checks.noAnswer.report": "回复为空,无法确认是否没有新内容。",
+  "web.poll.empty": "页面没有可读的内容，或正在关注的部分已不见了",
   "checks.byHand.nothing": "{target}:已于 {at} 检查,没有新内容。",
   "automation.reason.retry": "重新运行",
   "automation.reason.manual": "立即运行",

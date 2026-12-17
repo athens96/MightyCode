@@ -1411,15 +1411,19 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
         }
         "prompt-send" => {
             let prompt_id = text("promptId").unwrap_or_default();
+            // MC-444: a saved prompt sent again with the same `sendId` (its answer lost on the way) runs once too.
+            let send_id = send_id_of(&body)?;
             let expanded = Box::pin(crate::saved_prompts::expand_for_pane(&host, Some(&id), Some(&prompt_id), None))
                 .await
                 .map_err(|e| request(404, e))?;
-            let receipt = Box::pin(submit(&host, &id, &expanded, vec![], false, None)).await?;
+            let receipt = Box::pin(submit_once(&host, &id, &expanded, vec![], send_id.as_deref())).await?;
             ActionAnswer::Value(json!({
                 "outcome": receipt.outcome,
                 "text": expanded,
                 "entryId": receipt.entry_id,
                 "runId": receipt.run_id,
+                "sendId": receipt.send_id,
+                "repeat": receipt.repeat,
             }))
         }
         "stop" => {

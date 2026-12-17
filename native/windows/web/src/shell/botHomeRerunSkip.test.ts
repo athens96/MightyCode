@@ -95,3 +95,29 @@ describe('a skip the person chose is not a failed start (MC-442)', () => {
     expect(html).not.toContain('data-testid="bot-home-now-run"');
   });
 });
+
+describe('a schedule and a trigger of the same name are two jobs (MC-442)', () => {
+  const both = [job(), job({ key: 'k-trigger', kind: 'GitHub', schedule: false })];
+
+  it('does not let the trigger’s good run hide the schedule’s failure', () => {
+    const cards = nowCards(home({
+      jobs: both,
+      runs: [
+        run({ id: 'trigger-ok', job: 'k-trigger', state: 'done', pane: 'p', at: at(9) }),
+        run({ id: 'schedule-budget', job: 'k-receipts', state: 'skipped', why: 'Today’s budget is spent', at: at(1) }),
+      ],
+    }));
+    expect(cards.map((c) => [c.run.id, c.phase, c.action, c.jobKey])).toEqual([['schedule-budget', 'startFailed', 'runAgain', 'k-receipts']]);
+  });
+
+  it('a later good run of the same job still clears its failure', () => {
+    const cards = nowCards(home({
+      jobs: both,
+      runs: [
+        run({ id: 'schedule-ok', job: 'k-receipts', state: 'done', pane: 'p', at: at(9) }),
+        run({ id: 'schedule-budget', job: 'k-receipts', state: 'skipped', why: 'Today’s budget is spent', at: at(1) }),
+      ],
+    }));
+    expect(cards).toEqual([]);
+  });
+});

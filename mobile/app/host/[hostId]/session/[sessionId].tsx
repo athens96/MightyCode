@@ -130,7 +130,7 @@ import {
   type PendingRequest,
 } from '@/lib/pending-requests';
 import { parseSubmitResponse, type PendingState } from '@/lib/pending';
-import { SendIds, filesKey, sendWithAttachments, type SendRequest } from '@/lib/send';
+import { SendIds, filesKey, savedPromptKey, sendWithAttachments, type SendRequest } from '@/lib/send';
 import { submitScroll } from '@/lib/submit-scroll';
 import { panelContent, panelShownExpanded, settingsSummary, toggledPanel } from '@/lib/session-panel';
 import { useForgetRefusedSecret } from '@/store/hosts';
@@ -720,8 +720,12 @@ export default function SessionScreen() {
           );
           if (!inBlock) showToast(message, 'error');
         };
+        // MC-444: a saved prompt sent again after an unclear failure keeps its send id, so the host runs it once.
+        const sendKey = savedPromptKey(prompt.id);
+        const sendId = canSendOnce ? sendIds.idFor(sessionId, sendKey) : undefined;
         try {
-          const res = await client.sendSavedPrompt(sessionId, prompt.id, mode);
+          const res = await client.sendSavedPrompt(sessionId, prompt.id, mode, undefined, sendId);
+          if (sendId) sendIds.settle(sessionId, sendKey, true);
           if (shownSession.current !== sessionId) return;
           const answer = parseSubmitResponse(res);
           if (!answer.accepted) {
@@ -743,10 +747,13 @@ export default function SessionScreen() {
           if (res.outcome === 'queued' || answer.outcome === 'queued') {
             setQueueFlash((count) => count + 1);
           }
-          showToast(
-            t(res.outcome === 'queued' ? 'phone.prompts.queued' : 'phone.prompts.sent', { name: prompt.name }),
-            'success',
-          );
+          if (res.repeat === true) showToast(t('phone.send.repeat'), 'success');
+          else {
+            showToast(
+              t(res.outcome === 'queued' ? 'phone.prompts.queued' : 'phone.prompts.sent', { name: prompt.name }),
+              'success',
+            );
+          }
           if (answer.outcome === 'started' || answer.outcome === 'steered') {
             setOwnMove((count) => count + 1);
           }
@@ -760,7 +767,7 @@ export default function SessionScreen() {
         }
       })();
     },
-    [canSubmitMode, client, poll, sessionId, updatePending],
+    [canSendOnce, canSubmitMode, client, poll, sessionId, updatePending],
   );
 
   // Stop can be pressed on a picture of the pane that is out of date — the run ended

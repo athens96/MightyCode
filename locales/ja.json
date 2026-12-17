@@ -4434,6 +4434,7 @@
   "checks.window.noAnswer": "{when}は回答が空で、新着があったかわかりません。",
   "checks.window.count": "({count}回)",
   "checks.noAnswer.report": "回答が空だったため、新着がなかったかどうか確認できませんでした。",
+  "web.poll.empty": "ページに読める内容がないか、見ていた部分がなくなりました",
   "checks.byHand.nothing": "{target}: {at}に確認しましたが、新着はありませんでした。",
   "automation.reason.retry": "再実行",
   "automation.reason.manual": "今すぐ実行",

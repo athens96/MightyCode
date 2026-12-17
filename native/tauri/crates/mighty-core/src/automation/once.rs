@@ -539,9 +539,18 @@ pub struct OnceDraft {
     pub look: Option<Look>,
 }
 
-/// Whether `trigger` (of an `update_bot` spec) asks for a one-time web watch: a web source started at most once.
+/// Whether `trigger` (of an `update_bot` spec) asks for a one-time web watch: a web source started at most once, that asks its bot
+/// and nothing more. MC-446: a trigger with more than the card can say (conditions on its events, another action, what that takes,
+/// any other policy, steps) is no one-time request: turned into one it would lose them and run on wider terms than asked, so it goes
+/// to the approval sheet as it is, where all of it shows.
 pub fn is_once(trigger: &BotTrigger) -> bool {
-    matches!(trigger.on, TriggerSource::Web { .. }) && trigger.policy.max_runs == Some(1) && trigger.steps.is_empty()
+    matches!(trigger.on, TriggerSource::Web { .. })
+        && trigger.policy.max_runs == Some(1)
+        && trigger.policy == Policy { max_runs: Some(1), until: trigger.policy.until.clone(), ..Policy::default() }
+        && trigger.conditions.is_empty()
+        && trigger.kind == ActionKind::Ask
+        && trigger.with.is_empty()
+        && trigger.steps.is_empty()
 }
 
 impl OnceDraft {
@@ -1221,5 +1230,29 @@ mod not_run_tests {
         assert!(r.told_elsewhere("h1"));
         assert_eq!(r.result.as_ref().unwrap().to, Delivered::Reports);
         assert!(!r.told_elsewhere("h1"), "kept there once");
+    }
+}
+
+#[cfg(test)]
+mod wider_terms_tests {
+    use super::*;
+
+    fn trigger(extra: &str) -> BotTrigger {
+        let text = format!(
+            r#"{{"on":{{"type":"web","url":"https://swim.example.com/notice","keywords":["sign-up"]}},"prompt":"","policy":{{"maxRuns":1,"until":"2026-12-18 18:00"}}{extra}}}"#
+        );
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// MC-446: only a trigger the card says all of becomes a one-time request; one with conditions on its events, another action or
+    /// more policy keeps them and goes to the approval sheet, never run on wider terms than asked.
+    #[test]
+    fn a_trigger_with_more_than_the_card_says_is_no_one_time_request() {
+        assert!(is_once(&trigger("")));
+        assert!(!is_once(&trigger(r#","where":[{"field":"title","op":"matches","value":"adult"}]"#)), "conditions");
+        assert!(!is_once(&trigger(r#","do":"run","with":{"command":"echo hi"}"#)), "another action");
+        let mut wider = trigger("");
+        wider.policy.approve = Some(true);
+        assert!(!is_once(&wider), "more policy");
     }
 }

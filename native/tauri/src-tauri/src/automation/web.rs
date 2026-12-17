@@ -245,6 +245,12 @@ async fn fetch_inner(raw_url: &str, etag: Option<&str>, last_modified: Option<&s
     Err(format!("too many redirects (limit {MAX_REDIRECTS})"))
 }
 
+/// MC-445: a look whose page said nothing: its ETag and Last-Modified are not kept (the next look reads the page whole, so an empty
+/// page never comes back as 304 "unchanged"); the minutes to the next.
+fn empty_look(entry: &mut web_watch::WebWatchState, every_minutes: u32) -> u32 {
+    entry.next_wait_minutes(every_minutes, false)
+}
+
 /// Runs one web/RSS check for `job` and returns the wait duration before the next check.
 pub(crate) async fn poll(
     host: &Arc<Host>,
@@ -300,7 +306,6 @@ async fn look(
             wait_minutes
         }
         Ok(FetchAnswer::Ok { content_type, etag, last_modified, body }) => {
-            super::triggers::set_problem_for(host, job, &source, "web.poll.failed", None);
             // Parse HTML/CSS/XML on a blocking worker thread outside the global state lock.
             let sel = selector.map(str::to_string);
             let ct = content_type.clone();
@@ -309,6 +314,7 @@ async fn look(
                     .await
                     .map_err(|_| "web response parsing task failed".to_string());
             let Ok(parsed) = parsed else {
+                super::triggers::set_problem_for(host, job, &source, "web.poll.failed", Some(host.locale.get("web.poll.empty")));
                 super::checks::note_job(host, job, CheckKind::NoAnswer, None, false);
                 let wait_minutes =
                     super::with_state(|state| state.web.entry(job.key.clone()).or_default().next_wait_minutes(every_minutes, true));
@@ -316,17 +322,17 @@ async fn look(
                 return wait_minutes;
             };
             // MC-445: a page that said nothing (empty, or the part watched gone) is a look that could not tell, never "nothing new";
-            // what was seen before stays the baseline.
+            // what was seen before stays the baseline, and so do its ETag and Last-Modified: the same empty page is fetched whole
+            // again next time, never answered 304 and read as "nothing new". MC-447: the trigger's problem says it, so a one-time
+            // request's card says it could not check rather than that it watches.
             if web_watch::says_nothing(&parsed) {
+                super::triggers::set_problem_for(host, job, &source, "web.poll.failed", Some(host.locale.get("web.poll.empty")));
                 super::checks::note_job(host, job, CheckKind::NoAnswer, None, false);
-                let wait_minutes = super::with_state(|state| {
-                    let entry = state.web.entry(job.key.clone()).or_default();
-                    entry.update_validators(etag.as_deref(), last_modified.as_deref());
-                    entry.next_wait_minutes(every_minutes, false)
-                });
+                let wait_minutes = super::with_state(|state| empty_look(state.web.entry(job.key.clone()).or_default(), every_minutes));
                 super::save_state(host);
                 return wait_minutes;
             }
+            super::triggers::set_problem_for(host, job, &source, "web.poll.failed", None);
             let (events, wait_minutes) = super::with_state(|state| {
                 let entry = state.web.entry(job.key.clone()).or_default();
                 entry.update_validators(etag.as_deref(), last_modified.as_deref());
@@ -575,5 +581,22 @@ mod next_look_tests {
         let next = DateTime::parse_from_rfc3339(&next).unwrap().with_timezone(&Utc);
         let minutes = (next - before).num_minutes();
         assert!((239..=240).contains(&minutes), "{minutes}");
+    }
+}
+
+#[cfg(test)]
+mod empty_look_tests {
+    use mighty_core::automation::web_watch::WebWatchState;
+
+    /// MC-445: an empty page's ETag is not kept: the next look sends the last good page's, so the same empty page comes back whole
+    /// (and is again "could not tell"), never as 304 read as "nothing new".
+    #[test]
+    fn an_empty_page_keeps_the_last_good_validators() {
+        let mut state = WebWatchState::default();
+        state.update_validators(Some("\"good\""), Some("Wed, 16 Dec 2026 09:00:00 GMT"));
+        let wait = super::empty_look(&mut state, 60);
+        assert_eq!(wait, 60);
+        assert_eq!(state.etag.as_deref(), Some("\"good\""));
+        assert_eq!(state.last_modified.as_deref(), Some("Wed, 16 Dec 2026 09:00:00 GMT"));
     }
 }

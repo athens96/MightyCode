@@ -2093,6 +2093,11 @@ impl Inner {
                         o.prop_str("text", payload.get("text").and_then(Value::as_str).or(Some("")));
                         o.prop_str("entryId", payload.get("entryId").and_then(Value::as_str));
                         o.prop_str("runId", payload.get("runId").and_then(Value::as_str));
+                        // MC-444: the phone's own send id, and whether this answered a send that already arrived.
+                        o.prop_str("sendId", payload.get("sendId").and_then(Value::as_str));
+                        if payload.get("repeat").and_then(Value::as_bool) == Some(true) {
+                            o.prop_bool("repeat", true);
+                        }
                     }),
                 ));
             }
