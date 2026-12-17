@@ -1132,8 +1132,14 @@ pub const MAX_LINE_HASHES: usize = 2_000;
 pub fn fresh_lines(known: &mut Vec<String>, text: &str) -> Vec<String> {
     let seen = |hash: &str| hash.trim_start_matches(CUT_MARK).to_string();
     let before: std::collections::HashSet<String> = known.iter().map(|h| seen(h)).collect();
-    // The look before this one left the middle of a long page out (its first fingerprint says so).
+    // The look before this one left the middle of a long page out (its first fingerprint says so): what it read are its first half
+    // (`known`'s first fingerprints) and its last half (the ones after).
     let cut_before = known.first().is_some_and(|h| h.starts_with(CUT_MARK));
+    let half = MAX_PAGE_LINES / 2;
+    let read_before = |from: usize, to: usize| -> std::collections::HashSet<String> {
+        if cut_before { known.iter().take(to).skip(from).map(|h| seen(h)).collect() } else { Default::default() }
+    };
+    let (head_before, tail_before) = (read_before(0, half), read_before(half, MAX_PAGE_LINES));
     let mut this_look = std::collections::HashSet::new();
     let mut lines: Vec<(String, String)> = text
         .lines()
@@ -1148,19 +1154,20 @@ pub fn fresh_lines(known: &mut Vec<String>, text: &str) -> Vec<String> {
     // a log) is read either way.
     let cut = lines.len() > MAX_PAGE_LINES;
     if cut {
-        let head = MAX_PAGE_LINES / 2;
-        lines.drain(head..lines.len() - (MAX_PAGE_LINES - head));
+        lines.drain(half..lines.len() - (MAX_PAGE_LINES - half));
         this_look = lines.iter().map(|(_, hash)| hash.clone()).collect();
     }
-    // MC-446 (judgement 23): where this look or the one before left a long page's middle out, a line never seen may be an old one
-    // from that middle (the page shrank or moved): only one above every line seen or below them all is new there.
-    let edges_only = cut || cut_before;
-    let first = lines.iter().position(|(_, hash)| before.contains(hash));
-    let last = lines.iter().rposition(|(_, hash)| before.contains(hash));
+    // MC-446 (judgements 23, 24): after a look that left a long page's middle out, a line never seen may be an old one from that
+    // middle, come into what is read as the page shrank or moved. Such a line comes after every line the look before read in its first
+    // half and before every one it read in its last half; a line above one of the first (a post below pinned notices) or below one of
+    // the last (a post added at the end) is new. A look after one that read the whole page tells every line never seen.
+    let last_head = lines.iter().rposition(|(_, hash)| head_before.contains(hash));
+    let first_tail = lines.iter().position(|(_, hash)| tail_before.contains(hash));
+    let anywhere = !cut_before || (last_head.is_none() && first_tail.is_none());
     let (mut now, mut fresh) = (Vec::new(), Vec::new());
     for (at, (line, hash)) in lines.into_iter().enumerate() {
-        let at_edge = first.is_none_or(|first| at < first) || last.is_some_and(|last| at > last);
-        if !before.contains(&hash) && (!edges_only || at_edge) {
+        let placed = anywhere || last_head.is_some_and(|h| at < h) || first_tail.is_some_and(|t| at > t);
+        if !before.contains(&hash) && placed {
             fresh.push(line);
         }
         now.push(hash);
@@ -1822,6 +1829,24 @@ mod long_page_tests {
         assert!(fresh_lines(&mut known, &shorter.join("\n")).is_empty(), "and from its top");
         let page = format!("{}\nlong post new", shorter.join("\n"));
         assert_eq!(fresh_lines(&mut known, &page), vec!["long post new"]);
+    }
+
+    /// MC-446 (judgement 24): a board of exactly as many lines as a look reads, notices pinned on top: a post added below the notices
+    /// makes the page one line longer than a look reads, and it is still new (its words can tell); the next look tells nothing again,
+    /// and a later post below the notices is new as well.
+    #[test]
+    fn a_post_below_pinned_notices_that_makes_the_board_long_is_new() {
+        let mut board: Vec<String> = vec!["pinned 1".into(), "pinned 2".into()];
+        board.extend((0..MAX_PAGE_LINES - 2).map(|n| format!("post {n}")));
+        let mut known = vec![];
+        fresh_lines(&mut known, &board.join("\n"));
+        board.insert(2, "수영 신청 시작".into());
+        assert_eq!(fresh_lines(&mut known, &board.join("\n")), vec!["수영 신청 시작"]);
+        assert!(fresh_lines(&mut known, &board.join("\n")).is_empty(), "seen again: nothing new");
+        board.insert(2, "수영 신청 마감 안내".into());
+        assert_eq!(fresh_lines(&mut known, &board.join("\n")), vec!["수영 신청 마감 안내"]);
+        board.push("맨 아래 새 글".into());
+        assert_eq!(fresh_lines(&mut known, &board.join("\n")), vec!["맨 아래 새 글"]);
     }
 
     /// MC-446: a short page still tells a post added among the old ones (a board with notices pinned above its posts).
