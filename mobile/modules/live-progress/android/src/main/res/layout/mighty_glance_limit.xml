@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-475 (layout G): one limit as what is left: a label, a big percentage, a bar and when it resets. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/glance_limit"
+    android:layout_width="0dp"
+    android:layout_height="wrap_content"
+    android:layout_weight="1"
+    android:orientation="vertical">
+    <TextView
+        android:id="@+id/glance_label"
+        style="@style/MightyGlanceCaption" />
+    <TextView
+        android:id="@+id/glance_percent"
+        style="@style/MightyGlanceNumber" />
+    <FrameLayout
+        android:id="@+id/glance_bar_box"
+        android:layout_width="match_parent"
+        android:layout_height="6dp"
+        android:layout_marginTop="4dp">
+        <ImageView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:src="@drawable/mighty_glance_bar_track"
+            android:importantForAccessibility="no" />
+        <ImageView
+            android:id="@+id/glance_bar"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:importantForAccessibility="no" />
+    </FrameLayout>
+    <TextView
+        android:id="@+id/glance_reset"
+        style="@style/MightyGlanceCaption"
+        android:layout_marginTop="5dp" />
+</LinearLayout>

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- MC-475: white with a 1dp edge on all four sides. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="@color/mighty_glance_surface" />
+    <stroke android:width="1dp" android:color="@color/mighty_glance_edge" />
     <corners android:radius="24dp" />
 </shape>

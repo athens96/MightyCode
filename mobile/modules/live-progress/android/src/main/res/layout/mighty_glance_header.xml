@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-475: every layout's header. The brand opens the app; the pill on the right refreshes the widget and shows when it
+     was last updated (amber with the age once it is old). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/glance_header"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:minHeight="26dp"
+    android:orientation="horizontal"
+    android:gravity="center_vertical">
+    <ImageView
+        android:id="@+id/glance_icon"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_marginEnd="7dp"
+        android:importantForAccessibility="no" />
+    <TextView
+        android:id="@+id/glance_brand"
+        style="@style/MightyGlanceLabel"
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:textSize="15sp"
+        android:text="@string/mighty_glance_brand" />
+    <TextView
+        android:id="@+id/glance_connected"
+        style="@style/MightyGlanceLabel"
+        android:layout_marginStart="6dp"
+        android:paddingStart="7dp"
+        android:paddingEnd="8dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
+        android:background="@drawable/mighty_glance_chip_amber"
+        android:drawableStart="@drawable/mighty_glance_dot_small_amber"
+        android:drawablePadding="5dp"
+        android:gravity="center_vertical"
+        android:textColor="@color/mighty_glance_amber"
+        android:textSize="12sp"
+        android:ellipsize="none"
+        android:visibility="gone" />
+    <LinearLayout
+        android:id="@+id/glance_refresh"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minHeight="26dp"
+        android:layout_marginStart="6dp"
+        android:paddingStart="7dp"
+        android:paddingEnd="9dp"
+        android:background="@drawable/mighty_glance_pill"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:visibility="gone">
+        <ImageView
+            android:id="@+id/glance_refresh_icon"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:src="@drawable/mighty_glance_refresh"
+            android:importantForAccessibility="no" />
+        <TextView
+            android:id="@+id/glance_refresh_text"
+            style="@style/MightyGlanceLabel"
+            android:layout_marginStart="4dp"
+            android:textColor="@color/mighty_glance_secondary"
+            android:textSize="12sp"
+            android:ellipsize="none" />
+    </LinearLayout>
+</LinearLayout>

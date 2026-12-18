@@ -1,9 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- MC-475: a white widget with a visible edge, so it stands off a busy wallpaper. -->
 <resources>
-    <color name="mighty_glance_surface">#F6FAFC</color>
-    <color name="mighty_glance_text">#10182A</color>
-    <color name="mighty_glance_secondary">#4B5870</color>
-    <color name="mighty_glance_line">#D4DFE6</color>
-    <color name="mighty_glance_blue">#2455D4</color>
-    <color name="mighty_glance_amber">#A05000</color>
+    <color name="mighty_glance_surface">#FFFFFF</color>
+    <color name="mighty_glance_edge">#24000000</color>
+    <color name="mighty_glance_text">#0E1320</color>
+    <color name="mighty_glance_secondary">#4A5366</color>
+    <color name="mighty_glance_muted">#8B93A3</color>
+    <color name="mighty_glance_line">#DEE2EA</color>
+    <color name="mighty_glance_track">#DDE1E9</color>
+    <color name="mighty_glance_dashed">#C3CBD8</color>
+    <color name="mighty_glance_chip">#EEF1F5</color>
+    <color name="mighty_glance_blue">#2459E6</color>
+    <color name="mighty_glance_blue_soft">#E6EDFF</color>
+    <color name="mighty_glance_on_blue">#FFFFFF</color>
+    <!-- Small amber text; the larger number and the bar use the brighter tone. -->
+    <color name="mighty_glance_amber">#8A5300</color>
+    <color name="mighty_glance_amber_strong">#B86E00</color>
+    <color name="mighty_glance_wait">#FFA81F</color>
+    <color name="mighty_glance_wait_soft">#FFF3DE</color>
+    <color name="mighty_glance_wait_line">#F0CF95</color>
+    <color name="mighty_glance_on_wait">#3B2500</color>
+    <color name="mighty_glance_red">#B42318</color>
+    <color name="mighty_glance_red_soft">#FDE8E6</color>
+    <color name="mighty_glance_red_line">#F2B8B2</color>
+    <color name="mighty_glance_green">#1E9E5A</color>
+    <color name="mighty_glance_purple">#6B45D6</color>
 </resources>

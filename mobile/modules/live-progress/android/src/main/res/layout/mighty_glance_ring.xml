@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- MC-431 (option C): one account limit. The ring is blue, amber from 80%, and muted when the measurement is old (MC-432). -->
+<!-- MC-475 (layout H): one limit as a ring of what is left: blue, amber under 30%, red under 10%, muted when the
+     measurement is old (MC-432), a dashed empty ring when limits are not shared. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/glance_ring_cell"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
-    android:paddingStart="8dp"
     android:gravity="center_horizontal"
     android:orientation="vertical">
 
     <FrameLayout
-        android:layout_width="48dp"
-        android:layout_height="48dp">
+        android:layout_width="46dp"
+        android:layout_height="46dp">
         <ProgressBar
             android:id="@+id/glance_ring"
             style="?android:attr/progressBarStyleHorizontal"
@@ -30,6 +31,16 @@
             android:visibility="gone"
             android:importantForAccessibility="no" />
         <ProgressBar
+            android:id="@+id/glance_ring_low"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:indeterminate="false"
+            android:max="100"
+            android:progressDrawable="@drawable/mighty_glance_ring_red"
+            android:visibility="gone"
+            android:importantForAccessibility="no" />
+        <ProgressBar
             android:id="@+id/glance_ring_old"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
@@ -39,22 +50,26 @@
             android:progressDrawable="@drawable/mighty_glance_ring_old"
             android:visibility="gone"
             android:importantForAccessibility="no" />
+        <ImageView
+            android:id="@+id/glance_ring_off"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:src="@drawable/mighty_glance_ring_off"
+            android:visibility="gone"
+            android:importantForAccessibility="no" />
         <TextView
             android:id="@+id/glance_percent"
             style="@style/MightyGlanceLabel"
             android:layout_gravity="center"
+            android:ellipsize="none"
             android:textSize="12sp" />
     </FrameLayout>
 
     <TextView
         android:id="@+id/glance_label"
-        style="@style/MightyGlanceCaption"
+        style="@style/MightyGlanceLabel"
         android:layout_marginTop="2dp"
-        android:maxWidth="84dp"
-        android:textSize="10sp" />
-    <TextView
-        android:id="@+id/glance_reset"
-        style="@style/MightyGlanceCaption"
-        android:maxWidth="84dp"
-        android:textSize="10sp" />
+        android:maxWidth="96dp"
+        android:textColor="@color/mighty_glance_secondary"
+        android:textSize="11sp" />
 </LinearLayout>

@@ -25,6 +25,23 @@ class MightyLiveProgressModule : Module() {
       MightyHomeWidget.setSnapshot(context, json)
     }
 
+    // MC-475: the widget's layout, `limits` (the default), `rings` or `tasks`. False for an unknown name.
+    AsyncFunction("setHomeWidgetLayout") { layout: String ->
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      MightyHomeWidget.setLayout(context, layout)
+    }
+
+    Function("getHomeWidgetLayout") {
+      val context = appContext.reactContext ?: return@Function HomeWidgetViews.LIMITS
+      MightyHomeWidget.layout(context)
+    }
+
+    // MC-475: the refresh task calls this when it ends, also when nothing changed, so the widget stops saying "Updating…".
+    Function("endHomeWidgetRefresh") {
+      val context = appContext.reactContext ?: return@Function Unit
+      MightyHomeWidget.endRefresh(context)
+    }
+
     Function("isSupported") {
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
     }

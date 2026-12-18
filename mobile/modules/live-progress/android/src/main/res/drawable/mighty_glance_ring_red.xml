@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-475: a limit that is almost used up (under 10% left). The progress layer's level (0..10000) sweeps clockwise from the top. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@android:id/background">
+        <shape android:shape="ring" android:innerRadiusRatio="2.75" android:thicknessRatio="10" android:useLevel="false">
+            <solid android:color="@color/mighty_glance_track" />
+        </shape>
+    </item>
+    <item android:id="@android:id/progress">
+        <rotate android:fromDegrees="270" android:toDegrees="270" android:pivotX="50%" android:pivotY="50%">
+            <shape android:shape="ring" android:innerRadiusRatio="2.75" android:thicknessRatio="10" android:useLevel="true">
+                <solid android:color="@color/mighty_glance_red" />
+            </shape>
+        </rotate>
+    </item>
+</layer-list>

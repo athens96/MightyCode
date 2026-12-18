@@ -6,7 +6,7 @@
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:textColor">@color/mighty_glance_secondary</item>
-        <item name="android:textSize">11sp</item>
+        <item name="android:textSize">12sp</item>
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:includeFontPadding">false</item>
         <item name="android:maxLines">1</item>
@@ -16,33 +16,51 @@
 
     <style name="MightyGlanceLabel" parent="MightyGlanceCaption">
         <item name="android:textColor">@color/mighty_glance_text</item>
-        <item name="android:textSize">12sp</item>
+        <item name="android:textSize">13sp</item>
         <item name="android:textStyle">bold</item>
     </style>
 
     <style name="MightyGlanceNumber" parent="MightyGlanceLabel">
-        <item name="android:textSize">22sp</item>
-        <item name="android:layout_marginEnd">5dp</item>
+        <item name="android:textSize">30sp</item>
+        <item name="android:ellipsize">none</item>
     </style>
 
-    <!-- MC-431: one day in the last seven days' cost chart. -->
-    <style name="MightyGlanceBar">
-        <item name="android:layout_width">0dp</item>
-        <item name="android:layout_height">match_parent</item>
-        <item name="android:layout_weight">1</item>
-        <item name="android:layout_marginStart">2dp</item>
-        <item name="android:layout_marginEnd">2dp</item>
-        <item name="android:scaleType">fitXY</item>
-        <item name="android:src">@drawable/mighty_glance_bar</item>
-        <item name="android:importantForAccessibility">no</item>
+    <!-- MC-475: a blue "+ New request" button. -->
+    <style name="MightyGlanceButton" parent="MightyGlanceLabel">
+        <item name="android:minHeight">34dp</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:paddingBottom">3dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingEnd">14dp</item>
+        <item name="android:background">@drawable/mighty_glance_button</item>
+        <item name="android:textColor">@color/mighty_glance_on_blue</item>
+        <item name="android:ellipsize">none</item>
+    </style>
+
+    <!-- A small pill button: "Reply" on a waiting task, "How to" on the limits box. -->
+    <style name="MightyGlanceSmallButton" parent="MightyGlanceLabel">
+        <item name="android:minHeight">28dp</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:paddingBottom">3dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">11dp</item>
+        <item name="android:paddingEnd">11dp</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:ellipsize">none</item>
+    </style>
+
+    <style name="MightyGlanceLink" parent="MightyGlanceLabel">
+        <item name="android:textColor">@color/mighty_glance_blue</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:ellipsize">none</item>
     </style>
 
     <style name="MightyGlanceDivider">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">1dp</item>
-        <item name="android:background">@color/mighty_glance_line</item>
-        <item name="android:layout_marginTop">2dp</item>
-        <item name="android:layout_marginBottom">2dp</item>
+        <item name="android:src">@drawable/mighty_glance_divider</item>
+        <item name="android:scaleType">fitXY</item>
         <item name="android:importantForAccessibility">no</item>
     </style>
 </resources>

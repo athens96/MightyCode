@@ -5,7 +5,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application>
-        <!-- MC-418: launcher and system updates only. Taps go to the app, never to the progress actions. -->
+        <!-- MC-418: launcher and system updates only. Taps go to the app, never to the progress actions. MC-475: the refresh
+             button's broadcast is explicit, so the receiver stays unexported. -->
         <receiver
             android:name="dev.mightycode.liveprogress.MightyHomeWidget"
             android:label="@string/mighty_glance_name"
@@ -24,6 +25,11 @@
             android:exported="false" />
         <service
             android:name="dev.mightycode.liveprogress.LiveProgressActionService"
+            android:exported="false" />
+
+        <!-- MC-475: the home widget's refresh button. Only the widget's own broadcast starts it. -->
+        <service
+            android:name="dev.mightycode.liveprogress.HomeWidgetRefreshService"
             android:exported="false" />
     </application>
 </manifest>

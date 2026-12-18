@@ -12,9 +12,13 @@ import android.os.Bundle
 import android.util.AtomicFile
 import android.util.SizeF
 import android.widget.RemoteViews
+import com.facebook.react.HeadlessJsTaskService
 import java.io.File
 
-/** The home-screen surface for an already authorized summary. It never contacts a host or answers a request. */
+/**
+ * The home-screen surface for an already authorized summary. It never contacts a host or answers a request itself; its
+ * refresh button (MC-475) starts the app's headless task, which writes a new snapshot through [setSnapshot].
+ */
 class MightyHomeWidget : AppWidgetProvider() {
   override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
     redraw(context, manager)
@@ -29,18 +33,76 @@ class MightyHomeWidget : AppWidgetProvider() {
   }
 
   override fun onReceive(context: Context, intent: Intent) {
-    if (intent.action == REEVALUATE) redraw(context, AppWidgetManager.getInstance(context))
-    else super.onReceive(context, intent)
+    when (intent.action) {
+      REEVALUATE -> redraw(context, AppWidgetManager.getInstance(context))
+      REFRESH -> refresh(context)
+      else -> super.onReceive(context, intent)
+    }
   }
 
   companion object {
     private const val REEVALUATE = "dev.mightycode.liveprogress.GLANCE_AGE"
+    /** MC-475: the header's refresh button. Only the widget's own PendingIntent sends it (the receiver is not exported). */
+    const val REFRESH = "dev.mightycode.liveprogress.GLANCE_REFRESH"
+    const val REFRESH_REQUEST = 1
+    /** How long the pill says "Updating…" at most; the task itself stops after [HomeWidgetRefreshService]'s 40 s. */
+    const val REFRESH_MS = 45_000L
+    private const val PREFS = "mighty-glance"
+    private const val LAYOUT = "layout"
+    private const val REFRESHING = "refreshingUntil"
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** The layout the user picked: `limits` (the default), `rings` or `tasks`. */
+    fun layout(context: Context): String =
+      prefs(context).getString(LAYOUT, null)?.takeIf { it in HomeWidgetViews.STYLES } ?: HomeWidgetViews.LIMITS
+
+    /** Saves the layout and redraws every widget. An unknown name changes nothing. */
+    fun setLayout(context: Context, value: String): Boolean {
+      if (value !in HomeWidgetViews.STYLES) return false
+      prefs(context).edit().putString(LAYOUT, value).apply()
+      redraw(context, AppWidgetManager.getInstance(context))
+      return true
+    }
+
+    private fun refreshingUntil(context: Context) = prefs(context).getLong(REFRESHING, 0L)
+
+    /**
+     * The refresh button: say "Updating…", then run the app's headless task, which reads the computers again and calls
+     * [setSnapshot] (or [endRefresh] when nothing changed). A second tap while it runs does nothing.
+     */
+    @Synchronized
+    fun refresh(context: Context) {
+      val now = System.currentTimeMillis()
+      if (refreshingUntil(context) > now) return
+      prefs(context).edit().putLong(REFRESHING, now + REFRESH_MS).apply()
+      val manager = AppWidgetManager.getInstance(context)
+      redraw(context, manager)
+      try {
+        if (context.startService(Intent(context, HomeWidgetRefreshService::class.java)) != null) {
+          HeadlessJsTaskService.acquireWakeLockNow(context)
+          return
+        }
+      } catch (_: IllegalStateException) {
+        // Not allowed to start from the background right now: the pill goes back to the last update time.
+      } catch (_: SecurityException) {
+      }
+      endRefresh(context)
+    }
+
+    /** The refresh is over, with or without a new snapshot. */
+    @Synchronized
+    fun endRefresh(context: Context) {
+      prefs(context).edit().remove(REFRESHING).apply()
+      redraw(context, AppWidgetManager.getInstance(context))
+    }
 
     private fun cache(context: Context) =
       AtomicFile(File(context.noBackupFilesDir, "mighty-glance-v1.json"))
 
     @Synchronized
     fun setSnapshot(context: Context, json: String?): Boolean {
+      prefs(context).edit().remove(REFRESHING).apply()
       val snapshot = json?.let(HomeSnapshot::decode)
       val file = cache(context)
       val saved = try {
@@ -83,16 +145,17 @@ class MightyHomeWidget : AppWidgetProvider() {
       val ids = manager.getAppWidgetIds(ComponentName(context, MightyHomeWidget::class.java))
       if (ids.isEmpty()) return true
       val now = System.currentTimeMillis()
-      val widget = HomeWidgetViews(context, snapshot, now)
+      val until = refreshingUntil(context).takeIf { it > now }
+      val widget = HomeWidgetViews(context, snapshot, now, layout(context), until != null)
       val scale = context.resources.configuration.fontScale
       var success = true
       for (id in ids) {
         try {
           val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // The launcher can swap layouts even when the application isn't running. Keep the
-            // matrix below Android's maximum of 16 and preserve both widths in each height tier.
+            // matrix within Android's maximum of 16 and preserve both widths in each height tier.
             RemoteViews(buildMap {
-              for (height in listOf(100, 110, 128, 250, 288, 316)) {
+              for (height in listOf(100, 110, 128, 160, 200, 250, 288, 316)) {
                 for (width in listOf(200, HomeWidgetViews.WIDE)) {
                   put(SizeF(width.toFloat(), height.toFloat()), widget.render(height, scale, width))
                 }
@@ -113,11 +176,12 @@ class MightyHomeWidget : AppWidgetProvider() {
           runCatching { manager.updateAppWidget(id, HomeWidgetViews(context, null, now).render(128, scale)) }
         }
       }
-      schedule(context, snapshot?.nextChange(now))
+      // The ages and resets move on, a low limit counts down, and "Updating…" ends even when the task never answers.
+      schedule(context, listOfNotNull(snapshot?.nextChange(now), HomeWidgetViews.nextTick(snapshot, now), until).minOrNull())
       return success
     }
 
-    /** Only age existing data. This is an inexact, non-waking alarm, never a polling loop. */
+    /** Only age existing data or end a refresh. This is an inexact, non-waking alarm, never a polling loop. */
     private fun schedule(context: Context, at: Long?) {
       val alarm = context.getSystemService(AlarmManager::class.java) ?: return
       val intent = Intent(context, MightyHomeWidget::class.java).setAction(REEVALUATE)

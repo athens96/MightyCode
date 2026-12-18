@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-475: the remaining part of a limit. The image level (0..10000) sets how much of the track it fills from the start. -->
+<clip xmlns:android="http://schemas.android.com/apk/res/android" android:clipOrientation="horizontal" android:gravity="left">
+    <shape>
+        <corners android:radius="3dp" />
+        <solid android:color="@color/mighty_glance_red" />
+    </shape>
+</clip>

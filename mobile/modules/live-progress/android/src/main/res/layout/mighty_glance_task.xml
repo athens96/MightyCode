@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- MC-475: one task. A small dot gives its state (amber: waiting for a reply) and kind; no stripe along the edge. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/glance_task"
     android:layout_width="match_parent"
-    android:layout_height="40dp"
+    android:layout_height="wrap_content"
+    android:minHeight="40dp"
     android:orientation="horizontal"
     android:gravity="center_vertical">
 
     <ImageView
-        android:id="@+id/glance_task_icon"
-        android:layout_width="20dp"
-        android:layout_height="20dp"
-        android:layout_marginEnd="8dp"
+        android:id="@+id/glance_task_dot"
+        android:layout_width="8dp"
+        android:layout_height="8dp"
+        android:layout_marginEnd="9dp"
         android:importantForAccessibility="no" />
 
     <LinearLayout
@@ -21,14 +23,21 @@
         <TextView
             android:id="@+id/glance_title"
             style="@style/MightyGlanceLabel"
-            android:textSize="13sp" />
+            android:textSize="14sp" />
         <TextView
-            android:id="@+id/glance_host"
-            style="@style/MightyGlanceCaption" />
+            android:id="@+id/glance_sub"
+            style="@style/MightyGlanceCaption"
+            android:layout_marginTop="1dp"
+            android:textSize="11sp" />
     </LinearLayout>
 
     <TextView
-        android:id="@+id/glance_status"
-        style="@style/MightyGlanceCaption"
-        android:layout_marginStart="4dp" />
+        android:id="@+id/glance_answer"
+        android:importantForAccessibility="yes"
+        style="@style/MightyGlanceSmallButton"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/mighty_glance_button_wait"
+        android:textColor="@color/mighty_glance_on_wait"
+        android:text="@string/mighty_glance_answer"
+        android:visibility="gone" />
 </LinearLayout>

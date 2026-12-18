@@ -92,9 +92,10 @@ Windows PC でも同じです。ただし接続が遮断されないよう、Win
 ## ホーム画面で作業と使用量を確認する {#glance}
 コンピューターを接続し、スマートフォンの {{ui:phone.tabs.dashboard}} タブで {{ui:glanceMobile.short}} を開きます。iPhone と Android では、ホーム画面のウィジェット一覧から Mighty Code の中サイズまたは大サイズを追加できます。
 
-- {{ui:glanceMobile.tasks}} には応答したコンピューターの会話、ボット、ループが並びます。確認が必要な作業が先頭に来ます。一つの作業に質問や承認待ちが複数あっても 1 件と数えます。大サイズのウィジェットで作業をタップすると、アプリが現在の状態とアクセス権を確認してから開きます。承認はアプリで行います。
-- {{ui:glanceMobile.usage}} でモデル別のトークン数とアカウントの上限を確認できます。今日の使用量はコンピューターの日付とタイムゾーンが同じ場合だけ合計します。アカウントの上限は各コンピューターの {{ui:settings.remote.phoneTab}} で共有を有効にしてください。同じアカウントを複数のコンピューターで使うと、同じ上限がそれぞれに表示されることがあります。
-- ウィジェットにはアプリが最後に確認した情報が表示されます。15 分経つと古い情報であることを示し、1 時間経つと作業を非表示にします。アプリで {{ui:glanceMobile.short}} を開き、下に引いて更新します。
+- ウィジェットには残りの上限と作業が表示されます。Android では {{ui:phone.settings.title}} → {{ui:glanceMobile.widget}} → {{ui:glanceMobile.layout}} で {{ui:glanceMobile.layoutLimits}}、{{ui:glanceMobile.layoutRings}}、{{ui:glanceMobile.layoutTasks}} から選べます。
+- ウィジェットのどこをタップしたかで、アプリの{{ui:glanceMobile.nowTitle}}画面で開く場所が変わります。作業をタップするとその作業のシートが、{{ui:glanceMobile.answer}}をタップすると返信を書くシートが、上限をタップすると{{ui:glanceMobile.limitsTitle}}が開きます。承認と質問はシートでそのまま回答できます。プランの承認など会話画面が必要な依頼は{{ui:glanceMobile.openTask}}で開きます。アプリは作業を開く前に状態と権限を確認し直します。
+- {{ui:glanceMobile.nowTitle}}画面には上から、パソコン、回答が必要な作業、{{ui:glanceMobile.limitsTitle}}、実行中の作業が並び、今日の使用量は一番下の{{ui:glanceMobile.usageMore}}で見られます。今日の使用量は、パソコンの日付とタイムゾーンが同じときだけ合計します。アカウントの上限は、各パソコンの{{ui:settings.remote.phoneTab}}で共有をオンにしてください。同じアカウントを複数のパソコンで使うと、それぞれに同じ上限が表示されることがあります。
+- ウィジェットには最後に確認した内容が表示されます。Android ではウィジェット右上の ↻ をタップすると、アプリを開かずにパソコンに問い合わせて更新します。15 分たつと時刻がオレンジ色になり、1 時間たつと作業が非表示になります。アプリでは{{ui:glanceMobile.nowTitle}}画面の ↻ をタップするか、下に引いて更新してください。
 
 初期設定では名前は非表示です。スマートフォンの {{ui:phone.settings.title}} → {{ui:glanceMobile.widget}} で {{ui:glanceMobile.showNames}} をオンにすると、作業の行のタイトルにその作業がしていること（依頼のタイトルやループのタイトル）を表示し、自分で付けた作業名・ボット名・ワークスペース名とコンピューター名はその下の行に表示します。パス、アドレス、秘密情報のように見える文字列は表示されず、代わりに名前がタイトルになります。
 

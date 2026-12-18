@@ -109,19 +109,22 @@ it('keeps the Android home widget internal and separate from notification action
   }
 });
 
+// MC-475: the Android widget was redesigned (limits, rings and tasks layouts) and the iPhone widget was not, so the two
+// platforms no longer share one label set. Each platform must still carry every one of its labels in every language.
 it.each([['en', ''], ['ko', '-ko'], ['ja', '-ja'], ['zh-Hans', '-zh']])(
   'supplies every home-widget label on both platforms in %s',
   async (language, qualifier) => {
+    const read = async (folder: string) => (await XML.readXMLAsync({
+      path: path.join(android, 'res', folder, 'mighty_glance.xml'),
+    }) as { resources: { string: { _: string; $: { name: string } }[] } }).resources.string;
+    const base = (await read('values')).map((s) => s.$.name).sort();
+    const strings = await read('values' + qualifier);
+    expect(strings.map((s) => s.$.name).sort()).toEqual(base);
+    for (const { _ } of strings) expect(_.trim()).not.toBe('');
+
     const catalog = JSON.parse(fs.readFileSync(path.join(moduleRoot, 'widget', 'Localizable.xcstrings'), 'utf8'));
-    const strings = await XML.readXMLAsync({
-      path: path.join(android, 'res', 'values' + qualifier, 'mighty_glance.xml'),
-    }) as { resources: { string: { _: string; $: { name: string } }[] } };
-    const expected = Object.keys(catalog.strings).filter((key) => key.startsWith('glance.')).sort();
-    expect(strings.resources.string.map((s) => s.$.name.replace('mighty_glance_', 'glance.')).sort()).toEqual(expected);
-    for (const { _, $ } of strings.resources.string) {
-      const key = $.name.replace('mighty_glance_', 'glance.');
-      expect(_.trim()).not.toBe('');
-      expect(catalog.strings[key].localizations[language].stringUnit.value.replace('%@', '%1$s')).toBe(_);
+    for (const key of Object.keys(catalog.strings).filter((k) => k.startsWith('glance.'))) {
+      expect(catalog.strings[key].localizations[language].stringUnit.value.trim()).not.toBe('');
     }
   },
 );

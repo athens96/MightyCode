@@ -4,7 +4,9 @@ import { router } from 'expo-router';
 import Constants from 'expo-constants';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SettingRow, SettingSwitch, SettingsSection } from '@/components/settings-rows';
+import { PickerSheet } from '@/components/sheets';
 import { glanceSettings } from '@/lib/glance/settings';
+import { WIDGET_LAYOUTS, widgetLayout, type WidgetLayout } from '@/lib/glance/widget-layout';
 import { t } from '@/lib/i18n';
 import { showToast } from '@/store/toast';
 import { isLiveActivitySupported } from '@/lib/push/live-activity';
@@ -17,6 +19,13 @@ import { stopMobileReadAloud } from '@/lib/read-aloud';
 import { tabSettings } from '@/lib/tab-settings';
 import { mobileVoiceSettings } from '@/lib/voice-settings';
 import { layout, spacing, useStyles, type Palette } from '@/theme';
+
+/** MC-475: the home widget's layouts, in the order the picker lists them. */
+const LAYOUT_LABEL: Record<WidgetLayout, string> = {
+  limits: 'glanceMobile.layoutLimits',
+  rings: 'glanceMobile.layoutRings',
+  tasks: 'glanceMobile.layoutTasks',
+};
 
 const KIND_LABEL: Record<PushKind, string> = {
   completed: 'phone.settings.kind.completed',
@@ -55,6 +64,8 @@ export default function SettingsScreen() {
   const settings = useSyncExternalStore(pushSettings.subscribe, pushSettings.get);
   const liveProgress = useSyncExternalStore(liveProgressSettings.subscribe, liveProgressSettings.get);
   const showNames = useSyncExternalStore(glanceSettings.subscribe, glanceSettings.get);
+  const layoutChoice = useSyncExternalStore(widgetLayout.subscribe, widgetLayout.get);
+  const [layoutPicker, setLayoutPicker] = useState(false);
   const tabs = useSyncExternalStore(tabSettings.subscribe, tabSettings.get);
   const voice = useSyncExternalStore(mobileVoiceSettings.subscribe, mobileVoiceSettings.get);
   const [allowed, setAllowed] = useState(true);
@@ -140,6 +151,13 @@ export default function SettingsScreen() {
       </SettingsSection>
       <SettingsSection title={t('glanceMobile.widget')} footnote={t('glanceMobile.widgetHint')}>
         <SettingRow label={t('glanceMobile.title')} onPress={() => router.push('/glance')} />
+        {widgetLayout.supported ? (
+          <SettingRow
+            label={t('glanceMobile.layout')}
+            value={t(LAYOUT_LABEL[layoutChoice])}
+            onPress={() => setLayoutPicker(true)}
+          />
+        ) : null}
         <SettingSwitch
           label={t('glanceMobile.showNames')}
           caption={t('glanceMobile.namesHint')}
@@ -149,6 +167,19 @@ export default function SettingsScreen() {
           }}
         />
       </SettingsSection>
+      <PickerSheet
+        visible={layoutPicker}
+        title={t('glanceMobile.layout')}
+        note={t('glanceMobile.layoutHint')}
+        options={WIDGET_LAYOUTS.map((id) => ({ id, label: t(LAYOUT_LABEL[id]) }))}
+        selectedId={layoutChoice}
+        busy={false}
+        locked={false}
+        onSelect={(id) => {
+          void widgetLayout.set(id as WidgetLayout).catch(() => showToast(t('glanceMobile.saveError'), 'error'));
+        }}
+        onClose={() => setLayoutPicker(false)}
+      />
       <SettingsSection title={t('phone.settings.tabs')}>
         <SettingSwitch
           label={t('phone.settings.showBots')}

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- MC-436 (option C2): the header's connection count as a small outlined chip, as in the MC-431 mockup. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <corners android:radius="10dp" />
+    <solid android:color="@color/mighty_glance_surface" />
     <stroke android:width="1dp" android:color="@color/mighty_glance_line" />
+    <corners android:radius="13dp" />
 </shape>

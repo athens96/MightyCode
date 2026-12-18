@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-475 (layout I): one limit as a slim box: what is left and a thin bar. Red tint under 10%. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/glance_limit"
+    android:layout_width="0dp"
+    android:layout_height="wrap_content"
+    android:layout_weight="1"
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="6dp"
+    android:paddingBottom="7dp"
+    android:background="@drawable/mighty_glance_box"
+    android:orientation="vertical">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+        <TextView
+            android:id="@+id/glance_label"
+            style="@style/MightyGlanceCaption"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:textSize="11sp" />
+        <TextView
+            android:id="@+id/glance_percent"
+            style="@style/MightyGlanceLabel"
+            android:layout_marginStart="4dp"
+            android:textSize="15sp"
+            android:ellipsize="none" />
+    </LinearLayout>
+    <FrameLayout
+        android:id="@+id/glance_bar_box"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_marginTop="4dp">
+        <ImageView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:src="@drawable/mighty_glance_bar_track"
+            android:importantForAccessibility="no" />
+        <ImageView
+            android:id="@+id/glance_bar"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:importantForAccessibility="no" />
+    </FrameLayout>
+</LinearLayout>

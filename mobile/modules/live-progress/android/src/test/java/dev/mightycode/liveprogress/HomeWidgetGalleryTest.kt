@@ -19,8 +19,9 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /**
- * Draws the widget to PNG files for a design review: short and long text, few and many tasks, every common size.
- * Runs only when WIDGET_GALLERY names an output folder, e.g.
+ * Draws the three widget layouts (MC-475) to PNG files for a design review: idle with limits off, busy with limits
+ * shared, a low limit with an old snapshot, many long tasks, every common size. Runs only when WIDGET_GALLERY names an
+ * output folder, e.g.
  * WIDGET_GALLERY=/tmp/gallery ./gradlew :live-progress:testDebugUnitTest --tests '*HomeWidgetGalleryTest*'
  */
 @RunWith(RobolectricTestRunner::class)
@@ -35,26 +36,43 @@ class HomeWidgetGalleryTest {
     JSONObject().put("key", key).put("title", title ?: JSONObject.NULL).put("host", host ?: JSONObject.NULL)
       .put("waiting", waiting).put("kind", kind)
 
-  private val cases: List<Pair<String, HomeSnapshot>> by lazy {
+  private fun limits(fiveHours: Double, weekly: Double, at: Long, resets: Long) = JSONArray()
+    .put(JSONObject().put("label", "Claude").put("period", "5h").put("usedPercent", fiveHours).put("measuredAt", at).put("resetsAt", resets))
+    .put(JSONObject().put("label", "Claude").put("period", "7d").put("usedPercent", weekly).put("measuredAt", at)
+      .put("resetsAt", at + 3 * 86_400_000L))
+
+  /** Each case with the moment it is drawn at. */
+  private val cases: List<Triple<String, HomeSnapshot, Long>> by lazy {
+    val at = 1_700_000_000_000L
     listOf(
-      "normal" to data {},
-      "few" to data {
-        put("active", 1); put("needsAttention", 0); put("cost", 0.42); put("tokens", 3100)
-        put("week", JSONArray(listOf(0, 0.3, 0, 1.2, 0, 0.1, 0.42)))
-        put("models", JSONArray().put(JSONObject().put("label", "Haiku").put("tokens", 3100).put("cost", 0.42)))
-        put("modelCount", 1)
-        put("tasks", JSONArray().put(task("Few_1234567", "Fix", "Mac", false, "session")))
-      },
-      "many" to data {
-        put("active", 14); put("needsAttention", 4); put("cost", 1234.56); put("tokens", 98_700_000)
-        put("connected", 3); put("totalHosts", 4)
+      Triple("idle", data {
+        put("active", 0); put("needsAttention", 0); put("tasks", JSONArray()); put("connected", 1)
+        put("quotaState", "private"); put("quotas", JSONArray())
+      }, at),
+      Triple("busy", data {
+        put("active", 4)
+        put("quotas", limits(62.0, 38.0, at, at + 83 * 60_000L))
         put(
-          "models",
+          "tasks",
           JSONArray()
-            .put(JSONObject().put("label", "Claude Opus 5.5 (1M context)").put("tokens", 70_000_000).put("cost", 1100.2))
-            .put(JSONObject().put("label", "GPT-6.3 Codex High Reasoning").put("tokens", 28_700_000).put("cost", 134.36)),
+            .put(task("Busy_000001", "로그인 화면 다크 모드 색 고치기", "MacBook Pro", true, "session"))
+            .put(task("Busy_000002", "MC-470 릴리즈 노트 네 언어로 쓰기", "MacBook Pro", false, "session"))
+            .put(task("Busy_000003", "테스트가 통과할 때까지 고치기", "MacBook Pro", false, "loop"))
+            .put(task("Busy_000004", "주간 사용량 리포트", "Windows PC", false, "bot")),
         )
-        put("modelCount", 4)
+      }, at),
+      Triple("low", data {
+        put("active", 2)
+        put("quotas", limits(93.0, 79.0, at, at + 63 * 60_000L))
+        put(
+          "tasks",
+          JSONArray()
+            .put(task("Low_0000001", "결제 웹훅 재시도 로직 추가", "MacBook Pro", true, "session"))
+            .put(task("Low_0000002", "테스트가 통과할 때까지 고치기", "MacBook Pro", false, "loop")),
+        )
+      }, at + 25 * 60_000L),
+      Triple("many", data {
+        put("active", 14); put("needsAttention", 4); put("connected", 3); put("totalHosts", 4)
         put(
           "tasks",
           JSONArray()
@@ -64,13 +82,11 @@ class HomeWidgetGalleryTest {
             .put(task("Many_000004", null, null, false, "session"))
             .put(task("Many_000005", "Docs", "PC", false, "loop")),
         )
-      },
-      "off" to data { put("quotaState", "private"); put("quotas", JSONArray()) },
-      "idle" to data { put("active", 0); put("needsAttention", 0); put("tasks", JSONArray()) },
+      }, at),
     )
   }
 
-  private val sizes = listOf(230 to 110, 250 to 124, 320 to 180, 230 to 250, 320 to 250, 320 to 316, 320 to 440)
+  private val sizes = listOf(230 to 110, 250 to 124, 320 to 180, 230 to 250, 359 to 298, 320 to 316, 320 to 440)
 
   @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun drawTheGallery() {
@@ -79,10 +95,10 @@ class HomeWidgetGalleryTest {
     val dir = File(out!!).apply { mkdirs() }
     for (locale in listOf("ko-rKR", "en", "ja-rJP")) for (theme in listOf("notnight", "night")) {
       RuntimeEnvironment.setQualifiers("$locale-$theme-xhdpi")
-      for ((name, value) in cases) for ((width, height) in sizes) {
-        if (theme == "night" && name != "normal" && name != "off") continue
+      for (style in HomeWidgetViews.STYLES) for ((name, value, at) in cases) for ((width, height) in sizes) {
+        if (theme == "night" && name != "busy") continue
         val density = app.resources.displayMetrics.density
-        val view = HomeWidgetViews(app, value, value.updatedAt).render(height, 1f, width).apply(app, FrameLayout(app))
+        val view = HomeWidgetViews(app, value, at, style).render(height, 1f, width).apply(app, FrameLayout(app))
         val w = (width * density).roundToInt()
         val h = (height * density).roundToInt()
         view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
@@ -91,7 +107,7 @@ class HomeWidgetGalleryTest {
         val canvas = Canvas(bitmap)
         canvas.drawColor(if (theme == "night") Color.rgb(40, 44, 52) else Color.rgb(205, 214, 226))
         view.draw(canvas)
-        File(dir, "${locale.take(2)}-$theme-$name-${width}x$height.png").outputStream().use {
+        File(dir, "${locale.take(2)}-$theme-$style-$name-${width}x$height.png").outputStream().use {
           bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
       }
