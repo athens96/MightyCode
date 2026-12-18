@@ -13,6 +13,7 @@
 // A guard kept through a match or if-let body has called out (host.view(), a redraw, Tauri's main thread) while held: bind first.
 #![deny(clippy::significant_drop_in_scrutinee)]
 
+mod account_switch;
 mod accounts;
 mod advisor;
 mod agent_context;

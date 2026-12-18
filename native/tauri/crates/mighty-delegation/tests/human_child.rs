@@ -641,27 +641,21 @@ mod git {
         .await;
 
         Box::pin(async {
-            // Human and agent children each have their own cap of three.
+            // MC-485: neither the human's nor the agent's children have a cap.
             let agents =
                 DelegationFile::of(["a", "b", "c"].iter().map(|id| open_child(id, false)).collect(), vec![], vec![], vec![], vec![]);
             let fixture = make(Some(1), Some(agents), "acceptEdits", "claude", 50_000_000_000, true).await;
             let child = started(fixture.send("One of mine.", "parent", false).await);
+            let fourth = fixture.call("delegate", &[("task", "One more."), ("mode", "plan")]).await.child.expect("a fourth agent child");
             assert!(
-                fixture.wait_for(&child.id, ChildState::Running).await
-                    && fixture.call("delegate", &[("task", "One more."), ("mode", "plan")]).await
-                        == DelegationResponse::refusal(DelegationReasonCode::WidthCap),
-                "three agent children leave room for the human's"
+                fixture.wait_for(&child.id, ChildState::Running).await && fixture.wait_for(&fourth.id, ChildState::Running).await,
+                "three agent children leave room for the human's and for a fourth of the agent's"
             );
             let humans =
                 DelegationFile::of(["a", "b", "c"].iter().map(|id| open_child(id, true)).collect(), vec![], vec![], vec![], vec![]);
             let fixture = make(Some(1), Some(humans), "acceptEdits", "claude", 50_000_000_000, true).await;
-            let bytes = fixture.bytes();
-            assert_eq!(
-                fixture.send("One more.", "parent", false).await,
-                HumanChildStart::Refused(DelegationReasonCode::WidthCap),
-                "a fourth of the human's is refused"
-            );
-            fixture.nothing_made(&bytes, true).await;
+            let fourth = started(fixture.send("One more.", "parent", false).await);
+            assert!(fixture.wait_for(&fourth.id, ChildState::Running).await, "a fourth of the human's starts");
             let delegated = fixture
                 .call("delegate", &[("task", "Split this."), ("mode", "plan")])
                 .await
@@ -799,11 +793,8 @@ mod git {
                 HumanChildStart::Refused(DelegationReasonCode::WidthCap),
                 "a fifth compare child is refused"
             );
-            assert_eq!(
-                fixture.send("One more.", "parent", false).await,
-                HumanChildStart::Refused(DelegationReasonCode::WidthCap),
-                "the human's own cap is still three"
-            );
+            let mine = started(fixture.send("One more.", "parent", false).await);
+            assert!(fixture.wait_for(&mine.id, ChildState::Running).await, "the human's own children have no cap (MC-485)");
             let saved = fixture.store().load().unwrap();
             assert!(
                 ids.iter().all(|id| saved.child(id).and_then(|c| c.compare_group.as_deref()) == Some("g")),

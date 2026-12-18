@@ -202,8 +202,6 @@ pub enum DelegationChildBlock {
     SignedOut,
     /// No mode of the agent, no wider than the parent's, lets its child change files.
     NoMode,
-    /// The parent has its 3 open children the human started.
-    Cap,
 }
 
 /// `DelegationChildChoice`: one agent the composer's worktree button offers. `mode`: the mode the child would start in; `blocked`: None
@@ -215,17 +213,16 @@ pub struct DelegationChildChoice {
     pub blocked: Option<DelegationChildBlock>,
 }
 
-/// `HumanChildChoices`: what the worktree button's menu offers on a `parent` pane in `parent_mode` with `open_human_children` open
-/// children the human started — one row per agent (Claude, Codex, Antigravity), each saying why it cannot run: the agent's CLI (never
-/// asked for the parent's own agent, whose run is going), no mode in which its child could change files, or the cap.
+/// `HumanChildChoices`: what the worktree button's menu offers on a `parent` pane in `parent_mode` — one row per agent (Claude, Codex,
+/// Antigravity), each saying why it cannot run: the agent's CLI (never asked for the parent's own agent, whose run is going) or no mode
+/// in which its child could change files. MC-485: the open children the human started have no cap.
 pub fn human_child_choices(
     parent: &str,
     parent_mode: &str,
     plan_first: bool,
-    open_human_children: usize,
     availability: impl Fn(&str) -> DelegationAgentAvailability,
 ) -> Vec<DelegationChildChoice> {
-    human_child_choices_with(parent, parent_mode, plan_first, open_human_children, availability, |_| None)
+    human_child_choices_with(parent, parent_mode, plan_first, availability, |_| None)
 }
 
 /// [`human_child_choices`] with each agent's `latest` mode (MC-76, [`human_child_mode_with`]).
@@ -233,7 +230,6 @@ pub fn human_child_choices_with(
     parent: &str,
     parent_mode: &str,
     plan_first: bool,
-    open_human_children: usize,
     availability: impl Fn(&str) -> DelegationAgentAvailability,
     latest: impl Fn(&str) -> Option<String>,
 ) -> Vec<DelegationChildChoice> {
@@ -246,9 +242,6 @@ pub fn human_child_choices_with(
                 DelegationAgentAvailability::NotInstalled => Some(DelegationChildBlock::NotInstalled),
                 DelegationAgentAvailability::SignedOut => Some(DelegationChildBlock::SignedOut),
                 DelegationAgentAvailability::Ready if mode.is_none() => Some(DelegationChildBlock::NoMode),
-                DelegationAgentAvailability::Ready if open_human_children >= crate::coordinator::MAXIMUM_OPEN_CHILDREN => {
-                    Some(DelegationChildBlock::Cap)
-                }
                 DelegationAgentAvailability::Ready => None,
             };
             DelegationChildChoice { agent: agent.to_string(), mode, blocked }

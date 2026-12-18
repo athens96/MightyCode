@@ -1320,6 +1320,26 @@ pub fn rename_bot(host: &Arc<Host>, old: &str, new: &str) {
     }
 }
 
+/// MC-483: the bot `handle` is gone (its pane closed): the app's own schedules and triggers sent to it go too, so none keeps firing
+/// at a bot that is not there (a `.mighty.yaml` job keeps what its file says). The names dropped, as `(workspace, trigger, name)`.
+pub fn forget_bot(host: &Arc<Host>, handle: &str) -> Vec<(String, bool, String)> {
+    let key = PaneBot::key(handle);
+    let dropped: Vec<(String, bool, String)> = {
+        let mut settings = lock(&automation().settings);
+        settings
+            .workspaces
+            .iter_mut()
+            .flat_map(|(workspace, jobs)| jobs.drop_bot(&key).into_iter().map(|(trigger, name)| (workspace.clone(), trigger, name)))
+            .collect()
+    };
+    if !dropped.is_empty() {
+        let names: Vec<&str> = dropped.iter().map(|(_, _, name)| name.as_str()).collect();
+        host.log.line(&format!("automation: @{} is gone, its jobs removed: {}", key, names.join(", ")));
+        settings_changed(host);
+    }
+    dropped
+}
+
 /// What the bot `handle` spent today (local day).
 pub fn bot_spent_today(handle: &str) -> f64 {
     let day = Local::now().date_naive().format("%Y-%m-%d").to_string();

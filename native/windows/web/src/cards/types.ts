@@ -188,6 +188,14 @@ export interface StatusLineCard {
   label: string;
 }
 
+/** MC-426: Claude Code stopped before a conversation another sign-in began went on; the buttons send `accountSwitchAction`. */
+export interface AccountSwitchCard {
+  kind: 'accountSwitch';
+  title: string;
+  lines: string[];
+  note?: string;
+}
+
 export type Card =
   | NextActionsCard
   | PlanHistoryCard
@@ -198,4 +206,5 @@ export type Card =
   | AntigravityCard
   | TerminalPromptCard
   | LoginCard
-  | StatusLineCard;
+  | StatusLineCard
+  | AccountSwitchCard;

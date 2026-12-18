@@ -623,14 +623,11 @@ impl DelegationApp {
     /// names the mode its last-used pane is in, which its child starts in.
     pub fn worktree_child_choices(&self, session: &RunSession, plan_first: bool) -> Vec<DelegationChildChoice> {
         let mode = session.settings.as_ref().map(|s| s.permission_mode.clone()).unwrap_or_default();
-        // MC-45: a compare run's children have their own cap and leave the menu's room alone.
-        let open = self.open_children(session.id(), ChildKind::Human);
         let snapshot = self.snapshot();
         providers::human_child_choices_with(
             session.provider(),
             &mode,
             plan_first,
-            open,
             |provider| self.window.agent_availability(provider),
             |provider| latest_mode(&snapshot, session, provider),
         )
@@ -641,7 +638,7 @@ impl DelegationApp {
     pub fn compare_child_choices(&self, session: &RunSession, plan_first: bool) -> (Vec<DelegationChildChoice>, usize) {
         let mode = session.settings.as_ref().map(|s| s.permission_mode.clone()).unwrap_or_default();
         let choices =
-            providers::human_child_choices(session.provider(), &mode, plan_first, 0, |provider| self.window.agent_availability(provider));
+            providers::human_child_choices(session.provider(), &mode, plan_first, |provider| self.window.agent_availability(provider));
         (choices, self.open_children(session.id(), ChildKind::Compare))
     }
 

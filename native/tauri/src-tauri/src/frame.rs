@@ -381,7 +381,8 @@ pub(crate) async fn close_session(host: &Arc<Host>, id: &str) -> Result<(), Stri
         return Err(error.to_string());
     }
     let closed = host.view().snapshot.session(id).cloned();
-    let was_bot = closed.as_ref().is_some_and(|p| p.bot.is_some());
+    let bot_handle = closed.as_ref().and_then(|p| p.bot.as_ref()).map(|b| b.handle.clone());
+    let was_bot = bot_handle.is_some();
     // MC-344: summarised before the pane goes, while a cold pane's body file is still on disk.
     if let Some(pane) = closed.as_ref() {
         crate::bot_memory_index::sessions::capture(host, pane);
@@ -392,6 +393,12 @@ pub(crate) async fn close_session(host: &Arc<Host>, id: &str) -> Result<(), Stri
     crate::pane_worktree::after_close(host, id, closed).await;
     // MC-33: the pane's port forwards go with it.
     crate::ssh::forward::close(host, id, None).await;
+    // MC-483: the closed bot's own schedules and triggers go with it, unless another pane still answers to its name.
+    if let Some(handle) = bot_handle
+        && host.view().snapshot.bot_pane(&handle).is_none()
+    {
+        crate::automation::forget_bot(host, &handle);
+    }
     // MC-178: stop watchers belonging to a deleted bot immediately.
     if was_bot {
         crate::automation::triggers::sync(host).await;

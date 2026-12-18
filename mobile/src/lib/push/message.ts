@@ -93,6 +93,8 @@ export interface PushMessage {
   progress?: PushProgress;
   /** On a completed or failed result only (MC-284); absent from older hosts. */
   changes?: PushChanges;
+  /** MC-433: the computer's summary for the home-screen widget (checked where it is used); absent from older hosts. */
+  widget?: Record<string, unknown>;
   at: string;
 }
 
@@ -108,6 +110,8 @@ export interface LivePushMessage {
   summary: string;
   sessionId: string;
   progress: PushProgress;
+  /** MC-433: as on an alert. */
+  widget?: Record<string, unknown>;
   at: string;
 }
 
@@ -250,7 +254,10 @@ export function parseAnyPushMessage(bytes: Uint8Array): AnyPushMessage | null {
     if ('permission' in m) return null;
     const progress = parsePushProgress(m['progress']);
     if (!progress) return null;
-    return { ...common, kind: PUSH_PROGRESS_KIND, progress };
+    const live: LivePushMessage = { ...common, kind: PUSH_PROGRESS_KIND, progress };
+    const widget = record(m['widget']);
+    if (widget) live.widget = widget;
+    return live;
   }
 
   if (!PUSH_KINDS.includes(m['kind'] as PushKind)) return null;
@@ -270,6 +277,8 @@ export function parseAnyPushMessage(bytes: Uint8Array): AnyPushMessage | null {
     const changes = parsePushChanges(m['changes']);
     if (changes !== undefined) message.changes = changes;
   }
+  const widget = record(m['widget']);
+  if (widget) message.widget = widget;
   return message;
 }
 

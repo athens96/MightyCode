@@ -61,9 +61,9 @@ from [brief-template.md](brief-template.md). Every brief has:
 
 - Agent tool: `subagent_type: "general-purpose"`, `isolation: "worktree"`, `run_in_background: true`. Send all the calls in one message
   so they run together. Each gets `.claude/worktrees/agent-<id>` on branch `worktree-agent-<id>`.
-- Inside the Mighty Code app, `mcp__mighty-delegation__delegate` can be used instead when it has free slots. Merged children still count
-  toward its cap of three, and only the user can close a child card. If `delegate` refuses with `width_cap`, use the Agent tool. Merge a
-  delegation child with its `merge` tool, never by cherry-picking.
+- Inside the Mighty Code app, `mcp__mighty-delegation__delegate` can be used instead. It has no limit on open children, and only the
+  user can close a child card. If `delegate` refuses (for example low disk), use the Agent tool. Merge a delegation child with its
+  `merge` tool, never by cherry-picking.
 - Do not poll. A notification arrives when each subagent finishes. Meanwhile, do other work or review the other branches.
 - When the main branch moves (another branch merged), `SendMessage` each running subagent: "main moved; run `git merge main` before you
   report."

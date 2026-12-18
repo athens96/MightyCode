@@ -78,6 +78,7 @@ import { SessionPanel } from '@/components/session-panel';
 import { BottomSheet, ConfirmDialog, MessageSheet, PickerSheet, PromptDialog, SheetRow } from '@/components/sheets';
 import { EmptyState, ErrorBanner, SegmentedControl } from '@/components/ui';
 import { useAttachments } from '@/hooks/use-attachments';
+import { usePaneUpBack } from '@/hooks/use-pane-up-back';
 import { useCapabilities, useRunsAntigravity } from '@/hooks/use-capabilities';
 import { useFollowBottom } from '@/hooks/use-follow-bottom';
 import {
@@ -352,7 +353,10 @@ export default function SessionScreen() {
   const canBodyDelta = hasCapability(capabilities, 'bodyDelta');
   const [savedPrompts, setSavedPrompts] = useState<MobileSavedPrompt[]>([]);
 
-  /** Back to where we came from, or to the host when this screen was deep-linked into. */
+  // MC-484: back goes up to the agent list this pane was opened from, not to the screen just before it.
+  usePaneUpBack();
+
+  /** Back up to the agent list (see `usePaneUpBack`), or to the host when this screen was deep-linked into. */
   const leavePane = useCallback(() => {
     if (router.canGoBack()) router.back();
     else router.replace(`/host/${hostId}`);

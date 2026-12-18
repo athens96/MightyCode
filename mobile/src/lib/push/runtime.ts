@@ -6,7 +6,7 @@ import {
   setAutoInitEnabled,
 } from '@react-native-firebase/messaging';
 import * as SecureStore from 'expo-secure-store';
-import { PermissionsAndroid, Platform } from 'react-native';
+import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import notifee, {
   AndroidImportance,
   AndroidVisibility,
@@ -395,6 +395,15 @@ export async function showPush(
     const message = opened === null ? null : parseAnyPushMessage(opened);
     if (message === null) return;
     if (options?.nowMs !== undefined && !isFreshPushTimestamp(message.at, options.nowMs)) return;
+    // MC-433: the widget follows the computer's summary even when the notification itself is muted or not shown.
+    // Loaded only for a push that carries one: the widget's bridge pulls in Expo's native modules.
+    if (message.widget) {
+      const widget = message.widget;
+      await import('@/lib/glance/push-widget')
+        .then(({ followPushWidget }) =>
+          followPushWidget(state.hosts, storageId, widget, Date.now(), AppState.currentState !== 'active'))
+        .catch(() => undefined);
+    }
     // Live updates are ordered by `seq` instead of the replay cache, so their stream never pushes alert ids out of it.
     const ordered = message.kind === PUSH_PROGRESS_KIND && message.progress.seq !== undefined;
     if (!ordered && !seenPushIds.add(`${storageId}:${message.id}`)) return;

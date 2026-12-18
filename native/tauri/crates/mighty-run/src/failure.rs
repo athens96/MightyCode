@@ -261,6 +261,29 @@ pub fn claude_repeating(value: &Value, repeating: Option<&str>) -> bool {
     !texts.iter().any(|text| external_denial(&bounded(text))) && texts.iter().any(|text| text.trim() == repeating)
 }
 
+/// MC-426: the run status's `reason` for [`claude_account_switch`]'s stop.
+pub const ACCOUNT_SWITCH_REASON: &str = "account_switch";
+
+/// MC-426: Claude Code's stop before a conversation another sign-in began goes on under this one (2.1.348: a Claude plan's chat about
+/// to continue on a Console API key; 2.1.347: another account or organization). The CLI builds its words from parts, but each form
+/// ends with the way on, read from the 2.1.352 CLI: "To continue on the current sign-in, add --allow-account-switch (same session)"
+/// and "or --fork-session (a copy)". That hint in an error's own text is the signal; nothing else of Claude Code's names the flag.
+pub fn claude_account_switch_text(text: &str) -> bool {
+    if !may_contain_any_ascii_ci(text, &[b"allow"]) {
+        return false;
+    }
+    let value = bounded(text);
+    value.contains("add --allow-account-switch")
+}
+
+/// [`claude_account_switch_text`] for a Claude frame: an error result, or an assistant message the CLI marked as an error.
+pub fn claude_account_switch(value: &Value) -> bool {
+    if meta::text(value, "type") == Some("assistant") && meta::text(value, "error").is_some_and(|e| !e.is_empty()) {
+        return assistant_texts(value).iter().any(|text| claude_account_switch_text(text));
+    }
+    is_error_result(value) && result_texts(value).iter().any(|text| claude_account_switch_text(text))
+}
+
 fn api_error_403() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| Regex::new(r"(?i)(?:^|\bAPI Error:\s*)403\s+").expect("pattern"))

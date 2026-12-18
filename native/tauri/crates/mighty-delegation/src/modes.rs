@@ -33,11 +33,16 @@ fn locale_first() {
 
 /// The server over stdin and stdout until stdin ends, on a runtime of its own; the exit code.
 fn run(handler: Handle) -> i32 {
+    run_on(serve::stdout(), handler)
+}
+
+/// [`run`] with the output its handler also writes to (MC-452: the delegation server's push events).
+fn run_on(output: serve::Output, handler: Handle) -> i32 {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(_) => return 1,
     };
-    match runtime.block_on(serve::serve(serve::stdin_chunks(), serve::stdout(), handler)) {
+    match runtime.block_on(serve::serve(serve::stdin_chunks(), output, handler)) {
         Ok(()) => 0,
         Err(_) => 1,
     }
@@ -58,7 +63,8 @@ pub fn delegation_mcp(connector: Arc<dyn AgentIoConnector>) -> i32 {
     let pipe = std::env::var(connector.transport().env_key()).unwrap_or_default();
     let token = std::env::var(TOKEN_KEY).unwrap_or_default();
     let transport = (!pipe.is_empty() && !token.is_empty()).then(|| delegation_transport(connector, pipe, token));
-    run(DelegationServer::new(transport).handler())
+    let output = serve::stdout();
+    run_on(output.clone(), DelegationServer::new(transport).with_events(output).handler())
 }
 
 /// `AgentIOPipe.Call` on this pane's pipe and token.

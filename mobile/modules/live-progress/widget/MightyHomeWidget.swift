@@ -58,7 +58,14 @@ private struct HomeView: View {
   private let all = URL(string: "mightycode://glance")!
   private let usage = URL(string: "mightycode://glance?view=usage")!
   private var large: Bool { family == .systemLarge }
-  private var simplified: Bool { typeSize >= .xxLarge }
+  /**
+   * MC-473: the reduced composition (a short label, no notes under the rings, no settings line) only where the C2 one no
+   * longer fits, as on Android: from xxxLarge (about 1.35x, Android's large text), and on the medium widget from xxLarge.
+   * The large widget keeps C2 at xLarge and xxLarge; the text itself stops growing at xxLarge (`dynamicTypeSize` below).
+   */
+  private var simplified: Bool { typeSize >= .xxxLarge || (!large && typeSize >= .xxLarge) }
+  /** Two task rows from xxLarge leave the large widget room for the week chart and the alert. */
+  private var fewerRows: Bool { typeSize >= .xxLarge }
   private var amber: Color {
     scheme == .dark ? Color(red: 1, green: 0.76, blue: 0.35) : Color(red: 0.61, green: 0.31, blue: 0)
   }
@@ -420,7 +427,7 @@ private struct HomeView: View {
   private func taskList(_ value: MightyHomeSnapshot) -> some View {
     let available = value.showTasks(at: entry.now)
     // MC-431: the alert line and the week chart take a row, so the large widget lists three.
-    let rows = available ? Array(value.tasks.prefix(simplified ? 2 : 3)) : []
+    let rows = available ? Array(value.tasks.prefix(fewerRows ? 2 : 3)) : []
     // MC-436: the rows come first, straight under the divider; "+N more" follows the last row.
     return VStack(spacing: 0) {
       if rows.isEmpty {

@@ -58,6 +58,11 @@ struct MightyHomeSnapshot: Codable {
   let quotas: [Quota]
   let quotaState: QuotaState
   let tasks: [TaskRow]
+  /**
+   * MC-434: the computer's time zone (an IANA name, or "UTC+09:00" when it has none), so its later midnights are counted
+   * in its own calendar. Absent from an older app, which counts them in the phone's.
+   */
+  let timeZone: String?
 
   private static func label(_ text: String, limit: Int = 64) -> Bool {
     !text.isEmpty && text.utf16.count <= limit
@@ -90,23 +95,46 @@ struct MightyHomeSnapshot: Codable {
           && ($0.title.map { label($0) } ?? true) && ($0.host.map { label($0) } ?? true)
           && ($0.kind.map { ["session", "bot", "loop"].contains($0) } ?? true)
       }),
+      value.timeZone.map({ $0.range(of: #"^[A-Za-z0-9_+/:-]{1,80}\z"#, options: .regularExpression) != nil }) ?? true,
       value.connected > 0 || (value.models.isEmpty && value.quotas.isEmpty && value.tasks.isEmpty && value.tokens == nil && value.cost == nil)
     else { return nil }
     return value
   }
 
   var date: Date { Date(timeIntervalSince1970: Double(updatedAt) / 1_000) }
-  var dayEnd: Int64 {
-    if let until = todayUntil { return until }
-    let end = Calendar.current.dateInterval(of: .day, for: date)?.end ?? date
-    return Int64(end.timeIntervalSince1970 * 1_000)
+
+  /** The computer's zone, from its IANA name or the "UTC+09:00" it sends without one; nil when this phone lacks it. */
+  static func zone(_ name: String?) -> TimeZone? {
+    guard let name else { return nil }
+    let parts = name.split(separator: ":")
+    if name.count == 9, name.hasPrefix("UTC"), let sign = ["+": 1, "-": -1][String(name.dropFirst(3).prefix(1))],
+      parts.count == 2, let hours = Int(parts[0].dropFirst(4)), let minutes = Int(parts[1]) {
+      return TimeZone(secondsFromGMT: sign * (hours * 3_600 + minutes * 60))
+    }
+    return TimeZone(identifier: name)
   }
+
+  /** The computer's calendar, or the phone's when its zone is unknown. */
+  private var hostCalendar: Calendar {
+    var calendar = Calendar.current
+    if let zone = Self.zone(timeZone) { calendar.timeZone = zone }
+    return calendar
+  }
+
+  var dayEnd: Int64 { todayUntil ?? Self.startOfNextDay(updatedAt, in: hostCalendar) }
 
   static func millis(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1_000).rounded()) }
   static func date(_ at: Int64) -> Date { Date(timeIntervalSince1970: Double(at) / 1_000) }
   static func startOfDay(_ at: Int64) -> Int64 { millis(Calendar.current.startOfDay(for: date(at))) }
-  private static func nextDay(_ at: Int64) -> Int64 {
-    millis(Calendar.current.date(byAdding: .day, value: 1, to: date(at)) ?? date(at + 86_400_000))
+
+  /**
+   * MC-434: the first moment of the day after `at`'s day: midnight, or the first valid time where a zone moves its clock
+   * forward at midnight (Chile, Egypt); a day is 23 or 25 hours around a daylight saving change. Adding a day to the last
+   * day end instead drifts by an hour after such a day, and in another zone than the computer's.
+   */
+  static func startOfNextDay(_ at: Int64, in calendar: Calendar = .current) -> Int64 {
+    let next = calendar.date(byAdding: .day, value: 1, to: date(at)) ?? date(at + 86_400_000)
+    return millis(calendar.startOfDay(for: next))
   }
 
   /**
@@ -120,7 +148,7 @@ struct MightyHomeSnapshot: Codable {
       times.append(at)
       at += ageStep
     }
-    let dayEnd = nextDay(startOfDay(from))
+    let dayEnd = startOfNextDay(from)
     at = from + 2 * hideAfter
     while at < dayEnd {
       times.append(at)
@@ -133,16 +161,17 @@ struct MightyHomeSnapshot: Codable {
   func changes(after now: Int64) -> [Int64] {
     // With no computer online the numbers are hidden, but the header still shows the snapshot's age; keep it moving.
     guard connected > 0 else {
-      let times = [updatedAt + Self.staleAfter, Self.nextDay(Self.startOfDay(now))] + Self.ageSteps(from: updatedAt, after: now)
+      let times = [updatedAt + Self.staleAfter, Self.startOfNextDay(now)] + Self.ageSteps(from: updatedAt, after: now)
       return Set(times.filter { $0 > now }).sorted()
     }
     var times = [updatedAt + Self.staleAfter, updatedAt + Self.hideAfter] + Self.ageSteps(from: updatedAt, after: now)
+    let host = hostCalendar
     var end = dayEnd
-    var midnight = Self.nextDay(Self.startOfDay(now))
+    var midnight = Self.startOfNextDay(now)
     for _ in 0...Self.weekDays {
       times += [end, midnight]
-      end = Self.nextDay(end)
-      midnight = Self.nextDay(midnight)
+      end = Self.startOfNextDay(end, in: host)
+      midnight = Self.startOfNextDay(midnight)
     }
     for quota in quotas {
       times += [quota.staleAt] + Self.ageSteps(from: quota.measuredAt, after: now)
@@ -162,11 +191,12 @@ struct MightyHomeSnapshot: Codable {
 
   /// How many midnights (the computer's day) have passed since the snapshot: 0 today, 1 yesterday, at most `weekDays` + 1.
   func daysBehind(at now: Int64) -> Int {
+    let host = hostCalendar
     var end = dayEnd
     var days = 0
     while now >= end && days <= Self.weekDays {
       days += 1
-      end = Self.nextDay(end)
+      end = Self.startOfNextDay(end, in: host)
     }
     return days
   }

@@ -366,27 +366,22 @@ mod checks {
             let mut wanted: Vec<String> = [&first, &second, &third].iter().map(|c| format!("refs/heads/{}", c.branch)).collect();
             wanted.sort();
             assert_eq!(branches, wanted, "three branches");
-            // Three open children hit the width cap; closing one makes room.
-            let (bytes, file) = (fixture.bytes(), fixture.file());
+            // MC-485: no width cap — a fourth and a fifth open child start beside the three.
+            let fourth = fixture.delegate("A fourth one.", "plan").await.child.expect("a fourth open child starts");
+            let fifth = fixture.delegate("A fifth one.", "manual").await.child.expect("a fifth open child starts");
             assert!(
-                fixture.delegate("A fourth one.", "plan").await == DelegationResponse::refusal(DelegationReasonCode::WidthCap)
-                    && fixture.delegate("A fourth one.", "manual").await == DelegationResponse::refusal(DelegationReasonCode::WidthCap)
-                    && fixture.bytes() == bytes
-                    && fixture.file() == file
-                    && fixture.host.created_panes().len() == 3
-                    && std::fs::read_dir(fixture.place.root()).unwrap().count() == 3,
-                "a fourth open child is refused with width_cap"
+                fixture.wait_for(&fourth.id, ChildState::Running).await
+                    && fixture.wait_for(&fifth.id, ChildState::Running).await
+                    && fixture.host.created_panes().len() == 5
+                    && std::fs::read_dir(fixture.place.root()).unwrap().count() == 5,
+                "five open children, five panes, five worktrees"
             );
-            fixture.host.close(&third.id);
-            assert_eq!(fixture.coordinator.close_child(&third.id, false).await, ChildCleanupOutcome::Kept(ChildCleanupHold::NotMerged));
-            let fourth = fixture.delegate("A fourth one.", "plan").await.child.expect("closing a child's pane makes room");
-            assert!(fixture.wait_for(&fourth.id, ChildState::Running).await);
             drop(fixture);
         })
         .await;
 
         Box::pin(async {
-            // Only open children count toward the cap, and a pane with a parent link cannot delegate.
+            // MC-485: open children of any state leave room for more, and a pane with a parent link cannot delegate.
             let others = vec![
                 record("waiting", ChildState::Waiting, "parent"),
                 record("merged", ChildState::Merged, "parent"),
@@ -410,10 +405,11 @@ mod checks {
             let third = fixture.delegate("The third one.", "plan").await.child.unwrap();
             assert!(
                 fixture.wait_for(&third.id, ChildState::Running).await
-                    && fixture.delegate("A fourth one.", "plan").await == DelegationResponse::refusal(DelegationReasonCode::WidthCap)
                     && fixture.host.created_panes().iter().map(|p| p.session_id.clone()).eq([third.id.clone()]),
-                "failed, closed and discarded children and another parent's do not count"
+                "the parent's open waiting and merged children leave room"
             );
+            let fourth = fixture.delegate("A fourth one.", "plan").await.child.expect("no cap stops a fourth");
+            assert!(fixture.wait_for(&fourth.id, ChildState::Running).await, "the fourth runs");
         })
         .await;
     }

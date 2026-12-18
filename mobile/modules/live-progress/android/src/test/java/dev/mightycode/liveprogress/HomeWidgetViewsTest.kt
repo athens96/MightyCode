@@ -114,7 +114,7 @@ class HomeWidgetViewsTest {
     val states = listOf("busy" to busy, "idle" to idle, "low" to low, "unavailable" to unavailable, "offline" to offline, "unpaired" to unpaired)
     for (locale in listOf("en", "ko-rKR")) for (density in listOf("mdpi", "xxhdpi")) {
       RuntimeEnvironment.setQualifiers("$locale-$density")
-      for (scale in listOf(1f, 1.3f, 2f)) {
+      for (scale in listOf(1f, 1.1f, 1.15f, 1.2f, 1.3f, 2f)) {
         RuntimeEnvironment.setFontScale(scale)
         for (style in styles) for ((name, data) in states) for (height in listOf(100, 110, 128, 160, 200, 250, 288, 316, 440)) {
           for (width in listOf(230, 320)) {

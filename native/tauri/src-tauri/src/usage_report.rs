@@ -56,7 +56,15 @@ fn with_book<T>(host: &Host, run: impl FnOnce(&mut LedgerBook) -> T) -> T {
     let st = state(host);
     let mut book = lock(&st.book);
     if !book.loaded {
-        book.ledger = UsageLedger::load(&host.data_dir);
+        // MC-474: a ledger an older app wrote is checked once for whole running totals it counted again.
+        let (ledger, repair) = UsageLedger::load_and_repair(&host.data_dir, host.writes());
+        if repair.costs > 0 || repair.tokens > 0 {
+            host.log.line(&format!(
+                "usage ledger: {} costs (${:.2}) and {} token figures ({}) that counted a session's whole running total again were corrected",
+                repair.costs, repair.cost_removed, repair.tokens, repair.tokens_removed
+            ));
+        }
+        book.ledger = ledger;
         book.loaded = true;
     }
     run(&mut book)

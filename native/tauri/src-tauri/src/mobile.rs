@@ -196,6 +196,9 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
         Arc::new(move || for_switch.upgrade().is_some_and(|r| r.enabled())),
     );
     let push = PushHub::new(identity, &name, seams);
+    // MC-433: every alert and live update carries the widget's summary, so the phone's widget follows with the app closed.
+    let for_widget = Arc::downgrade(host);
+    push.set_widget_summary(Some(Arc::new(move || for_widget.upgrade().map(|host| crate::glance::push_widget(&host)).unwrap_or_default())));
     let mobile = state(host);
     *lock(&mobile.relay) = Some(relay.clone());
     *lock(&mobile.push) = Some(push.clone());

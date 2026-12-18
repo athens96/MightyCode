@@ -363,7 +363,10 @@ pub async fn fire(host: &Arc<Host>, request: FireRequest) -> Fired {
     let bot_gone = action.mode == FireMode::Heartbeat && action.pane.as_deref().is_some_and(|t| t.trim_start().starts_with('@'));
     if found.is_none() && bot_gone {
         let handle = action.pane.as_deref().unwrap_or_default().trim().trim_start_matches('@').to_string();
-        let message = host.locale.get_with("bot.ask.noBot", &[("handle", &handle)]);
+        // MC-483: the app's own jobs to a bot whose pane was closed go now, so this failure is their last.
+        let removed = job.origin == super::Origin::App && !super::forget_bot(host, &handle).is_empty();
+        let words = if removed { "bot.ask.noBotJobsRemoved" } else { "bot.ask.noBot" };
+        let message = host.locale.get_with(words, &[("handle", &handle)]);
         fail(host, &id, message.clone());
         return Fired { id, outcome: FireOutcome::Failed(message) };
     }

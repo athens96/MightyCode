@@ -781,6 +781,45 @@ async fn mobile_push_a_new_permission_is_sealed_sent_and_a_gone_handle_forgotten
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// MC-433: an alert carries the app's widget summary, sealed with it; one with no room left goes out without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobile_push_an_alert_carries_the_widget_summary_where_it_fits() {
+    let directory = temp("widget");
+    let (identity, client, token) = paired(&directory);
+    let (push, seams) = hub(&identity, vec![]);
+    let transport = seams.transport.clone();
+    let handle = "h".repeat(43);
+    assert_eq!(push.register(&client, &handle, &[message::PERMISSION.into()]), PushRegistrationResult::Saved, "registered");
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = reads.clone();
+    push.set_widget_summary(Some(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        vec![format!("{{\"pad\":\"{}\"}}", "x".repeat(4_000)), r#"{"version":1,"tasks":2,"waiting":1}"#.into()]
+    })));
+    settle(push.push(&[pane("pane-1", "running", &[])])).await;
+    let ask = |id: &str, summary: &str| PushPane {
+        requests: vec![PushRequest::new(id, "run-1", message::PERMISSION, summary, message::BUTTONS_CLAUDE)],
+        ..pane("pane-1", "running", &[])
+    };
+    settle(push.push(&[ask("req-1", "git status")])).await;
+    let key = key_of(&token, &client);
+    let opened = |index: usize| -> Value {
+        let (request, _, _) = transport.sent.lock().unwrap()[index].clone();
+        serde_json::from_slice(&seal::open(&request.payload, &key, &request.handle).unwrap()).unwrap()
+    };
+    let first = opened(0);
+    assert_eq!((first["widget"]["tasks"].as_u64(), first["widget"]["waiting"].as_u64()), (Some(2), Some(1)), "the smaller encoding");
+    assert_eq!(first["summary"], "git status", "the message's own text stays");
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "read once for the alert");
+    // A summary that fills the message: the alert keeps its text and goes without the widget.
+    push.set_widget_summary(Some(Arc::new(|| vec![format!("{{\"pad\":\"{}\"}}", "x".repeat(1_900))])));
+    settle(push.push(&[ask("req-2", &"y".repeat(150))])).await;
+    let second = opened(1);
+    assert!(second.get("widget").is_none() && second["summary"].as_str().unwrap().len() == 150, "no widget");
+    push.dispose();
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 /// L449 "mobile push: the panes are projected as the Mac projects them".
 #[test]
 fn mobile_push_the_panes_are_projected_as_the_mac_projects_them() {

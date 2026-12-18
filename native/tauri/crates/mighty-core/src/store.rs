@@ -420,6 +420,15 @@ pub const JOURNAL_MAX_RECORDS: usize = 128;
 /// Incremental mutation operation recorded in `sessions/<stem>.jsonl` while a pane is `"running"`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BodyJournalOp {
+    /// MC-449: the oldest `count` log entries dropped (a conversation at its 400-entry cap drops one from the front for each one
+    /// added), the logs then starting at `first_id`. Only ever the first op of a record, and written as the record's own
+    /// `trimFront`/`firstId` fields, not in `ops`: an app before 0.8.7 stops reading a journal at an op it does not know (and so
+    /// loses every later record), but passes over a field it does not know; it then keeps the dropped entries in front, and its
+    /// load keeps only the newest 400 anyway.
+    LogTrimFront {
+        count: usize,
+        first_id: Option<String>,
+    },
     LogAppend {
         entry: LogEntry,
     },
@@ -443,6 +452,14 @@ impl Wire for BodyJournalOp {
         let o = json::Obj::of(value, "a body journal op")?;
         let kind = o.text("op").unwrap_or("");
         match kind {
+            "logTrimFront" => {
+                let count = o
+                    .get("count")
+                    .and_then(json::as_integer)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| json::ReadError("invalid journal trim count".into()))?;
+                Ok(BodyJournalOp::LogTrimFront { count, first_id: o.text("firstId").map(str::to_string) })
+            }
             "logAppend" => {
                 let entry_val = o.get("entry").ok_or_else(|| json::ReadError("missing journal entry".into()))?;
                 Ok(BodyJournalOp::LogAppend { entry: LogEntry::read(entry_val)? })
@@ -484,6 +501,11 @@ impl Wire for BodyJournalOp {
     fn write(&self, out: &mut JsonOut) {
         out.begin_object();
         match self {
+            BodyJournalOp::LogTrimFront { count, first_id } => {
+                out.prop_str("op", Some("logTrimFront"));
+                out.prop_int("count", *count as i64);
+                out.prop_str("firstId", first_id.as_deref());
+            }
             BodyJournalOp::LogAppend { entry } => {
                 out.prop_str("op", Some("logAppend"));
                 out.prop("entry", Some(entry));
@@ -525,7 +547,11 @@ impl Wire for BodyJournalRecord {
         let session_id =
             o.text("sessionId").filter(|s| !s.is_empty()).ok_or_else(|| json::ReadError("missing journal sessionId".into()))?.to_string();
         let ops_arr = o.get("ops").and_then(Value::as_array).ok_or_else(|| json::ReadError("missing journal ops".into()))?;
-        let mut ops = Vec::with_capacity(ops_arr.len());
+        let mut ops = Vec::with_capacity(ops_arr.len() + 1);
+        // MC-449: the front trim rides on the record (see `BodyJournalOp::LogTrimFront`).
+        if let Some(count) = o.get("trimFront").and_then(json::as_integer).and_then(|n| usize::try_from(n).ok()) {
+            ops.push(BodyJournalOp::LogTrimFront { count, first_id: o.text("firstId").map(str::to_string) });
+        }
         for item in ops_arr {
             ops.push(BodyJournalOp::read(item)?);
         }
@@ -536,7 +562,14 @@ impl Wire for BodyJournalRecord {
         out.begin_object();
         out.prop_int("rev", self.rev as i64);
         out.prop_str("sessionId", Some(&self.session_id));
-        out.prop_list("ops", Some(&self.ops));
+        match self.ops.split_first() {
+            Some((BodyJournalOp::LogTrimFront { count, first_id }, rest)) => {
+                out.prop_int("trimFront", *count as i64);
+                out.prop_str("firstId", first_id.as_deref());
+                out.prop_list("ops", Some(&rest.to_vec()));
+            }
+            _ => out.prop_list("ops", Some(&self.ops)),
+        }
         out.end_object();
     }
 }
@@ -569,30 +602,43 @@ impl<'de> serde::Deserialize<'de> for BodyJournalRecord {
     }
 }
 
-/// Computes purely incremental body operations from `prev` to `current`; returns `None` if front-trimming, reordering, or bulk
-/// replacement happened (signalling compaction back into `sessions/<stem>.json`).
+/// Computes purely incremental body operations from `prev` to `current`; returns `None` if reordering, removal from the middle or
+/// bulk replacement happened (signalling compaction back into `sessions/<stem>.json`). MC-449: entries dropped from the front (a
+/// conversation at its 400-entry cap drops the oldest for each one added) are a [`BodyJournalOp::LogTrimFront`]; they used to send
+/// every change of such a pane to a rewrite of its whole file, megabytes several times a minute.
 pub fn diff_body(prev: &RunSession, current: &RunSession) -> Option<Vec<BodyJournalOp>> {
     let prev_logs = prev.logs();
     let curr_logs = current.logs();
-    if curr_logs.len() < prev_logs.len() {
+    let mut ops = Vec::new();
+    // How many of `prev`'s oldest entries `current` no longer starts with: `current` starts at `prev[trim]`. All of `prev` gone
+    // (or nothing in common) is not a trim.
+    let trim = match (prev_logs.first(), curr_logs.first()) {
+        (Some(first), Some(now)) if first.id != now.id => {
+            let at = prev_logs.iter().position(|log| log.id.is_some() && log.id == now.id)?;
+            ops.push(BodyJournalOp::LogTrimFront { count: at, first_id: now.id.clone() });
+            at
+        }
+        _ => 0,
+    };
+    let kept = &prev_logs[trim..];
+    if curr_logs.len() < kept.len() {
         return None;
     }
     let tail_window_start = prev_logs.len().saturating_sub(8);
-    let mut ops = Vec::new();
     let mut replaced_logs = 0usize;
-    for i in 0..prev_logs.len() {
-        if prev_logs[i].id != curr_logs[i].id {
+    for (i, before) in kept.iter().enumerate() {
+        if before.id != curr_logs[i].id {
             return None;
         }
-        if prev_logs[i] != curr_logs[i] {
-            if i < tail_window_start || replaced_logs >= 4 {
+        if *before != curr_logs[i] {
+            if i + trim < tail_window_start || replaced_logs >= 4 {
                 return None;
             }
             replaced_logs += 1;
             ops.push(BodyJournalOp::LogReplaceLast { index: i, entry: curr_logs[i].clone() });
         }
     }
-    for entry in &curr_logs[prev_logs.len()..] {
+    for entry in &curr_logs[kept.len()..] {
         ops.push(BodyJournalOp::LogAppend { entry: entry.clone() });
     }
 
@@ -676,6 +722,16 @@ impl PaneBody {
         }
         for op in record.ops {
             match op {
+                // By the id the logs start at when the writer named it, as replacements are found: the base read here may hold
+                // more in front (an older app's journal kept them) or be the `.bak` of an older save. An id the base does not hold
+                // drops nothing.
+                BodyJournalOp::LogTrimFront { count, first_id } => {
+                    let at = match first_id {
+                        Some(id) => self.logs.iter().position(|log| log.id.as_deref() == Some(id.as_str())).unwrap_or(0),
+                        None => count.min(self.logs.len()),
+                    };
+                    self.logs.drain(..at);
+                }
                 BodyJournalOp::LogAppend { entry } => self.logs.push(entry),
                 // The entry is found by its id: the writer's `index` is its place in the body the writer had, which the base read here
                 // may not be (trimmed at the front, or the `.bak` of an older save). An entry the base does not hold is left out, never
@@ -1023,6 +1079,10 @@ pub struct Store {
     written: HashMap<String, Arc<RunSession>>,
     /// The index bytes last written (an unchanged index is not written again).
     written_index: Option<Vec<u8>>,
+    /// MC-449: when the index was last written, and those bytes with what a running pane changes at every save left out
+    /// ([`index_without_running_ticks`]): an index that differs only there is written at most every [`INDEX_DEFERRAL`].
+    written_index_at: Option<std::time::Instant>,
+    written_index_steady: Option<Vec<u8>>,
     /// The panes a save normalized last, taken again while they are the same objects.
     cache: normalize::PaneCache,
     /// Each pane's summary as the index held it when the state loaded.
@@ -1054,6 +1114,8 @@ impl Store {
             journal_records: HashMap::new(),
             written: HashMap::new(),
             written_index: None,
+            written_index_at: None,
+            written_index_steady: None,
             cache: normalize::PaneCache::default(),
             digests: HashMap::new(),
             lazy: false,
@@ -1339,6 +1401,7 @@ impl Store {
         self.on_disk.clear();
         self.written.clear();
         self.written_index = None;
+        self.written_index_steady = None;
         let mut notes = vec![];
         let mut on_disk: HashSet<String> = HashSet::new();
         if let Value::Object(root) = &mut value {
@@ -1467,6 +1530,7 @@ impl Store {
                 self.on_disk.clear();
                 self.written.clear();
                 self.written_index = None;
+                self.written_index_steady = None;
                 self.load_notice = previous_notice;
                 Ok(None)
             }
@@ -1778,6 +1842,15 @@ impl Store {
         }
         let fresh: HashMap<&str, u64> = bodies.iter().map(|(pane, revision, _)| (pane.id(), *revision)).collect();
         let index = encode_index(&stored, &|id| fresh.get(id).copied().unwrap_or_else(|| self.body_revision(id)));
+        // MC-449: while a pane runs, every save gives it a new body revision, summary and `lastObservedAt`, so the index (170 KB)
+        // was written at each one (9 times a minute) for those alone. When this save went only to journals and the index changed
+        // nowhere else, it waits up to INDEX_DEFERRAL: the journal keeps the newer revision and entries (a load reads a pane with a
+        // journal whole and takes the higher revision), so a crash meanwhile costs only that much of the run's observed times.
+        let journal_only = bodies.iter().all(|(_, _, plan)| matches!(plan, BodyPlan::JournalAppend(_)));
+        let index_changed = self.written_index.as_deref() != Some(index.as_slice());
+        let steady = index_changed
+            .then(|| index_without_running_ticks(&stored, &|id| fresh.get(id).copied().unwrap_or_else(|| self.body_revision(id))));
+        drop(fresh);
         if index.len() as u64 > MAXIMUM_STATE_BYTES {
             return Err(StateError::StateTooLarge(index.len()));
         }
@@ -1827,9 +1900,15 @@ impl Store {
             };
             self.written.insert(id, with_rev);
         }
-        if self.written_index.as_deref() != Some(index.as_slice()) || !state.exists() {
-            atomic_write(&state, &index, Some(&self.backup_path()), self.replace)?;
-            self.written_index = Some(index);
+        if index_changed || !state.exists() {
+            let recent = self.written_index_at.is_some_and(|at| at.elapsed() < INDEX_DEFERRAL);
+            let deferred = journal_only && recent && state.exists() && steady.is_some() && steady == self.written_index_steady;
+            if !deferred {
+                atomic_write(&state, &index, Some(&self.backup_path()), self.replace)?;
+                self.written_index = Some(index);
+                self.written_index_steady = steady;
+                self.written_index_at = Some(std::time::Instant::now());
+            }
         }
         self.split = true;
         let listed: HashSet<String> = stored.sessions().iter().map(|s| body_file_name(s.id())).collect();
@@ -1855,6 +1934,32 @@ impl Store {
         self.snapshot = normalized;
         Ok(())
     }
+}
+
+/// MC-449: how long an index that changed only in its running panes' body revision, summary and `lastObservedAt` may wait.
+pub const INDEX_DEFERRAL: Duration = Duration::from_secs(30);
+
+/// The index as [`encode_index`] writes it, with what a running pane changes at every save left out: its body revision, its
+/// summary (`digest`: the newest entries, read only for a pane whose body a load leaves on disk, which a pane with a journal never
+/// is) and its run's times (`runTiming`, `lastObservedAt` moving on). Two saves whose indexes differ only there have the same
+/// bytes here.
+fn index_without_running_ticks(stored: &AppSnapshot, revision: &dyn Fn(&str) -> u64) -> Vec<u8> {
+    let running: HashSet<&str> = stored.sessions().iter().filter(|p| p.status() == "running").map(|p| p.id()).collect();
+    let panes = stored
+        .sessions()
+        .iter()
+        .map(|pane| match () {
+            _ if running.contains(pane.id()) => Arc::new(RunSession {
+                run_timing: None,
+                body_on_disk: true,
+                stored_digest: Some(Arc::new(crate::model::SessionDigest::default())),
+                ..(**pane).clone()
+            }),
+            _ => pane.clone(),
+        })
+        .collect();
+    let fixed = AppSnapshot { sessions: Some(panes), ..stored.clone() };
+    encode_index(&fixed, &|id| if running.contains(id) { 0 } else { revision(id) })
 }
 
 /// Appends one compact JSON line (`O_APPEND`, `0o600` on Unix, `sync_data()`) to `sessions/<stem>.jsonl`.

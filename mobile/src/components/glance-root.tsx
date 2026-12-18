@@ -1,5 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useGlance } from '@/hooks/use-glance';
+import { appReadings, saveAppReadings } from '@/lib/glance/push-widget';
 import { glanceSettings } from '@/lib/glance/settings';
 import { updateWidget, widgetShouldWrite, widgetSnapshot, type WidgetScope } from '@/lib/glance/widget';
 import { useHostsStore } from '@/store/hosts';
@@ -25,5 +26,9 @@ export function GlanceRoot() {
     if (!write) return;
     void updateWidget(widgetSnapshot(summary, salt ?? '', showNames, Date.now()));
   }, [loaded, salt, showNames, summary, hosts, status]);
+  // MC-433: what the open app reads is kept per computer, so a push from one computer later combines with the others.
+  useEffect(() => {
+    if (loaded) void saveAppReadings(appReadings(summary));
+  }, [loaded, summary]);
   return null;
 }

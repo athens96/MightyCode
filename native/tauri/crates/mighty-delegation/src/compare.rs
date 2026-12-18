@@ -206,10 +206,10 @@ pub fn test_due(run: &CompareRun, child: &CompareChild, state: Option<ChildState
 /// MC-52: the agents a row may pick in an SSH workspace, with the mode each child runs in: the human children's rules
 /// ([`crate::providers::human_child_choices`]: a mode in which the child can change files) for the agents whose CLI runs on an SSH
 /// machine (mighty-run `ssh::supported_provider`). Their CLI is the machine's, so this computer's installs and sign-ins are not asked:
-/// a CLI missing over there fails its child's first run, as any SSH pane's. MC-45: not the human children's cap of three; the room is
+/// a CLI missing over there fails its child's first run, as any SSH pane's. MC-45: the room is
 /// the compare runs' cap of four ([`max_rows`] of [`open_members`]), as a local pane's.
 pub fn ssh_choices(parent: &str, parent_mode: &str, plan_first: bool) -> Vec<DelegationChildChoice> {
-    crate::providers::human_child_choices(parent, parent_mode, plan_first, 0, |_| DelegationAgentAvailability::Ready)
+    crate::providers::human_child_choices(parent, parent_mode, plan_first, |_| DelegationAgentAvailability::Ready)
         .into_iter()
         .filter(|choice| mighty_run::ssh::supported_provider(&choice.agent))
         .collect()
