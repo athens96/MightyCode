@@ -1,0 +1,542 @@
+<!doctype html>
+<!-- MC-475 round 2: remaining limits and tasks first (cost demoted), a refresh button, more padding and a visible edge,
+     and the screens the widget opens. ?d=widgets | G | H | I | flow-now | flow-new. ?bg=<image> uses a real home screen
+     screenshot (412x1011 dp, widget at 27,91). -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Mighty Code 위젯 재설계 2차</title>
+<style>
+  :root {
+    --text: #0e1320; --sub: #4a5366; --muted: #8b93a3; --line: #dee2ea; --bg: #eceef3; --card: #ffffff;
+    --blue: #2459e6; --blue-soft: #e6edff; --amber: #8a5300; --wait: #ffa81f; --wait-soft: #fff3de; --green: #06703f;
+    --green-soft: #e3f4ea; --red: #b42318; --red-soft: #fde8e6; --purple: #6b45d6; --track: #dde1e9;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif; background: #e4e8ef; color: var(--text);
+    -webkit-font-smoothing: antialiased; }
+  .num { font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+  .board { padding: 28px 32px 32px; display: inline-block; }
+  .board h1 { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
+  .board h1 small { font-size: 17px; color: var(--sub); font-weight: 600; margin-left: 6px; }
+  .lede { font-size: 15px; color: var(--sub); margin-top: 6px; max-width: 1100px; line-height: 1.55; }
+  .row { display: flex; gap: 26px; margin-top: 22px; align-items: flex-start; }
+  .col-cap { font-size: 14px; font-weight: 700; color: var(--sub); margin-bottom: 8px; height: 20px; }
+  .notes { width: 320px; font-size: 14px; line-height: 1.55; }
+  .notes h3 { font-size: 13px; color: var(--sub); margin: 16px 0 4px; font-weight: 700; }
+  .notes h3:first-child { margin-top: 0; }
+  .notes ul, .notes ol { padding-left: 18px; }
+  .notes li { margin-bottom: 3px; }
+
+  /* Phone */
+  .phone { position: relative; width: 412px; height: 1011px; overflow: hidden; border-radius: 28px; flex: none;
+    box-shadow: 0 10px 30px rgba(15, 34, 64, .18); background-size: 412px 1011px; }
+  .wall { background:
+      radial-gradient(120% 60% at 20% 10%, rgba(255,255,255,.10), transparent 60%),
+      repeating-linear-gradient(28deg, rgba(20,60,25,.55) 0 5px, rgba(196,170,120,.55) 5px 11px),
+      linear-gradient(160deg, #6f7f52, #a99a6c 55%, #7d8a5a); }
+  .status { position: absolute; top: 10px; left: 22px; right: 22px; display: flex; justify-content: space-between; color: #fff;
+    font-weight: 700; font-size: 15px; text-shadow: 0 1px 2px rgba(0,0,0,.4); z-index: 2; }
+  .status .bat { background: rgba(255,255,255,.9); color: #333; border-radius: 9px; padding: 0 7px; font-size: 12px; text-shadow: none; }
+  .grid { position: absolute; left: 22px; right: 22px; top: 424px; display: grid; grid-template-columns: repeat(4, 1fr); row-gap: 44px; z-index: 2; }
+  .app { width: 62px; height: 62px; border-radius: 20px; margin: 0 auto; display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+  .app svg { width: 30px; height: 30px; }
+  .search { position: absolute; left: 30px; right: 30px; top: 775px; height: 50px; border-radius: 25px; background: rgba(225,220,205,.85); z-index: 2; }
+  .dock { position: absolute; left: 18px; right: 18px; top: 866px; display: grid; grid-template-columns: repeat(5, 1fr); z-index: 2; }
+  .nav { position: absolute; bottom: 14px; left: 0; right: 0; display: flex; justify-content: space-around; color: rgba(255,255,255,.85); font-size: 22px; z-index: 2; }
+  .slot { position: absolute; left: 27px; top: 91px; width: 359px; height: 298px; z-index: 3; }
+
+  /* Widget: white, 18dp padding, a 1dp edge and a soft shadow so it stands off a busy wallpaper */
+  .w { width: 359px; height: 298px; border-radius: 24px; background: #fff; overflow: hidden; position: relative;
+    padding: 15px 18px 16px; display: flex; flex-direction: column;
+    border: 1px solid rgba(14, 19, 32, .14); box-shadow: 0 2px 10px rgba(0, 0, 0, .22); }
+  .hd { display: flex; align-items: center; gap: 7px; height: 26px; flex: none; }
+  .logo { width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg, #ff4fb3, #c41f8f); display: grid; place-items: center;
+    color: #fff; font-weight: 900; font-size: 12px; flex: none; }
+  .brand { font-weight: 800; font-size: 15px; flex: 1; letter-spacing: -0.01em; }
+  .cap { font-size: 12px; color: var(--sub); }
+  .chip { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex: none; }
+  .chip.amber { background: var(--wait-soft); color: var(--amber); }
+  .chip.green { background: var(--green-soft); color: var(--green); }
+  .chip.gray { background: #eef1f5; color: var(--sub); }
+  .chip.red { background: var(--red-soft); color: var(--red); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+  .dot.green { background: #1e9e5a; } .dot.amber { background: var(--wait); } .dot.blue { background: var(--blue); }
+  .dot.purple { background: var(--purple); } .dot.off { background: transparent; border: 1.5px solid var(--muted); }
+  .refresh { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px 0 7px; border-radius: 13px; border: 1px solid var(--line);
+    font-size: 12px; font-weight: 700; color: var(--sub); background: #fff; flex: none; }
+  .refresh svg { width: 14px; height: 14px; }
+  .refresh.stale { border-color: #f0cf95; background: var(--wait-soft); color: var(--amber); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 17px;
+    font-size: 13px; font-weight: 700; background: var(--blue); color: #fff; white-space: nowrap; flex: none; }
+  .btn.ghost { background: var(--blue-soft); color: var(--blue); }
+  .btn.line { background: #fff; color: var(--text); border: 1px solid var(--line); }
+  .btn.sm { height: 28px; padding: 0 11px; font-size: 12px; border-radius: 14px; }
+  .btn.amber { background: var(--wait); color: #3b2500; }
+  .task { display: flex; align-items: center; gap: 9px; height: 40px; }
+  .task .t { font-size: 14px; font-weight: 650; }
+  .task .s { font-size: 11.5px; color: var(--sub); margin-top: 1px; }
+  .task .tb { flex: 1; min-width: 0; }
+  .more { font-size: 12px; font-weight: 700; color: var(--blue); white-space: nowrap; }
+  .hr { height: 1px; background: var(--line); flex: none; }
+
+  /* Callout badges */
+  .co { position: absolute; width: 22px; height: 22px; border-radius: 50%; background: #e5267a; color: #fff; font-size: 12px; font-weight: 800;
+    display: grid; place-items: center; box-shadow: 0 0 0 2px #fff; z-index: 9; }
+  .co.bad { background: #d14343; }
+
+  /* App screens (phone app light theme) */
+  .scr { background: var(--bg); }
+  .scr .status { color: var(--text); text-shadow: none; }
+  .scr .status .bat { background: var(--text); color: #fff; }
+  .scr .nav { color: #9aa1ad; }
+  .ah { position: absolute; top: 40px; left: 0; right: 0; height: 56px; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 10px; }
+  .ah .back { font-size: 26px; width: 32px; text-align: center; color: var(--text); }
+  .ah .title { font-size: 19px; font-weight: 800; flex: 1; }
+  .body { position: absolute; top: 100px; left: 16px; right: 16px; bottom: 40px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; }
+  .sec { display: flex; align-items: baseline; justify-content: space-between; margin: 6px 2px -4px; }
+  .sec b { font-size: 15px; }
+  .sec span { font-size: 12.5px; color: var(--sub); }
+  .seg { display: flex; background: #dfe3ea; border-radius: 12px; padding: 3px; }
+  .seg div { flex: 1; text-align: center; padding: 8px 0; font-size: 14px; font-weight: 600; color: var(--sub); border-radius: 9px; }
+  .seg .on { background: #fff; color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .dim { position: absolute; inset: 0; background: rgba(10, 14, 24, .42); z-index: 5; }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; background: #fff; border-radius: 24px 24px 0 0; z-index: 6; padding: 10px 18px 40px; }
+  .handle { width: 40px; height: 5px; border-radius: 3px; background: #cfd5df; margin: 0 auto 14px; }
+  .bubble { background: #f2f4f8; border-radius: 16px; padding: 11px 13px; font-size: 14px; line-height: 1.5; }
+  .input { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 22px; height: 46px; padding: 0 6px 0 16px; color: var(--muted); font-size: 14px; }
+  .send { width: 36px; height: 36px; border-radius: 50%; background: var(--blue); color: #fff; display: grid; place-items: center; font-size: 17px; font-weight: 800; }
+  .qr { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 16px; border: 1px solid var(--line); font-size: 13px; font-weight: 600; background: #fff; }
+
+  .ov { display: grid; grid-template-columns: 170px repeat(4, 387px); gap: 18px 20px; margin-top: 22px; align-items: center; }
+  .ov .hcap { font-size: 15px; font-weight: 800; }
+  .ov .hcap span { display: block; color: var(--sub); font-weight: 600; font-size: 13px; margin-top: 2px; }
+  .ov .rcap { font-size: 14px; font-weight: 700; color: var(--sub); line-height: 1.45; }
+  .patch { padding: 14px; border-radius: 30px; width: 387px; }
+  .arrow { align-self: center; font-size: 34px; color: #9aa3b2; margin: 0 -10px; padding-top: 30px; }
+  .legend { display: grid; grid-template-columns: 26px 1fr; gap: 8px 10px; font-size: 14px; line-height: 1.5; align-items: start; }
+  .legend .co { position: static; box-shadow: none; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const params = new URLSearchParams(location.search);
+const BG = params.get('bg');
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const refreshIcon = c => `<svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" fill="none" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/><path d="M12.6 1.6v3.1H9.5" fill="none" stroke="${c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+// Same fields the widget snapshot carries today (quotas as remaining = 100 - usedPercent), plus host names for the offline line.
+const STATES = {
+  idle: {
+    name: '지금 화면 (작업 없음 · 한도 공유 꺼짐 · 1/2 연결)', short: '지금 (작업 없음, 한도 꺼짐)',
+    connected: 1, total: 2, updated: '8:19', stale: false, shared: false, quotas: [], active: 0, waiting: 0, tasks: [], cost: '$16,012',
+    hosts: [{ name: 'MacBook Pro', on: true, tasks: 0 }, { name: 'Windows PC', on: false, last: '3시간 전' }],
+  },
+  busy: {
+    name: '작업 중 (한도 공유 켜짐)', short: '작업 4 · 답 필요 1',
+    connected: 2, total: 2, updated: '2:47', stale: false, shared: true, cost: '$48.20',
+    quotas: [
+      { label: '5시간', remain: 38, reset: '오후 4:10', short: '4:10', left: '1시간 23분 뒤' },
+      { label: '주간', remain: 62, reset: '월 오전 9:00', short: '월 9:00', left: '2일 18시간 뒤' },
+    ],
+    active: 4, waiting: 1,
+    tasks: [
+      { title: '로그인 화면 다크 모드 색 고치기', host: 'MacBook Pro', waiting: true, kind: 'session', step: '질문: 링크 색을 바꿀까요?' },
+      { title: 'MC-470 릴리즈 노트 네 언어로 쓰기', host: 'MacBook Pro', kind: 'session', step: '일본어 쓰는 중 · 6분째' },
+      { title: '테스트가 통과할 때까지 고치기', host: 'MacBook Pro', kind: 'loop', step: '3회차 · 테스트 실행 중' },
+      { title: '주간 사용량 리포트', host: 'Windows PC', kind: 'bot', step: '데이터 모으는 중' },
+    ],
+    hosts: [{ name: 'MacBook Pro', on: true, tasks: 3 }, { name: 'Windows PC', on: true, tasks: 1 }],
+  },
+  low: {
+    name: '한도 거의 소진 · 25분 전 값', short: '5시간 한도 7% · 갱신 필요',
+    connected: 2, total: 2, updated: '25분 전', stale: true, shared: true, cost: '$61.70',
+    quotas: [
+      { label: '5시간', remain: 7, reset: '오후 3:25', short: '3:25', left: '38분 뒤' },
+      { label: '주간', remain: 21, reset: '월 오전 9:00', short: '월 9:00', left: '2일 18시간 뒤' },
+    ],
+    active: 2, waiting: 1,
+    tasks: [
+      { title: '결제 웹훅 재시도 로직 추가', host: 'MacBook Pro', waiting: true, kind: 'session', step: '권한 요청: npm install' },
+      { title: '테스트가 통과할 때까지 고치기', host: 'MacBook Pro', kind: 'loop', step: '5회차 · 고치는 중' },
+    ],
+    hosts: [{ name: 'MacBook Pro', on: true, tasks: 2 }, { name: 'Windows PC', on: true, tasks: 0 }],
+  },
+};
+
+const kindWord = { session: '대화', loop: '루프', bot: '봇' };
+const taskDot = t => t.waiting ? 'amber' : t.kind === 'loop' ? 'purple' : t.kind === 'bot' ? 'green' : 'blue';
+const tone = r => r < 10 ? 'var(--red)' : r < 30 ? '#c77700' : 'var(--blue)';
+const logo = '<div class="logo">M</div>';
+const co = (n, style, bad) => `<span class="co${bad ? ' bad' : ''}" style="${style}">${n}</span>`;
+
+function header(d, o = {}) {
+  const conn = d.connected < d.total ? `<span class="chip amber"><span class="dot amber"></span>${d.connected}/${d.total}</span>` : '';
+  return `<div class="hd" style="position:relative">${logo}<div class="brand">Mighty Code</div>${conn}
+    <span class="refresh${d.stale ? ' stale' : ''}" style="position:relative">${refreshIcon(d.stale ? '#8a5300' : '#4a5366')}${d.updated}${o.callouts ? co(1, 'top:-12px;right:-10px') : ''}</span></div>`;
+}
+
+function bar(p, color, h = 6) {
+  return `<div style="height:${h}px;border-radius:${h}px;background:var(--track);overflow:hidden"><div style="width:${p}%;height:100%;border-radius:${h}px;background:${color}"></div></div>`;
+}
+
+function ring(r, size, stroke, inner, dashed) {
+  const rad = (size - stroke) / 2, c = 2 * Math.PI * rad, mid = size / 2;
+  const arc = r == null ? '' : `<circle cx="${mid}" cy="${mid}" r="${rad}" fill="none" stroke="${tone(r).replace('var(--red)', '#b42318').replace('var(--blue)', '#2459e6')}" stroke-width="${stroke}"
+    stroke-linecap="round" stroke-dasharray="${c * r / 100} ${c}" transform="rotate(-90 ${mid} ${mid})"/>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="${mid}" cy="${mid}" r="${rad}" fill="none" stroke="#dde1e9" stroke-width="${stroke}" ${dashed ? 'stroke-dasharray="3 4"' : ''}/>${arc}${inner}</svg>`;
+}
+
+function emptyTasks(d, compact) {
+  const off = d.hosts.filter(h => !h.on);
+  return `<div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:${compact ? 6 : 8}px">
+    <div style="display:flex;align-items:center;gap:10px"><div style="flex:1"><div style="font-size:14px;font-weight:700">진행 중인 작업이 없어요</div>
+      <div class="cap" style="margin-top:2px">${d.hosts.filter(h => h.on).map(h => h.name).join(', ')} 대기 중</div></div><span class="btn">＋ 새 요청</span></div>
+    ${off.map(h => `<div class="cap" style="display:flex;align-items:center;gap:6px"><span class="dot off"></span>${h.name} 꺼짐 · 마지막 연결 ${h.last}</div>`).join('')}
+  </div>`;
+}
+
+const taskRow = (t, o = {}, i = 0) => `<div class="task" style="position:relative${o.h ? ';height:' + o.h + 'px' : ''}"><span class="dot ${taskDot(t)}"></span>
+  <div class="tb"><div class="t ellipsis">${esc(t.title)}</div>${o.noSub ? '' : `<div class="s ellipsis">${t.waiting ? `<b style="color:var(--amber)">답을 기다려요</b>` : esc(t.host) + ' · ' + kindWord[t.kind]}</div>`}</div>
+  ${t.waiting ? `<span class="btn sm amber" style="position:relative">답하기${o.callouts ? co(4, 'top:-11px;right:-9px') : ''}</span>` : ''}
+  ${o.callouts && i === 1 ? co(3, 'top:9px;left:-17px') : ''}</div>`;
+
+const DESIGNS = {
+  G: {
+    title: 'G. 남은 한도 + 작업', short: '위는 남은 한도, 아래는 작업',
+    pitch: '위쪽은 두 한도가 얼마나 남았는지 큰 숫자로, 아래쪽은 작업이에요. 답을 기다리는 작업은 맨 위에 오고 "답하기"를 누르면 답하는 창이 바로 열려요. 오른쪽 위 ↻ 버튼은 앱을 열지 않고 위젯만 새로 고쳐요. 비용은 위젯에서 뺐어요.',
+    pros: ['가장 자주 보는 두 가지(남은 한도, 내 작업)가 똑같이 크게 보여요', '한도가 바닥나면 빨간 숫자와 "38분 뒤 초기화"로 바로 알 수 있어요', '↻ 버튼이 마지막 갱신 시각을 함께 보여줘서 값이 오래됐는지 알 수 있어요', '지금 위젯 데이터만으로 만들 수 있어요'],
+    cons: ['작업은 두 줄까지만 보여요 (나머지는 "+N개")', '한도 공유가 꺼져 있으면 위쪽이 안내 칸이 돼요'],
+    render: (d, o = {}) => `<div class="w">
+      ${header(d, o)}
+      ${d.shared ? `<div style="display:flex;gap:18px;margin-top:12px;flex:none;position:relative">${o.callouts ? co(2, 'top:-4px;left:68px') : ''}
+        ${d.quotas.map(q => `<div style="flex:1;min-width:0">
+          <div class="cap">${q.label} 남음</div>
+          <div class="num" style="font-size:30px;font-weight:800;line-height:1.15;color:${tone(q.remain)}">${q.remain}<span style="font-size:16px">%</span></div>
+          <div style="margin:4px 0 5px">${bar(q.remain, tone(q.remain))}</div>
+          <div class="cap ellipsis" style="${q.remain < 10 ? 'color:var(--red);font-weight:700' : ''}">${q.remain < 10 ? q.left + ' 초기화' : q.reset + ' 초기화'}</div></div>`).join('')}</div>`
+        : `<div style="margin-top:12px;border:1px dashed #c3cbd8;border-radius:14px;padding:11px 12px;display:flex;align-items:center;gap:10px;flex:none">
+            <div style="flex:1"><div style="font-size:14px;font-weight:700">남은 한도가 꺼져 있어요</div>
+            <div class="cap" style="margin-top:2px;line-height:1.4">PC에서 한도 공유를 켜면 5시간·주간 한도가 여기 보여요</div></div>
+            <span class="btn sm ghost">켜는 법</span></div>`}
+      <div class="hr" style="margin:13px 0 4px"></div>
+      ${d.tasks.length ? `<div style="display:flex;justify-content:space-between;align-items:center;height:20px"><b style="font-size:13px">작업 ${d.active}${d.waiting ? ` <span style="color:var(--amber)">· 답 필요 ${d.waiting}</span>` : ''}</b>${d.tasks.length > 2 ? `<span class="more">+${d.tasks.length - 2}개 더</span>` : ''}</div>
+        ${d.tasks.slice(0, 2).map((t, i) => taskRow(t, o, i)).join('')}` : emptyTasks(d)}
+    </div>`,
+  },
+
+  H: {
+    title: 'H. 링 + 작업 목록', short: '왼쪽 링 두 개, 오른쪽 작업',
+    pitch: '지금 위젯의 링을 살리되 "쓴 양"이 아니라 "남은 양"을 보여줘요. 링은 왼쪽 열에 세로로 쌓고, 오른쪽 넓은 칸은 작업 목록이에요. 작업이 세 줄까지 들어가요.',
+    pros: ['지금 위젯과 가장 비슷해서 익숙해요', '작업이 세 줄까지 보여요', '링은 작은 크기(2×2)로 줄여도 알아보기 쉬워요'],
+    cons: ['링 안 숫자가 작아서 G보다 한도가 덜 눈에 띄어요', '작업 제목 칸이 좁아요'],
+    render: (d, o = {}) => `<div class="w">
+      ${header(d, o)}
+      <div style="display:flex;gap:14px;margin-top:10px;flex:1;min-height:0">
+        <div style="width:98px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;flex:none">
+          ${(d.shared ? d.quotas : [{ label: '5시간' }, { label: '주간' }]).map(q => `<div style="text-align:center">
+            ${ring(d.shared ? q.remain : null, 68, 7, `<text x="34" y="${d.shared ? 39 : 38}" text-anchor="middle" font-size="${d.shared ? 17 : 12}" font-weight="800" fill="${d.shared ? (q.remain < 10 ? '#b42318' : '#0e1320') : '#8b93a3'}">${d.shared ? q.remain + '%' : '꺼짐'}</text>`, !d.shared)}
+            <div class="cap" style="font-size:11.5px;font-weight:700;margin-top:1px;${d.shared && q.remain < 10 ? 'color:var(--red)' : ''}">${q.label}${d.shared ? ' · ' + (q.remain < 10 ? q.left.replace(' 뒤', '') : q.short) : ''}</div></div>`).join('')}
+          ${d.shared ? '' : '<span class="more" style="font-size:11.5px">켜는 법 ›</span>'}
+        </div>
+        <div style="width:1px;background:var(--line);flex:none"></div>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column">
+          ${d.tasks.length ? `<div style="display:flex;justify-content:space-between;align-items:center;height:20px"><b style="font-size:13px">작업 ${d.active}</b>${d.waiting ? `<span class="chip amber" style="font-size:11px;padding:1px 7px">답 필요 ${d.waiting}</span>` : ''}</div>
+            ${d.tasks.slice(0, 3).map(t => `<div class="task" style="height:44px"><span class="dot ${taskDot(t)}"></span><div class="tb"><div class="t ellipsis" style="font-size:13.5px">${esc(t.title)}</div>
+              <div class="s ellipsis">${t.waiting ? '<b style="color:var(--amber)">답하기 ›</b>' : esc(t.host) + ' · ' + kindWord[t.kind]}</div></div></div>`).join('')}
+            ${d.tasks.length > 3 ? `<span class="more">+${d.tasks.length - 3}개 더</span>` : ''}`
+          : `<div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px">
+              <div style="font-size:14px;font-weight:700">진행 중인 작업이 없어요</div>
+              <div class="cap">MacBook Pro 대기 중</div>
+              <div class="cap" style="display:flex;align-items:center;gap:6px"><span class="dot off"></span>Windows PC 꺼짐 · 3시간 전</div>
+              <span class="btn" style="align-self:flex-start;margin-top:4px">＋ 새 요청</span></div>`}
+        </div>
+      </div>
+    </div>`,
+  },
+
+  I: {
+    title: 'I. 작업 먼저 + 한도 줄', short: '작업이 주인공, 한도는 위쪽 한 줄',
+    pitch: '작업 목록을 가장 크게 두고, 남은 한도는 위쪽에 얇은 두 칸으로 줄였어요. 작업이 네 줄까지 들어가요. 작업을 여러 개 돌리는 사람에게 맞아요.',
+    pros: ['작업이 네 줄까지 보여요', '한도는 늘 보이지만 자리를 덜 차지해요'],
+    cons: ['한도가 작게 보여서 바닥나는 순간을 놓칠 수 있어요 (색으로 보완)', '작업이 없을 때는 아래가 안내문뿐이에요'],
+    render: (d, o = {}) => `<div class="w">
+      ${header(d, o)}
+      ${d.shared ? `<div style="display:flex;gap:8px;margin-top:11px;flex:none">${d.quotas.map(q => `
+          <div style="flex:1;border:1px solid ${q.remain < 10 ? '#f2b8b2' : 'var(--line)'};background:${q.remain < 10 ? 'var(--red-soft)' : '#fff'};border-radius:12px;padding:6px 10px 7px">
+            <div style="display:flex;justify-content:space-between;align-items:baseline"><span class="cap" style="font-size:11.5px">${q.label} 남음</span>
+            <b class="num" style="font-size:15px;color:${tone(q.remain)}">${q.remain}%</b></div>
+            <div style="margin-top:4px">${bar(q.remain, tone(q.remain), 4)}</div></div>`).join('')}</div>`
+        : `<div style="display:flex;align-items:center;gap:8px;margin-top:11px;border:1px dashed #c3cbd8;border-radius:12px;padding:8px 10px;flex:none">
+            <span class="chip gray">한도 꺼짐</span><span class="cap ellipsis" style="flex:1">PC에서 한도 공유를 켜세요</span><span class="more">켜는 법 ›</span></div>`}
+      ${d.tasks.length ? `<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;height:18px"><b style="font-size:13px">작업 ${d.active}${d.waiting ? ` <span style="color:var(--amber)">· 답 필요 ${d.waiting}</span>` : ''}</b></div>
+          ${d.tasks.slice(0, 4).map(t => taskRow(t, { h: 38, noSub: false })).join('')}`
+        : `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:4px">
+            <div style="font-size:15px;font-weight:700">진행 중인 작업이 없어요</div>
+            <div class="cap">MacBook Pro 대기 중 · Windows PC 꺼짐 (3시간 전)</div>
+            <span class="btn" style="margin-top:8px">＋ 새 요청</span></div>`}
+    </div>`,
+  },
+};
+
+/* ---------- Home screen ---------- */
+const glyph = {
+  phone: '<path d="M7 3h4l2 5-3 2a12 12 0 0 0 4 4l2-3 5 2v4a2 2 0 0 1-2 2A17 17 0 0 1 5 5a2 2 0 0 1 2-2z" fill="#fff"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z" fill="#fff"/>',
+  globe: '<circle cx="12" cy="12" r="8" fill="none" stroke="#fff" stroke-width="2"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16" stroke="#fff" stroke-width="1.6" fill="none"/>',
+  camera: '<rect x="3" y="7" width="18" height="13" rx="3" fill="#fff"/><circle cx="12" cy="13.5" r="4" fill="#555"/>',
+  folder: '<path d="M3 6h7l2 2h9v11H3z" fill="#fff"/>',
+  clock: '<circle cx="12" cy="12" r="8" fill="#fff"/><path d="M12 7v5l3 2" stroke="#555" stroke-width="2" fill="none"/>',
+  music: '<path d="M9 17V6l10-2v11" stroke="#fff" stroke-width="2" fill="none"/><circle cx="7" cy="17" r="2.5" fill="#fff"/><circle cx="17" cy="15" r="2.5" fill="#fff"/>',
+  mail: '<rect x="3" y="6" width="18" height="12" rx="2" fill="#fff"/><path d="M3 7l9 6 9-6" stroke="#c33" stroke-width="2" fill="none"/>',
+  map: '<path d="M12 3a6 6 0 0 1 6 6c0 5-6 12-6 12S6 14 6 9a6 6 0 0 1 6-6z" fill="#fff"/><circle cx="12" cy="9" r="2.2" fill="#3a8"/>',
+  cal: '<rect x="4" y="5" width="16" height="15" rx="2" fill="#fff"/><text x="12" y="17.5" font-size="9" font-weight="800" text-anchor="middle" fill="#333">18</text>',
+  store: '<path d="M7 4l12 8-12 8z" fill="#fff"/>',
+  note: '<rect x="5" y="4" width="14" height="16" rx="2" fill="#fff"/><path d="M8 9h8M8 13h8M8 17h5" stroke="#999" stroke-width="1.6"/>',
+  m: '<text x="12" y="17" font-size="15" font-weight="900" text-anchor="middle" fill="#fff">M</text>',
+  star: '<path d="M12 3l2.6 6 6.4.5-4.9 4.2 1.5 6.3L12 16.6 6.4 20l1.5-6.3L3 9.5 9.4 9z" fill="#fff"/>',
+};
+const app = (bg, g) => `<div class="app" style="background:${bg}"><svg viewBox="0 0 24 24">${glyph[g]}</svg></div>`;
+const homeIcons = [
+  ['#1db954', 'music'], ['linear-gradient(135deg,#9bb,#688)', 'folder'], ['linear-gradient(135deg,#ff4fb3,#c41f8f)', 'm'], ['linear-gradient(135deg,#6a8,#486)', 'map'],
+  ['#c9ced6', 'clock'], ['#f2a516', 'folder'], ['#e8ebf0', 'star'], ['#fff', 'cal'],
+  ['#18b85a', 'note'], ['#4a86e8', 'globe'], ['#e94235', 'mail'], ['#34a853', 'store'],
+].map(([b, g]) => app(b, g)).join('');
+const dockIcons = [['#3b4bbd', 'phone'], ['#2e7cf6', 'chat'], ['#5b45d6', 'globe'], ['#9aa1ab', 'camera'], ['#f7d400', 'chat']].map(([b, g]) => app(b, g)).join('');
+
+function home(widget) {
+  if (BG) return `<div class="phone" style="background-image:url('${BG}')"><div class="slot">${widget}</div></div>`;
+  return `<div class="phone wall">
+    <div class="status"><span>8:25</span><span>▾ ▮ <span class="bat">65</span></span></div>
+    <div class="slot">${widget}</div><div class="grid">${homeIcons}</div><div class="search"></div><div class="dock">${dockIcons}</div>
+    <div class="nav"><span>⫼</span><span>▢</span><span>‹</span></div></div>`;
+}
+
+/* ---------- App screens ---------- */
+function screen(title, body, o = {}) {
+  return `<div class="phone scr">
+    <div class="status"><span>${o.clock || '2:48'}</span><span>▾ ▮ <span class="bat">65</span></span></div>
+    <div class="ah"><span class="back">‹</span><span class="title">${title}</span>${o.right || ''}</div>
+    <div class="body">${body}</div>
+    ${o.overlay || ''}
+    <div class="nav" style="z-index:7"><span>⫼</span><span>▢</span><span>‹</span></div></div>`;
+}
+
+// Current glance screen (mobile/app/glance.tsx), as it is today.
+function nowTasksScreen() {
+  return screen('작업과 사용량 한눈에', `
+    <div class="card" style="position:relative">${co(2, 'bottom:8px;right:8px', true)}
+      <div style="display:flex;justify-content:space-between" class="cap"><span>컴퓨터 1/2대 연결</span><span>08:19 확인</span></div>
+      <div style="display:flex;gap:20px;margin-top:14px">
+        <div style="flex:1"><div style="font-size:14px;font-weight:600">활동 작업</div><div class="num" style="font-size:26px;font-weight:800;margin:4px 0">0</div>
+          <div style="display:flex;gap:10px;font-size:13px"><b style="color:var(--blue)">실행 0개</b><span class="cap" style="font-size:13px">확인 필요 0개</span></div></div>
+        <div style="flex:1"><div style="font-size:14px;font-weight:600">오늘 쓴 토큰</div><div class="num" style="font-size:26px;font-weight:800;margin:4px 0">18,240,512</div>
+          <div class="cap" style="font-size:13px">모델 2개 합계</div></div></div>
+      <div class="cap" style="font-size:13px;margin-top:12px">응답한 컴퓨터의 작업과 사용량만 집계했습니다.</div>
+    </div>
+    <div class="seg" style="position:relative">${co(3, 'top:-11px;right:4px', true)}<div class="on">활동 작업</div><div>사용량과 한도</div></div>
+    <div style="text-align:center;padding:40px 10px;position:relative">${co(5, 'top:20px;right:30px', true)}
+      <div style="font-size:16px;font-weight:700">활동 중인 작업이 없습니다.</div>
+      <div class="cap" style="font-size:13.5px;margin-top:6px">사용량과 한도에서 오늘 기록을 확인할 수 있습니다.</div></div>`,
+    { clock: '8:25', right: '' });
+}
+
+function nowUsageScreen() {
+  return screen('작업과 사용량 한눈에', `
+    <div class="card" style="padding:12px 16px"><div style="display:flex;justify-content:space-between" class="cap"><span>컴퓨터 1/2대 연결</span><span>08:19 확인</span></div>
+      <div style="display:flex;gap:20px;margin-top:8px"><div style="flex:1"><span style="font-size:13px;font-weight:600">활동 작업</span> <b class="num" style="font-size:20px">0</b></div>
+      <div style="flex:1"><span style="font-size:13px;font-weight:600">오늘 쓴 토큰</span> <b class="num" style="font-size:20px">18.2M</b></div></div></div>
+    <div class="seg"><div>활동 작업</div><div class="on">사용량과 한도</div></div>
+    <div class="card"><b style="font-size:16px">모델별 오늘 사용량</b>
+      ${[['Opus 5.5', '14,812,330'], ['Sonnet 5.5', '3,428,182']].map(([m, n]) => `<div style="display:flex;justify-content:space-between;margin-top:10px"><div><div style="font-weight:700;font-size:14.5px">${m}</div><div class="cap">Anthropic</div></div><b class="num" style="font-size:14.5px">${n} 토큰</b></div>`).join('')}</div>
+    <div class="cap" style="font-size:13px;line-height:1.5">오늘 기록은 날짜와 시간대가 같은 컴퓨터만 합산합니다. 계정 한도는 컴퓨터별로 표시하며 같은 계정을 쓴다면 수치가 겹칠 수 있습니다.</div>
+    <div class="card" style="position:relative">${co(4, 'bottom:8px;right:8px', true)}<div style="display:flex;justify-content:space-between"><b style="font-size:16px">MacBook Pro</b><span class="cap">08:19 확인</span></div>
+      <div class="cap" style="margin-top:6px">2026-12-18 · Asia/Seoul · 08:19</div>
+      <div style="font-size:14px;font-weight:600;margin-top:10px">계정 한도</div>
+      <div class="cap" style="font-size:13px;margin-top:4px">한도 공유 꺼짐. 컴퓨터의 모바일 원격 설정에서 켤 수 있습니다.</div></div>
+    <div class="card"><b style="font-size:16px">Windows PC</b>
+      <div class="cap" style="font-size:13px;margin-top:6px">컴퓨터가 응답하지 않습니다. 연결을 확인하고 아래로 당겨 새로 고침하세요.</div></div>`,
+    { clock: '8:25' });
+}
+
+// New "지금" screen.
+const refreshBtn = (t, stale) => `<span class="refresh${stale ? ' stale' : ''}" style="height:32px;padding:0 12px 0 9px;font-size:13px;border-radius:16px">${refreshIcon(stale ? '#8a5300' : '#4a5366')}${t}</span>`;
+
+function hostsStrip(d) {
+  return `<div style="display:flex;gap:8px">${d.hosts.map(h => `<div class="card" style="flex:1;padding:10px 12px;border-radius:14px;${h.on ? '' : 'background:#f6f7fa'}">
+    <div style="display:flex;align-items:center;gap:7px"><span class="dot ${h.on ? 'green' : 'off'}"></span><b style="font-size:14px" class="ellipsis">${h.name}</b></div>
+    <div class="cap" style="margin-top:3px">${h.on ? (h.tasks ? `작업 ${h.tasks}개` : '대기 중') : `꺼짐 · ${h.last} 마지막 연결`}</div></div>`).join('')}</div>`;
+}
+
+function limitsCard(d, o = {}) {
+  if (!d.shared) return `<div class="card" style="border-style:dashed;border-color:#c3cbd8">
+    <div style="display:flex;align-items:center;gap:8px"><span style="font-size:17px">🔒</span><b style="font-size:15px">남은 한도가 꺼져 있어요</b></div>
+    <div class="cap" style="font-size:13.5px;line-height:1.5;margin-top:6px">PC의 Mighty Code에서 한도 공유를 켜면 5시간·주간 한도와 초기화 시각이 여기와 위젯에 보여요.</div>
+    <div style="display:flex;gap:8px;margin-top:12px"><span class="btn">켜는 방법 보기</span></div></div>`;
+  return `<div class="card" style="display:flex;flex-direction:column;gap:14px">
+    <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:15px">Claude 계정</b><span class="cap">MacBook Pro · Windows PC 같은 계정</span></div>
+    ${d.quotas.map(q => `<div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline"><span style="font-size:14px;font-weight:600">${q.label} 남음</span>
+        <span class="num" style="font-size:24px;font-weight:800;color:${tone(q.remain)}">${q.remain}<span style="font-size:14px">%</span></span></div>
+      <div style="margin:5px 0">${bar(q.remain, tone(q.remain), 8)}</div>
+      <div class="cap" style="font-size:12.5px">${q.left} 초기화 (${q.reset})</div></div>`).join('')}</div>`;
+}
+
+function newNowScreen(d) {
+  const waiting = d.tasks.filter(t => t.waiting), running = d.tasks.filter(t => !t.waiting);
+  return screen('지금', `
+    ${hostsStrip(d)}
+    ${waiting.length ? `<div class="sec"><b>답이 필요해요 ${waiting.length}</b></div>
+      ${waiting.map(t => `<div class="card" style="background:#fffaf0;border-color:#f3dcb0">
+        <div style="display:flex;align-items:center;gap:8px"><span class="dot amber"></span><b style="font-size:15px;flex:1" class="ellipsis">${esc(t.title)}</b><span class="cap">2분 전</span></div>
+        <div class="cap" style="margin:3px 0 0 16px">${t.host} · ${kindWord[t.kind]}</div>
+        <div class="bubble" style="margin-top:10px;background:#fff;border:1px solid #f1e3c6">어두운 배경에서 링크 색이 잘 안 보여요. <b>#7FA3FF</b>로 바꿀까요, 아니면 지금 강조색을 그대로 둘까요?</div>
+        <div style="display:flex;gap:8px;margin-top:10px"><span class="btn amber" style="flex:1">답하기</span><span class="btn line">대화 열기</span></div></div>`).join('')}` : ''}
+    <div class="sec"><b>남은 한도</b><span>8:19 이후 갱신 ${refreshIcon('#4a5366').replace('<svg', '<svg width="12" height="12" style="vertical-align:-1px"')}</span></div>
+    ${limitsCard(d)}
+    <div class="sec"><b>진행 중 ${running.length}</b><span>누르면 미리보기</span></div>
+    <div class="card" style="padding:4px 14px">${running.map((t, i) => `<div style="display:flex;align-items:center;gap:10px;padding:10px 0;${i ? 'border-top:1px solid var(--line)' : ''}">
+      <span class="dot ${taskDot(t)}"></span><div style="flex:1;min-width:0"><div style="font-size:14.5px;font-weight:650" class="ellipsis">${esc(t.title)}</div>
+      <div class="cap ellipsis" style="margin-top:2px">${t.host} · ${kindWord[t.kind]} · ${t.step}</div></div><span style="color:var(--muted);font-size:18px">›</span></div>`).join('')}</div>
+    <div class="cap" style="text-align:center;font-size:13px;margin-top:2px">오늘 사용량 ${d.cost} · <b style="color:var(--blue)">자세히 ›</b></div>`,
+    { right: refreshBtn('2:47 갱신') });
+}
+
+function newIdleScreen(d) {
+  return screen('지금', `
+    ${hostsStrip(d)}
+    <div class="card" style="text-align:center;padding:22px 16px">
+      <div style="width:48px;height:48px;border-radius:50%;background:var(--green-soft);color:#1e9e5a;display:grid;place-items:center;font-size:24px;margin:0 auto">✓</div>
+      <div style="font-size:17px;font-weight:800;margin-top:10px">진행 중인 작업이 없어요</div>
+      <div class="cap" style="font-size:13.5px;margin-top:4px">MacBook Pro가 기다리고 있어요</div>
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:14px"><span class="btn">＋ 새 요청</span><span class="btn line">Windows PC 깨우기</span></div></div>
+    <div class="sec"><b>남은 한도</b></div>
+    ${limitsCard(d)}
+    <div class="sec"><b>최근 끝난 작업</b><span>오늘</span></div>
+    <div class="card" style="padding:4px 14px">${[['MC-468 테스트 정리', '1시간 전 · MacBook Pro'], ['설정 화면 번역 확인', '3시간 전 · Windows PC']].map(([a, b], i) => `
+      <div style="display:flex;align-items:center;gap:10px;padding:10px 0;${i ? 'border-top:1px solid var(--line)' : ''}"><span style="color:#1e9e5a;font-weight:800">✓</span>
+      <div style="flex:1"><div style="font-size:14.5px;font-weight:650">${a}</div><div class="cap" style="margin-top:2px">${b}</div></div><span style="color:var(--muted);font-size:18px">›</span></div>`).join('')}</div>`,
+    { clock: '8:25', right: refreshBtn('8:19 갱신') });
+}
+
+function answerSheet(d) {
+  return newNowScreen(d).replace('<div class="nav"', `<div class="dim"></div><div class="sheet">
+    <div class="handle"></div>
+    <div style="display:flex;align-items:center;gap:8px"><span class="dot amber"></span><b style="font-size:17px;flex:1">로그인 화면 다크 모드 색 고치기</b></div>
+    <div class="cap" style="margin:4px 0 0 16px;font-size:13px">MacBook Pro · 대화 · 2분 전에 물어봤어요</div>
+    <div class="cap" style="margin:14px 0 6px;font-size:12.5px;font-weight:700">지금까지</div>
+    <div style="display:flex;flex-direction:column;gap:6px;font-size:13.5px;color:var(--sub)">
+      <div>✓ 로그인 화면 색 토큰 찾기</div><div>✓ 다크 모드에서 대비 측정 (링크 2.9:1)</div><div style="color:var(--amber);font-weight:700">● 링크 색을 정해야 해요</div></div>
+    <div class="bubble" style="margin-top:12px">어두운 배경에서 링크 색이 잘 안 보여요. <b>#7FA3FF</b>로 바꿀까요, 아니면 지금 강조색을 그대로 둘까요?</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><span class="qr">#7FA3FF로 바꿔줘</span><span class="qr">그대로 둬</span><span class="qr">둘 다 보여줘</span></div>
+    <div class="input" style="margin-top:12px"><span style="flex:1">직접 답하기…</span><span class="send">↑</span></div>
+    <div style="display:flex;justify-content:space-between;margin-top:14px;font-size:13.5px;font-weight:700"><span style="color:var(--blue)">전체 대화 열기 ›</span><span style="color:var(--red)">작업 멈추기</span></div>
+  </div><div class="nav"`);
+}
+
+function limitsSheet(d) {
+  return newIdleScreen(d).replace('<div class="nav"', `<div class="dim"></div><div class="sheet">
+    <div class="handle"></div>
+    <b style="font-size:18px">남은 한도 켜기</b>
+    <div class="cap" style="font-size:13.5px;margin-top:6px;line-height:1.5">한도는 PC에서만 켤 수 있어요. 한 번 켜면 위젯과 이 화면에 계속 보여요.</div>
+    <div style="display:flex;flex-direction:column;gap:12px;margin-top:16px">
+      ${['PC에서 Mighty Code를 열어요', '<b>설정 › 원격 연결 › 휴대폰</b>으로 가요', '<b>한도 공유</b>를 켜요'].map((s, i) => `<div style="display:flex;gap:12px;align-items:center">
+        <span style="width:26px;height:26px;border-radius:50%;background:var(--blue-soft);color:var(--blue);display:grid;place-items:center;font-weight:800;font-size:13px;flex:none">${i + 1}</span><span style="font-size:14.5px">${s}</span></div>`).join('')}
+    </div>
+    <div style="margin-top:16px;border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:#f8f9fb">
+      <div class="cap" style="font-size:12px;font-weight:700">PC 화면에서는 이렇게 보여요</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px"><div><div style="font-weight:700;font-size:14px">한도 공유</div><div class="cap">5시간·주간 한도를 휴대폰에 보여줘요</div></div>
+      <span style="width:44px;height:26px;border-radius:13px;background:var(--blue);position:relative"><span style="position:absolute;right:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff"></span></span></div></div>
+    <div style="display:flex;gap:8px;margin-top:18px"><span class="btn" style="flex:1">${refreshIcon('#fff').replace('<svg', '<svg width="14" height="14"')} 켰어요, 다시 확인</span><span class="btn line">닫기</span></div>
+  </div><div class="nav"`);
+}
+
+/* ---------- Boards ---------- */
+function designBoard(key) {
+  const x = DESIGNS[key];
+  return `<div class="board"><h1>${x.title}<small>${x.short}</small></h1><p class="lede">${x.pitch}</p>
+    <div class="row">${['idle', 'busy', 'low'].map(s => `<div><div class="col-cap">${STATES[s].short}</div>${home(x.render(STATES[s]))}</div>`).join('')}
+      <div class="notes" style="margin-top:28px"><h3>좋은 점</h3><ul>${x.pros.map(p => `<li>${p}</li>`).join('')}</ul>
+        <h3>아쉬운 점</h3><ul>${x.cons.map(p => `<li>${p}</li>`).join('')}</ul>
+        <h3>모든 안에 공통</h3><ul><li>비용은 위젯에서 빼고 앱의 "자세히"로 옮겨요</li><li>↻ 버튼: 앱을 열지 않고 위젯만 새로 고쳐요. 값이 15분 넘게 지나면 주황색으로 바뀌어요</li><li>여백 18dp, 흰 바탕, 1dp 테두리와 그림자</li></ul></div></div></div>`;
+}
+
+function widgetsBoard() {
+  const wall = 'background:repeating-linear-gradient(28deg, rgba(20,60,25,.55) 0 5px, rgba(196,170,120,.55) 5px 11px), linear-gradient(160deg, #6f7f52, #a99a6c 55%, #7d8a5a)';
+  const keys = ['G', 'H', 'I'];
+  return `<div class="board"><h1>위젯 2차 시안: 남은 한도와 작업 먼저<small>MC-475</small></h1>
+    <p class="lede">비용은 뺐어요. 세 안 모두 오른쪽 위에 ↻ 갱신 버튼(마지막 갱신 시각 포함)이 있고, 여백을 18dp로 늘린 흰 바탕에 테두리와 그림자를 둘러 복잡한 배경화면 위에서도 가장자리가 보여요. 크기는 지금 쓰는 4×3(359×298dp) 그대로예요.</p>
+    <div class="ov"><div></div>${keys.map(k => `<div class="hcap">${DESIGNS[k].title}<span>${DESIGNS[k].short}</span></div>`).join('')}<div class="hcap">추천<span>G안</span></div>
+    ${['idle', 'busy', 'low'].map(s => `<div class="rcap">${STATES[s].name}</div>${keys.map(k => `<div class="patch" style="${wall}">${DESIGNS[k].render(STATES[s])}</div>`).join('')}
+      <div class="notes" style="width:387px;font-size:13.5px">${{
+        idle: '<b>작업 없음 · 한도 꺼짐</b><br>빈 링 대신 "켜는 법" 버튼, 꺼진 컴퓨터는 이름과 마지막 연결 시각을 보여줘요. 작업이 없으면 바로 새 요청.',
+        busy: '<b>작업 중</b><br>남은 한도가 큰 숫자로, 답을 기다리는 작업이 맨 위에 "답하기" 버튼과 함께 와요.',
+        low: '<b>한도 거의 소진 · 값이 오래됨</b><br>7%는 빨간색과 "38분 뒤 초기화"로 경고해요. 25분 지난 값은 ↻ 버튼이 주황색이 되어 눌러 달라고 알려줘요.',
+      }[s]}</div>`).join('')}
+    </div></div>`;
+}
+
+function flowNowBoard() {
+  const now = `<div class="w" style="border:1px solid transparent;box-shadow:none;background:#f4f7fb;padding:10px 14px;position:relative">${co(1, 'top:6px;right:120px', true)}
+    <div class="hd">${logo}<div class="brand">Mighty Code</div><span class="chip" style="border:1.5px solid #e0b070;color:#b86a00;background:#fff8ee">1/2 연결</span><b class="cap" style="color:var(--text)">오전 8:19</b></div>
+    <div style="display:flex;margin-top:6px"><div style="flex:1"><div class="cap">비용</div><div class="num" style="font-size:28px;font-weight:800">$16,012</div><b style="font-size:14px"><span class="cap">작업</span> 0</b></div>
+    ${['5시간', '주간'].map(l => `<div style="text-align:center;margin-left:10px">${ring(null, 64, 5, '<text x="32" y="37" text-anchor="middle" font-size="16" font-weight="700" fill="#0e1320">–</text>')}<div class="cap" style="font-weight:700">${l}</div></div>`).join('')}</div>
+    <div class="cap" style="font-weight:700;margin-top:6px">한도 켜기: 설정 › 원격 연결 › 휴대폰</div><div class="hr" style="margin-top:6px"></div>
+    <div style="margin-top:8px;font-size:14px;font-weight:800;color:#1f5fd6">활동 중인 작업이 없어요</div></div>`;
+  return `<div class="board"><h1>지금 흐름: 위젯 → 한눈에 화면<small>문제점</small></h1>
+    <p class="lede">위젯 어디를 눌러도 "작업과 사용량 한눈에" 화면이 열려요. 위젯 숫자를 다시 보여주고, 한도는 두 번째 탭의 컴퓨터별 카드 안쪽에 있어요. 답이 필요한 작업에 답하려면 다섯 번을 거쳐야 해요.</p>
+    <div class="row">
+      <div><div class="col-cap">홈 화면 위젯 (지금)</div>${home(now)}</div><div class="arrow">→</div>
+      <div><div class="col-cap">눌렀을 때: 활동 작업 탭</div>${nowTasksScreen()}</div><div class="arrow">→</div>
+      <div><div class="col-cap">사용량과 한도 탭</div>${nowUsageScreen()}</div>
+      <div class="notes" style="margin-top:28px"><div class="legend">
+        <span class="co bad">1</span><span>갱신 버튼이 없어요. 시각(8:19)만 있고, 새로 고치려면 앱을 열어야 해요.</span>
+        <span class="co bad">2</span><span>위젯의 숫자(연결, 작업, 사용량)를 큰 카드로 한 번 더 보여줘요. 정작 위젯에 없는 정보는 없어요.</span>
+        <span class="co bad">3</span><span>작업과 한도가 탭으로 나뉘어 한 번에 볼 수 없어요.</span>
+        <span class="co bad">4</span><span>한도는 컴퓨터마다 따로, 측정 시각·시간대와 섞여 있어요. 꺼져 있으면 문장 하나뿐이고 누를 곳이 없어요.</span>
+        <span class="co bad">5</span><span>작업이 없을 때 할 수 있는 일(새 요청)이 없어요.</span>
+        <span class="co bad">6</span><span>답하기까지 5단계: 위젯 → 한눈에 → 작업 누르기 → "최신 상태 확인 중" → 대화 화면에서 입력.</span>
+        <span class="co bad">7</span><span>새로 고침은 아래로 당기기뿐이라 잘 안 보여요.</span>
+      </div></div>
+    </div></div>`;
+}
+
+function flowNewBoard() {
+  const d = STATES.busy;
+  return `<div class="board"><h1>새 흐름: 위젯 → "지금" 화면<small>G안 기준</small></h1>
+    <p class="lede">위젯의 누른 곳마다 목적지가 달라요. 앱 화면은 탭 없이 한 화면에 "답이 필요해요 → 남은 한도 → 진행 중" 순서로 쌓이고, 작업은 다른 화면으로 넘어가지 않고 아래에서 올라오는 창(시트)에서 보고 답해요. 비용은 맨 아래 "자세히"로 내려갔어요.</p>
+    <div class="row">
+      <div><div class="col-cap">위젯: 누르는 곳마다 다른 곳으로</div>${home(DESIGNS.G.render(d, { callouts: true }))}</div><div class="arrow">→</div>
+      <div><div class="col-cap">⑤ 빈 곳 · ② 한도 → "지금" 화면</div>${newNowScreen(d)}</div><div class="arrow">→</div>
+      <div><div class="col-cap">③ 작업 · ④ 답하기 → 작업 시트</div>${answerSheet(d)}</div>
+      <div class="notes" style="margin-top:28px"><div class="legend">
+        <span class="co">1</span><span><b>↻ 갱신</b>: 앱을 열지 않고 위젯만 새로 고쳐요. 라이브 카드 버튼이 쓰는 백그라운드 작업(LiveProgressActionService)과 같은 방식이에요.</span>
+        <span class="co">2</span><span><b>남은 한도</b> → "지금" 화면의 남은 한도 칸으로 스크롤.</span>
+        <span class="co">3</span><span><b>작업 줄</b> → 그 작업의 시트. "최신 상태 확인 중" 화면 없이 시트 안에서 확인해요.</span>
+        <span class="co">4</span><span><b>답하기</b> → 시트가 입력창에 커서를 둔 채 열려요. 빠른 답 버튼으로 한 번에 끝낼 수도 있어요.</span>
+        <span class="co" style="background:#6b7280">5</span><span><b>나머지 빈 곳</b> → "지금" 화면.</span>
+      </div>
+      <h3>답하기까지</h3><ul><li>지금: 5단계</li><li>새 흐름: <b>2단계</b> (위젯 답하기 → 시트에서 보내기)</li></ul>
+      <h3>"지금" 화면 순서</h3><ol><li>컴퓨터 상태 (꺼진 컴퓨터 이름과 시각)</li><li>답이 필요해요: 질문 내용과 답하기 버튼</li><li>남은 한도: 같은 계정은 한 번만</li><li>진행 중: 지금 하는 일 한 줄</li><li>오늘 사용량은 맨 아래 링크</li></ol></div>
+    </div>
+    <div class="row" style="margin-top:34px">
+      <div><div class="col-cap">"지금" 화면: 작업 없음 · 한도 꺼짐</div>${newIdleScreen(STATES.idle)}</div><div class="arrow">→</div>
+      <div><div class="col-cap">"켜는 방법 보기" → 한도 켜기 시트</div>${limitsSheet(STATES.idle)}</div>
+      <div class="notes" style="margin-top:28px;width:440px">
+        <h3>작업이 없을 때</h3><ul><li>빈 화면 대신 <b>새 요청</b>과 꺼진 컴퓨터 <b>깨우기</b>를 바로 둬요 (깨우기는 그 컴퓨터가 지원할 때만)</li><li>오늘 끝난 작업을 보여줘서 "다 끝났구나"를 확인할 수 있어요</li></ul>
+        <h3>한도가 꺼져 있을 때</h3><ul><li>문장 하나 대신 세 단계 안내와 PC 화면 미리보기</li><li>"켰어요, 다시 확인"이 바로 새로 고쳐서 결과를 보여줘요</li></ul>
+        <h3>구현하며 확인할 것</h3><ul><li>질문 내용과 진행 단계는 앱 안에서만 보여요 (위젯에는 제목만)</li><li>같은 계정 한도를 한 번만 보여주려면 컴퓨터가 계정 묶음(group)을 보내야 해요. 지금 데이터에 있는지 확인 필요</li><li>"최근 끝난 작업"은 알림 탭 기록을 쓸 수 있는지 확인 필요</li></ul>
+      </div>
+    </div></div>`;
+}
+
+const view = params.get('d') || 'widgets';
+document.getElementById('root').innerHTML =
+  view === 'widgets' ? widgetsBoard() : view === 'flow-now' ? flowNowBoard() : view === 'flow-new' ? flowNewBoard() : designBoard(view);
+</script>
+</body>
+</html>
