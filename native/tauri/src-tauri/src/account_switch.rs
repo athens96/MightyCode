@@ -3,7 +3,9 @@
 //! [`mighty_run::failure::ACCOUNT_SWITCH_REASON`]; the pane keeps the request it sent and its card offers the two ways on Claude Code
 //! names: go on in the same conversation on the current sign-in (`--allow-account-switch`), or go on in a copy
 //! (`--fork-session`). Nothing goes on by itself: who pays for the conversation would change, so only the person's click sends it
-//! again. A bot's pane also files a ⚠️ report (`needs`) so the person hears of it; a loop's or a child's pane shows the card only.
+//! again. A bot's pane also files a ⚠️ report (`needs`) so the person hears of it. MC-489: a loop's pane pauses its loop for the
+//! person (`pauseReason` `accountSwitch`, see [`crate::loops::on_run_finished`]); a loop on a pane that is no bot also says so with a
+//! notice of its own. A child's pane shows the card only.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,15 +30,41 @@ fn stopped_panes() -> &'static Mutex<HashMap<String, Stopped>> {
     STOPPED.get_or_init(Default::default)
 }
 
+/// MC-489: how the person hears of a pane's account-switch stop, besides the pane's card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    /// A bot's pane (a loop's own bot too): its ⚠️ `needs` report, with the report's notice and the phone's push.
+    Report,
+    /// A loop's pane that is no bot: the loop pauses and its own notice and push say why ([`crate::loops`]).
+    Loop,
+    /// Any other pane: the card only; the person is at it.
+    Card,
+}
+
+/// MC-489: who tells the person of the stop, for a pane that is a bot's (`bot`) and has a loop (`looped`). A loop's pane always
+/// pauses its loop; a bot's report already tells, so the loop's own notice is only for a pane without one.
+pub fn heard(bot: bool, looped: bool) -> Heard {
+    match (bot, looped) {
+        (true, _) => Heard::Report,
+        (false, true) => Heard::Loop,
+        (false, false) => Heard::Card,
+    }
+}
+
 /// The run of `retry`'s pane ended with the account-switch stop: its card shows; a bot's pane also reports it.
 pub fn stopped(host: &Arc<Host>, retry: CliLoginRetry) {
     let id = retry.request.session_id.clone();
     lock(stopped_panes()).insert(id.clone(), Stopped { retry, note: None });
     let bot = host.view().snapshot.session(&id).is_some_and(|pane| pane.bot.is_some());
-    if bot {
+    if heard(bot, crate::loops::occupies(&id)) == Heard::Report {
         crate::bot_report::needs_on_pane(host, &id, strings::get("accountSwitch.needs"));
     }
     crate::panes::mark_all(host);
+}
+
+/// MC-489: whether `pane`'s request waits on its card for the person's choice (a loop's turn that ended so pauses for them).
+pub fn waiting(pane: &str) -> bool {
+    lock(stopped_panes()).contains_key(pane)
 }
 
 /// A new request of the pane started: the stop it had is over.
@@ -104,6 +132,15 @@ pub async fn action(host: Arc<Host>, args: Value) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-489: a loop's pane hears of the stop too, by its bot's report or by the loop's own notice; a plain pane has only its card.
+    #[test]
+    fn a_bot_reports_the_stop_a_loop_tells_it_and_a_plain_pane_has_only_its_card() {
+        assert_eq!(heard(true, false), Heard::Report, "a bot's pane files its needs report");
+        assert_eq!(heard(true, true), Heard::Report, "a loop's own bot files the report; the loop does not tell twice");
+        assert_eq!(heard(false, true), Heard::Loop, "a loop on a pane that is no bot tells the person itself");
+        assert_eq!(heard(false, false), Heard::Card, "neither bot nor loop: no report, no notice");
+    }
 
     #[test]
     fn each_choice_sends_its_own_flag_and_never_both() {
