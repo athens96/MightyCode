@@ -1,0 +1,443 @@
+<!doctype html>
+<!-- MC-475: phone home widget redesign options. Open with ?d=<design> for one design (idle and busy side by side),
+     ?d=all for the overview. ?bg=<image url> puts the widget on a real home screen screenshot (412x1011 dp, widget at 27,91). -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Mighty Code 위젯 재설계 시안</title>
+<style>
+  :root {
+    --text: #0f2240; --sub: #5a6a80; --muted: #8b97a8; --line: #dde4ee; --surface: #f4f7fb; --card: #ffffff;
+    --blue: #1f5fd6; --amber: #b86a00; --amber-bg: #fff3e0; --green: #1e9e5a; --purple: #7a4ddb; --red: #d14343;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif; background: #e9edf3; color: var(--text);
+    -webkit-font-smoothing: antialiased; }
+  .num { font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+
+  /* Board */
+  .board { padding: 28px 32px 32px; display: inline-block; }
+  .board h1 { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
+  .board .lede { font-size: 15px; color: var(--sub); margin-top: 6px; max-width: 880px; line-height: 1.5; }
+  .row { display: flex; gap: 28px; margin-top: 22px; align-items: flex-start; }
+  .col-cap { font-size: 14px; font-weight: 700; color: var(--sub); margin-bottom: 8px; }
+  .notes { width: 300px; font-size: 14px; line-height: 1.55; color: var(--text); }
+  .notes h3 { font-size: 13px; color: var(--sub); margin: 14px 0 4px; font-weight: 700; }
+  .notes h3:first-child { margin-top: 0; }
+  .notes ul { padding-left: 18px; }
+  .notes .tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #e3ecfb; color: var(--blue); margin: 2px 4px 2px 0; }
+  .notes .tag.warn { background: var(--amber-bg); color: var(--amber); }
+
+  /* Phone */
+  .phone { position: relative; width: 412px; height: 1011px; overflow: hidden; border-radius: 28px;
+    box-shadow: 0 10px 30px rgba(15, 34, 64, .18); background-size: 412px 1011px; }
+  .phone.generic { background:
+      radial-gradient(120% 60% at 20% 10%, rgba(255,255,255,.10), transparent 60%),
+      repeating-linear-gradient(28deg, rgba(20,60,25,.55) 0 5px, rgba(196,170,120,.55) 5px 11px),
+      linear-gradient(160deg, #6f7f52, #a99a6c 55%, #7d8a5a); }
+  .phone.generic::after { content: ""; position: absolute; inset: 0; background:
+      repeating-radial-gradient(circle at 70% 75%, rgba(25,70,30,.35) 0 6px, transparent 6px 13px); mix-blend-mode: multiply; pointer-events: none; }
+  .status { position: absolute; top: 10px; left: 22px; right: 22px; display: flex; justify-content: space-between; color: #fff;
+    font-weight: 700; font-size: 15px; text-shadow: 0 1px 2px rgba(0,0,0,.4); z-index: 2; }
+  .status .bat { background: rgba(255,255,255,.9); color: #333; border-radius: 9px; padding: 0 7px; font-size: 12px; text-shadow: none; }
+  .grid { position: absolute; left: 22px; right: 22px; top: 424px; display: grid; grid-template-columns: repeat(4, 1fr); row-gap: 44px; z-index: 2; }
+  .app { width: 62px; height: 62px; border-radius: 20px; margin: 0 auto; display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+  .app svg { width: 30px; height: 30px; }
+  .search { position: absolute; left: 30px; right: 30px; top: 775px; height: 50px; border-radius: 25px; background: rgba(225,220,205,.85); z-index: 2; }
+  .dock { position: absolute; left: 18px; right: 18px; top: 866px; display: grid; grid-template-columns: repeat(5, 1fr); z-index: 2; }
+  .nav { position: absolute; bottom: 14px; left: 0; right: 0; display: flex; justify-content: space-around; color: rgba(255,255,255,.85); font-size: 22px; z-index: 2; }
+  .slot { position: absolute; left: 27px; top: 91px; width: 359px; height: 298px; z-index: 3; }
+
+  /* Widget base */
+  .w { width: 359px; height: 298px; border-radius: 24px; background: var(--surface); overflow: hidden; position: relative;
+    padding: 12px 15px; display: flex; flex-direction: column; }
+  .hd { display: flex; align-items: center; gap: 6px; height: 22px; flex: none; }
+  .logo { width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg, #ff4fb3, #c41f8f); display: grid; place-items: center;
+    color: #fff; font-weight: 900; font-size: 12px; }
+  .brand { font-weight: 800; font-size: 15px; flex: 1; letter-spacing: -0.01em; }
+  .cap { font-size: 12px; color: var(--sub); }
+  .chip { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .chip.amber { background: var(--amber-bg); color: var(--amber); }
+  .chip.green { background: #e4f5ec; color: var(--green); }
+  .chip.blue { background: #e3ecfb; color: var(--blue); }
+  .chip.gray { background: #e8edf3; color: var(--sub); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+  .dot.green { background: var(--green); } .dot.amber { background: var(--amber); } .dot.blue { background: var(--blue); }
+  .dot.purple { background: var(--purple); } .dot.off { background: transparent; border: 1.5px solid var(--muted); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 17px;
+    font-size: 13px; font-weight: 700; background: var(--blue); color: #fff; white-space: nowrap; }
+  .btn.ghost { background: #e3ecfb; color: var(--blue); }
+  .btn.sm { height: 28px; padding: 0 11px; font-size: 12px; border-radius: 14px; }
+  .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+  /* Task row (no left accent stripes: status is a dot in the row) */
+  .task { display: flex; align-items: center; gap: 9px; height: 38px; }
+  .task .t { font-size: 14px; font-weight: 600; }
+  .task .s { font-size: 11.5px; color: var(--sub); margin-top: 1px; }
+  .task .body { flex: 1; min-width: 0; }
+  .more { font-size: 12px; font-weight: 700; color: var(--blue); }
+  .hr { height: 1px; background: var(--line); flex: none; }
+
+  /* Overview */
+  .ov { display: grid; grid-template-columns: repeat(4, 387px); gap: 24px 22px; margin-top: 20px; }
+  .ov .cell .col-cap { color: var(--text); font-size: 15px; }
+  .ov .cell .col-cap span { color: var(--sub); font-weight: 600; font-size: 13px; margin-left: 6px; }
+  .patch { padding: 14px; border-radius: 30px; background:
+      repeating-linear-gradient(28deg, rgba(20,60,25,.55) 0 5px, rgba(196,170,120,.55) 5px 11px), linear-gradient(160deg, #6f7f52, #a99a6c 55%, #7d8a5a);
+      width: 387px; }
+  .pair { display: flex; flex-direction: column; gap: 12px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const params = new URLSearchParams(location.search);
+const BG = params.get('bg');
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Data the widget already gets (HomeSnapshot), plus `hosts`, which only designs E and F use and the snapshot does not carry yet.
+const STATES = {
+  idle: {
+    name: '지금 (작업 없음)', connected: 1, total: 2, time: '오전 8:19', cost: '$16,012', costDay: '오늘',
+    week: [9800, 12400, 7600, 14100, 11200, 8900, 16012], days: ['토', '일', '월', '화', '수', '목', '오늘'],
+    models: [['Opus 5.5', '$12,940'], ['Sonnet 5.5', '$3,072']],
+    shared: false, quotas: [], active: 0, waiting: 0, tasks: [],
+    hosts: [{ name: 'MacBook Pro', on: true, tasks: 0, cost: '$16,012' }, { name: 'Windows PC', on: false, last: '3시간 전' }],
+  },
+  busy: {
+    name: '작업 중', connected: 2, total: 2, time: '오후 2:47', cost: '$48.20', costDay: '오늘',
+    week: [31.4, 52.0, 18.2, 64.9, 40.3, 27.1, 48.2], days: ['토', '일', '월', '화', '수', '목', '오늘'],
+    models: [['Opus 5.5', '$39.10'], ['Sonnet 5.5', '$9.10']],
+    shared: true,
+    quotas: [
+      { label: '5시간', pct: 62, reset: '오후 4:10', left: '1시간 23분 남음' },
+      { label: '주간', pct: 38, reset: '월 오전 9:00', left: '2일 18시간 남음' },
+    ],
+    active: 4, waiting: 1,
+    tasks: [
+      { title: '로그인 화면 다크 모드 색 고치기', host: 'MacBook Pro', waiting: true, kind: 'session' },
+      { title: 'MC-470 릴리즈 노트 네 언어로 쓰기', host: 'MacBook Pro', kind: 'session' },
+      { title: '테스트가 통과할 때까지 고치기', host: 'MacBook Pro', kind: 'loop' },
+      { title: '주간 사용량 리포트', host: 'Windows PC', kind: 'bot' },
+    ],
+    hosts: [{ name: 'MacBook Pro', on: true, tasks: 3, cost: '$39.60' }, { name: 'Windows PC', on: true, tasks: 1, cost: '$8.60' }],
+  },
+};
+
+const kindWord = { session: '세션', loop: '루프', bot: '봇' };
+const taskDot = t => t.waiting ? 'amber' : t.kind === 'loop' ? 'purple' : t.kind === 'bot' ? 'green' : 'blue';
+const taskState = t => t.waiting ? '<b style="color:var(--amber)">답을 기다려요</b>' : t.kind === 'loop' ? '루프 진행 중' : t.kind === 'bot' ? '봇 실행 중' : '진행 중';
+const logo = '<div class="logo">M</div>';
+const connChip = d => d.connected < d.total
+  ? `<span class="chip amber"><span class="dot amber"></span>${d.connected}/${d.total} 연결</span>`
+  : `<span class="chip green"><span class="dot green"></span>${d.connected}/${d.total} 연결</span>`;
+
+function bars(d, w, h, opts = {}) {
+  const max = Math.max(...d.week);
+  const gap = opts.gap ?? 5, n = d.week.length, bw = (w - gap * (n - 1)) / n;
+  const label = opts.labels ? 14 : 0;
+  let s = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`;
+  d.week.forEach((v, i) => {
+    const bh = Math.max(3, (h - label) * v / max), x = i * (bw + gap), y = h - label - bh;
+    const today = i === n - 1;
+    s += `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="${Math.min(4, bw / 2)}" fill="${today ? (opts.hot || '#1f5fd6') : (opts.cold || '#c9d6ea')}"/>`;
+    if (opts.labels) s += `<text x="${x + bw / 2}" y="${h - 2}" text-anchor="middle" font-size="10" fill="${today ? (opts.hot || '#1f5fd6') : '#8b97a8'}" font-weight="${today ? 700 : 500}">${d.days[i]}</text>`;
+  });
+  return s + '</svg>';
+}
+
+function ring(pct, size, stroke, color, track = '#dde4ee', inner = '') {
+  const r = (size - stroke) / 2, c = 2 * Math.PI * r;
+  const arc = pct == null ? '' : `<circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${color}" stroke-width="${stroke}"
+    stroke-linecap="round" stroke-dasharray="${c * pct / 100} ${c}" transform="rotate(-90 ${size / 2} ${size / 2})"/>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${track}" stroke-width="${stroke}"/>${arc}${inner}</svg>`;
+}
+
+function meter(pct, color = 'var(--blue)', h = 8, track = '#dde4ee') {
+  return `<div style="height:${h}px;border-radius:${h}px;background:${track};overflow:hidden"><div style="width:${pct}%;height:100%;border-radius:${h}px;background:${color}"></div></div>`;
+}
+const quotaColor = p => p >= 85 ? 'var(--red)' : p >= 70 ? 'var(--amber)' : 'var(--blue)';
+
+/* ---------- Designs ---------- */
+const DESIGNS = {
+  now: {
+    title: '현재 (0.8.6)', short: '지금 위젯',
+    pitch: '비교용으로 지금 위젯을 다시 그렸어요.',
+    pros: ['오늘 비용과 한도를 한 번에 보여줘요'],
+    cons: ['큰 크기에서 아래 절반이 비어요', '공유되지 않은 한도가 "–" 링 두 개로 자리를 차지해요', '"1/2 연결"이 어느 컴퓨터가 꺼졌는지 말해주지 않아요', '"작업 0"과 "활동 중인 작업이 없어요"가 같은 말을 두 번 해요'],
+    data: [],
+    render: d => `
+      <div class="w" style="padding:10px 14px">
+        <div class="hd">${logo}<div class="brand">Mighty Code</div>
+          <span class="chip" style="border:1.5px solid #e0b070;color:var(--amber);background:#fff8ee">${d.connected}/${d.total} 연결</span>
+          <span class="cap" style="font-weight:700;color:var(--text);margin-left:4px">${d.time}</span></div>
+        <div style="display:flex;margin-top:6px">
+          <div style="flex:1">
+            <div class="cap">비용</div>
+            <div class="num" style="font-size:28px;font-weight:800;line-height:1.15">${d.cost}</div>
+            <div style="font-size:14px;font-weight:700"><span class="cap" style="font-weight:600">작업</span> ${d.active}</div>
+          </div>
+          ${[0, 1].map(i => { const q = d.quotas[i]; return `<div style="text-align:center;margin-left:10px">
+            ${ring(q ? q.pct : null, 66, 5, 'var(--blue)', '#d6dee8', `<text x="33" y="38" text-anchor="middle" font-size="${q ? 14 : 16}" font-weight="700" fill="#0f2240">${q ? q.pct + '%' : '–'}</text>`)}
+            <div class="cap" style="font-weight:700;margin-top:2px">${i ? '주간' : '5시간'}</div></div>`; }).join('')}
+        </div>
+        ${d.shared ? '' : '<div class="cap" style="font-weight:700;margin-top:6px">한도 켜기: 설정 › 원격 연결 › 휴대폰</div>'}
+        <div class="hr" style="margin-top:6px"></div>
+        ${d.tasks.length ? d.tasks.slice(0, 3).map(t => `<div class="task"><span class="dot ${taskDot(t)}"></span><div class="body"><div class="t ellipsis">${esc(t.title)}</div></div></div>`).join('') + '<div class="more">+1개 더</div>'
+          : '<div style="margin-top:8px;font-size:14px;font-weight:800;color:var(--blue)">활동 중인 작업이 없어요</div>'}
+      </div>`,
+  },
+
+  A: {
+    title: 'A. 오늘 한눈에', short: '비용과 7일 차트가 주인공',
+    pitch: '오늘 비용과 지난 7일 막대가 위쪽 절반을 차지해요. 한도는 공유될 때만 얇은 줄로 보이고, 아래쪽은 작업 목록이에요. 작업이 없으면 바로 새 요청을 보낼 수 있어요.',
+    pros: ['빈 공간 없이 어느 상태에서나 꽉 차 보여요', '7일 추세가 항상 보여서 오늘 비용이 많은지 바로 알 수 있어요', '지금 위젯 데이터만으로 만들 수 있어요'],
+    cons: ['한도를 자주 보는 사람에게는 한도가 작게 보여요'],
+    data: ['새 데이터 없음'],
+    render: d => `
+      <div class="w">
+        <div class="hd">${logo}<div class="brand">Mighty Code</div>${connChip(d)}<span class="cap" style="margin-left:4px">${d.time}</span></div>
+        <div style="display:flex;align-items:flex-end;gap:12px;margin-top:10px">
+          <div style="flex:1;min-width:0">
+            <div class="cap">${d.costDay} 비용</div>
+            <div class="num" style="font-size:32px;font-weight:800;line-height:1.1">${d.cost}</div>
+            <div class="cap ellipsis" style="margin-top:3px">${d.models.map(m => `${m[0]} <b style="color:var(--text)">${m[1]}</b>`).join(' · ')}</div>
+          </div>
+          <div>${bars(d, 132, 62, { labels: true, gap: 4 })}</div>
+        </div>
+        ${d.shared ? `<div style="display:flex;gap:14px;margin-top:10px">${d.quotas.map(q => `<div style="flex:1">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:3px"><span style="color:var(--sub)">${q.label} · ${q.reset} 초기화</span><b class="num">${q.pct}%</b></div>
+            ${meter(q.pct, quotaColor(q.pct), 6)}</div>`).join('')}</div>`
+          : `<div style="display:flex;align-items:center;gap:6px;margin-top:10px;font-size:12px;color:var(--sub)">
+              <span class="chip gray">한도 공유 꺼짐</span><span class="ellipsis">PC 설정 › 원격 연결 › 휴대폰에서 켜요</span></div>`}
+        <div class="hr" style="margin:10px 0 2px"></div>
+        ${d.tasks.length ? `
+          <div style="display:flex;justify-content:space-between;align-items:center;height:22px"><b style="font-size:13px">작업 ${d.active}</b>${d.waiting ? `<span class="chip amber">답 필요 ${d.waiting}</span>` : ''}</div>
+          ${d.tasks.slice(0, 2).map(t => `<div class="task"><span class="dot ${taskDot(t)}"></span><div class="body"><div class="t ellipsis">${esc(t.title)}</div><div class="s">${esc(t.host)} · ${taskState(t)}</div></div></div>`).join('')}
+          <div class="more" style="margin-top:2px">+${d.tasks.length - 2}개 더 보기</div>`
+        : `<div style="flex:1;display:flex;align-items:center;gap:10px">
+            <div style="flex:1"><div style="font-size:14px;font-weight:700">진행 중인 작업이 없어요</div>
+            <div class="cap" style="margin-top:2px">${d.hosts.filter(h => h.on).map(h => h.name).join(', ')} 대기 중</div></div>
+            <span class="btn">＋ 새 요청</span></div>`}
+      </div>`,
+  },
+
+  B: {
+    title: 'B. 작업 먼저', short: '할 일과 답할 일이 주인공',
+    pitch: '위젯을 여는 이유가 "내 작업이 어떻게 됐나"라고 보고, 작업 목록을 가장 크게 둬요. 답을 기다리는 작업은 맨 위에 오고 바로 답하기 버튼이 붙어요. 숫자는 아래 한 줄로 모았어요.',
+    pros: ['답을 기다리는 작업을 놓치지 않아요', '작업이 없을 때도 다음 행동(새 요청)이 분명해요', '지금 위젯 데이터만으로 만들 수 있어요'],
+    cons: ['비용 추세(7일)는 빠져요', '"답하기"는 앱의 해당 작업 화면으로 바로 여는 링크가 필요해요'],
+    data: ['새 데이터 없음 (작업 링크는 이미 있는 mightycode://glance 경로 확장)'],
+    render: d => `
+      <div class="w">
+        <div class="hd">${logo}<div class="brand">Mighty Code</div><span class="cap">${d.time}</span></div>
+        <div style="display:flex;align-items:baseline;gap:8px;margin-top:8px">
+          <div style="font-size:26px;font-weight:800">작업 <span class="num">${d.active}</span></div>
+          ${d.waiting ? `<span class="chip amber"><span class="dot amber"></span>답 필요 ${d.waiting}</span>` : ''}
+          <span style="flex:1"></span>${connChip(d)}
+        </div>
+        ${d.tasks.length ? `<div style="margin-top:4px;flex:1">
+          ${d.tasks.slice(0, 4).map(t => `<div class="task" style="height:37px"><span class="dot ${taskDot(t)}"></span>
+            <div class="body"><div class="t ellipsis">${esc(t.title)}</div><div class="s">${esc(t.host)} · ${kindWord[t.kind] || '세션'}</div></div>
+            ${t.waiting ? '<span class="btn sm">답하기</span>' : ''}</div>`).join('')}</div>`
+          : `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center">
+              <div style="width:44px;height:44px;border-radius:50%;background:#e4f5ec;display:grid;place-items:center;font-size:22px;color:var(--green)">✓</div>
+              <div style="font-size:15px;font-weight:700;margin-top:8px">지금은 조용해요</div>
+              <div class="cap" style="margin-top:2px">MacBook Pro 대기 중 · Windows PC 꺼짐</div>
+              <div style="display:flex;gap:8px;margin-top:10px"><span class="btn">＋ 새 요청</span><span class="btn ghost">보드 열기</span></div></div>`}
+        <div style="display:flex;background:#e9eef5;border-radius:14px;padding:7px 4px;flex:none">
+          ${[['오늘', d.cost], ['5시간', d.shared ? d.quotas[0].pct + '%' : '꺼짐'], ['주간', d.shared ? d.quotas[1].pct + '%' : '꺼짐']].map(([k, v], i) => `
+            <div style="flex:1;text-align:center;${i ? 'border-left:1px solid #d3dbe6' : ''}"><div class="cap" style="font-size:11px">${k}</div>
+            <div class="num" style="font-size:14px;font-weight:800;${v === '꺼짐' ? 'color:var(--muted)' : ''}">${v}</div></div>`).join('')}
+        </div>
+      </div>`,
+  },
+
+  C: {
+    title: 'C. 한도 게이지', short: '5시간·주간 한도가 주인공',
+    pitch: '한도에 자주 걸리는 사람을 위한 안이에요. 두 한도를 굵은 막대와 초기화까지 남은 시간으로 보여줘요. 한도가 공유되지 않았으면 빈 링 대신 켜는 방법을 한 카드에 안내해요.',
+    pros: ['"언제 다시 쓸 수 있나"가 바로 보여요', '공유 꺼짐 상태가 빈 링보다 훨씬 분명해요', '지금 위젯 데이터만으로 만들 수 있어요 (resetsAt 이미 있음)'],
+    cons: ['한도를 공유하지 않는 사람에게는 위젯 절반이 안내문이에요', '작업은 개수만 보여요'],
+    data: ['새 데이터 없음'],
+    render: d => `
+      <div class="w">
+        <div class="hd">${logo}<div class="brand">Mighty Code</div>${connChip(d)}<span class="cap" style="margin-left:4px">${d.time}</span></div>
+        ${d.shared ? `<div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:16px">
+          ${d.quotas.map(q => `<div>
+            <div style="display:flex;align-items:baseline;justify-content:space-between"><b style="font-size:14px">${q.label} 한도</b>
+              <span class="num" style="font-size:24px;font-weight:800;color:${quotaColor(q.pct)}">${q.pct}<span style="font-size:14px">%</span></span></div>
+            <div style="margin:4px 0 4px">${meter(q.pct, quotaColor(q.pct), 10)}</div>
+            <div class="cap">${q.reset} 초기화 · ${q.left}</div></div>`).join('')}</div>`
+          : `<div style="flex:1;display:flex;flex-direction:column;justify-content:center">
+            <div style="background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px">
+              <div style="display:flex;align-items:center;gap:8px"><span style="font-size:16px">🔒</span><b style="font-size:14px">한도가 아직 공유되지 않았어요</b></div>
+              <div class="cap" style="margin-top:5px;line-height:1.45">PC의 Mighty Code에서 <b style="color:var(--text)">설정 › 원격 연결 › 휴대폰 › 한도 공유</b>를 켜면 5시간·주간 한도와 초기화 시간이 여기에 보여요.</div>
+              <div style="margin-top:9px"><span class="btn sm ghost">자세히 보기</span></div>
+            </div></div>`}
+        <div style="display:flex;gap:8px;margin-top:10px;flex:none">
+          ${[['오늘 비용', d.cost], ['작업', d.active + (d.waiting ? ` <span style="font-size:11px;color:var(--amber)">답 필요 ${d.waiting}</span>` : '')]].map(([k, v]) => `
+            <div style="flex:1;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px 10px"><div class="cap" style="font-size:11px">${k}</div>
+            <div class="num" style="font-size:16px;font-weight:800">${v}</div></div>`).join('')}
+        </div>
+      </div>`,
+  },
+
+  D: {
+    title: 'D. 타일', short: '머티리얼 유 스타일 4칸',
+    pitch: '안드로이드 머티리얼 유 위젯처럼 칸을 나눴어요. 칸마다 하나만 말하니 크기를 줄여도 칸만 빼면 돼요(2×2면 비용 칸 하나). 한도가 꺼져 있으면 한도 칸이 작은 켜기 안내로 바뀌어요.',
+    pros: ['크기별 대응이 가장 쉬워요 (칸을 빼거나 합치면 끝)', '안드로이드 홈 화면의 다른 위젯과 잘 어울려요', '지금 위젯 데이터만으로 만들 수 있어요'],
+    cons: ['작업 제목은 하나만 보여요', '칸 사이 여백 때문에 글자 크기가 큰 설정에서 빡빡해요'],
+    data: ['새 데이터 없음'],
+    render: d => {
+      const tile = (body, extra = '') => `<div style="background:var(--card);border-radius:18px;padding:11px 12px;${extra}">${body}</div>`;
+      const t0 = d.tasks.find(t => t.waiting) || d.tasks[0];
+      return `<div class="w" style="background:#e6ecf5;padding:9px;gap:7px">
+        <div style="display:grid;grid-template-columns:1.55fr 1fr;gap:7px;flex:1">
+          ${tile(`<div style="display:flex;justify-content:space-between;align-items:center"><div class="cap">오늘 비용</div>${logo}</div>
+            <div class="num" style="font-size:25px;font-weight:800;margin-top:2px">${d.cost}</div>
+            <div style="margin-top:6px">${bars(d, 160, 40, { gap: 4 })}</div>`)}
+          ${tile(`<div class="cap">컴퓨터</div>
+            <div class="num" style="font-size:25px;font-weight:800;margin-top:2px">${d.connected}<span style="font-size:15px;color:var(--muted)">/${d.total}</span></div>
+            <div style="margin-top:6px;display:flex;flex-direction:column;gap:3px;font-size:11.5px">
+              ${d.hosts.map(h => `<div style="display:flex;align-items:center;gap:5px;${h.on ? '' : 'color:var(--muted)'}"><span class="dot ${h.on ? 'green' : 'off'}"></span><span class="ellipsis">${h.name}</span></div>`).join('')}</div>`)}
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;flex:1">
+          ${tile(`<div style="display:flex;justify-content:space-between"><div class="cap">작업</div>${d.waiting ? `<span class="chip amber" style="font-size:11px;padding:1px 7px">답 필요 ${d.waiting}</span>` : ''}</div>
+            <div class="num" style="font-size:25px;font-weight:800;margin-top:2px">${d.active}</div>
+            <div class="s ellipsis" style="font-size:11.5px;color:var(--sub);margin-top:2px">${t0 ? esc(t0.title) : '＋ 새 요청 보내기'}</div>`, d.tasks.length ? '' : 'background:#dfe9fb')}
+          ${d.shared ? tile(`<div style="display:flex;align-items:center;gap:10px">
+              ${ring(d.quotas[0].pct, 62, 7, quotaColor(d.quotas[0].pct), '#dde4ee',
+                `<circle cx="31" cy="31" r="18" fill="none" stroke="#dde4ee" stroke-width="6"/><circle cx="31" cy="31" r="18" fill="none" stroke="#7a4ddb" stroke-width="6" stroke-linecap="round" stroke-dasharray="${2 * Math.PI * 18 * d.quotas[1].pct / 100} 200" transform="rotate(-90 31 31)"/>`)}
+              <div style="font-size:12px;line-height:1.5"><div><span class="dot blue"></span> 5시간 <b>${d.quotas[0].pct}%</b></div><div><span class="dot purple"></span> 주간 <b>${d.quotas[1].pct}%</b></div></div></div>`)
+            : tile(`<div class="cap">한도</div><div style="font-size:14px;font-weight:700;margin-top:6px;color:var(--sub)">공유 꺼짐</div>
+              <div class="more" style="margin-top:4px">켜는 법 ›</div>`)}
+        </div>
+      </div>`;
+    },
+  },
+
+  E: {
+    title: 'E. 다크 터미널', short: '개발자 감성, 정보 밀도 최대',
+    pitch: '반투명 어두운 판에 고정폭 글꼴로, 터미널의 상태 출력처럼 보여줘요. 컴퓨터별 상태와 한도·비용·작업을 한 화면에 가장 많이 담아요.',
+    pros: ['같은 크기에 정보가 가장 많이 들어가요', '어두운 배경화면과 잘 어울리고 개성이 뚜렷해요'],
+    cons: ['밝은 배경화면에서는 무거워 보여요 (밝은 버전 따로 필요)', '컴퓨터별 상태를 보내려면 스냅샷에 새 필드가 필요해요'],
+    data: ['hosts: 컴퓨터 이름·연결 여부·마지막 연결 시각 (새 필드)'],
+    render: d => {
+      const g = '#6fdc8c', a = '#ffb547', dim = '#7d8899', fg = '#e7edf5';
+      const block = p => { const n = Math.round(p / 10); return `<span style="color:${p >= 70 ? a : g}">${'█'.repeat(n)}</span><span style="color:#3a4352">${'█'.repeat(10 - n)}</span>`; };
+      const spark = d.week.map(v => '▁▂▃▄▅▆▇█'[Math.min(7, Math.floor(v / Math.max(...d.week) * 7.99))]).join('');
+      return `<div class="w" style="background:rgba(13,17,25,.9);color:${fg};font-family:'JetBrains Mono','SF Mono',Menlo,monospace;font-size:12.5px;line-height:1.62;padding:13px 16px">
+        <div style="display:flex;justify-content:space-between;color:${dim}"><span><span style="color:${g}">●</span> <b style="color:${fg}">mighty</b> status</span><span>${d.time}</span></div>
+        <div style="margin-top:4px">today &nbsp;<b style="font-size:17px">${d.cost}</b> <span style="color:${dim};letter-spacing:1px">${spark.slice(0, 6)}</span><span style="color:${g}">${spark.slice(6)}</span></div>
+        <div class="ellipsis" style="color:${dim}">model ${d.models.map(m => `${m[0].replace(' 5.5', '').toLowerCase()} <span style="color:${fg}">${m[1]}</span>`).join(' · ')}</div>
+        ${d.shared ? d.quotas.map(q => `<div>${q.label === '5시간' ? '5h&nbsp;&nbsp;&nbsp;' : 'week&nbsp;'} ${block(q.pct)} ${q.pct}% <span style="color:${dim}">→ ${q.reset.replace('오후 ', '').replace('월 오전 9:00', '월 9:00')}</span></div>`).join('')
+          : `<div style="color:${dim}">limit <span style="color:#3a4352">██████████</span> 공유 꺼짐</div><div style="color:${dim}">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 설정›원격 연결›휴대폰</div>`}
+        <div style="border-top:1px dashed #2c3441;margin:5px 0 3px"></div>
+        ${d.hosts.map(h => `<div style="display:flex;justify-content:space-between"><span><span style="color:${h.on ? g : dim}">${h.on ? '●' : '○'}</span> ${h.name}</span>
+          <span style="color:${dim}">${h.on ? (h.tasks ? `작업 ${h.tasks}` : '대기') : `꺼짐 · ${h.last}`}</span></div>`).join('')}
+        <div style="border-top:1px dashed #2c3441;margin:5px 0 3px"></div>
+        ${d.tasks.length ? d.tasks.slice(0, 2).map(t => `<div class="ellipsis"><span style="color:${t.waiting ? a : g}">${t.waiting ? '?' : '›'}</span> ${esc(t.title)}</div>`).join('') + `<div style="color:${dim}">  +${d.tasks.length - 2} more</div>`
+          : `<div><span style="color:${g}">›</span> 진행 중인 작업 없음</div><div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><span style="color:${dim}">$ 새 요청<span style="background:${fg};color:transparent;margin-left:4px">_</span></span><span style="border:1px solid #3a4352;border-radius:8px;padding:0 9px;color:${g}">⏎ 보내기</span></div>`}
+      </div>`;
+    },
+  },
+
+  F: {
+    title: 'F. 컴퓨터별', short: '어느 컴퓨터에서 무엇이 도는지',
+    pitch: '"1/2 연결" 대신 컴퓨터마다 한 칸씩 보여줘요. 켜진 컴퓨터 아래에 그 컴퓨터의 작업이 오고, 꺼진 컴퓨터는 마지막 연결 시각을 보여줘요. 한도와 비용은 맨 아래 한 줄이에요.',
+    pros: ['어느 컴퓨터가 꺼졌는지, 작업이 어디서 도는지 바로 보여요', '컴퓨터를 여러 대 쓰는 사람에게 가장 쓸모 있어요'],
+    cons: ['컴퓨터가 한 대뿐이면 A안과 거의 같아져요', '컴퓨터별 상태(와 컴퓨터별 비용)를 보내는 새 필드가 필요해요'],
+    data: ['hosts: 컴퓨터 이름·연결 여부·마지막 연결 시각 (새 필드)', '컴퓨터별 오늘 비용 (선택)'],
+    render: d => `
+      <div class="w" style="gap:7px">
+        <div class="hd">${logo}<div class="brand">Mighty Code</div><span class="cap">${d.time}</span></div>
+        <div style="flex:1;display:flex;flex-direction:column;gap:7px;min-height:0;justify-content:flex-start">
+        ${d.hosts.map(h => {
+          const mine = d.tasks.filter(t => t.host === h.name);
+          return `<div style="background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px 11px;${h.on ? '' : 'opacity:.75'}">
+            <div style="display:flex;align-items:center;gap:7px"><span class="dot ${h.on ? 'green' : 'off'}"></span><b style="font-size:14px;flex:1">${h.name}</b>
+              <span class="cap">${h.on ? (h.tasks ? `작업 ${h.tasks}` : '대기 중') + (h.cost ? ` · ${h.cost}` : '') : `꺼짐 · 마지막 연결 ${h.last}`}</span></div>
+            ${mine.slice(0, 2).map(t => `<div style="display:flex;align-items:center;gap:7px;margin:5px 0 0 15px;font-size:13px">
+              <span class="dot ${taskDot(t)}" style="width:6px;height:6px"></span><span class="ellipsis" style="flex:1">${esc(t.title)}</span>${t.waiting ? '<span class="chip amber" style="font-size:11px;padding:1px 7px">답 필요</span>' : ''}</div>`).join('')}
+            ${mine.length > 2 ? `<div class="more" style="margin:4px 0 0 28px">+${mine.length - 2}개 더</div>` : ''}
+            ${h.on && !mine.length ? `<div style="display:flex;align-items:center;justify-content:space-between;margin:6px 0 0 15px"><span class="cap">진행 중인 작업이 없어요</span><span class="btn sm">＋ 새 요청</span></div>` : ''}
+          </div>`; }).join('')}
+        </div>
+        <div style="background:#e9eef5;border-radius:14px;padding:8px 11px;flex:none">
+          <div style="display:flex;align-items:center;gap:10px"><div style="flex:1"><div class="cap" style="font-size:11px">오늘 비용 · 두 컴퓨터 합계</div>
+            <div class="num" style="font-size:19px;font-weight:800">${d.cost}</div></div>${bars(d, 104, 34, { gap: 3 })}</div>
+        <div style="display:flex;align-items:center;gap:12px;font-size:12px;margin-top:6px">
+          ${d.shared ? d.quotas.map(q => `<span style="display:flex;align-items:center;gap:5px;flex:1">${q.label}<span style="flex:1">${meter(q.pct, quotaColor(q.pct), 5)}</span><b class="num">${q.pct}%</b></span>`).join('')
+            : '<span style="color:var(--muted)">5시간·주간 한도 공유 꺼짐 · 켜는 법 ›</span>'}
+        </div></div>
+      </div>`,
+  },
+};
+
+/* ---------- Home screen ---------- */
+const glyph = {
+  phone: '<path d="M7 3h4l2 5-3 2a12 12 0 0 0 4 4l2-3 5 2v4a2 2 0 0 1-2 2A17 17 0 0 1 5 5a2 2 0 0 1 2-2z" fill="#fff"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z" fill="#fff"/>',
+  globe: '<circle cx="12" cy="12" r="8" fill="none" stroke="#fff" stroke-width="2"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16" stroke="#fff" stroke-width="1.6" fill="none"/>',
+  camera: '<rect x="3" y="7" width="18" height="13" rx="3" fill="#fff"/><circle cx="12" cy="13.5" r="4" fill="#555"/>',
+  folder: '<path d="M3 6h7l2 2h9v11H3z" fill="#fff"/>',
+  clock: '<circle cx="12" cy="12" r="8" fill="#fff"/><path d="M12 7v5l3 2" stroke="#555" stroke-width="2" fill="none"/>',
+  music: '<path d="M9 17V6l10-2v11" stroke="#fff" stroke-width="2" fill="none"/><circle cx="7" cy="17" r="2.5" fill="#fff"/><circle cx="17" cy="15" r="2.5" fill="#fff"/>',
+  mail: '<rect x="3" y="6" width="18" height="12" rx="2" fill="#fff"/><path d="M3 7l9 6 9-6" stroke="#c33" stroke-width="2" fill="none"/>',
+  map: '<path d="M12 3a6 6 0 0 1 6 6c0 5-6 12-6 12S6 14 6 9a6 6 0 0 1 6-6z" fill="#fff"/><circle cx="12" cy="9" r="2.2" fill="#3a8"/>',
+  cal: '<rect x="4" y="5" width="16" height="15" rx="2" fill="#fff"/><text x="12" y="17.5" font-size="9" font-weight="800" text-anchor="middle" fill="#333">18</text>',
+  store: '<path d="M7 4l12 8-12 8z" fill="#fff"/>',
+  note: '<rect x="5" y="4" width="14" height="16" rx="2" fill="#fff"/><path d="M8 9h8M8 13h8M8 17h5" stroke="#999" stroke-width="1.6"/>',
+  m: '<text x="12" y="17" font-size="15" font-weight="900" text-anchor="middle" fill="#fff">M</text>',
+  star: '<path d="M12 3l2.6 6 6.4.5-4.9 4.2 1.5 6.3L12 16.6 6.4 20l1.5-6.3L3 9.5 9.4 9z" fill="#fff"/>',
+};
+const app = (bg, g) => `<div class="app" style="background:${bg}"><svg viewBox="0 0 24 24">${glyph[g]}</svg></div>`;
+const homeIcons = [
+  ['#1db954', 'music'], ['linear-gradient(135deg,#9bb,#688)', 'folder'], ['linear-gradient(135deg,#ff4fb3,#c41f8f)', 'm'], ['linear-gradient(135deg,#6a8,#486)', 'map'],
+  ['#c9ced6', 'clock'], ['#f2a516', 'folder'], ['#e8ebf0', 'star'], ['#fff', 'cal'],
+  ['#18b85a', 'note'], ['#4a86e8', 'globe'], ['#e94235', 'mail'], ['#34a853', 'store'],
+].map(([b, g]) => app(b, g)).join('');
+const dockIcons = [['#3b4bbd', 'phone'], ['#2e7cf6', 'chat'], ['#5b45d6', 'globe'], ['#9aa1ab', 'camera'], ['#f7d400', 'chat']].map(([b, g]) => app(b, g)).join('');
+
+function phone(design, state) {
+  const d = STATES[state];
+  const widget = DESIGNS[design].render(d);
+  if (BG) return `<div class="phone" style="background-image:url('${BG}')"><div class="slot">${widget}</div></div>`;
+  return `<div class="phone generic">
+    <div class="status"><span>8:25</span><span>▾ ▮ <span class="bat">65</span></span></div>
+    <div class="slot">${widget}</div>
+    <div class="grid">${homeIcons}</div>
+    <div class="search"></div>
+    <div class="dock">${dockIcons}</div>
+    <div class="nav"><span>⫼</span><span>▢</span><span>‹</span></div></div>`;
+}
+
+function board(key) {
+  const x = DESIGNS[key];
+  return `<div class="board">
+    <h1>${x.title} <span style="font-size:17px;color:var(--sub);font-weight:600;margin-left:6px">${x.short}</span></h1>
+    <p class="lede">${x.pitch}</p>
+    <div class="row">
+      ${['idle', 'busy'].map(s => `<div><div class="col-cap">${STATES[s].name}</div>${phone(key, s)}</div>`).join('')}
+      <div class="notes" style="margin-top:28px">
+        <h3>좋은 점</h3><ul>${x.pros.map(p => `<li>${p}</li>`).join('')}</ul>
+        <h3>아쉬운 점</h3><ul>${x.cons.map(p => `<li>${p}</li>`).join('')}</ul>
+        ${x.data.length ? `<h3>필요한 데이터</h3>${x.data.map(p => `<span class="tag ${p.startsWith('새 데이터 없음') ? '' : 'warn'}">${p}</span>`).join('')}` : ''}
+      </div>
+    </div></div>`;
+}
+
+function overview() {
+  const keys = Object.keys(DESIGNS);
+  const cell = k => `<div class="cell"><div class="col-cap">${DESIGNS[k].title}<span>${DESIGNS[k].short}</span></div>
+    <div class="patch pair">${DESIGNS[k].render(STATES.idle)}${DESIGNS[k].render(STATES.busy)}</div></div>`;
+  return `<div class="board"><h1>Mighty Code 휴대폰 위젯 재설계 시안 <span style="font-size:17px;color:var(--sub);font-weight:600">MC-475</span></h1>
+    <p class="lede">모두 지금 쓰는 크기(4×3, 359×298dp) 그대로예요. 각 칸의 위는 지금 화면(작업 없음, 컴퓨터 1/2 연결, 한도 공유 꺼짐), 아래는 작업 4개(답 필요 1)와 한도가 공유된 상태예요.</p>
+    <div class="ov">${keys.map(cell).join('')}</div></div>`;
+}
+
+const d = params.get('d') || 'all';
+document.getElementById('root').innerHTML = d === 'all' ? overview() : board(d);
+</script>
+</body>
+</html>
