@@ -164,7 +164,15 @@ fn visible(frame: &Frame) -> impl DoubleEndedIterator<Item = &str> {
         .rows
         .iter()
         .filter(move |row| in_transcript(frame, row, sole, bubbles))
-        .map(|r| if r.value.is_empty() { r.label.as_str() } else { r.value.as_str() })
+        .map(|r| {
+            if r.private_label {
+                "[redacted]"
+            } else if r.value.is_empty() {
+                r.label.as_str()
+            } else {
+                r.value.as_str()
+            }
+        })
         .filter(|s| !s.trim().is_empty())
 }
 pub(super) fn messages(frame: &Frame, limit: usize) -> Outcome<Vec<String>> {

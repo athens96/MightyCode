@@ -194,7 +194,7 @@ pub(super) struct Row {
     identity: [u8; 32],
     // The label reads like a sign-in prompt ("비밀번호", "OTP"). Whether that refuses the window depends on where the
     // row sits, which only the whole frame knows.
-    private_label: bool,
+    pub(super) private_label: bool,
 }
 
 impl Row {
@@ -330,11 +330,13 @@ impl Frame {
         if rows.iter().filter_map(|r| r.index).any(|id| !ids.insert(id)) {
             return Err(STALE);
         }
-        // A sign-in window shows itself in its title and in the labels of its fields and prompts. A message in a chat
-        // cell that says "비밀번호" or "OTP" is what someone wrote, not a sign-in prompt: its text is shown redacted,
-        // but the window is still read. An input field in a cell (other than a read-only message text area) still
-        // refuses the window, since a one-time code field can sit in a table.
-        if private(&win.title) || rows.iter().any(|r| r.private_label && !(r.message_text() && in_cell(&rows, r))) {
+        // A sign-in window shows itself in its title and in the labels of its fields and prompts. In KakaoTalk only, a
+        // message in a chat cell that says "비밀번호" or "OTP" is what someone wrote, not a sign-in prompt: the room is
+        // still read, and that row's text is never shown. KakaoTalk shows messages as text areas in cells, so a text
+        // area there cannot be told from a code field; a text field in a cell, or any such row in another app, refuses
+        // the window.
+        let chat = win.app == KAKAO;
+        if private(&win.title) || rows.iter().any(|r| r.private_label && !(chat && r.message_text() && in_cell(&rows, r))) {
             return Err(PRIVATE);
         }
         Ok(Self { rows, truncated: v["truncated"] == true || v["truncation_reason"].as_str().is_some_and(|s| !s.is_empty()) })
@@ -389,7 +391,9 @@ impl Frame {
                         safe(s, len)
                     }
                 };
-                let mut info = json!({"role":r.role,"label":display(&r.label,130),"value":display(&r.value,420)});
+                // A row labelled like a sign-in prompt was let through as a chat message: none of its text is shown.
+                let value = if r.private_label { "[redacted]".to_string() } else { display(&r.value, 420) };
+                let mut info = json!({"role":r.role,"label":display(&r.label,130),"value":value});
                 if !self.truncated && (r.accepts(false) || r.accepts(true)) {
                     allowed.push(index);
                     info["element"] = json!(format!("{key}:{index}"));
@@ -522,5 +526,40 @@ mod integrity {
         for s in ["Your verification code is 672890", "OTP 9564", "123456"] {
             assert_eq!(safe(s, 500), "[redacted]");
         }
+    }
+}
+
+// MC-419 review: only KakaoTalk's message cells hold what someone wrote. Elsewhere a row labelled like a sign-in
+// prompt still refuses the window, and a message row that reads like one never shows its text.
+#[cfg(test)]
+mod private_rows {
+    use super::*;
+    fn tree(field: &str) -> Value {
+        json!({"snapshot_id":"n1","elements":[
+            {"role":"AXWindow","index":0,"label":"Notes"},
+            {"role":"AXRow","index":1,"parent":0},
+            {"role":"AXCell","index":2,"parent":1},
+            {"role":field,"index":3,"parent":2,"label":"Bank password","value":"pin 4821 pw Tr0ub4dor&3"}
+        ]})
+    }
+    #[test]
+    fn a_password_row_outside_kakaotalk_still_refuses_the_window() {
+        let notes = *apps().iter().find(|a| a.id == "notes").unwrap();
+        let w = Window { visible: true, app: notes, id: 7, pid: 77, title: "Notes".into() };
+        for field in ["AXStaticText", "AXTextArea", "AXLink"] {
+            assert_eq!(Frame::parse(&w, &tree(field)).err(), Some(PRIVATE), "{field}");
+        }
+    }
+    #[test]
+    fn a_kakaotalk_cell_labelled_like_a_code_is_read_without_its_text() {
+        let w = Window { visible: true, app: KAKAO, id: 2, pid: 712, title: "Work".into() };
+        let page = json!({"snapshot_id":"k9","elements":[
+            {"role":"AXWindow","index":0,"label":"Work"},
+            {"role":"AXCell","index":1,"parent":0},
+            {"role":"AXTextArea","index":2,"parent":1,"label":"인증번호","value":"A7K-93Q"}
+        ]});
+        let frame = Frame::parse(&w, &page).unwrap();
+        let view = serde_json::to_string(&frame.expose(Uuid::new_v4(), None, &w).0).unwrap();
+        assert!(!view.contains("A7K-93Q"), "{view}");
     }
 }
