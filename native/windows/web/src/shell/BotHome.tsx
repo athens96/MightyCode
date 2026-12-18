@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import {
-  exampleKeys, headLine, isHome, jobLine, lastWords, metricsLine, nowCards, phaseKeys, runDots, runLine, runPhase, skipOffer, spentWords, stepsLine,
+  exampleKeys, headLine, isHome, jobLine, lastWords, metricsLine, nowCards, overBudget, phaseKeys, runDots, runLine, runPhase, skipOffer, spentWords, stepsLine,
   type BotHomeModel, type DryRunResult,
 } from './botHomeRules';
 import { DryRunResultCard, SnapshotChangesBox } from './botSafetyParts';
@@ -19,6 +19,7 @@ import { JobChecksView } from './BotJobChecks';
 import { OnceWaitingView, revealEntry } from './OnceRequests';
 import { RerunConfirm } from './ReportBox';
 import { rerunConfirmArgs, type RerunPreview } from './reportRules';
+import { openUsageReport } from './usageOpen';
 
 /** The event that opens it: its detail the bot's pane. */
 export const openBotHomeEvent = 'mighty:open-bot-home';
@@ -64,6 +65,8 @@ export interface BotHomeActions {
   /** MC-441: the person's yes to that preview. */
   onRerunConfirm?: (record: string) => void;
   onRerunCancel?: () => void;
+  /** MC-492: 사용 내역 보기: the usage report (what was spent today, by workspace, model and agent). */
+  onUsage?: () => void;
   onClose: () => void;
 }
 
@@ -107,6 +110,10 @@ export function BotHomeView({
       <div className="bot-home-facts" data-testid="bot-home-line">
         <span>{headLine(home, t)}</span>
         <span>{spentWords(home, t)}</span>
+        {/* MC-492: past today's budget (it only warns): what was spent, in the usage report. */}
+        {overBudget(home) && actions.onUsage && (
+          <button type="button" className="link-button" data-testid="bot-home-usage" onClick={actions.onUsage}>{t('botHome.usage')}</button>
+        )}
         <span className={home.wide ? 'tone-text-wait' : ''}>{t('bot.dialog.permission')}: {home.permission}</span>
       </div>
       {home.paused && (
@@ -141,7 +148,7 @@ export function BotHomeView({
         {now.length > 0 && (
           <section data-testid="bot-home-now">
             <h3 className="report-day">{t('botHome.now.title')}</h3>
-            {now.map(({ run, phase, action, jobKey, cancellable }) => (
+            {now.map(({ run, phase, action, jobKey, cancellable, usage }) => (
               <article key={run.id} className="report-card" data-testid="bot-home-now-card" data-phase={phase}>
                 <div className="report-card-head">
                   <span className={'tone-dot ' + runDots[run.state]} aria-hidden="true" />
@@ -157,11 +164,13 @@ export function BotHomeView({
                     <button type="button" className="btn" disabled={busy === run.id} data-testid="bot-home-now-cancel" onClick={() => actions.onCancelWaiting!(run.id)}>{t('botHome.cancel')}</button>
                   </div>
                 )}
-                {action && (
+                {(action || (usage && actions.onUsage)) && (
                   <div className="report-actions">
                     {action === 'answer' && run.pane && <button type="button" className="btn primary" data-testid="bot-home-now-answer" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.answer')}</button>}
                     {action === 'open' && run.pane && <button type="button" className="btn" data-testid="bot-home-now-open" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.open')}</button>}
                     {action === 'runAgain' && jobKey && actions.onRerun && <button type="button" className="btn" disabled={busy === run.id || home.paused || rerun?.record === run.id} data-testid="bot-home-now-run" onClick={() => actions.onRerun!(run.id)}>{t('bot.report.rerun')}</button>}
+                    {/* MC-492: it could not start past the day's budget: what was spent. */}
+                    {usage && actions.onUsage && <button type="button" className="btn" data-testid="bot-home-now-usage" onClick={actions.onUsage}>{t('botHome.usage')}</button>}
                   </div>
                 )}
                 {/* MC-441: as in the report box, 다시 실행 says what it starts and what changed or blocks it, and runs only on a yes. */}
@@ -485,6 +494,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
           ask(record, 'botHomeRerun', rerunConfirmArgs({ paneId: pane, record }, shown), t('bot.report.rerunStarted', { handle: home.handle }));
         },
         onRerunCancel: () => setRerun(null),
+        onUsage: () => { openUsageReport(); onClose(); },
         onOpenQuestion: (target, entry) => { openPane(target); revealEntry(target, entry); },
         onExample: (text) => {
           store.dispatch({ kind: 'choose', paneId: pane });

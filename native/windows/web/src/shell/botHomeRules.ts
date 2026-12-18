@@ -109,6 +109,8 @@ export interface BotHomeRun {
   job?: string | null;
   /** MC-442: a skip the person chose (이번만 건너뛰기, 모두 멈춤, the bot asleep, a catch-up already had), not a run that could not start. */
   chosen?: boolean;
+  /** MC-492: it could not start because the day's budget was crossed (a record from before the budget only warned). */
+  budget?: boolean;
 }
 
 /** MC-187: one step's line of a run. */
@@ -201,11 +203,16 @@ export function lastWords(last: { state: RunState; at: string }, t: Translate, n
 export function headLine(home: BotHomeModel, t: Translate, now: Date = new Date()): string {
   if (home.paused) return t('automation.paused.short');
   if (home.asleep) return t('bot.sidebar.asleep');
-  if (typeof home.budget === 'number' && home.spent >= home.budget) return t('botHome.overBudget');
+  if (overBudget(home)) return t('botHome.overBudget');
   const next = home.jobs.find((job) => job.next);
   const at = naturalWhen(next?.next, t, now);
   if (next && at) return t('botHome.next', { at, name: next.name });
   return t(home.jobs.some((job) => job.runnable) ? 'botHome.listening' : 'botHome.nothing');
+}
+
+/** MC-492: it spent today's budget or more (the budget only warns: it keeps working). */
+export function overBudget(home: Pick<BotHomeModel, 'spent' | 'budget'>): boolean {
+  return typeof home.budget === 'number' && home.spent >= home.budget;
 }
 
 /** What it spent today, of its budget when it has one. */
@@ -331,6 +338,8 @@ export interface NowCard {
   jobKey?: string;
   /** MC-440: it waits for its turn in the queue, so 이 요청 취소 can take it out alone. */
   cancellable: boolean;
+  /** MC-492: it could not start past the day's budget, so 사용 내역 보기 shows what was spent. */
+  usage: boolean;
 }
 
 /** MC-442: what stands now, for the head of the bot home: what waits for the person first, then what goes on, then each job's newest
@@ -357,7 +366,8 @@ export function nowCards(home: Pick<BotHomeModel, 'runs' | 'jobs'>): NowCard[] {
       : phase === 'failed' ? (run.pane ? 'open' : null)
       : phase === 'startFailed' ? (job ? 'runAgain' : null)
       : null;
-    cards.push({ run, phase, action, cancellable: phase === 'waitingTurn', ...(action === 'runAgain' && job ? { jobKey: job.key } : {}) });
+    const usage = phase === 'startFailed' && run.budget === true;
+    cards.push({ run, phase, action, cancellable: phase === 'waitingTurn', usage, ...(action === 'runAgain' && job ? { jobKey: job.key } : {}) });
   }
   return cards.sort((a, b) => order[a.phase] - order[b.phase] || b.run.at.localeCompare(a.run.at));
 }

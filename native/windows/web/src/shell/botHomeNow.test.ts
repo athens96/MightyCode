@@ -7,7 +7,7 @@ import ko from '@locales/ko.json';
 import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
 import { BotHomeView, type BotHomeActions } from './BotHome';
-import { exampleKeys, nowCards, phaseKeys, runPhase, type BotHomeJob, type BotHomeModel, type BotHomeRun } from './botHomeRules';
+import { exampleKeys, nowCards, overBudget, phaseKeys, runPhase, type BotHomeJob, type BotHomeModel, type BotHomeRun } from './botHomeRules';
 
 const t = translator([en]);
 const at = (minutes: number) => new Date(Date.UTC(2026, 11, 16, 0, minutes)).toISOString();
@@ -101,5 +101,37 @@ describe('where a request stands (MC-442)', () => {
     expect(empty).toContain(t('botHome.example.summary'));
     expect(empty).not.toContain('data-testid="bot-home-now"');
     expect(draw(home({ runs: [run()] }))).not.toContain('data-testid="bot-home-examples"');
+  });
+});
+
+// MC-492: a run that could not start past the day's budget, and a bot past today's budget, offer 사용 내역 보기 (in words, not by color).
+describe('사용 내역 보기 (MC-492)', () => {
+  const withUsage: BotHomeActions = { ...actions, onUsage: none };
+  const drawWith = (model: BotHomeModel, acts: BotHomeActions) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { t } as unknown as AppServices },
+    createElement(BotHomeView, { home: model, note: null, busy: null, actions: acts })));
+
+  it('a card that could not start past the budget offers it; another start failure does not', () => {
+    const held = run({ id: 'held', state: 'skipped', why: 'Skipped: over the daily budget ($5.20 / $5.00)', budget: true });
+    expect(nowCards(home({ runs: [held] }))[0]).toMatchObject({ phase: 'startFailed', usage: true, action: 'runAgain' });
+    expect(nowCards(home({ runs: [run({ ...held, budget: false })] }))[0]).toMatchObject({ usage: false });
+    expect(nowCards(home({ runs: [run({ ...held, budget: undefined })] }))[0]).toMatchObject({ usage: false });
+    const html = drawWith(home({ runs: [held] }), withUsage);
+    const card = html.slice(html.indexOf('data-phase="startFailed"'));
+    expect(card.slice(0, card.indexOf('</article>'))).toContain('data-testid="bot-home-now-usage"');
+    expect(html).toContain(t('botHome.usage'));
+    expect(drawWith(home({ runs: [run({ ...held, budget: false })] }), withUsage)).not.toContain('bot-home-now-usage');
+    expect(drawWith(home({ runs: [held] }), actions)).not.toContain('bot-home-now-usage');
+  });
+
+  it('a bot past today\'s budget offers it in its head', () => {
+    expect(overBudget({ spent: 5.2, budget: 5 })).toBe(true);
+    expect(overBudget({ spent: 1, budget: 5 })).toBe(false);
+    expect(overBudget({ spent: 9, budget: null })).toBe(false);
+    expect(drawWith(home({ spent: 5.2, budget: 5 }), withUsage)).toContain('data-testid="bot-home-usage"');
+    expect(drawWith(home({ spent: 1, budget: 5 }), withUsage)).not.toContain('data-testid="bot-home-usage"');
+  });
+
+  it('says it in every language', () => {
+    for (const locale of [en, ko] as Record<string, string>[]) expect(locale['botHome.usage']).toBeTruthy();
   });
 });

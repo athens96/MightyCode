@@ -58,6 +58,24 @@ fn snapshot_json(l: &Locale, snapshot: &mighty_core::bot_snapshot::FolderSnapsho
     val
 }
 
+/// MC-492: whether `record` could not start because the day's budget was crossed, so its card offers 사용 내역 보기. Before MC-455
+/// (0.8.5) such a run was skipped with `automation.skip.budget`'s words in the app's language then; since then the budget only warns,
+/// so only such older records say it.
+pub fn budget_skip(record: &RunRecord) -> bool {
+    static WORDS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        mighty_core::locale::LANGUAGES
+            .iter()
+            .filter_map(|language| {
+                let words = Locale::new(language).get("automation.skip.budget");
+                let head = words.split('{').next().unwrap_or_default().trim().to_string();
+                (!head.is_empty() && head != "automation.skip.budget").then_some(head)
+            })
+            .collect()
+    });
+    record.state == RecordState::Skipped
+        && record.error.as_deref().is_some_and(|why| WORDS.iter().any(|head| why.trim_start().starts_with(head.as_str())))
+}
+
 /// One run: which job, how it went and why, what it cost, its link, and any non-Git snapshot summary.
 pub fn run_row(l: &Locale, record: &RunRecord) -> Value {
     let link = |url: &Option<String>| url.clone().filter(|u| u.starts_with("https://") || u.starts_with("http://"));
@@ -74,6 +92,8 @@ pub fn run_row(l: &Locale, record: &RunRecord) -> Value {
         "pane": record.pane,
         // MC-442: a skip the person chose (not a run that could not start).
         "chosen": record.state == RecordState::Skipped && crate::automation::chosen_skip(&record.id),
+        // MC-492: it could not start past the day's budget (a record from before the budget only warned).
+        "budget": budget_skip(record),
         // MC-187: what each step of a recipe came to.
         "steps": record.steps,
         // MC-179: non-Git folder snapshot changes & revert metadata.
@@ -500,6 +520,30 @@ mod tests {
         assert!(rows[0]["url"].is_null(), "only http links");
         let many: Vec<RunRecord> = (0..50).map(|i| record(&i.to_string(), "a", RecordState::Done, None)).collect();
         assert_eq!(run_rows(&l, &[job("a", true)], &many).len(), MAX_RUNS);
+    }
+
+    /// MC-492: a run that could not start past the day's budget (kept in any language before the budget only warned) is marked so,
+    /// for its card's 사용 내역 보기; any other skip or failure is not.
+    #[test]
+    fn a_run_held_by_the_budget_is_marked() {
+        let l = Locale::new("en");
+        for words in [
+            "Skipped: over the daily budget ($5.20 / $5.00)",
+            "1日の予算を超えるためスキップ ($5.20 / $5.00)",
+            "하루 예산을 넘어 건너뜀 ($5.20 / $5.00)",
+            "超出每日预算，已跳过（$5.20 / $5.00）",
+        ] {
+            assert!(budget_skip(&record("b", "a", RecordState::Skipped, Some(words))), "{words}");
+            assert_eq!(run_row(&l, &record("b", "a", RecordState::Skipped, Some(words)))["budget"], true);
+        }
+        for (state, why) in [
+            (RecordState::Skipped, Some("nothing to do")),
+            (RecordState::Skipped, None),
+            (RecordState::Failed, Some("하루 예산을 넘어 건너뜀 ($5.20 / $5.00)")),
+            (RecordState::Done, None),
+        ] {
+            assert_eq!(run_row(&l, &record("x", "a", state, why))["budget"], false, "{state:?} {why:?}");
+        }
     }
 
     /// MC-183: the figures count only the bot's own runs; MC-187: a run row carries its steps.

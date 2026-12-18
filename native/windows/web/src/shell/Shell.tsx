@@ -34,6 +34,7 @@ import type { LoopListAnswer, RemoteLoopGroup } from '../loops/types';
 import { startInitialLoopSync, startLoopResync } from './loopSync';
 import { pruneClosedTerminals } from '../panes/terminal/entries';
 import { watchStorePaneCleanup } from '../pictures/paneCleanup';
+import { openUsageReportEvent } from './usageOpen';
 
 const LazyJarvis = lazy(() => import('../jarvis/JarvisDashboard'));
 const LazySurfaces = lazy(() => import('../native/Surfaces').then((m) => ({ default: m.Surfaces })));
@@ -278,6 +279,12 @@ export function Shell() {
   const openUsage = useCallback(() => setUsageOpen(true), []);
   const closeUsage = useCallback((open: boolean) => setUsageOpen(open), []);
   const openUsageReportFromMenu = useCallback((open: boolean) => setUsageReportOpen(open), []);
+  // MC-492: 사용 내역 보기 (the bot home's budget card and head) opens the same usage report.
+  useEffect(() => {
+    const open = () => setUsageReportOpen(true);
+    window.addEventListener(openUsageReportEvent, open);
+    return () => window.removeEventListener(openUsageReportEvent, open);
+  }, []);
   useEffect(() => {
     const currentWorkspaceId = () => store.getState().snapshot?.activeWorkspaceId ?? null;
     const currentPaneId = () => {
