@@ -35,6 +35,9 @@ jest.mock('expo-router/react-navigation', () => ({
   useHeaderHeight: () => 56,
 }));
 
+// MC-484: the pane's back-to-the-list hook reads the real stack, which these renders do not have.
+jest.mock('@/hooks/use-pane-up-back', () => ({ usePaneUpBack: () => undefined }));
+
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
