@@ -317,8 +317,7 @@ pub(crate) fn push_widget(host: &Host) -> Vec<String> {
     let Some(runs) = host.runs().cloned() else { return vec![] };
     let service = &runs.service;
     let snapshot = service.snapshot();
-    let allowed =
-        mighty_remote::phone::desk::phone_workspace_ids(snapshot.mobile_remote.as_ref(), crate::phone::shared_workspace_ids);
+    let allowed = mighty_remote::phone::desk::phone_workspace_ids(snapshot.mobile_remote.as_ref(), crate::phone::shared_workspace_ids);
     let ids = scope(&snapshot, allowed.as_deref());
     let limits = !ids.is_empty() && snapshot.mobile_remote.as_ref().is_some_and(|s| s.phone_share_limits);
     let usage = read(host, &ids, limits);

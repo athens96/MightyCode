@@ -25,10 +25,10 @@ use crate::push::planner::{Planner, PushPane};
 use crate::push::progress::{self, LiveProgressMessage, LiveProgressPlanner, LiveProgressSnapshot};
 use crate::push::recipients::{self, VIEWING_WINDOW, Viewing};
 use crate::push::seal;
-use crate::push::widget::{self, WidgetSummary};
 use crate::push::transport::{
     HttpPushTransport, LiveActivitySendRequest, PushOutcome, PushSendRequest, PushStatus, PushTransport, live_uri, send_uri,
 };
+use crate::push::widget::{self, WidgetSummary};
 
 /// `MobilePushHub.MaximumRetryWait`: the longest single wait a relay's Retry-After can ask for; two retries bound a send to about a
 /// minute.
@@ -265,7 +265,10 @@ impl PushHub {
     /// read in the last [`WIDGET_REUSE_MS`].
     async fn widget_summary(&self, now: i64, reuse: bool) -> Arc<Vec<String>> {
         let kept = lock(&self.widget_read).clone();
-        if reuse && let Some((at, read)) = kept && (0..WIDGET_REUSE_MS).contains(&(now - at)) {
+        if reuse
+            && let Some((at, read)) = kept
+            && (0..WIDGET_REUSE_MS).contains(&(now - at))
+        {
             return read;
         }
         let Some(summary) = self.widget.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() else {
