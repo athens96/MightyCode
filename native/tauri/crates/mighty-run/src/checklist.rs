@@ -224,7 +224,7 @@ fn plan_tool(name: &str) -> bool {
 }
 
 /// A Codex `item.started` / `item.completed` frame's step (exec's shapes; an approval run's items are mapped to them): a command, a
-/// file change (its files), an MCP tool call or a web search.
+/// file change (its files), an MCP tool call, a web search or a generic tool call (its name).
 pub fn codex_activity(frame: &Value) -> Option<Activity> {
     let kind = meta::text(frame, "type")?;
     if !matches!(kind, "item.started" | "item.updated" | "item.completed") {
@@ -255,6 +255,14 @@ pub fn codex_activity(frame: &Value) -> Option<Activity> {
             with_detail(&label, meta::text(item, "tool").unwrap_or(""))
         }
         "web_search" => with_detail(&strings::get("permission.tool.webSearch"), meta::text(item, "query").unwrap_or("")),
+        // MC-451: Codex 0.178.0's generic call, its name only.
+        "tool_call" => {
+            let tool = meta::text(item, "tool").map(str::trim).filter(|t| !t.is_empty())?;
+            if plan_tool(&tool.to_lowercase()) {
+                return None;
+            }
+            with_detail(&strings::get("permission.tool.tool"), tool)
+        }
         _ => return None,
     };
     Some(Activity { key: format!("codex:{id}"), text, ended, failed })

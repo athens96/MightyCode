@@ -335,6 +335,8 @@ struct Run {
     protocol_failed: AtomicBool,
     authentication_failure: AtomicBool,
     authentication_failure_text: Mutex<Option<String>>,
+    /// MC-426: Claude Code stopped before going on with a conversation another sign-in began ([`failure::claude_account_switch`]).
+    account_switch: AtomicBool,
     /// MC-224: usage/quota limit signal captured during this run (distinct from authentication failure).
     usage_limit: Mutex<Option<failure::UsageLimit>>,
     usage_limit_text: Mutex<Option<String>>,
@@ -781,6 +783,7 @@ impl RunManager {
                 protocol_failed: AtomicBool::new(false),
                 authentication_failure: AtomicBool::new(false),
                 authentication_failure_text: Mutex::new(None),
+                account_switch: AtomicBool::new(false),
                 usage_limit: Mutex::new(None),
                 usage_limit_text: Mutex::new(None),
                 rate_limit_rejected_reset: Mutex::new(None),
@@ -1094,6 +1097,9 @@ impl Exec {
         }
         let text = run.redacted(text);
         let provider = run.request.provider.as_str();
+        if kind == "error" && provider == "claude" && failure::claude_account_switch_text(&text) {
+            run.account_switch.store(true, Ordering::SeqCst);
+        }
         if kind == "error" && provider == "gemini" {
             run.authentication_failure.store(failure::antigravity(&text), Ordering::SeqCst);
         } else if kind == "error" && failure::matches(provider, &text) {
@@ -1910,7 +1916,10 @@ impl Exec {
         // (OutputParser.AuthenticationFailure).
         let authentication =
             state == "error" && (run.authentication_failure.load(Ordering::SeqCst) || self.parser.authentication_failure());
-        if authentication {
+        // MC-426: the pane's card offers the two ways on; nothing goes on by itself (the billing party would change).
+        if state == "error" && run.account_switch.load(Ordering::SeqCst) {
+            (self.emit)(RunEvent::state(&request.session_id, state, Some(failure::ACCOUNT_SWITCH_REASON)));
+        } else if authentication {
             (self.emit)(RunEvent::state(&request.session_id, state, Some("authentication")));
         } else if state == "error"
             && let Some(mut limit) = lock(&run.usage_limit).clone()
@@ -1993,6 +2002,11 @@ impl Exec {
                             {
                                 *lock(&self.run.rate_limit_rejected_reset) = None;
                             }
+                        }
+                        if kind == Some("result") {
+                            self.run.account_switch.store(failure::claude_account_switch(&frame), Ordering::SeqCst);
+                        } else if failure::claude_account_switch(&frame) {
+                            self.run.account_switch.store(true, Ordering::SeqCst);
                         }
                         if kind == Some("result") {
                             let text = lock(&self.run.authentication_failure_text).clone();
@@ -3223,6 +3237,10 @@ impl Exec {
                     {
                         *lock(&exec.run.usage_limit) = Some(limit);
                     }
+                    // MC-426: Claude Code's stop before a conversation another sign-in began goes on under this one.
+                    if request.kind != "shell" && request.provider == "claude" && failure::claude_account_switch_text(&line) {
+                        exec.run.account_switch.store(true, Ordering::SeqCst);
+                    }
                     // MC-200: Claude Code's refusal to continue a Code Mode session with Code Mode off, in the app's words: its own
                     // tell of `--settings`, which is not the person's to set in a pane.
                     if request.kind != "shell" && request.provider == "claude" && crate::code_mode::refused_for_off_value(&line) {
@@ -3322,6 +3340,7 @@ mod tests {
             protocol_failed: AtomicBool::new(false),
             authentication_failure: AtomicBool::new(false),
             authentication_failure_text: Mutex::new(None),
+            account_switch: AtomicBool::new(false),
             usage_limit: Mutex::new(None),
             usage_limit_text: Mutex::new(None),
             rate_limit_rejected_reset: Mutex::new(None),

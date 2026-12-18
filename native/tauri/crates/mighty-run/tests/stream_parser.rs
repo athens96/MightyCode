@@ -769,3 +769,68 @@ fn mods_never_replace_root_resume() {
     parser.parse(r#"{"type":"system","subtype":"init","session_id":"next-root-session"}"#);
     assert_eq!(resumed(), ["root-session", "next-root-session"], "A new root CLI session can still update resume identity");
 }
+
+/// MC-451: Codex 0.178.0's `exec --json` marks a warning `severity: "warning"` on its `error` item and reports tools with no
+/// richer item as `tool_call` items (name only). Older Codex (no severity, no tool_call) reads as before.
+#[test]
+fn codex_warnings_and_generic_tool_calls() {
+    let seen = Seen::default();
+    let codex = OutputParser::new("codex", "codex-0178", seen.hooks(false));
+    codex.parse(r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"model rerouted","severity":"warning"}}"#);
+    assert_eq!(
+        seen.logs(),
+        [pair("system", &strings::get_with("run.codex.warning", &[("message", "model rerouted")]))],
+        "a warning is a system line, never an error line"
+    );
+    assert!(!codex.failed(), "a warning never fails the run");
+
+    codex.parse(r#"{"type":"item.started","item":{"id":"item_1","type":"tool_call","tool":"view_image"}}"#);
+    codex.parse(r#"{"type":"item.started","item":{"id":"item_2","type":"tool_call","tool":"exec"}}"#);
+    codex.parse(r#"{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"view_image"}}"#);
+    let rows = seen.activity();
+    let last = |raw: &str| rows.iter().rev().find(|a| a.id == activity::id("codex-0178", raw)).cloned().unwrap();
+    assert_eq!(last("item_1").state, "completed");
+    assert_eq!(last("item_1").tool_name.as_deref(), Some("view_image"));
+    assert_eq!(last("item_2").state, "running", "a call still going at the turn's end stays started");
+    assert!(rows.iter().all(|a| a.output.is_none()), "a tool_call carries no output");
+
+    codex.parse(r#"{"type":"item.completed","item":{"id":"item_3","type":"hook_prompt"}}"#);
+    codex.parse(r#"{"type":"item.completed","item":{"id":"item_4","type":"sub_agent_activity","kind":"interacted"}}"#);
+    codex.parse(r#"{"type":"item.completed","item":{"id":"item_5","type":"sub_agent_activity","kind":"completed"}}"#);
+    codex.parse(r#"{"type":"item.completed","item":{"id":"item_6","type":"function_call_output","name":"shell"}}"#);
+    assert_eq!(
+        seen.logs()[1..],
+        [pair("system", &strings::get("run.codex.hookPrompt")), pair("system", &strings::get("run.codex.subAgentCompleted"))],
+        "a hook prompt and a finished sub-agent are said; an interaction and a function output are not"
+    );
+
+    let step = |frame: &str| mighty_run::checklist::codex_activity(&serde_json::from_str::<Value>(frame).unwrap());
+    let call = step(r#"{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"view_image"}}"#).unwrap();
+    assert!(call.ended && !call.failed && call.text.contains("view_image"), "the checklist names the tool: {}", call.text);
+    assert!(
+        step(r#"{"type":"item.started","item":{"id":"p","type":"tool_call","tool":"update_plan"}}"#).is_none(),
+        "a plan tool is no step"
+    );
+
+    // Older Codex: an error item without severity is still an error line; a top-level error still fails the run.
+    let old_seen = Seen::default();
+    let old = OutputParser::new("codex", "codex-old", old_seen.hooks(false));
+    old.parse(r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"stream disconnected"}}"#);
+    assert_eq!(old_seen.logs(), [pair("error", "stream disconnected")]);
+    old.parse(r#"{"type":"item.completed","item":{"id":"item_1","type":"error","message":"odd","severity":"fatal"}}"#);
+    assert_eq!(old_seen.logs()[1], pair("error", "odd"), "an unknown severity reads as an error");
+    old.parse(r#"{"type":"turn.failed","error":{"message":"boom"}}"#);
+    assert!(old.failed());
+    for language in mighty_core::locale::LANGUAGES {
+        let locale = mighty_core::locale::Locale::new(language);
+        for key in [
+            "run.codex.warning",
+            "run.codex.warningEmpty",
+            "run.codex.hookPrompt",
+            "run.codex.subAgentCompleted",
+            "run.codex.subAgentInterrupted",
+        ] {
+            assert!(!locale.get(key).is_empty() && locale.get(key) != key, "{language}: {key}");
+        }
+    }
+}
