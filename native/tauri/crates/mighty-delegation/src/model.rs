@@ -178,9 +178,9 @@ pub struct ChildRecord {
     pub compare_group: Option<String>,
 }
 
-/// MC-45: which cap of its parent an open child counts against. Each kind has its own, so none blocks another: the children the
-/// parent's `delegate` made ([`crate::coordinator::MAXIMUM_OPEN_CHILDREN`]), those the human started from the composer (the same
-/// number), and those a compare run started ([`mighty_core::model::COMPARE_MAXIMUM_ROWS`], the most rows one run may have).
+/// MC-45: which count of its parent an open child belongs to. Each kind is counted apart, so none blocks another: the children the
+/// parent's `delegate` made and those the human started from the composer have no cap (MC-485), and those a compare run started have
+/// [`mighty_core::model::COMPARE_MAXIMUM_ROWS`], the most rows one run may have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildKind {
     Delegated,
@@ -189,11 +189,12 @@ pub enum ChildKind {
 }
 
 impl ChildKind {
-    /// The open children of this kind one parent may have at once.
-    pub fn cap(self) -> usize {
+    /// The open children of this kind one parent may have at once, or None when there is no cap (MC-485: a delegate's and the
+    /// human's children).
+    pub fn cap(self) -> Option<usize> {
         match self {
-            ChildKind::Delegated | ChildKind::Human => crate::coordinator::MAXIMUM_OPEN_CHILDREN,
-            ChildKind::Compare => mighty_core::model::COMPARE_MAXIMUM_ROWS,
+            ChildKind::Delegated | ChildKind::Human => None,
+            ChildKind::Compare => Some(mighty_core::model::COMPARE_MAXIMUM_ROWS),
         }
     }
 }
