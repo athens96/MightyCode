@@ -544,8 +544,8 @@ mod private_rows {
     }
     #[test]
     fn a_password_row_outside_kakaotalk_still_refuses_the_window() {
-        let notes = *apps().iter().find(|a| a.id == "notes").unwrap();
-        let w = Window { visible: true, app: notes, id: 7, pid: 77, title: "Notes".into() };
+        // Calculator is on both platforms' lists (Notes is Mac-only).
+        let w = Window { visible: true, app: CALCULATOR, id: 7, pid: 77, title: "Notes".into() };
         for field in ["AXStaticText", "AXTextArea", "AXLink"] {
             assert_eq!(Frame::parse(&w, &tree(field)).err(), Some(PRIVATE), "{field}");
         }
