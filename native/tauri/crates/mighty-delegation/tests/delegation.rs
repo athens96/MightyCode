@@ -11,9 +11,7 @@ use std::sync::Arc;
 use mighty_core::model::{AppSnapshot, RunSession, Workspace};
 use mighty_core::shell::{CardAction, DelegationChildRow, Tone, delegation_tree};
 use mighty_delegation::cards::{DelegationMergeStep, DelegationMergeWait, merge_step, wait_after};
-use mighty_delegation::coordinator::{
-    self, ANSWER_SECONDS, MAXIMUM_DEPTH, MAXIMUM_FOLLOW_UP_BYTES, MAXIMUM_FOLLOW_UPS, MAXIMUM_OPEN_CHILDREN,
-};
+use mighty_delegation::coordinator::{self, ANSWER_SECONDS, MAXIMUM_DEPTH, MAXIMUM_FOLLOW_UP_BYTES, MAXIMUM_FOLLOW_UPS};
 use mighty_delegation::copy::{self, DelegationCopy, DelegationCopyKind, MAXIMUM_COPY_BYTES, TRUNCATION_MARKER};
 use mighty_delegation::delivery::DELIVERY_OFFERS;
 use mighty_delegation::git::cleanup::ChildCleanupHold;
@@ -941,7 +939,7 @@ async fn the_switch_the_gates_and_the_six_tools() {
         assert_eq!(tool.arguments.iter().map(|a| a.name).collect::<Vec<_>>(), expected, "{} takes its arguments", tool.name);
     }
     assert!(tools::DELEGATE.description.starts_with("Start a child pane that works on a task in its own git worktree, on the flat branch mighty/<child id> made from your current branch head. It runs your own agent CLI unless agent names another: claude, codex or antigravity, each only if installed and signed in on this PC."));
-    assert!(tools::DELEGATE.description.ends_with("At most 3 open children per pane, of all agents together, and a child cannot delegate. The same call twice in one of your runs returns the same child."));
+    assert!(tools::DELEGATE.description.ends_with("There is no limit on how many children a pane may have open; a child cannot delegate. The same call twice in one of your runs returns the same child."));
     assert_eq!(
         tools::DISCARD.description,
         "Discarding a child is for the human only, from the child's card in the app. This tool always refuses with discard_human_only and changes nothing."
@@ -949,8 +947,7 @@ async fn the_switch_the_gates_and_the_six_tools() {
     assert_eq!(tools::MERGE.arguments[1].description, "The child's reported head commit, as child_status gave it.");
     const {
         assert!(
-            MAXIMUM_OPEN_CHILDREN == 3
-                && MAXIMUM_DEPTH == 1
+            MAXIMUM_DEPTH == 1
                 && MAXIMUM_FOLLOW_UPS == 2
                 && MAXIMUM_FOLLOW_UP_BYTES == 48 * 1024
                 && MINIMUM_FREE_BYTES == 10_000_000_000

@@ -51,7 +51,7 @@ pub struct HumanChildStarter {
 
 /// Where a human's child starts and which cap it counts against: `base_commit` (MC-29), the head or an earlier commit of the parent's
 /// branch (None: the head); `compare_group` (MC-45), the compare run it is one row of, so it counts against the compare runs' cap of
-/// four instead of the human children's three (None: a child of the composer's send or worktree menu).
+/// four (None: a child of the composer's send or worktree menu, which has no cap, MC-485).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HumanChildAt {
     pub base_commit: Option<String>,
@@ -150,7 +150,7 @@ impl Coordinator {
     /// 2. a mode that is not one of the child agent's or one in which it could not change files, or an empty task, one with a NUL
     ///    character or over 64 KiB: an error.
     /// 3. the same call earlier in the caller's current run (the same request key) gets that same child, in whatever state it is now.
-    /// 4. child_cannot_delegate, width_cap, wider_mode, agent_unavailable.
+    /// 4. child_cannot_delegate, wider_mode, agent_unavailable (MC-485: no width_cap, a delegate's children have no cap).
     /// 5. not_git, detached_head, unborn_branch, low_disk: the caller's folder cannot host a child worktree.
     /// 6. store_full.
     ///
@@ -370,12 +370,12 @@ impl Coordinator {
     /// `StartHumanChild`: the human's run of `text` in a new child of the Claude, Codex or Antigravity pane `parent_id`, from its
     /// composer's second send or its worktree button's menu, which names the child's `agent`. The child runs the parent's agent unless
     /// `agent` names another, in [`providers::human_child_mode`]. It is marked started by the human, so it sends the parent no notices
-    /// and the parent's tools neither list it nor act on it; it has its own cap of 3 open children started by the human, or (MC-45) of 4 a
-    /// compare run started (`at.compare_group`). The first rule
+    /// and the parent's tools neither list it nor act on it; it has no cap (MC-485), but a compare run's children (MC-45,
+    /// `at.compare_group`) are at most 4 open at once. The first rule
     /// that applies answers, and nothing is made by any but the last:
     /// 1. delegation switched off, or `text` is no task (empty, with a NUL character or over 64 KiB): a failure in the app's language;
     /// 2. parent_closed, claude_only, agent_unknown, another agent whose CLI is not installed or signed out, or no mode in which the child
-    ///    could change files; then delegate's own refusals (child_cannot_delegate, width_cap, wider_mode; not_git, detached_head,
+    ///    could change files; then delegate's own refusals (child_cannot_delegate, width_cap for a compare run's fifth open child, wider_mode; not_git, detached_head,
     ///    unborn_branch, low_disk; store_full);
     /// 3. a delegation file the disk refuses: a failure.
     ///
@@ -531,8 +531,8 @@ fn same_call<'a>(children: &'a [ChildRecord], key: &str, parent_id: &str) -> Opt
 }
 
 /// `DelegateRefusal`: why the pane `parent_id`, now `parent`, may not have a new child of the `child` agent in `mode`, or None when it
-/// may. The cap counts the open children of the same `kind`, of every agent: those its delegate made, those the human started, or
-/// (MC-45) those a compare run started, so no kind blocks another; each kind has its own cap ([`ChildKind::cap`]). `chosen`: the mode is
+/// may. A cap counts the open children of the same `kind`, of every agent, so no kind blocks another; only a compare run's children
+/// (MC-45) have one ([`ChildKind::cap`]), a delegate's and the human's have none (MC-485). `chosen`: the mode is
 /// the one the person's last-used pane of the child's agent is in (MC-76), which no width check holds back.
 fn delegate_refusal(
     children: &[ChildRecord],
@@ -548,7 +548,7 @@ fn delegate_refusal(
     if depth >= MAXIMUM_DEPTH {
         return Some(DelegationReasonCode::ChildCannotDelegate);
     }
-    if open_children(children, parent_id, kind) >= kind.cap() {
+    if kind.cap().is_some_and(|cap| open_children(children, parent_id, kind) >= cap) {
         return Some(DelegationReasonCode::WidthCap);
     }
     (!chosen && !providers::is_no_wider_across(mode, child, &parent.permission_mode, &parent.provider))

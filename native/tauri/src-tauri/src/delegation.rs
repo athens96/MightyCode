@@ -764,7 +764,6 @@ fn choice_title(locale: &mighty_core::locale::Locale, choice: &DelegationChildCh
         DelegationChildBlock::NotInstalled => "composer.worktreeMenu.notInstalled",
         DelegationChildBlock::SignedOut => "composer.worktreeMenu.signedOut",
         DelegationChildBlock::NoMode => "composer.worktreeMenu.noMode",
-        DelegationChildBlock::Cap => "composer.worktreeMenu.cap",
     });
     locale.get_with("composer.worktreeMenu.blocked", &[("agent", agent), ("reason", &reason)])
 }

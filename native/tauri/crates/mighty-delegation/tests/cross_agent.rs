@@ -171,7 +171,6 @@ fn agents_are_named_by_their_words_and_modes_compare_within_and_across_agents() 
         "claude",
         "auto",
         false,
-        0,
         |_| DelegationAgentAvailability::Ready,
         |agent| (agent == "gemini").then(|| "fullAccess".to_string()),
     );
@@ -209,7 +208,7 @@ fn what_the_app_knows_of_each_cli_the_worktree_menu_and_its_cap() {
         _ => NotInstalled,
     };
     assert_eq!(
-        providers::human_child_choices("claude", "auto", false, 0, states),
+        providers::human_child_choices("claude", "auto", false, states),
         [
             choice("claude", Some("auto"), None),
             choice("codex", Some("acceptEdits"), Some(DelegationChildBlock::SignedOut)),
@@ -217,52 +216,41 @@ fn what_the_app_knows_of_each_cli_the_worktree_menu_and_its_cap() {
         ],
         "Claude auto's menu"
     );
-    let ready = providers::human_child_choices("claude", "auto", true, 2, |_| Ready);
+    let ready = providers::human_child_choices("claude", "auto", true, |_| Ready);
     assert_eq!(
         ready.iter().map(|c| c.mode.clone()).collect::<Vec<_>>(),
         [Some("plan".into()), Some("acceptEdits".into()), Some("acceptEdits".into())],
         "plan first stays with Claude's own child"
     );
-    assert!(ready.iter().all(|c| c.blocked.is_none()), "two open children leave room");
+    assert!(ready.iter().all(|c| c.blocked.is_none()), "every agent is ready");
     assert_eq!(
-        providers::human_child_choices("claude", "manual", false, 0, |_| Ready).iter().map(|c| c.blocked).collect::<Vec<_>>(),
+        providers::human_child_choices("claude", "manual", false, |_| Ready).iter().map(|c| c.blocked).collect::<Vec<_>>(),
         [None, Some(DelegationChildBlock::NoMode), Some(DelegationChildBlock::NoMode)]
     );
     assert_eq!(
-        providers::human_child_choices("codex", "manual", false, 0, |_| Ready),
+        providers::human_child_choices("codex", "manual", false, |_| Ready),
         [
             choice("claude", Some("plan"), None),
             choice("codex", None, Some(DelegationChildBlock::NoMode)),
             choice("gemini", None, Some(DelegationChildBlock::NoMode))
         ]
     );
-    let codex = providers::human_child_choices("codex", "onRequest", false, 0, |_| Ready);
+    let codex = providers::human_child_choices("codex", "onRequest", false, |_| Ready);
     assert_eq!(
         codex.iter().map(|c| c.mode.clone()).collect::<Vec<_>>(),
         [Some("acceptEdits".into()), Some("onRequest".into()), Some("acceptEdits".into())]
     );
     assert!(codex.iter().all(|c| c.blocked.is_none()), "Codex onRequest offers all three");
     assert!(
-        providers::human_child_choices("codex", "fullAccess", false, 3, |_| Ready)
-            .iter()
-            .all(|c| c.blocked == Some(DelegationChildBlock::Cap)),
-        "three open children: none more"
+        providers::human_child_choices("codex", "fullAccess", false, |_| Ready).iter().all(|c| c.blocked.is_none()),
+        "MC-485: no cap blocks the menu"
     );
     assert_eq!(
-        providers::human_child_choices("codex", "manual", false, 3, |_| Ready),
-        [
-            choice("claude", Some("plan"), Some(DelegationChildBlock::Cap)),
-            choice("codex", None, Some(DelegationChildBlock::NoMode)),
-            choice("gemini", None, Some(DelegationChildBlock::NoMode))
-        ],
-        "NoMode wins over the cap on a read-only Codex pane"
-    );
-    assert_eq!(
-        providers::human_child_choices("claude", "manual", false, 3, |a| if a == "gemini" { SignedOut } else { NotInstalled })
+        providers::human_child_choices("claude", "manual", false, |a| if a == "gemini" { SignedOut } else { NotInstalled })
             .iter()
             .map(|c| c.blocked)
             .collect::<Vec<_>>(),
-        [Some(DelegationChildBlock::Cap), Some(DelegationChildBlock::NotInstalled), Some(DelegationChildBlock::SignedOut)],
+        [None, Some(DelegationChildBlock::NotInstalled), Some(DelegationChildBlock::SignedOut)],
         "another agent not installed or signed out shows that"
     );
     assert_eq!(providers::availability(Some(false), Some(&account(true, Some(false)))), NotInstalled);
@@ -322,11 +310,11 @@ fn what_the_app_knows_of_each_cli_the_worktree_menu_and_its_cap() {
         "where the pane's own child can write, Ctrl+Enter and the click make one"
     );
     for (provider, mode) in [("codex", "manual"), ("gemini", "plan"), ("gemini", "manual")] {
-        let choices = providers::human_child_choices(provider, mode, false, 0, |_| Ready);
+        let choices = providers::human_child_choices(provider, mode, false, |_| Ready);
         assert!(choices.iter().filter(|c| c.blocked.is_none()).map(|c| c.agent.as_str()).eq(["claude"]), "{provider} {mode}: only Claude");
         assert_eq!(choices[0].mode.as_deref(), Some("plan"));
         assert!(menu_only(provider, mode, &choices, false, true, true), "{provider} {mode}: the menu alone");
-        let without = providers::human_child_choices(provider, mode, false, 0, |a| if a == "claude" { NotInstalled } else { Ready });
+        let without = providers::human_child_choices(provider, mode, false, |a| if a == "claude" { NotInstalled } else { Ready });
         assert!(!menu_only(provider, mode, &without, false, true, true), "{provider} {mode}: nothing to run, no button");
     }
     assert!(
@@ -731,17 +719,17 @@ mod git {
             let gemini =
                 place.call("delegate", &[("task", "Same task."), ("mode", "fullAccess"), ("agent", "antigravity")]).await.child.unwrap();
             assert!(gemini.agent == "antigravity" && gemini.starting_mode == "fullAccess");
-            assert_eq!(
-                place.call("delegate", &[("task", "A fourth."), ("mode", "acceptEdits"), ("agent", "codex")]).await,
-                DelegationResponse::refusal(DelegationReasonCode::WidthCap),
-                "three open children of any agents"
-            );
-            for info in [&own, &codex, &gemini] {
+            let fourth = place
+                .call("delegate", &[("task", "A fourth."), ("mode", "acceptEdits"), ("agent", "codex")])
+                .await
+                .child
+                .expect("MC-485: no cap on open children");
+            for info in [&own, &codex, &gemini, &fourth] {
                 assert!(place.wait_for(&info.id, ChildState::Running).await, "{} runs", info.agent);
             }
             let mut providers: Vec<String> = place.host.created_panes().into_iter().map(|p| p.provider).collect();
             providers.sort();
-            assert_eq!(providers, ["claude", "codex", "gemini"], "each pane runs its agent");
+            assert_eq!(providers, ["claude", "codex", "codex", "gemini"], "each pane runs its agent");
         })
         .await;
     }
@@ -770,11 +758,8 @@ mod git {
                 providers == ["claude", "codex", "gemini"] && place.host.created_panes().iter().all(|p| p.started_by_human),
                 "each pane runs its agent, the human's"
             );
-            assert_eq!(
-                place.send("One more.", Some("codex"), false).await,
-                HumanChildStart::Refused(DelegationReasonCode::WidthCap),
-                "the cap"
-            );
+            let more = made(place.send("One more.", Some("codex"), false).await);
+            assert!(place.wait_for(&more.id, ChildState::Running).await, "MC-485: no cap on the human's children");
             assert!(place.call("list_children", &[]).await.children.unwrap().is_empty(), "the parent lists none of them");
         })
         .await;

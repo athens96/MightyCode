@@ -39,9 +39,6 @@ use crate::tools::{self, Tool};
 
 /// `DelegationCoordinator.AnswerSeconds`: the longest any call takes to answer, well inside the limit of a tool call's transport.
 pub const ANSWER_SECONDS: f64 = 45.0;
-/// `MaximumOpenChildren`: the open children one parent may have at once (of each kind: its delegate's, and the human's; MC-45: a
-/// compare run's children have their own cap, [`crate::model::ChildKind::cap`]).
-pub const MAXIMUM_OPEN_CHILDREN: usize = 3;
 /// `MaximumDepth`: a parent's children cannot delegate.
 pub const MAXIMUM_DEPTH: usize = 1;
 /// `MaximumFollowUps`: the follow-ups one child may get from its parent.
