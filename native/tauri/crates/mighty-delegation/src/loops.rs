@@ -922,6 +922,10 @@ pub struct LoopRecord {
     /// MC-139: how many judgements the person has answered by going on after "judgeRejected": only those after it count as in a row.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub judged_before: usize,
+    /// MC-472: how many judgements there were when the person, having stopped the loop, went on: its last "no" among them is answered
+    /// by what the person fixed in the bot's pane meanwhile, so the folder is checked and judged as it is before any repair of it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub person_answered: usize,
     /// MC-145: the commit its bot's branch was merged as, so a loop already merged does not go on offering it; None again when the merge
     /// is undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1211,6 +1215,7 @@ impl LoopRecord {
             rubric: None,
             judgements: Vec::new(),
             judged_before: 0,
+            person_answered: 0,
             merged_commit: None,
             merged_base_branch: None,
             fresh_context: false,
@@ -1286,6 +1291,11 @@ impl LoopRecord {
     /// MC-208: a loop that ended by the person's hand or its own rule (the app's `resumable_end`) goes on when the person asks (계속,
     /// 다시 돌리기): it is not over, so what ended it is cleared and it checks the folder as it is first.
     pub fn go_on_after_end(&mut self) {
+        // MC-472: stopped by the person, who fixed the folder in the bot's pane meanwhile: that answers the judge's last "no", so the
+        // fix is checked and judged first. Ended by its rounds (MC-465) or a failed turn, nobody answered it: it is repaired first.
+        if self.stop_reason == Some(LoopStop::Person) {
+            self.person_answered = self.judgements.len();
+        }
         self.grant_rounds();
         self.stop_reason = None;
         self.stop_detail = None;
@@ -3805,12 +3815,10 @@ fn same_files(a: &str, b: &str) -> bool {
     a.split(' ').next() == b.split(' ').next()
 }
 
-/// How many times in a row the newest judgements said no without progress. MC-459: a "no" that found fewer parts of the goal missing
-/// than the one before it (both said how many) is progress, so the count starts again from it: a loop that keeps closing what the judge
-/// finds goes on repairing (its `maxIterations` still ends it), and only one that stalls pauses.
 /// MC-465: the judge's last judgement when it said no and no turn (a repair or an improvement) started after it.
+/// MC-472: nor did the person answer it by stopping the loop and going on after fixing the folder.
 pub fn unanswered_rejection(record: &LoopRecord) -> Option<&Judgement> {
-    let last = record.judgements.last().filter(|j| j.verdict == Verdict::NotMet)?;
+    let last = record.judgements.last().filter(|j| j.verdict == Verdict::NotMet && !answered_by_person(record))?;
     // The times are the host's, all in one format: they compare as text.
     // A turn the usage limit cut off (MC-230) answered it as well: what it already did is checked first.
     let started = record
@@ -3823,6 +3831,14 @@ pub fn unanswered_rejection(record: &LoopRecord) -> Option<&Judgement> {
     (!answered).then_some(last)
 }
 
+/// MC-472: whether the judge's last judgement came before the person stopped the loop and went on.
+fn answered_by_person(record: &LoopRecord) -> bool {
+    record.judgements.len() <= record.person_answered
+}
+
+/// How many times in a row the newest judgements said no without progress. MC-459: a "no" that found fewer parts of the goal missing
+/// than the one before it (both said how many) is progress, so the count starts again from it: a loop that keeps closing what the judge
+/// finds goes on repairing (its `maxIterations` still ends it), and only one that stalls pauses.
 fn rejections(record: &LoopRecord) -> usize {
     let since = record.judgements.get(record.judged_before..).unwrap_or_default();
     let mut count = 0;
@@ -4279,7 +4295,10 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
     // MC-465: so does any loop that goes on (계속 after the rounds ran out, the app's restart) while the judge's last "no" has had no
     // turn yet: checking and judging the same files again would only hear it once more.
     let rejected_repair = match (&start, record.judgements.last()) {
-        (Start::Check, Some(last)) if after_rejections && last.verdict == Verdict::NotMet => Some(last.reason.clone()),
+        // MC-472: not when the person stopped it after that and fixed the folder: their fix is checked first.
+        (Start::Check, Some(last)) if after_rejections && last.verdict == Verdict::NotMet && !answered_by_person(record) => {
+            Some(last.reason.clone())
+        }
         (Start::Check, _) => unanswered_rejection(record).map(|j| j.reason.clone()),
         _ => None,
     };

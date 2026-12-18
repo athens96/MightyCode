@@ -5007,6 +5007,17 @@ diff --git a/tests/login.rs b/tests/login.rs\n+#[test] fn t() {}\n";
         );
         // MC-465: the judge's refusals before it count no more toward the three that pause it.
         assert_eq!(again.judged_before, 2);
+        // MC-472: nobody answered the judge's last "no" when the rounds ran out: it is repaired first, not taken as the person's fix.
+        assert_eq!(again.person_answered, 0);
+        // Stopped by the person (who fixed the folder in the pane), the "no"s so far are answered: the fix is checked first.
+        (kept[0].state, kept[0].stop_reason) = (LoopState::Stopped, Some(LoopStop::Person));
+        assert_eq!(taken_up(&mut kept, "l", true).map(|r| r.person_answered), Some(2));
+        assert!(loops::unanswered_rejection(&kept[0]).is_none());
+        // A record saved before MC-472 has none answered.
+        let old: LoopRecord =
+            serde_json::from_value(serde_json::to_value(LoopRecord::draft("o".into(), "p", "w", "g", vec![])).unwrap()).unwrap();
+        assert_eq!(old.person_answered, 0);
+        assert!(serde_json::to_value(&old).unwrap().get("personAnswered").is_none());
         kept[0].state = LoopState::Failed;
         kept[0].stop_reason = Some(LoopStop::MaxIterations);
         kept[0].completed_at = Some("t".into());
