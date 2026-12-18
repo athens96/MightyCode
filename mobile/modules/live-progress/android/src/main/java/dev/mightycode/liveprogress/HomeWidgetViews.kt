@@ -83,65 +83,78 @@ internal class HomeWidgetViews(
   /** US dollars as the agents report them: cents below $1,000, whole dollars above. */
   private fun money(usd: Double) = "$" + (if (usd >= 1000) dollars else cents).format(usd)
 
-  private class Layout(width: Int, height: Int, private val scale: Float) {
-    val expanded = scale > 1.05f
-    val largeText = scale >= 1.35f
-    val tight = height < 128 || expanded
+  /**
+   * MC-473: the sizes are decided by what fits, not by the text size alone. Text up to [LARGE_TEXT] keeps the C2
+   * composition wherever it fits: each text block is [grow] times its 1x height, so a size behaves as the 1x size [fit]
+   * and the heights the rows and the spare space are counted in grow with the text. Only large text shrinks the widget.
+   */
+  private class Layout(width: Int, private val height: Int, val scale: Float) {
+    val largeText = scale >= LARGE_TEXT
+    val grow = scale.coerceIn(1f, LARGE_TEXT)
+    // Large text keeps the 1x thresholds with its own reduced composition.
+    private val fit = if (largeText) height.toFloat() else height / grow
+    val tight = fit < 128 || largeText
     val wide = width >= WIDE
-    val tall = height >= 250
+    val tall = fit >= 250
     val rings = if (wide && !largeText) 2 else 1
-    val bigRing = tall && !expanded
-    val ringLabel = height >= 110 && !largeText
-    val ringReset = height >= 128 && !expanded
+    val bigRing = tall && !largeText
+    val ringLabel = fit >= 110 && !largeText
+    // The note under a ring widens its column; on a narrow widget enlarged text then leaves the counts beside it no room.
+    val ringReset = fit >= 128 && !largeText && width / grow >= 200
     // MC-436: room for the one line under the summary that says where to turn shared limits on.
-    val hint = height >= 150 && wide && !largeText
+    val hint = fit >= 150 && wide && !largeText
     // Large text stacks the amount and the activity line; below 160dp the label above them no longer fits.
     val todayLabel = !(largeText && height < 160)
     val models = when {
-      expanded -> 0
+      largeText -> 0
       tall -> 2
-      height >= 128 -> if (wide) 2 else 1
-      height >= 110 && wide -> 1
+      fit >= 128 -> if (wide) 2 else 1
+      fit >= 110 && wide -> 1
       else -> 0
     }
-    // The alert line and the week chart take two task rows, so only the tallest sizes show them.
-    val extras = height >= 316 && !expanded
     val padding = when {
-      height < 128 -> 1
-      tight || height < 220 -> 3
+      fit < 128 -> 1
+      tight || fit < 220 -> 3
       else -> 8
     }
 
+    /** A height measured at 1x as it is at this text size. */
+    fun dp(value: Int) = value * grow
+
+    // The alert line and the week chart take two task rows, so only the tallest sizes show them, and only with a row left.
+    val extras = !largeText && height >= 316 &&
+      2 * padding + dp(HEADER + ALERT + SUMMARY + WEEK + LIST_TITLE + ROW) <= height
+
     /** As many task rows as the height left under the header, the summary, the alert, the chart and the list title holds. */
-    fun rows(height: Int, alert: Boolean, week: Boolean, hint: Boolean = false) = when {
+    fun rows(alert: Boolean, week: Boolean, hint: Boolean = false) = when {
       largeText -> if (!tall) 0 else if (height >= 300) 2 else 1
-      // Enlarged text makes every row taller than ROW, so it keeps the fixed counts that fit at that size.
-      expanded -> if (!tall) 0 else if (height >= 316) 3 else 2
-      // MC-436: from 160dp a row shows wherever one fits, so a 4×2 widget is not half empty.
-      height < LIST -> 0
-      // Text a little above 1x still grows each text block, so the fixed heights grow with it.
+      // MC-436: from 160dp (at 1x) a row shows wherever one fits, so a 4×2 widget is not half empty.
+      fit < LIST -> 0
       else -> {
-        val grow = scale.coerceAtLeast(1f)
-        val used = (SUMMARY + (if (alert) ALERT else 0) + (if (hint) HINT else 0) + (if (week) WEEK else 0) + LIST_TITLE) * grow
-        val fit = ((height - 2 * padding - HEADER - used) / (ROW * grow)).toInt()
-        if (tall) fit.coerceIn(1, HomeSnapshot.MAX_TASKS) else fit.coerceIn(0, HomeSnapshot.MAX_TASKS)
+        val used = dp(HEADER + SUMMARY + (if (alert) ALERT else 0) + (if (hint) HINT else 0) + (if (week) WEEK else 0) + LIST_TITLE)
+        val rows = ((height - 2 * padding - used) / dp(ROW)).toInt()
+        if (tall) rows.coerceIn(1, HomeSnapshot.MAX_TASKS) else rows.coerceIn(0, HomeSnapshot.MAX_TASKS)
       }
     }
 
-    /**
-     * MC-436: the height a list of [rows] rows leaves free, in dp at 1x. A short list hands the rest to the alert line
-     * and the week chart before the gaps spread what is still left.
-     */
-    /** Only 1x text from 160dp has heights [spare] can count on. */
-    fun roomy(height: Int) = !expanded && !largeText && height >= LIST
+    /** Every size with a list, up to large text, spreads the height it leaves free. */
+    fun roomy() = !largeText && fit >= LIST
 
-    fun spare(height: Int, rows: Int, hint: Boolean): Int =
-      if (!roomy(height)) 0
-      else height - 2 * padding - HEADER - SUMMARY - (if (hint) HINT else 0) - LIST_TITLE - rows * ROW
+    /**
+     * MC-436: the height in dp a list of [rows] rows leaves free. A short list hands the rest to the alert line and the
+     * week chart before the gaps spread what is still left.
+     */
+    fun spare(rows: Int, hint: Boolean): Float =
+      if (!roomy()) 0f
+      else height - 2 * padding - dp(HEADER + SUMMARY + (if (hint) HINT else 0) + LIST_TITLE + rows * ROW)
   }
 
   companion object {
     const val WIDE = 290
+    /** MC-473: from this system text size on, the widget shows its reduced composition. */
+    const val LARGE_TEXT = 1.35f
+    /** The widest a ring's note may be in dp: its maxWidth. */
+    private const val RING_NOTE = 84f
     private const val LIST = 160
     private const val GAP = 12
     private const val HEADER = 22
@@ -221,17 +234,16 @@ internal class HomeWidgetViews(
     val hint = rings(data, quotas, layout)
     // MC-436: the tallest sizes always show the alert and the chart; a shorter one shows them when the tasks leave room.
     val listed = if (data.showTasks(now)) data.tasks.size.coerceIn(1, HomeSnapshot.MAX_TASKS) else 1
-    var spare = layout.spare(height, listed, hint)
-    val week = (layout.extras || spare >= WEEK) && week(data)
-    if (week && !layout.extras) spare -= WEEK
-    val alert = (layout.extras || spare >= ALERT) && limitAlert(quotas)
-    val rows = layout.rows(height, alert, week, hint)
+    var spare = layout.spare(listed, hint)
+    val week = (layout.extras || spare >= layout.dp(WEEK)) && week(data)
+    if (week && !layout.extras) spare -= layout.dp(WEEK)
+    val alert = (layout.extras || spare >= layout.dp(ALERT)) && limitAlert(quotas)
+    val rows = layout.rows(alert, week, hint)
     if (rows > 0) taskRows(data, rows, largeText)
     // Weighted gaps measure the content without the height limit, so they show only when the content leaves room.
     val shown = if (rows > 0) minOf(rows, listed) else 0
-    val left = layout.spare(height, shown, hint) - (if (week) WEEK else 0) - (if (alert) ALERT else 0) -
-      (if (rows == 0) -LIST_TITLE else 0)
-    if (layout.roomy(height) && left >= GAP) for (gap in GAPS) show(gap, true)
+    val left = layout.spare(shown, hint) - layout.dp((if (week) WEEK else 0) + (if (alert) ALERT else 0) - (if (rows == 0) LIST_TITLE else 0))
+    if (layout.roomy() && left >= GAP) for (gap in GAPS) show(gap, true)
   }
 
   /** The reset moment as a clock time today or a short date, never a countdown that goes stale between updates. */
@@ -255,11 +267,11 @@ internal class HomeWidgetViews(
       else -> day.format(Date(value.updatedAt))
     }
     val costName = dayWord?.let { context.getString(R.string.mighty_glance_cost_on, it) } ?: text(R.string.mighty_glance_cost)
-    val roomy = layout.wide && !layout.expanded
+    val roomy = layout.wide && !layout.largeText
     val label = when {
       showCost -> if (roomy) costName else dayWord ?: text(R.string.mighty_glance_cost_short)
       dayWord != null -> dayWord
-      layout.expanded -> text(R.string.mighty_glance_today_short)
+      layout.largeText -> text(R.string.mighty_glance_today_short)
       else -> text(R.string.mighty_glance_today)
     }
     val amount = when {
@@ -273,7 +285,7 @@ internal class HomeWidgetViews(
     setTextViewText(R.id.glance_tokens, amount)
     val numberSize = if (layout.largeText) 14 else if (layout.tight) 18 else if (layout.bigRing) 26 else 22
     size(R.id.glance_tokens, if (!known) 13 else if (amount.length > 7) minOf(16, numberSize) else numberSize)
-    show(R.id.glance_unit, showTokens && layout.wide && !layout.expanded)
+    show(R.id.glance_unit, showTokens && layout.wide && !layout.largeText)
     val units = text(R.string.mighty_glance_tokens)
     val spoken = mutableListOf(
       when {
@@ -337,6 +349,7 @@ internal class HomeWidgetViews(
         "unavailable" -> R.string.mighty_glance_missing
         else -> R.string.mighty_glance_expired
       })
+      val note = if (layout.ringReset) ringNote(state, layout) else null
       for (name in listOf(text(R.string.mighty_glance_hours), text(R.string.mighty_glance_week)).take(layout.rings)) {
         val cell = RemoteViews(context.packageName, if (layout.bigRing) R.layout.mighty_glance_ring_large else R.layout.mighty_glance_ring)
         for (id in listOf(R.id.glance_ring, R.id.glance_ring_warn, R.id.glance_ring_old)) cell.show(id, id == R.id.glance_ring_old)
@@ -346,9 +359,10 @@ internal class HomeWidgetViews(
         if (layout.largeText) cell.size(R.id.glance_percent, 9)
         cell.setTextViewText(R.id.glance_label, name)
         cell.show(R.id.glance_label, layout.ringLabel)
-        cell.setTextViewText(R.id.glance_reset, state)
+        cell.setTextViewText(R.id.glance_reset, note ?: state)
         cell.setTextColor(R.id.glance_reset, secondary)
-        cell.show(R.id.glance_reset, layout.ringReset)
+        cell.setInt(R.id.glance_reset, "setMaxLines", if (note?.contains('\n') == true) 2 else 1)
+        cell.show(R.id.glance_reset, note != null)
         addView(R.id.glance_quotas, cell)
       }
       // MC-430: limits the computer does not share say where to turn them on, not just "not shared".
@@ -361,7 +375,18 @@ internal class HomeWidgetViews(
       }
       spoken += line
     }
-    for (quota in shown) {
+    val notes = shown.map { quota ->
+      when {
+        quota.reset(now) -> text(R.string.mighty_glance_reset_done)
+        now >= quota.staleAt -> ago(quota.measuredAt)
+        quota.resetsAt != null -> context.getString(R.string.mighty_glance_resets, resetText(quota.resetsAt))
+        else -> ""
+      }
+    }
+    // MC-473: the notes show under every ring or under none, and only where each one fits whole at this text size.
+    val fitted = notes.map { if (layout.ringReset) ringNote(it, layout) else null }
+    val noted = layout.ringReset && fitted.all { it != null }
+    shown.forEachIndexed { index, quota ->
       val cell = RemoteViews(context.packageName, if (layout.bigRing) R.layout.mighty_glance_ring_large else R.layout.mighty_glance_ring)
       val percent = quota.usedPercent.roundToInt()
       // MC-432: past its reset time the old percentage no longer holds; an old measurement is muted with its age.
@@ -381,15 +406,12 @@ internal class HomeWidgetViews(
       val name = "${quota.label} ${period(quota)}"
       cell.setTextViewText(R.id.glance_label, name)
       cell.show(R.id.glance_label, layout.ringLabel)
-      val note = when {
-        reset -> text(R.string.mighty_glance_reset_done)
-        old -> ago(quota.measuredAt)
-        quota.resetsAt != null -> context.getString(R.string.mighty_glance_resets, resetText(quota.resetsAt))
-        else -> ""
-      }
-      cell.setTextViewText(R.id.glance_reset, note)
+      val note = notes[index]
+      val shownNote = fitted[index] ?: note
+      cell.setTextViewText(R.id.glance_reset, shownNote)
       cell.setTextColor(R.id.glance_reset, secondary)
-      cell.show(R.id.glance_reset, layout.ringReset && note.isNotEmpty())
+      cell.setInt(R.id.glance_reset, "setMaxLines", if (shownNote.contains('\n')) 2 else 1)
+      cell.show(R.id.glance_reset, noted && note.isNotEmpty())
       addView(R.id.glance_quotas, cell)
       val measured = Date(quota.measuredAt)
       spoken += if (reset) "$name. $note" else {
@@ -400,6 +422,27 @@ internal class HomeWidgetViews(
     }
     link(R.id.glance_usage, usage, spoken.joinToString(". "))
     return hint
+  }
+
+  /**
+   * MC-473: [note] as it fits under a ring (10sp, at most [RING_NOTE] dp wide) at this text size: on one line, or broken
+   * at a space onto two when enlarged text no longer fits it on one and the summary beside the rings is tall enough to
+   * take the second line; null when it does not fit whole.
+   */
+  private fun ringNote(note: String, layout: Layout): String? {
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+      typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+      textSize = 10 * maxOf(layout.scale, 1f)
+    }
+    fun fits(line: String) = paint.measureText(line) <= RING_NOTE
+    if (fits(note)) return note
+    if (layout.grow <= 1f || layout.models < 2) return null
+    // Korean would otherwise break inside a word ("초기 / 화"); break at the space that gives the most even lines instead.
+    return note.indices.filter { note[it] == ' ' }
+      .map { note.substring(0, it) to note.substring(it + 1) }
+      .filter { (first, second) -> fits(first) && fits(second) }
+      .minByOrNull { (first, second) -> maxOf(paint.measureText(first), paint.measureText(second)) }
+      ?.let { (first, second) -> "$first\n$second" }
   }
 
   /** A fresh limit at 80% or more gets a line of its own on a tall widget. */

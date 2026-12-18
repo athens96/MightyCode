@@ -22,6 +22,8 @@ import kotlin.math.roundToInt
  * Draws the widget to PNG files for a design review: short and long text, few and many tasks, every common size.
  * Runs only when WIDGET_GALLERY names an output folder, e.g.
  * WIDGET_GALLERY=/tmp/gallery ./gradlew :live-progress:testDebugUnitTest --tests '*HomeWidgetGalleryTest*'
+ * MC-473: WIDGET_GALLERY_SCALES lists system text sizes to draw as well (e.g. "1,1.1,1.3"); a file drawn above 1x ends
+ * in its size ("-x1.1").
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -77,12 +79,16 @@ class HomeWidgetGalleryTest {
     val out = System.getenv("WIDGET_GALLERY")
     assumeTrue(!out.isNullOrBlank())
     val dir = File(out!!).apply { mkdirs() }
-    for (locale in listOf("ko-rKR", "en", "ja-rJP")) for (theme in listOf("notnight", "night")) {
+    val scales = System.getenv("WIDGET_GALLERY_SCALES")?.split(',')?.mapNotNull { it.trim().toFloatOrNull() } ?: listOf(1f)
+    for (locale in listOf("ko-rKR", "en", "ja-rJP")) for (theme in listOf("notnight", "night")) for (scale in scales) {
       RuntimeEnvironment.setQualifiers("$locale-$theme-xhdpi")
+      RuntimeEnvironment.setFontScale(scale)
+      val suffix = if (scale == 1f) "" else "-x$scale"
+      val drawn = mutableListOf<Triple<String, Pair<Int, Int>, Bitmap>>()
       for ((name, value) in cases) for ((width, height) in sizes) {
         if (theme == "night" && name != "normal" && name != "off") continue
         val density = app.resources.displayMetrics.density
-        val view = HomeWidgetViews(app, value, value.updatedAt).render(height, 1f, width).apply(app, FrameLayout(app))
+        val view = HomeWidgetViews(app, value, value.updatedAt).render(height, scale, width).apply(app, FrameLayout(app))
         val w = (width * density).roundToInt()
         val h = (height * density).roundToInt()
         view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
@@ -91,10 +97,43 @@ class HomeWidgetGalleryTest {
         val canvas = Canvas(bitmap)
         canvas.drawColor(if (theme == "night") Color.rgb(40, 44, 52) else Color.rgb(205, 214, 226))
         view.draw(canvas)
-        File(dir, "${locale.take(2)}-$theme-$name-${width}x$height.png").outputStream().use {
+        File(dir, "${locale.take(2)}-$theme-$name-${width}x$height$suffix.png").outputStream().use {
           bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
+        drawn += Triple(name, width to height, bitmap)
       }
+      sheet(drawn, theme == "night", "text ${scale}x", File(dir, "sheet-${locale.take(2)}-$theme$suffix.png"))
     }
+  }
+
+  /** Every case in a row and every size in a column, each labelled, on one page: the picture a design review looks at. */
+  private fun sheet(drawn: List<Triple<String, Pair<Int, Int>, Bitmap>>, night: Boolean, title: String, file: File) {
+    val names = drawn.map { it.first }.distinct()
+    val columns = sizes.filter { size -> drawn.any { it.second == size } }
+    val gap = 24
+    val left = 140
+    val top = 70
+    val widths = columns.map { size -> drawn.filter { it.second == size }.maxOf { it.third.width } }
+    val heights = names.map { name -> drawn.filter { it.first == name }.maxOf { it.third.height } }
+    val bitmap = Bitmap.createBitmap(left + widths.sum() + gap * columns.size, top + heights.sum() + (gap + 36) * names.size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    canvas.drawColor(if (night) Color.rgb(24, 26, 31) else Color.rgb(236, 240, 245))
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+      color = if (night) Color.rgb(200, 205, 215) else Color.rgb(70, 76, 90)
+      textSize = 26f
+    }
+    canvas.drawText(title, 16f, 40f, paint)
+    var y = top
+    names.forEachIndexed { row, name ->
+      canvas.drawText(name, 16f, y + heights[row] / 2f, paint)
+      var x = left
+      columns.forEachIndexed { column, size ->
+        drawn.firstOrNull { it.first == name && it.second == size }?.let { canvas.drawBitmap(it.third, x.toFloat(), y.toFloat(), null) }
+        canvas.drawText("${size.first}x${size.second}", x.toFloat(), y + heights[row] + 28f, paint)
+        x += widths[column] + gap
+      }
+      y += heights[row] + gap + 36
+    }
+    file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
   }
 }

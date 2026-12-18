@@ -221,7 +221,8 @@ export function combinedTokens(hosts: GlanceHost[], now: number) {
   // today's bar in the week.
   if (cost !== null && week) cost = Math.round((week[week.length - 1] ?? 0) * 100) / 100;
   return {
-    tokens, todayUntil, cost, week,
+    // MC-434: the computers' shared zone, so the widget counts their later midnights in their calendar.
+    tokens, todayUntil, timeZone: first.timeZone, cost, week,
     models: [...models.values()].sort((a, b) => (b.costUsd ?? 0) - (a.costUsd ?? 0) || b.tokens - a.tokens),
   };
 }

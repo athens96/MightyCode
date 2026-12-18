@@ -76,6 +76,41 @@ struct HomeSnapshotTests {
     let aged = decode(empty)!
     let step = aged.changes(after: now).first!
     precondition(step > now && step <= now + 5 * 60_000)
+
+    // MC-434: the computer's later midnights in its own calendar, whatever the phone's zone: across a daylight saving change
+    // (New York), a clock that moves forward at midnight (Chile, Egypt) and one that moves back (Chile in April). The
+    // expected instants come from Python's zoneinfo, not from the code under test.
+    let cases: [(String, [Int64])] = [
+      ("America/Santiago", [1_788_580_800_000, 1_788_667_200_000, 1_788_750_000_000, 1_788_836_400_000]),
+      ("America/New_York", [1_772_859_600_000, 1_772_946_000_000, 1_773_028_800_000, 1_773_115_200_000]),
+      ("Africa/Cairo", [1_776_895_200_000, 1_776_981_600_000, 1_777_064_400_000, 1_777_150_800_000]),
+      ("America/Santiago", [1_775_271_600_000, 1_775_361_600_000, 1_775_448_000_000, 1_775_534_400_000]),
+    ]
+    let phone = NSTimeZone.default
+    for (zone, ends) in cases {
+      for here in ["Asia/Seoul", "UTC", "Pacific/Auckland", zone] {
+        NSTimeZone.default = TimeZone(identifier: here)!
+        let data = decode([
+          "updatedAt": ends[0] - 3 * 3_600_000, "todayUntil": ends[0], "timeZone": zone, "quotas": [] as [Any],
+        ])!
+        for (k, end) in ends.enumerated() {
+          precondition(data.daysBehind(at: end - 1) == k, "\(zone) on a phone in \(here) before end \(k)")
+          precondition(data.daysBehind(at: end) == k + 1, "\(zone) on a phone in \(here) at end \(k)")
+        }
+        // The widget redraws at each of them.
+        let redraws = Set(data.changes(after: ends[0] - 1))
+        for end in ends { precondition(redraws.contains(end), "\(zone) on a phone in \(here) redraws at \(end)") }
+      }
+    }
+    NSTimeZone.default = phone
+    // A computer without an IANA name sends its offset; an unknown name falls back to the phone's calendar.
+    precondition(Snapshot.zone("UTC+09:00")?.secondsFromGMT() == 9 * 3_600)
+    precondition(Snapshot.zone("UTC-03:30")?.secondsFromGMT() == -(3 * 3_600 + 1_800))
+    precondition(Snapshot.zone("Mars/Olympus") == nil)
+    precondition(decode(["timeZone": "Asia/Seoul\n"]) == nil)
+    let zoned = decode(["timeZone": "Asia/Seoul"])!
+    let zonedBytes = try JSONEncoder().encode(zoned)
+    precondition(Snapshot.decode(zonedBytes)?.timeZone == "Asia/Seoul")
     print("Swift home widget snapshot checks passed.")
   }
 }

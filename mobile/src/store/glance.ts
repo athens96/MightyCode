@@ -3,6 +3,7 @@ import type { MobileClient } from '@/api/client';
 import type { GlanceUsage, MobileState } from '@/api/types';
 import { hasCapability } from '@/lib/capabilities';
 import { parseGlanceUsage, type GlanceHost } from '@/lib/glance/model';
+import { widgetReadings } from '@/lib/glance/push-widget';
 import { useBotsStore } from '@/store/bots';
 import { onHostRemoved, useHostsStore } from '@/store/hosts';
 import { useLiveStore } from '@/store/live';
@@ -40,7 +41,11 @@ export function disconnectGlance(id: string, forget = false): void {
   else if (reading.scope !== undefined) record(id, { pairedAt: reading.pairedAt, checkedAt: reading.checkedAt });
 }
 
-onHostRemoved((id) => disconnectGlance(id, true));
+onHostRemoved((id) => {
+  disconnectGlance(id, true);
+  // MC-433: the computer's kept widget reading goes with its pairing.
+  void widgetReadings.forget(id).catch(() => undefined);
+});
 
 export function glanceScope(data: MobileState): string {
   return JSON.stringify([data.glanceRevision, data.workspaces.map((w) => w.id).sort()]);

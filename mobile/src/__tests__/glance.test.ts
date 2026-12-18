@@ -29,6 +29,8 @@ describe('activity across paired computers (MC-418)', () => {
     expect(snapshot).toMatchObject({
       active: 5, needsAttention: 1, connected: 2, totalHosts: 2, tokens: 128_000, modelCount: 3,
       models: native.models, quotaState: 'shared', todayUntil, cost: native.cost, week: native.week,
+      // MC-434: the computers' zone goes with their day end.
+      timeZone: 'Asia/Seoul',
     });
     expect(snapshot?.tasks).toHaveLength(5);
     expect(snapshot?.tasks.every((t) => t.kind === 'session')).toBe(true);

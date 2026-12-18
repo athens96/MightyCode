@@ -17,6 +17,8 @@ export interface WidgetSnapshot {
   /** MC-431: the last seven days' cost in USD, the oldest first and today last. */
   week: number[] | null;
   todayUntil?: number;
+  /** MC-434: the computers' time zone (IANA, or "UTC+09:00"), so the widget counts their later midnights in their calendar. */
+  timeZone?: string;
   modelCount: number;
   models: { label: string; tokens: number; cost?: number }[];
   quotas: { label: string; period: string; usedPercent: number; measuredAt: number; resetsAt?: number }[];
@@ -120,7 +122,7 @@ export function widgetSnapshot(
   }
   return {
     version: 1, updatedAt, connected, totalHosts: hosts.length, active: tasks.length, needsAttention,
-    tokens: counts?.tokens ?? null, todayUntil: counts?.todayUntil,
+    tokens: counts?.tokens ?? null, todayUntil: counts?.todayUntil, timeZone: counts?.timeZone,
     cost: counts && counts.cost !== null ? cents(counts.cost) : null,
     week: counts?.week ? counts.week.map(cents) : null,
     modelCount: counts?.models.length ?? 0, models,

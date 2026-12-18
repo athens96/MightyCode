@@ -224,7 +224,7 @@ class HomeWidgetViewsTest {
   fun everyHeightFitsTheSummaryAndAnyVisibleRows() {
     for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) for (density in listOf("mdpi", "xxhdpi")) {
       RuntimeEnvironment.setQualifiers("$locale-$density")
-      for (scale in listOf(1f, 1.05f, 1.3f, 1.5f, 2f)) {
+      for (scale in listOf(1f, 1.05f, 1.1f, 1.15f, 1.2f, 1.3f, 1.5f, 2f)) {
         RuntimeEnvironment.setFontScale(scale)
         for (height in listOf(100, 110, 128, 250, 288, 316)) {
           val case = "$locale $density ${scale}x ${height}dp"
@@ -255,6 +255,19 @@ class HomeWidgetViewsTest {
         assertFitsVertically(render(height, width = width, data = data), case)
       }
     }
+    // MC-473: a step or two larger system text (1.1 on Samsung, 1.15 and 1.3 on Pixel) still fits with its own gaps.
+    for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) for (density in listOf("mdpi", "xxhdpi")) {
+      RuntimeEnvironment.setQualifiers("$locale-$density")
+      for (scale in listOf(1.1f, 1.15f, 1.2f, 1.3f)) {
+        RuntimeEnvironment.setFontScale(scale)
+        for (height in listOf(100, 110, 128, 160, 180, 200, 250, 288, 316, 440)) for (width in listOf(230, 320)) {
+          for (data in listOf(snapshot, few)) {
+            assertFitsVertically(render(height, width = width, data = data), "$locale $density ${scale}x ${height}dp ${width}dp ${data.tasks.size} tasks")
+          }
+        }
+      }
+    }
+    RuntimeEnvironment.setFontScale(1f)
     RuntimeEnvironment.setQualifiers("en-mdpi")
     // A 4×2 widget with no room for a row centres the summary under the header.
     val short = render(180)
@@ -275,6 +288,49 @@ class HomeWidgetViewsTest {
     assertEquals(View.GONE, render(316, width = 230, data = off).findViewById<View>(R.id.glance_limit_hint).visibility)
   }
 
+  /**
+   * MC-473: one or two steps larger system text keeps the C2 composition where it fits: the day's cost label, both models,
+   * the reset notes under the rings, the week chart and the alert on a 4×4 widget, and gaps instead of an empty bottom.
+   */
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "ko-rKR-xxhdpi")
+  fun slightlyLargerTextKeepsTheC2Composition() {
+    for (scale in listOf(1.1f, 1.15f)) {
+      RuntimeEnvironment.setFontScale(scale)
+      val view = render(316)
+      val case = "${scale}x"
+      assertEquals(case, "오늘 비용", view.findViewById<TextView>(R.id.glance_today_label).text.toString())
+      assertEquals(case, 2, view.findViewById<ViewGroup>(R.id.glance_models).childCount)
+      assertEquals(case, View.VISIBLE, view.findViewById<View>(R.id.glance_week).visibility)
+      assertEquals(case, View.VISIBLE, view.findViewById<View>(R.id.glance_limit_alert).visibility)
+      val quotas = view.findViewById<ViewGroup>(R.id.glance_quotas)
+      for (i in 0..1) assertEquals(case, View.VISIBLE, quotas.getChildAt(i).findViewById<View>(R.id.glance_reset).visibility)
+      assertTrue(case, view.findViewById<ViewGroup>(R.id.glance_rows).childCount >= 1)
+      assertFitsVertically(view, case)
+    }
+    // A short list spreads the rest of the height instead of leaving the bottom empty.
+    RuntimeEnvironment.setFontScale(1.1f)
+    val idle = requireNotNull(HomeSnapshot.decode(JSONObject(widgetFixture()).put("active", 0).put("needsAttention", 0)
+      .put("tasks", org.json.JSONArray()).toString()))
+    for (height in listOf(316, 440)) {
+      val spread = render(height, data = idle)
+      assertEquals("${height}dp", View.VISIBLE, spread.findViewById<View>(R.id.glance_gap_bottom).visibility)
+      assertEquals("${height}dp", View.VISIBLE, spread.findViewById<View>(R.id.glance_week).visibility)
+    }
+    // 1.3 keeps the label, the models and the notes; the rows and the chart show where they still fit.
+    RuntimeEnvironment.setFontScale(1.3f)
+    val view = render(316)
+    assertEquals("오늘 비용", view.findViewById<TextView>(R.id.glance_today_label).text.toString())
+    assertEquals(2, view.findViewById<ViewGroup>(R.id.glance_models).childCount)
+    assertEquals(View.VISIBLE, view.findViewById<ViewGroup>(R.id.glance_quotas).getChildAt(0).findViewById<View>(R.id.glance_reset).visibility)
+    assertTrue(view.findViewById<ViewGroup>(R.id.glance_rows).childCount >= 1)
+    assertFitsVertically(view, "1.3x")
+    // From 1.35 the widget shrinks as before.
+    RuntimeEnvironment.setFontScale(1.35f)
+    val large = render(316)
+    assertEquals(0, large.findViewById<ViewGroup>(R.id.glance_models).childCount)
+    assertEquals(View.GONE, large.findViewById<View>(R.id.glance_week).visibility)
+  }
+
   @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun unsharedLimitsKeepTheShapeAtEveryHeight() {
     // MC-436 (C2): empty rings and the one-line path fit wherever the shared rings did.
@@ -282,7 +338,7 @@ class HomeWidgetViewsTest {
     val data = requireNotNull(HomeSnapshot.decode(json))
     for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) for (density in listOf("mdpi", "xxhdpi")) {
       RuntimeEnvironment.setQualifiers("$locale-$density")
-      for (scale in listOf(1f, 1.3f, 2f)) {
+      for (scale in listOf(1f, 1.1f, 1.3f, 2f)) {
         RuntimeEnvironment.setFontScale(scale)
         for (height in listOf(100, 110, 128, 150, 160, 180, 250, 288, 316, 440)) for (width in listOf(230, 320)) {
           val case = "$locale $density ${scale}x ${height}dp ${width}dp"

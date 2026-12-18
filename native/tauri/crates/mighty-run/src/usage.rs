@@ -121,8 +121,6 @@ pub struct SessionUsageTracker {
     last_mod_sequence: i64,
     authoritative_context: bool,
     result_seen: bool,
-    /// The Claude mods reported the session's cost; a later `result` does not override it.
-    mod_cost: bool,
 }
 
 impl SessionUsageTracker {
@@ -134,7 +132,6 @@ impl SessionUsageTracker {
             last_mod_sequence: -1,
             authoritative_context: false,
             result_seen: false,
-            mod_cost: false,
         }
     }
 
@@ -346,9 +343,7 @@ impl SessionUsageTracker {
         }
         self.value.source = "claude.mods+stream-json".into();
         if let Some(cost) = incoming.cost_usd {
-            self.value.cost_usd = Some(cost);
-            self.value.cost_scope = Some("session".into());
-            self.mod_cost = true;
+            self.session_cost(cost);
         }
         if incoming.rate_limits.is_some() {
             self.value.rate_limits = incoming.rate_limits.clone();
@@ -446,14 +441,23 @@ impl SessionUsageTracker {
             }
         }
         // MC-430: `total_cost_usd` is the session's running total too, so each later `result` in the same run (a steered
-        // follow-up) replaces it. Only a cost the mods reported is kept.
-        if !self.mod_cost
-            && let Some(cost) = cost(meta::number(root, "total_cost_usd"))
-        {
-            self.value.cost_usd = Some(cost);
-            self.value.cost_scope = Some("session".into());
+        // follow-up) replaces it.
+        if let Some(cost) = cost(meta::number(root, "total_cost_usd")) {
+            self.session_cost(cost);
         }
         self.publish();
+    }
+
+    /// MC-474: the Claude session's running cost, from the mods (`$.session.usage().cost`) or a `result`'s `total_cost_usd`.
+    /// Both are the same running total (checked against Claude Code 2.1.352: a resumed session restores it at its start and both
+    /// report it alike), but the mods post theirs on their own, so one may arrive late with an older reading: within one
+    /// process the total only grows, so the highest reading stands and a late, lower one never takes it back.
+    fn session_cost(&mut self, cost: f64) {
+        if self.value.cost_scope.as_deref() == Some("session") && self.value.cost_usd.is_some_and(|current| current > cost) {
+            return;
+        }
+        self.value.cost_usd = Some(cost);
+        self.value.cost_scope = Some("session".into());
     }
 
     fn claude_counts(&mut self, usage: &Value) {
@@ -477,7 +481,6 @@ impl SessionUsageTracker {
             self.value = initial(&self.value.provider);
             self.authoritative_context = false;
             self.result_seen = false;
-            self.mod_cost = false;
             self.last_mod_sequence = -1;
         }
         self.value.provider_session_id = Some(id.to_string());
