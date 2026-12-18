@@ -1283,6 +1283,19 @@ impl LoopRecord {
         self.limits.max_iterations = used.saturating_add(batch);
     }
 
+    /// MC-208: a loop that ended by the person's hand or its own rule (the app's `resumable_end`) goes on when the person asks (계속,
+    /// 다시 돌리기): it is not over, so what ended it is cleared and it checks the folder as it is first.
+    pub fn go_on_after_end(&mut self) {
+        self.grant_rounds();
+        self.stop_reason = None;
+        self.stop_detail = None;
+        self.finished_at = None;
+        self.phase = LoopPhase::Verify;
+        // MC-465: going on is the person's word to try again, as after "judgeRejected": the judge's earlier refusals no longer count
+        // toward the three that pause it.
+        self.judged_before = self.judgements.len();
+    }
+
     /// Whether the criteria still are the ones approved at start.
     /// MC-151 / MC-230: the runs of its turns (including usage-limit interrupted runs), oldest first, deduplicated in O(N).
     pub fn run_ids(&self) -> Vec<String> {

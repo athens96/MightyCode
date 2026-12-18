@@ -3758,15 +3758,7 @@ fn taken_up(records: &mut [LoopRecord], id: &str, ended: bool) -> Option<LoopRec
     record.state = LoopState::Running;
     record.pausing = false;
     if ended {
-        // It is not over: what ended it is cleared; it checks the folder as it is first.
-        record.grant_rounds();
-        record.stop_reason = None;
-        record.stop_detail = None;
-        record.finished_at = None;
-        record.phase = loops::LoopPhase::Verify;
-        // MC-465: going on is the person's word to try again, as after "judgeRejected": the judge's earlier refusals no longer count
-        // toward the three that pause it.
-        record.judged_before = record.judgements.len();
+        record.go_on_after_end();
     }
     if record.iterations.is_empty() {
         record.phase = loops::LoopPhase::Prepare;
