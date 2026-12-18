@@ -35,15 +35,15 @@ it('offers continuing on this sign-in first, branching second, and sends nothing
   expect(card.textContent).toContain(stopped.title);
   const buttons = [...card.querySelectorAll<HTMLButtonElement>('.card-button')];
   expect(buttons.map((b) => b.textContent)).toEqual([ko['accountSwitch.continue'], ko['accountSwitch.fork']]);
-  expect(buttons[0].classList.contains('prominent')).toBe(true);
+  expect(buttons[0]!.classList.contains('prominent')).toBe(true);
   expect(call).not.toHaveBeenCalledWith('accountSwitchAction', expect.anything());
-  act(() => buttons[0].click());
+  act(() => buttons[0]!.click());
   expect(call).toHaveBeenLastCalledWith('accountSwitchAction', { paneId: 'p', action: 'continue' });
 });
 
 it('branches into a copy or closes the card', async () => {
   const card = host.querySelector('[data-card="accountSwitch"]')!;
-  await act(async () => card.querySelectorAll<HTMLButtonElement>('.card-button')[1].click());
+  await act(async () => card.querySelectorAll<HTMLButtonElement>('.card-button')[1]!.click());
   expect(call).toHaveBeenLastCalledWith('accountSwitchAction', { paneId: 'p', action: 'fork' });
   await act(async () => card.querySelector<HTMLButtonElement>('.login-dismiss')!.click());
   expect(call).toHaveBeenLastCalledWith('accountSwitchAction', { paneId: 'p', action: 'dismiss' });
