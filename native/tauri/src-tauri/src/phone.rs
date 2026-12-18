@@ -1495,11 +1495,14 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
                 return Err(MobileError::Failed(error.to_string()));
             }
             let closed = host.view().snapshot.session(&id).cloned();
+            let bot_handle = closed.as_ref().and_then(|p| p.bot.as_ref()).map(|b| b.handle.clone());
             host.view().update(|state| state.sessions_mut().retain(|p| p.id() != id)).map_err(|e| request(409, e))?;
             crate::usage_report::forget_pane(&host, &id);
             host.schedule();
             // C# `ClosePane`'s tail, as the window's close (W9-I): a worktree pane's worktree goes with it or is kept on the workspace.
             Box::pin(crate::pane_worktree::after_close(&host, &id, closed)).await;
+            // MC-483: a bot closed from the phone takes its schedules and triggers with it, as the window's close does.
+            Box::pin(crate::frame::forget_closed_bot(&host, bot_handle)).await;
             ActionAnswer::Value(Value::Null)
         }
         "settings" => {
