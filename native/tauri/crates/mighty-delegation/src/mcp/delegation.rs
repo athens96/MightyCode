@@ -6,13 +6,16 @@
 //! byte, since the agent reads them. A string with a lone surrogate escape fails only where C# reads it, and that answers
 //! `-32700 "Parse error"` (C#'s late `InvalidOperationException`).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use mighty_platform::BoxFuture;
 use mighty_run::text_json::{escape_relaxed, relaxed};
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
 
-use super::serve::{self, Handle};
+use super::events;
+use super::serve::{self, Handle, Output};
 use crate::agent_io::wire::{Lenient, MAXIMUM_BYTES, Unreadable, raw_member};
 use crate::request::{DelegationName, DelegationReasonCode, DelegationRequest, DelegationResponse, prefix};
 
@@ -41,6 +44,8 @@ pub const NO_CONNECTION: &str = "This MCP server was started without a Mighty Co
 #[derive(Clone)]
 pub struct DelegationServer {
     transport: Option<DelegationTransport>,
+    /// MC-452: where push events go (the server's stdout); None offers no events.
+    events: Option<Output>,
 }
 
 /// C#'s late `InvalidOperationException`: answered `-32700 "Parse error"`.
@@ -54,16 +59,89 @@ impl From<Unreadable> for Late {
 
 impl DelegationServer {
     pub fn new(transport: Option<DelegationTransport>) -> DelegationServer {
-        DelegationServer { transport }
+        DelegationServer { transport, events: None }
     }
 
-    /// The loop's handler.
+    /// MC-452: offers the events extension to a client of revision 2026-07-28 that declares it, its notifications written to
+    /// `output` (the loop's own output, so lines never interleave).
+    pub fn with_events(mut self, output: Output) -> DelegationServer {
+        self.events = Some(output);
+        self
+    }
+
+    /// The loop's handler. With events on, an `events/stream` request of revision 2026-07-28 stays open as its stream until
+    /// `notifications/cancelled` names it or the input ends: only the handler owns the streams' senders, so dropping it at EOF ends them.
     pub fn handler(&self) -> Handle {
         let server = self.clone();
+        let streams = Mutex::new(HashMap::<Value, oneshot::Sender<()>>::new());
         Arc::new(move |line: String| {
             let server = server.clone();
+            if server.events.is_some()
+                && line.len() <= MAXIMUM_BYTES
+                && let Some(document) = Lenient::parse(&line)
+            {
+                let message = &document.value;
+                if message["jsonrpc"] == "2.0" && message["method"] == "notifications/cancelled" && message.get("id").is_none() {
+                    streams.lock().unwrap_or_else(|p| p.into_inner()).remove(&message["params"]["requestId"]);
+                    return Box::pin(async { None });
+                }
+                if message["jsonrpc"] == "2.0"
+                    && message["method"] == "events/stream"
+                    && (message["id"].is_string() || message["id"].is_number())
+                    && message["params"].as_object().is_some_and(events::is_current)
+                {
+                    let id = message["id"].clone();
+                    let literal = id.to_string();
+                    let mut held = streams.lock().unwrap_or_else(|p| p.into_inner());
+                    held.retain(|_, sender| !sender.is_closed());
+                    if held.contains_key(&id) {
+                        return Box::pin(async move { Some(error(&literal, -32600, "Invalid Request")) });
+                    }
+                    if held.len() >= events::MAX_STREAMS {
+                        let data = json!({"limit": "subscriptions", "max": events::MAX_STREAMS});
+                        return Box::pin(async move { Some(error_with(&literal, events::RESOURCE_EXHAUSTED, "ResourceExhausted", data)) });
+                    }
+                    let (sender, cancel) = oneshot::channel();
+                    held.insert(id.clone(), sender);
+                    let parameters = message["params"].as_object().cloned().unwrap_or_default();
+                    return Box::pin(async move { server.stream(id, parameters, cancel).await });
+                }
+            }
             Box::pin(async move { server.handle(&line).await })
         })
+    }
+
+    /// MC-452: an `events/stream` request: its error at once, or its stream until it is cancelled.
+    async fn stream(&self, id: Value, parameters: Map<String, Value>, cancel: oneshot::Receiver<()>) -> Option<String> {
+        let literal = id.to_string();
+        let (Some(output), Some(transport)) = (self.events.clone(), self.transport.clone()) else {
+            return Some(error_with(&literal, events::FORBIDDEN, "Forbidden", json!({"reason": NO_CONNECTION})));
+        };
+        let subscription = match events::subscription(&parameters) {
+            Ok(subscription) => subscription,
+            Err((code, message, data)) => return Some(error_with(&literal, code, message, data)),
+        };
+        let read = move || -> BoxFuture<'static, events::Read> {
+            let transport = transport.clone();
+            Box::pin(async move { events::read_of(transport(events::list_children_request()).await) })
+        };
+        // The first read checks the pane may use delegation, and is what is already so (not news).
+        let before = match read().await {
+            events::Read::Children(children) => events::seen(&children),
+            events::Read::Refused(reason) => {
+                return Some(error_with(&literal, events::FORBIDDEN, "Forbidden", json!({"reason": reason})));
+            }
+            events::Read::Failed(reason) => return Some(error(&literal, -32603, &format!("Internal error: {reason}"))),
+        };
+        let stream = events::Stream {
+            output,
+            id,
+            subscription,
+            before,
+            heartbeat_ms: events::heartbeat(&parameters),
+            truncated: parameters.get("cursor").is_some_and(|c| !c.is_null()),
+        };
+        events::run_stream(read, stream, cancel).await
     }
 
     /// `Handle(line)`: the answer line, or None for notifications and blank lines.
@@ -114,7 +192,13 @@ impl DelegationServer {
             Some(Value::Object(parameters)) => parameters,
             _ => &empty,
         };
+        // MC-452: a request of revision 2026-07-28 (its `_meta` says so) gets that revision's result fields.
+        let current = self.events.is_some() && events::is_current(parameters);
         Ok(Some(match method {
+            "server/discover" if self.events.is_some() && events::is_current(parameters) && events::client_offers_events(parameters) => {
+                reply(&id, "result", &events::discover_result(SERVER_NAME, "Mighty Code delegation"))
+            }
+            "events/list" if current => reply(&id, "result", &events::list_result()),
             "initialize" => {
                 document.keys(parameters)?;
                 let asked = document.text(parameters.get("protocolVersion"))?;
@@ -129,7 +213,15 @@ impl DelegationServer {
                 )
             }
             "ping" => reply(&id, "result", &json!({})),
-            "tools/list" => reply(&id, "result", &json!({"tools": MANIFEST.iter().copied().map(definition).collect::<Vec<_>>()})),
+            "tools/list" => {
+                let mut list = json!({"tools": MANIFEST.iter().copied().map(definition).collect::<Vec<_>>()});
+                if current {
+                    list["resultType"] = json!("complete");
+                    list["ttlMs"] = json!(0);
+                    list["cacheScope"] = json!("private");
+                }
+                reply(&id, "result", &list)
+            }
             "tools/call" => {
                 document.keys(parameters)?;
                 let name = match document.text(parameters.get("name"))? {
@@ -149,9 +241,18 @@ impl DelegationServer {
                 let arguments = match parameters.get("arguments") {
                     None | Some(Value::Null) if !parameters.contains_key("arguments") => Map::new(),
                     Some(Value::Object(arguments)) => arguments.clone(),
-                    _ => return Ok(Some(reply(&id, "result", &tool_error("arguments must be an object.")))),
+                    _ => {
+                        let mut failed = tool_error("arguments must be an object.");
+                        if current {
+                            failed["resultType"] = json!("complete");
+                        }
+                        return Ok(Some(reply(&id, "result", &failed)));
+                    }
                 };
-                let answer = self.call(document, name, &arguments).await?;
+                let mut answer = self.call(document, name, &arguments).await?;
+                if current {
+                    answer["resultType"] = json!("complete");
+                }
                 reply(&id, "result", &answer)
             }
             _ => error(&id, -32601, &format!("Method not found: {}", prefix(method, 80))),
@@ -183,6 +284,10 @@ fn reply(id: &str, key: &str, value: &Value) -> String {
 
 fn error(id: &str, code: i64, message: &str) -> String {
     reply(id, "error", &json!({"code": code, "message": message}))
+}
+
+fn error_with(id: &str, code: i64, message: &str, data: Value) -> String {
+    reply(id, "error", &json!({"code": code, "message": message, "data": data}))
 }
 
 /// `Definition(tool)`: the `tools/list` entry.
