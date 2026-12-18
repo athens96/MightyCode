@@ -374,6 +374,14 @@ pub fn on_run_event(host: &Arc<Host>, event: &RunEvent) {
             pane.as_ref().and_then(|p| view.snapshot.workspace(p.workspace_id())).is_some_and(|w| w.remote.is_some() || w.is_ssh());
         (pane.map(|p| p.provider().to_string()), remote)
     };
+    // MC-426: Claude Code stopped before going on with a conversation another sign-in began: the pane's card offers the ways on.
+    if status == "error"
+        && event.reason.as_deref() == Some(mighty_run::failure::ACCOUNT_SWITCH_REASON)
+        && let Some(retry) = retry.as_ref()
+        && !remote
+    {
+        crate::account_switch::stopped(host, retry.clone());
+    }
     // A remote run signs in on its host: this PC's sign-in did not fail.
     if status == "error"
         && event.reason.as_deref() == Some("authentication")
@@ -399,6 +407,7 @@ pub fn on_request_starting(host: &Arc<Host>, request: &StartRunRequest) {
     accounts.bump_retry_epoch();
     lock(&accounts.notes).remove(&request.session_id);
     lock(&accounts.awaiting_update).remove(&request.session_id);
+    crate::account_switch::forget(&request.session_id);
     cancel_unused_login(host, &request.provider);
     redraw(host);
 }
@@ -738,7 +747,7 @@ async fn resend_login_request(host: &Arc<Host>, id: &str) {
         return;
     }
     lock(&accounts.awaiting_update).remove(id);
-    let outcome = start_again(host, id, &retry).await;
+    let outcome = start_again(host, id, &retry, |_| {}).await;
     if let Err(error) = outcome {
         let kept = lock(&accounts.book).remember(retry);
         if kept {
@@ -768,7 +777,14 @@ impl Drop for Starting<'_> {
 /// request as the pane would send it now (an Antigravity model its live list lacks giving way to agy's default, as
 /// `PrepareStyleRunRequest` does), through the run service. Its own sign-in failure only raises the card again (never an automatic
 /// start). Err(None): not now, nothing to say; Err(Some(why)): the note the card shows.
-async fn start_again(host: &Arc<Host>, id: &str, retry: &CliLoginRetry) -> Result<(), Option<String>> {
+///
+/// `adjust` changes the request just before it goes (MC-426: the way on the person chose after an account-switch stop).
+pub(crate) async fn start_again(
+    host: &Arc<Host>,
+    id: &str,
+    retry: &CliLoginRetry,
+    adjust: impl FnOnce(&mut StartRunRequest),
+) -> Result<(), Option<String>> {
     let refused = || Some(strings::get("loginRecovery.resendFailed"));
     let engine = host.engine().map_err(Some)?;
     let submission = {
@@ -820,7 +836,8 @@ async fn start_again(host: &Arc<Host>, id: &str, retry: &CliLoginRetry) -> Resul
     let mut request = request;
     request.unattended = request.unattended || crate::setup::is_unattended_pane(host, &pane_for_policy);
     // C# LoginRecovery.cs:411 `PrepareStyleRunRequest`: the style's grants and plan-mode launch, its approval read again (styles.rs).
-    let request = crate::styles::prepare_run(host, id, request).await.map_err(Some)?;
+    let mut request = crate::styles::prepare_run(host, id, request).await.map_err(Some)?;
+    adjust(&mut request);
     if !accounts.is_current(retry) {
         return Err(None);
     }

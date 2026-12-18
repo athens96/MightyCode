@@ -36,6 +36,7 @@ fn card_inputs<'a>(pane: &'a RunSession, requests: &'a [PermissionRequest]) -> C
         terminal_prompt: None,
         login: None,
         status_line: None,
+        account_switch: None,
     }
 }
 

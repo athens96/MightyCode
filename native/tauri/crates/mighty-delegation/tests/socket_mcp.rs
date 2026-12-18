@@ -233,6 +233,19 @@ async fn the_server_loop_answers_over_pipes_and_exits_when_stdin_closes() {
     mcp.send(json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}));
     let pong = mcp.next().await;
     assert!(pong["id"] == 3 && !pong["result"].is_null(), "{pong}");
+    // MC-452: the exe's delegation mode offers MCP events to a client of revision 2026-07-28 that declares them, and only to it.
+    mcp.send(json!({"jsonrpc": "2.0", "id": 4, "method": "server/discover"}));
+    assert_eq!(mcp.next().await["error"]["code"], -32601, "an older client keeps the initialize handshake");
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {"extensions": {"io.modelcontextprotocol/events": {}}},
+    });
+    mcp.send(json!({"jsonrpc": "2.0", "id": 5, "method": "server/discover", "params": {"_meta": meta}}));
+    let discovered = mcp.next().await;
+    assert_eq!(discovered["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/events"], json!({}), "{discovered}");
+    mcp.send(json!({"jsonrpc": "2.0", "id": 6, "method": "events/stream", "params": {"_meta": meta, "name": "child.done"}}));
+    let refused = mcp.next().await;
+    assert!(refused["id"] == 6 && refused["error"]["code"] == -32024, "no pane connection, no stream: {refused}");
     assert!(mcp.close().await, "the server leaves with 0 once stdin closes");
 }
 

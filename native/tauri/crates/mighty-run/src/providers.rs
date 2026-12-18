@@ -636,6 +636,10 @@ pub fn arguments(
             if request.fork_session && request.resume_id.is_some() {
                 args.push("--fork-session".into());
             }
+            // MC-426: the person chose to go on with a conversation another sign-in began, on this one (`--print` only).
+            if request.allow_account_switch && request.resume_id.is_some() && !request.fork_session {
+                args.push("--allow-account-switch".into());
+            }
             args.push("--append-system-prompt".into());
             let mut system_prompt = String::from(crate::flow_steps::PLAN_INSTRUCTION);
             if let Some(mem) = crate::model::memory_block(request.memory_context.as_deref()) {

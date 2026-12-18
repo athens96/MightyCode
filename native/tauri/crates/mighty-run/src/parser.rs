@@ -780,12 +780,35 @@ impl OutputParser {
                         self.images(inner, vec![("image/png".into(), result.into())], id, None, false, None);
                     }
                 }
+                // MC-451: Codex 0.178.0 keeps a warning an `error` item and marks it `severity: "warning"`. It is a system line
+                // with its own words, never an error: an error line can read as a sign-in or usage-limit failure (manager.rs).
+                Some("error") if meta::text(item, "severity") == Some("warning") => {
+                    let message = meta::text(item, "message").filter(|m| !m.trim().is_empty());
+                    let text = match message {
+                        Some(message) => strings::get_with("run.codex.warning", &[("message", message)]),
+                        None => strings::get("run.codex.warningEmpty"),
+                    };
+                    self.log("system", &text);
+                }
                 Some("error") => {
                     let text = meta::text(item, "message")
                         .map(str::to_string)
                         .unwrap_or_else(|| strings::get_with("run.error.providerTask", &codex));
                     self.log("error", &text);
                 }
+                // MC-451: a tool with no richer item (a dynamic tool, view_image, sleep, Code Mode's exec): only its name, never
+                // its input or output. One still running when the turn ends is reported started and never completed.
+                Some("tool_call") => {
+                    let name = meta::text(item, "tool").map(str::trim).filter(|t| !t.is_empty()).unwrap_or("Tool");
+                    self.tool(inner, meta::text(item, "id"), state, Some(name), None, None, None);
+                }
+                // The hook's prompt text is not in the item; the line says only that a hook added one.
+                Some("hook_prompt") if ended => self.log("system", &strings::get("run.codex.hookPrompt")),
+                Some("sub_agent_activity") if ended => match meta::text(item, "kind") {
+                    Some("completed") => self.log("system", &strings::get("run.codex.subAgentCompleted")),
+                    Some("interrupted") => self.log("system", &strings::get("run.codex.subAgentInterrupted")),
+                    _ => {}
+                },
                 _ => {}
             }
         }
