@@ -460,6 +460,62 @@ fn reference_root(view: &View, args: &Value) -> Option<String> {
     verified_reference_root(&view.snapshot, args)
 }
 
+/// Where a reference's file is read: the pane's run folder and the path as the page sent it, or (MC-490) the folder of a file
+/// outside it with its name there, the absolute path the pane named (`named`, which the page is answered with and asks again by)
+/// and the line its suffix gave.
+pub(crate) struct ReferenceScope {
+    pub root: String,
+    pub path: String,
+    pub line: Option<i32>,
+    pub named: Option<String>,
+}
+
+/// Whether the pane's own transcript (its log, its runs and the older runs it has loaded) names `path`: only a file an agent linked
+/// may be read from outside the pane's folder, never one the page made up.
+fn transcript_names(host: &Host, view: &View, args: &Value, path: &str) -> bool {
+    let Some(pane) = text(args, "paneId").and_then(|id| view.snapshot.session(id)) else { return false };
+    session_names(pane, &crate::history::loaded(host, pane), path)
+}
+
+fn session_names(pane: &RunSession, older: &[MightyGraphRun], path: &str) -> bool {
+    let named = |entries: &[mighty_core::model::LogEntry]| entries.iter().any(|e| reference::mentions(e.text(), path));
+    let in_run = |run: &MightyGraphRun| {
+        named(run.root_entries())
+            || named(run.result_entries())
+            || run.agents().iter().any(|agent| named(agent.entries()))
+            || run.final_output().is_some_and(|answer| reference::mentions(answer, path))
+    };
+    named(pane.logs()) || pane.graph_runs().iter().any(in_run) || older.iter().any(in_run)
+}
+
+/// The scope a reference bubble, an answer tile or 편집기에서 열기 reads `path` in: [`reference_root`] unless the path is absolute,
+/// is not a file there, is named by the pane's transcript and is an existing file outside it ([`reference::outside_file`]). A pet's
+/// reference stays exact. None where no bubble is offered (a remote pane) or no path was sent.
+pub(crate) async fn reference_scope(host: &Host, args: &Value) -> Option<ReferenceScope> {
+    let path = path_arg(args)?;
+    let root = reference_root(&host.view(), args)?;
+    let plain = ReferenceScope { root: root.clone(), path: path.clone(), line: None, named: None };
+    let Some((local, line)) = reference::absolute_named(&path).filter(|_| args.get("petOrigin").is_none()) else { return Some(plain) };
+    let (inside_root, wanted) = (root.clone(), local.clone());
+    // Some(None): the file is inside the pane's folder; Some(Some(file)): an existing file outside it; None: neither.
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        if reference::resolve_exact(&wanted, &inside_root).is_some() {
+            return Some(None);
+        }
+        reference::outside_file(&wanted, mighty_core::rename_migration::home().as_deref()).map(Some)
+    })
+    .await
+    .ok()
+    .flatten();
+    Some(match found {
+        Some(None) => ReferenceScope { root, path: local, line, named: None },
+        Some(Some(file)) if transcript_names(host, &host.view(), args, &local) => {
+            ReferenceScope { root: file.folder, path: file.name, line, named: Some(local) }
+        }
+        _ => plain,
+    })
+}
+
 /// The folder 편집기에서 열기 resolves its path under (editor.rs): a pane's run folder ([`reference_root`]) for `reference`, else the
 /// files pane's workspace (`files_target`, which answers "Session not found." for any other pane). None for a remote workspace.
 pub(crate) fn editor_root(host: &Host, args: &Value, reference: bool) -> Result<Option<String>, String> {
@@ -1145,22 +1201,27 @@ pub fn register(methods: &mut Registry) {
         Ok(json!(desktop(&files, move |desktop| desktop.open(&path).unwrap_or(false)).await.unwrap_or(false)))
     });
     methods.add("answerPreview", |host: Arc<Host>, args| async move {
-        let Some(root) = reference_root(&host.view(), &args) else { return Ok(Value::Null) };
-        let Some(path) = path_arg(&args) else { return Ok(Value::Null) };
+        let Some(scope) = reference_scope(&host, &args).await else { return Ok(Value::Null) };
         let files = state(&host)?;
         let Ok(permit) = ANSWER_PREVIEWS.acquire().await else { return Ok(Value::Null) };
         let answer = bounded(move || {
             let _permit = permit;
-            answer_preview(&files, &host.locale, &root, &path, &host.app)
+            let mut answer = answer_preview(&files, &host.locale, &scope.root, &scope.path, &host.app)?;
+            // A tile outside the pane's folder keeps the path the answer named, which its click asks the bubble for again.
+            if let Some(named) = scope.named {
+                answer["path"] = json!(named);
+            }
+            Some(answer)
         })
         .await;
         Ok(answer.flatten().unwrap_or(Value::Null))
     });
     methods.add("referencePreview", |host: Arc<Host>, args| async move {
         let exact = args.get("petOrigin").is_some();
-        let Some(root) = reference_root(&host.view(), &args) else { return Ok(Value::Null) };
-        let Some(path) = path_arg(&args) else { return Ok(Value::Null) };
-        let line = number(&args, "line").filter(|n| n.fract() == 0.0 && *n > 0.0 && *n <= i32::MAX as f64).map(|n| n as i32);
+        let Some(ReferenceScope { root, path, line: named_line, named }) = reference_scope(&host, &args).await else {
+            return Ok(Value::Null);
+        };
+        let line = number(&args, "line").filter(|n| n.fract() == 0.0 && *n > 0.0 && *n <= i32::MAX as f64).map(|n| n as i32).or(named_line);
         let resolving = root.clone();
         let target = tauri::async_runtime::spawn_blocking(move || {
             if exact { reference::resolve_exact(&path, &resolving) } else { reference::resolve(&path, &resolving, line) }
@@ -1174,7 +1235,8 @@ pub fn register(methods: &mut Registry) {
         if exact && reference_root(&host.view(), &args).is_none() {
             return Ok(Value::Null);
         }
-        let mut answer = json!({"found": true, "relativePath": target.relative_path});
+        // A file outside the pane's folder is named by its absolute path, which 소스 and the page's frame ask for again.
+        let mut answer = json!({"found": true, "relativePath": named.unwrap_or(target.relative_path)});
         if let Some(line) = target.line {
             answer["line"] = json!(line);
         }
@@ -1443,9 +1505,9 @@ pub fn register(methods: &mut Registry) {
     });
     // Resolved again at the click: the workspace or the file may have changed while the bubble was open.
     methods.add("referenceOpen", |host: Arc<Host>, args| async move {
-        let Some(root) = reference_root(&host.view(), &args) else { return Ok(json!(false)) };
+        let Some(ReferenceScope { root, path, .. }) = reference_scope(&host, &args).await else { return Ok(json!(false)) };
         let files = state(&host)?;
-        let Some(path) = resolve_file(text(&args, "path").unwrap_or("").to_string(), root).await else {
+        let Some(path) = resolve_file(path, root).await else {
             return Ok(json!(false));
         };
         if args.get("petOrigin").is_some() && reference_root(&host.view(), &args).is_none() {
@@ -1454,9 +1516,9 @@ pub fn register(methods: &mut Registry) {
         Ok(json!(desktop(&files, move |desktop| desktop.open(&path).unwrap_or(false)).await.unwrap_or(false)))
     });
     methods.add("referenceReveal", |host: Arc<Host>, args| async move {
-        let Some(root) = reference_root(&host.view(), &args) else { return Ok(Value::Null) };
+        let Some(ReferenceScope { root, path, .. }) = reference_scope(&host, &args).await else { return Ok(Value::Null) };
         let files = state(&host)?;
-        if let Some(path) = resolve(text(&args, "path").unwrap_or("").to_string(), root).await
+        if let Some(path) = resolve(path, root).await
             && (args.get("petOrigin").is_none() || reference_root(&host.view(), &args).is_some())
             && let Some(Err(error)) = desktop(&files, move |desktop| desktop.reveal(&path)).await
         {
@@ -1480,9 +1542,12 @@ pub fn register(methods: &mut Registry) {
         if pet && !flag(&args, "reference") {
             return Ok(Value::Null);
         }
-        let root =
-            if flag(&args, "reference") { reference_root(&host.view(), &args) } else { files_target(&host, &args)?.map(|(_, root)| root) };
-        let (Some(root), Some(path)) = (root, path_arg(&args)) else { return Ok(Value::Null) };
+        let (root, path) = if flag(&args, "reference") {
+            reference_scope(&host, &args).await.map(|scope| (scope.root, scope.path)).unzip()
+        } else {
+            (files_target(&host, &args)?.map(|(_, root)| root), path_arg(&args))
+        };
+        let (Some(root), Some(path)) = (root, path) else { return Ok(Value::Null) };
         let Some(file) = resolve_file(path, root.clone()).await else { return Ok(Value::Null) };
         let html = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).is_some_and(|e| e == "html" || e == "htm");
         if !html || (pet && reference_root(&host.view(), &args).as_ref() != Some(&root)) {
@@ -1593,6 +1658,29 @@ async fn futures_join<F: std::future::Future<Output = ()>>(loads: impl Iterator<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-490: only a path the pane's own transcript named (its log, a run's entries or final answer, an older run it loaded) may be
+    /// read from outside its folder; a path the transcript names only as part of a longer one does not count.
+    #[test]
+    fn a_file_outside_the_folder_must_be_named_by_the_panes_own_transcript() {
+        use mighty_core::Wire;
+        let entry = |text: &str| serde_json::json!({"id": "e", "kind": "assistant", "text": text, "timestamp": "t"});
+        let pane = RunSession::read(&serde_json::json!({
+            "id": "p", "kind": "codex", "workspaceId": "w", "createdAt": "t",
+            "logs": [entry("시안: [index](/tmp/mock/index.html)")],
+            "graphRuns": [{"id": "r", "status": "completed", "finalOutput": "결과는 `/tmp/out/report.md:12` 입니다.",
+                "rootEntries": [entry("/tmp/root/a.png")]}]
+        }))
+        .unwrap();
+        let older = MightyGraphRun::read(&serde_json::json!({"id": "o", "status": "completed", "finalOutput": "/tmp/old/b.svg"})).unwrap();
+        assert!(session_names(&pane, &[], "/tmp/mock/index.html"));
+        assert!(session_names(&pane, &[], "/tmp/out/report.md"));
+        assert!(session_names(&pane, &[], "/tmp/root/a.png"));
+        assert!(!session_names(&pane, &[], "/tmp/old/b.svg"));
+        assert!(session_names(&pane, std::slice::from_ref(&older), "/tmp/old/b.svg"));
+        assert!(!session_names(&pane, &[], "/tmp/mock/index.htm"), "a prefix of a named path is not named");
+        assert!(!session_names(&pane, &[], "/etc/hosts"));
+    }
 
     #[test]
     fn answer_thumbnail_is_a_bounded_png_for_vectors_and_bitmaps() {
