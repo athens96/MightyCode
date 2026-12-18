@@ -1040,6 +1040,11 @@ fn the_cards_have_the_pages_field_names() {
             kind: "terminalPrompt",
         },
     );
+    same_keys(
+        &types,
+        "AccountSwitchCard",
+        &cards::AccountSwitchCard { title: "t".into(), lines: vec![], note: Some("n".into()), kind: "accountSwitch" },
+    );
     // Every kind of the page's union is one this model makes.
     let kinds: BTreeSet<&str> =
         types.lines().filter_map(|line| line.trim().strip_prefix("kind: '")).map(|rest| rest.trim_end_matches("';")).collect();
@@ -1054,6 +1059,7 @@ fn the_cards_have_the_pages_field_names() {
         "terminalPrompt",
         "login",
         "statusLine",
+        "accountSwitch",
     ]
     .into();
     assert_eq!(kinds, made);
