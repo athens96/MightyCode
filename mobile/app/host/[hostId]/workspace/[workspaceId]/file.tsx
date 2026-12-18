@@ -38,12 +38,13 @@ export default function FileScreen() {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const insets = useSafeAreaInsets();
-  const { hostId, workspaceId, path, session, run } = useLocalSearchParams<{
+  const { hostId, workspaceId, path, session, run, folder } = useLocalSearchParams<{
     hostId: string;
     workspaceId: string;
     path: string;
     session?: string;
     run?: string;
+    folder?: string;
   }>();
   const client = useHostClient(hostId);
   const capabilities = useCapabilities(hostId, client);
@@ -62,7 +63,7 @@ export default function FileScreen() {
     setError(undefined);
     failed.current = false;
     client
-      .filePreview(workspaceId, path, controller.signal, changesRequest(canAskChanges, { session, run }))
+      .filePreview(workspaceId, path, controller.signal, changesRequest(canAskChanges, { session, run, folder }))
       .then((data) => {
         if (!controller.signal.aborted) setPreview(data);
       })
@@ -72,7 +73,7 @@ export default function FileScreen() {
         setError(describeFileError(reason));
       });
     return () => controller.abort();
-  }, [canAskChanges, client, path, reload, run, session, workspaceId]);
+  }, [canAskChanges, client, folder, path, reload, run, session, workspaceId]);
 
   // A read that failed while the tunnel was down is tried again once it is back.
   useEffect(

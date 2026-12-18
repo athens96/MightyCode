@@ -47,6 +47,13 @@ describe('localPath / webUrl', () => {
     expect(localPath('')).toBeNull();
   });
 
+  it('decodes a link once: the host takes the path as the file name (MC-423)', () => {
+    // A file really named out/a%20b.png is linked as out/a%2520b.png. The host's reference resolution does not decode
+    // the path it is given again, so it opens out/a%20b.png, never out/a b.png.
+    expect(localPath('out/a%2520b.png')).toBe('out/a%20b.png');
+    expect(localPath('out/a%20b.png')).toBe('out/a b.png');
+  });
+
   it('opens only http, https and mailto', () => {
     expect(webUrl('https://a.b/c')).toBe('https://a.b/c');
     expect(webUrl('mailto:a@b.c')).toBe('mailto:a@b.c');

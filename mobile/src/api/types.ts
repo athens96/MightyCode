@@ -1475,6 +1475,11 @@ export interface MobileMightyRun {
    * Omitted when no files were found or the host predates file lists.
    */
   resultFiles?: MobileResultFile[];
+  /**
+   * MC-429: the host's mark (16 hex digits) of the folder `resultFiles` were checked in. A result link sends it back, so the
+   * host opens nothing once the pane has moved to another folder. Older hosts omit it.
+   */
+  resultFolder?: string;
   /** The matching final assistant log entry ID, when known and the reply fits. Older hosts omit it. */
   resultEntryId?: string;
   /**
@@ -2035,6 +2040,8 @@ export interface FileChanges {
 export interface FileChangesRequest {
   session?: string;
   run?: string;
+  /** MC-429: the run's `resultFolder`, sent only with both `session` and `run`. */
+  folder?: string;
 }
 
 /** The `code` a refused file request carries beside its message. */

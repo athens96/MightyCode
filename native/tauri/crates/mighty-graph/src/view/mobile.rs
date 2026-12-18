@@ -141,6 +141,9 @@ pub struct MobileMightyRun {
     pub notice_run: Option<bool>,
     pub background_waiting: Option<i32>,
     pub result_files: Option<Vec<MobileResultFile>>,
+    /// MC-429: [`folder_mark`] of the folder `result_files` were checked in. A result link sends it back, and the host opens the file
+    /// only while the run's folder is still that one.
+    pub result_folder: Option<String>,
     pub result_entry_id: Option<String>,
     pub awaiting_notice: Option<MobileAwaitingNotice>,
     pub returning: Option<MobileReturn>,
@@ -160,6 +163,7 @@ impl MobileOut for MobileMightyRun {
         out.prop_opt_bool("noticeRun", self.notice_run);
         out.prop_opt_int("backgroundWaiting", self.background_waiting.map(i64::from));
         prop(out, "resultFiles", self.result_files.as_ref());
+        out.prop_str("resultFolder", self.result_folder.as_deref());
         out.prop_str("resultEntryId", self.result_entry_id.as_deref());
         prop(out, "awaitingNotice", self.awaiting_notice.as_ref());
         prop(out, "returning", self.returning.as_ref());
@@ -1027,6 +1031,7 @@ pub fn runs(values: &[MightyGraphRun], inputs: &RunsInputs, locale: &Locale) -> 
             notice_run: notice.then_some(true),
             background_waiting: (waiting > 0).then_some(waiting),
             result_entry_id: files.as_ref().and_then(|_| result_entry_id(run)),
+            result_folder: files.as_ref().and(inputs.workspace_root).map(folder_mark),
             result_files: files,
             awaiting_notice: MobileAwaitingNotice::from(notice::awaiting_notice(run, values, locale).as_ref()),
             returning: inputs.roles.and_then(|r| returning(run, r, locale)),
@@ -1038,6 +1043,13 @@ pub fn runs(values: &[MightyGraphRun], inputs: &RunsInputs, locale: &Locale) -> 
         memo.prune();
     }
     result
+}
+
+/// MC-429: a short mark of the folder a run's result files were checked in (the run's folder on this computer), so a result link
+/// opened later can tell that the pane has moved to another folder, where a same-named file is another file. Not the path itself.
+pub fn folder_mark(folder: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(folder.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// The original transcript answer, if present. A graph-only result (normalize::refresh_result) has no row to open in chat.

@@ -159,15 +159,21 @@ async function screen(cdp) {
   const visible = new Set();
   const text = [];
   const blocks = [];
-  let previous;
+  let previous, bottom;
   for (const [i, index] of layout.nodeIndex.entries()) {
     const [opacity, visibility, display] = layout.styles[i];
     if (excluded.has(nodes.parentIndex[index]) || strings[opacity] === '0') {
       excluded.add(index);
       continue;
     }
-    if (strings[visibility] !== 'visible' || layout.bounds[i][2] <= 0 || layout.bounds[i][3] <= 0) continue;
     const tag = strings[nodes.nodeName[index]];
+    // A line break has no width, so it would be skipped below and "Line one<br>Line two" read as "Line oneLine two".
+    // The text after it joins the same paragraph after a space.
+    if (tag === 'BR') {
+      bottom = -Infinity;
+      continue;
+    }
+    if (strings[visibility] !== 'visible' || layout.bounds[i][2] <= 0 || layout.bounds[i][3] <= 0) continue;
     // Inline formatting within a paragraph is contiguous. Separate blocks and controls never join.
     const parent = nodes.parentIndex[index];
     const inline = tag === '#text' || (strings[display] === 'inline' && !['A', 'LABEL', 'BR', 'INPUT'].includes(tag));
@@ -182,9 +188,12 @@ async function screen(cdp) {
     visible.add(nodes.backendNodeId[index]);
     const part = layout.text[i] >= 0 ? spaced(strings[layout.text[i]]) : '';
     if (part) {
-      if (previous === blocks[index]) text[text.length - 1] += part;
+      const [, top, , height] = layout.bounds[i];
+      // A fragment that starts below the last one is on the next line: the two are separate words.
+      if (previous === blocks[index]) text[text.length - 1] += top >= bottom - 0.5 ? ' ' + part : part;
       else text.push(part);
       previous = blocks[index];
+      bottom = top + height;
     }
   }
   return { visible, text };

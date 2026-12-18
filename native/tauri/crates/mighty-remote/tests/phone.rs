@@ -900,8 +900,8 @@ async fn result_history_does_not_push_a_session_reply_over_its_limit() {
             MobilePaneExtras {
                 settings: Some(json!({"filler": "x".repeat(filler.load(Ordering::SeqCst))})),
                 mighty: Some(json!({"runs":[
-                    {"id":"old","resultEntryId":"one","resultFiles":[{"path":"시안.png"}]},
-                    {"id":"new","resultEntryId":"two","resultFiles":[{"path":"new.html"}],"result":"new"},
+                    {"id":"old","resultEntryId":"one","resultFiles":[{"path":"시안.png"}],"resultFolder":"0123456789abcdef"},
+                    {"id":"new","resultEntryId":"two","resultFiles":[{"path":"new.html"}],"resultFolder":"0123456789abcdef","result":"new"},
                     {"id":"notice","resultFiles":[{"path":"more.md"}],"result":"more","noticeRun":true}
                 ]})),
                 status_line: Some(json!({"kept":true})),
@@ -920,7 +920,11 @@ async fn result_history_does_not_push_a_session_reply_over_its_limit() {
     assert_eq!(compact["body"], before["body"]);
     assert_eq!(compact["statusLine"], before["statusLine"]);
     assert_eq!(compact["mighty"]["runs"][0], json!({"id":"old"}));
-    assert_eq!(compact["mighty"]["runs"][1], json!({"id":"new","resultFiles":[{"path":"new.html"}],"result":"new"}));
+    assert_eq!(
+        compact["mighty"]["runs"][1],
+        json!({"id":"new","resultFiles":[{"path":"new.html"}],"resultFolder":"0123456789abcdef","result":"new"}),
+        "the newest request keeps its list and the list's folder mark, but not its answer's id"
+    );
     assert_eq!(compact["mighty"]["runs"][2], before["mighty"]["runs"][2]);
     filler.store(MAXIMUM_REPLY_BYTES, Ordering::SeqCst);
     assert_eq!(world.route("GET", path, None).await.0, 413, "the original reply itself must still fit");
@@ -1276,7 +1280,6 @@ async fn file_changes_the_phone_gets_changes_only_with_changes_1_under_the_file_
     std::fs::create_dir(&checkout).unwrap();
     std::fs::write(checkout.join("a.txt"), "from the run\n").unwrap();
     world.desk.set_sessions(vec![RunSession { working_folder: Some(checkout.to_string_lossy().into_owned()), ..pane("pane", "w") }]);
-    world.desk.calls().run_folders.insert("pane".into(), checkout.to_string_lossy().into_owned());
     world.desk.calls().file_changes = Some(ChangeSet {
         base: "run",
         hunks: vec![],
@@ -1303,6 +1306,10 @@ async fn file_changes_the_phone_gets_changes_only_with_changes_1_under_the_file_
         "/m1/workspaces/w/file?path=a.txt&changes=1&session=..%2Fx",
         "/m1/workspaces/w/file?path=a.txt&changes=1&other=1",
         "/m1/workspaces/w/files?path=&changes=1",
+        "/m1/workspaces/w/file?path=a.txt&folder=0123456789abcdef",
+        "/m1/workspaces/w/file?path=a.txt&changes=1&session=pane&folder=0123456789abcdef",
+        "/m1/workspaces/w/file?path=a.txt&changes=1&session=pane&run=run-1&folder=../x",
+        "/m1/workspaces/w/file?path=a.txt&changes=1&session=pane&run=run-1&folder=0123",
     ] {
         let (status, body) = world.route("GET", bad, None).await;
         assert!(status == 400 && body["error"] == "Unexpected file argument.", "{bad} is refused: {status} {body}");
@@ -1312,21 +1319,39 @@ async fn file_changes_the_phone_gets_changes_only_with_changes_1_under_the_file_
 
 #[tokio::test]
 async fn a_stale_result_link_never_opens_the_workspace_copy() {
+    use mighty_remote::phone::mighty::folder_mark;
     let world = World::new("mobile-stale-result");
     std::fs::write(world.folder().join("a.txt"), "workspace").unwrap();
+    let checkout = world.temp.path().join("worktree");
+    std::fs::create_dir(&checkout).unwrap();
+    std::fs::write(checkout.join("a.txt"), "checkout").unwrap();
     let route = "/m1/workspaces/w/file?path=a.txt&changes=1&session=pane&run=run-1";
-    let child = RunSession { working_folder: Some(world.temp.path().join("missing").to_string_lossy().into_owned()), ..pane("pane", "w") };
+    let marked = |folder: &std::path::Path| format!("{route}&folder={}", folder_mark(&folder.to_string_lossy()));
+    let child = RunSession { working_folder: Some(checkout.to_string_lossy().into_owned()), ..pane("pane", "w") };
     let missing = world.route("GET", "/m1/workspaces/w/file?path=missing.txt", None).await;
     assert_eq!(missing.0, 404);
-    for sessions in [vec![], vec![pane("pane", "other")], vec![child.clone()]] {
+    // The pane is gone, or belongs to another workspace.
+    for sessions in [vec![], vec![pane("pane", "other")]] {
         world.desk.set_sessions(sessions);
         assert_eq!(world.route("GET", route, None).await, missing);
+        assert_eq!(world.route("GET", &marked(&checkout), None).await, missing);
     }
-    world.desk.calls().run_folders.insert("pane".into(), child.working_folder.unwrap());
-    assert_eq!(world.route("GET", route, None).await, missing, "the checkout has been removed");
-    world.desk.calls().run_folders.insert("pane".into(), world.folder().to_string_lossy().into_owned());
-    assert_eq!(world.route("GET", route, None).await, missing, "a different checkout now has the same file");
-    world.desk.calls().run_folders.clear();
+    // The run's folder is read as the host reads it (the pane's working folder, else its workspace's): the desk has no other rule.
+    world.desk.set_sessions(vec![child.clone()]);
+    assert_eq!(world.route("GET", &marked(&checkout), None).await.1["text"], "checkout", "the list's own checkout opens");
+    // MC-429: the list was checked in the checkout, and the pane has since moved back to the workspace (its worktree merged away).
+    // The workspace has a file of the same name: it is another file, never opened in the checkout's place.
+    world.desk.set_sessions(vec![pane("pane", "w")]);
+    assert_eq!(world.route("GET", &marked(&checkout), None).await, missing, "a different folder now has the same file");
+    assert_eq!(world.route("GET", &marked(&world.folder()), None).await.1["text"], "workspace", "a list checked in the workspace");
+    // And the other way: a list checked in the workspace, the pane now in a checkout.
+    world.desk.set_sessions(vec![child.clone()]);
+    assert_eq!(world.route("GET", &marked(&world.folder()), None).await, missing);
+    // The checkout removed: nothing opens, whatever the mark.
+    std::fs::remove_dir_all(&checkout).unwrap();
+    assert_eq!(world.route("GET", &marked(&checkout), None).await, missing, "the checkout has been removed");
+    assert_eq!(world.route("GET", route, None).await, missing);
+    // A phone from before the mark sends none: its link opens in the pane's folder as before.
     world.desk.set_sessions(vec![pane("pane", "w")]);
     assert_eq!(world.route("GET", route, None).await.1["text"], "workspace", "a plain pane uses its workspace");
     world.desk.set_sessions(vec![]);

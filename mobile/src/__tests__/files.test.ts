@@ -85,9 +85,13 @@ describe('file routes on the client', () => {
     const client = createClient(fake.channel);
     const result = await client.filePreview('ws-1', 'a.ts', undefined, { session: 'pane 1', run: 'run-1' });
     await client.filePreview('ws-1', 'a.ts', undefined, {});
+    await client.filePreview('ws-1', 'a.ts', undefined, { session: 'pane', run: 'run-1', folder: '0123456789abcdef' });
+    await client.filePreview('ws-1', 'a.ts', undefined, { session: 'pane', folder: '0123456789abcdef' });
     expect(fake.calls.map((call) => call.path)).toEqual([
       '/m1/workspaces/ws-1/file?path=a.ts&changes=1&session=pane%201&run=run-1',
       '/m1/workspaces/ws-1/file?path=a.ts&changes=1',
+      '/m1/workspaces/ws-1/file?path=a.ts&changes=1&session=pane&run=run-1&folder=0123456789abcdef',
+      '/m1/workspaces/ws-1/file?path=a.ts&changes=1&session=pane',
     ]);
     expect(result.changes?.base).toBe('run');
     expect(result.changes?.hunks[0]?.lines.map((line) => line.op)).toEqual(['-', '+']);

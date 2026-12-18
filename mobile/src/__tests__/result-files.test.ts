@@ -11,6 +11,7 @@ import {
   parseResultFiles,
   resultFileParts,
   resultFileRoute,
+  resultReference,
   shownResultFiles,
 } from '@/lib/result-files';
 
@@ -92,13 +93,21 @@ describe('parsing resultFiles', () => {
       style: 'cli',
       runs: [
         { id: 'old', input: 'a', status: 'completed', blocks: [] },
-        { id: 'new', input: 'b', status: 'completed', blocks: [], result: 'wrote src/app.ts', resultFiles: [{ path: 'src/app.ts', line: 3 }] },
-        { id: 'bad', input: 'c', status: 'completed', blocks: [], result: 'x', resultFiles: 'src/app.ts' },
+        {
+          id: 'new', input: 'b', status: 'completed', blocks: [], result: 'wrote src/app.ts',
+          resultFiles: [{ path: 'src/app.ts', line: 3 }], resultFolder: '0123456789abcdef',
+        },
+        { id: 'bad', input: 'c', status: 'completed', blocks: [], result: 'x', resultFiles: 'src/app.ts', resultFolder: '0123456789abcdef' },
+        { id: 'odd', input: 'd', status: 'completed', blocks: [], result: 'x', resultFiles: [{ path: 'a.md' }], resultFolder: '../x' },
       ],
     });
     expect(mighty?.runs[0]?.resultFiles).toBeUndefined();
     expect(mighty?.runs[1]?.resultFiles).toEqual([{ path: 'src/app.ts', line: 3 }]);
     expect(mighty?.runs[2]?.resultFiles).toBeUndefined();
+    // MC-429: the folder mark rides with its list only, and only in the host's shape.
+    expect(mighty?.runs[1]?.resultFolder).toBe('0123456789abcdef');
+    expect(mighty?.runs[2]?.resultFolder).toBeUndefined();
+    expect(mighty?.runs[3]?.resultFolder).toBeUndefined();
   });
 });
 
@@ -126,6 +135,10 @@ describe('result file rows', () => {
     expect(resultFileRoute('h1', 'w1', { path: 'docs/note.md' }, { session: 's1', run: 'r1' })).toEqual({
       pathname: '/host/[hostId]/workspace/[workspaceId]/file',
       params: { hostId: 'h1', workspaceId: 'w1', path: 'docs/note.md', session: 's1', run: 'r1' },
+    });
+    // MC-429: with the mark of the folder the list was checked in.
+    expect(resultFileRoute('h1', 'w1', { path: 'docs/note.md' }, { session: 's1', run: 'r1', folder: '0123456789abcdef' }).params).toEqual({
+      hostId: 'h1', workspaceId: 'w1', path: 'docs/note.md', session: 's1', run: 'r1', folder: '0123456789abcdef',
     });
   });
 });
@@ -205,5 +218,15 @@ describe('the result files list', () => {
     const row = renderer!.root.findAll((node) => node.props.accessibilityLabel === 'docs/note.md 열기' && typeof node.props.onPress === 'function');
     act(() => row[row.length - 1]!.props.onPress());
     expect(onOpenFile).toHaveBeenCalledWith({ path: 'docs/note.md' }, 'r1');
+  });
+});
+
+describe('a link to a file whose name holds %XX (MC-423)', () => {
+  // The host decoded the answer's link once when it listed the file; the phone decodes the same link once to match it.
+  const files: MobileResultFile[] = [{ path: 'out/a%20b.png' }, { path: 'out/a b.png' }];
+  it('matches the file the link names, decoded once', () => {
+    expect(resultReference('out/a%2520b.png', files)).toEqual({ path: 'out/a%20b.png', file: files[0] });
+    expect(resultReference('out/a%20b.png', files)).toEqual({ path: 'out/a b.png', file: files[1] });
+    expect(resultReference('/work/out/a%2520b.png', files, '/work')).toEqual({ path: 'out/a%20b.png', file: files[0] });
   });
 });

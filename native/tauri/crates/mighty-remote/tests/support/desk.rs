@@ -86,7 +86,6 @@ pub struct Calls {
     /// The sidebar's delegated children (`child_rows`).
     pub children: Vec<DelegationChildRow>,
     pub cards: HashMap<String, PermissionRequest>,
-    pub run_folders: HashMap<String, String>,
     pub file_changes: Option<ChangeSet>,
     pub direct: Vec<String>,
     pub extra_capabilities: Vec<String>,
@@ -306,7 +305,10 @@ impl PhoneDesk for Desk {
         Box::pin(async { Ok(None) })
     }
     fn run_folder(&self, session_id: &str) -> Option<String> {
-        self.calls().run_folders.get(session_id).cloned()
+        // The real rule, so a test cannot pass by a folder the host would never answer.
+        let snapshot = self.snapshot();
+        let pane = snapshot.session(session_id)?;
+        mighty_remote::phone::desk::local_run_folder(pane, snapshot.workspace(pane.workspace_id())?).map(str::to_string)
     }
     fn originals_run(&self, _session_id: &str, run_id: Option<&str>) -> Option<String> {
         run_id.map(str::to_string)

@@ -132,9 +132,17 @@ export function shownResultFiles(files: readonly MobileResultFile[], all: boolea
  * The workspace file preview a row opens: the same screen the files browser opens a file in. `origin` is the pane
  * (`session`) and the Mighty run (`run`, the `MobileMightyRun` the list belongs to) whose originals its 변경사항 compare with.
  */
-export function resultFileRoute(hostId: string, workspaceId: string, file: MobileResultFile, origin?: { session: string; run: string }) {
+export function resultFileRoute(
+  hostId: string,
+  workspaceId: string,
+  file: MobileResultFile,
+  origin?: { session: string; run: string; folder?: string },
+) {
+  if (!origin) return { pathname: '/host/[hostId]/workspace/[workspaceId]/file' as const, params: { hostId, workspaceId, path: file.path } };
+  // MC-429: the folder mark the list came with, so the host opens nothing if the pane has moved to another folder since.
+  const folder = origin.folder ? { folder: origin.folder } : {};
   return {
     pathname: '/host/[hostId]/workspace/[workspaceId]/file' as const,
-    params: origin ? { hostId, workspaceId, path: file.path, session: origin.session, run: origin.run } : { hostId, workspaceId, path: file.path },
+    params: { hostId, workspaceId, path: file.path, session: origin.session, run: origin.run, ...folder },
   };
 }

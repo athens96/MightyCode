@@ -217,7 +217,7 @@ gh workflow run release-manifest.yml --ref main -f version=<버전> \
 
 폰 앱(`mobile/`)은 `expo-updates`로 APK를 다시 깔지 않고 JavaScript 번들만 바꿀 수 있다. 번들은 우리 서버에서만 받는다: Cloudflare Worker `mighty-phone-updates`(`phone-updates/`, [phone-updates.md](phone-updates.md))가 R2에 둔 서명된 매니페스트를 돌려준다. EAS Update 무료 요금제는 업데이트에 서명하지 못해서 쓰지 않는다. 앱은 `mobile/certs/phone-update-certificate.pem`(RSA 2048)으로 매니페스트의 서명을 확인하고, 서명이 틀리면 받지 않는다. 개인 키는 GitHub 환경 `release`의 시크릿 `MIGHTY_PHONE_UPDATE_SIGNING_KEY`에만 있다. 데스크톱의 `latest.json`처럼 CI만 서명하고, 어느 PC에도 키가 없다.
 
-번들은 **같은 런타임**의 APK에만 간다. 런타임은 `app.json`의 `runtimeVersion: {policy: "fingerprint"}`, 곧 네이티브 부분(모듈·플러그인·권한·Expo 버전·`android/`를 만드는 설정)의 지문이다. `mobile/fingerprint.config.js`가 릴리스마다 바뀌는 버전 필드(`version`, `versionCode`, `buildNumber`)와 저장소 밖의 `google-services.json` 경로를 지문에서 뺀다 — 그래서 Firebase 설정만 바꿨을 때는 지문이 같아도 새 APK를 직접 내야 한다.
+번들은 **같은 런타임**의 APK에만 간다. 런타임은 `app.json`의 `runtimeVersion: {policy: "fingerprint"}`, 곧 네이티브 부분(모듈·플러그인·권한·Expo 버전·`android/`를 만드는 설정)의 지문이다. `mobile/fingerprint.config.js`가 릴리스마다 바뀌는 버전 필드(`version`, `versionCode`, `buildNumber`)와 저장소 밖의 `google-services.json` 경로, 그리고 Gradle이 돌 때마다 패키지 자신의 `build.gradle`이 고쳐 쓰는 `@react-native-masked-view/masked-view`의 `AndroidManifest.xml`(MC-435, 빌드도 컴파일 전에 똑같이 고쳐 쓰므로 APK에 닿지 않는다)을 지문에서 뺀다 — 그래서 Firebase 설정만 바꿨을 때는 지문이 같아도 새 APK를 직접 내야 한다.
 
 ```bash
 # HEAD의 번들을 CI가 빌드·서명하게 하고, 받아서 확인한 뒤 올릴 순서를 보여 준다 (올리지 않는다).
@@ -251,7 +251,7 @@ R2에는 `mightycode/phone/android/<런타임>/update.json`(지금 번들의 봉
 2. GitHub 환경 `release`에 시크릿 `MIGHTY_PHONE_UPDATE_SIGNING_KEY`를 둔다(개인 키 PEM 내용 그대로, PKCS#8이나 PKCS#1). 이 시크릿을 부르는 곳은 `phone-update.yml`의 서명 단계 하나다. 워크플로는 `workflow_dispatch`라 main에 있어야 부를 수 있다.
 3. Worker를 `phone-updates/`에서 배포한다([phone-updates.md](phone-updates.md)). 릴리스는 Worker를 배포하지 않는다.
 
-로컬 APK 빌드(`eas build --local`)는 빌드 폴더에서 다시 계산한 지문이 이 PC의 지문과 다르면 멈춘다. `node_modules`를 손으로 고쳤거나 그 안에 빌드 찌꺼기가 있으면 생기므로, `npx expo-updates fingerprint:generate --platform android --debug`를 두 곳에서 돌려 `sources`를 비교하고 그 파일을 되돌린다.
+로컬 APK 빌드(`eas build --local`)는 빌드 폴더에서 다시 계산한 지문이 이 PC의 지문과 다르면 멈춘다. `node_modules`를 손으로 고쳤거나 그 안에 빌드 찌꺼기가 있으면 생기므로(`mobile/android`에서 Gradle을 돌리면 고쳐지는 masked-view 매니페스트는 MC-435부터 지문에서 빠진다), `npx expo-updates fingerprint:generate --platform android --debug`를 두 곳에서 돌려 `sources`를 비교하고 그 파일을 되돌린다.
 
 ## 그 밖
 

@@ -192,6 +192,9 @@ pub(super) struct Row {
     pub index: Option<u64>,
     pub parent: Option<u64>,
     identity: [u8; 32],
+    // The label reads like a sign-in prompt ("비밀번호", "OTP"). Whether that refuses the window depends on where the
+    // row sits, which only the whole frame knows.
+    private_label: bool,
 }
 
 impl Row {
@@ -229,6 +232,10 @@ impl Row {
                 | "togglebutton"
         ) && (!self.label.is_empty() || !self.value.is_empty())
     }
+    // Text a person wrote, as a chat shows it: a static text, a link or a read-only text area, never an input field.
+    fn message_text(&self) -> bool {
+        self.role == "textarea" || !self.editor()
+    }
     pub fn editor(&self) -> bool {
         matches!(self.role.as_str(), "textfield" | "textarea" | "edit" | "textinput" | "textbox" | "searchfield" | "document")
     }
@@ -236,7 +243,9 @@ impl Row {
         let role = v["role"].as_str().unwrap_or_default().trim_start_matches("AX").trim_start_matches("ControlType.").to_ascii_lowercase();
         let label = v["label"].as_str().or_else(|| v["name"].as_str()).or_else(|| v["title"].as_str()).unwrap_or_default().to_string();
         let value = v["value"].as_str().unwrap_or_default().to_string();
-        let metadata = format!("{role} {label} {} {} {}", v["subrole"], v["identifier"], v["automation_id"]);
+        // The control's own kind (a secure text field) refuses the window wherever it sits. Its label can be what someone
+        // wrote, so it is judged later, in the frame.
+        let metadata = format!("{role} {} {} {}", v["subrole"], v["identifier"], v["automation_id"]);
         if private(&metadata) || ["is_password", "password", "secure", "is_secure", "protected"].iter().any(|&k| v[k] == true) {
             return Err(PRIVATE);
         }
@@ -259,6 +268,7 @@ impl Row {
             index.filter(|&i| u32::try_from(i).is_ok()).map(|i| format!("{snapshot}:{i}"))
         };
         Ok(Self {
+            private_label: private(&label),
             role,
             label,
             value,
@@ -277,6 +287,20 @@ impl Row {
                 || v["is_offscreen"] == true,
         })
     }
+}
+
+// The row is a table cell, a list row or sits inside one.
+fn in_cell(rows: &[Row], row: &Row) -> bool {
+    let cell = |r: &Row| matches!(r.role.as_str(), "cell" | "row" | "listitem");
+    let mut current = row;
+    for _ in 0..24 {
+        if cell(current) {
+            return true;
+        }
+        let Some(parent) = current.parent.and_then(|id| rows.iter().find(|a| a.index == Some(id))) else { return false };
+        current = parent;
+    }
+    false
 }
 
 pub(super) struct Frame {
@@ -305,6 +329,13 @@ impl Frame {
         let mut ids = std::collections::HashSet::new();
         if rows.iter().filter_map(|r| r.index).any(|id| !ids.insert(id)) {
             return Err(STALE);
+        }
+        // A sign-in window shows itself in its title and in the labels of its fields and prompts. A message in a chat
+        // cell that says "비밀번호" or "OTP" is what someone wrote, not a sign-in prompt: its text is shown redacted,
+        // but the window is still read. An input field in a cell (other than a read-only message text area) still
+        // refuses the window, since a one-time code field can sit in a table.
+        if private(&win.title) || rows.iter().any(|r| r.private_label && !(r.message_text() && in_cell(&rows, r))) {
+            return Err(PRIVATE);
         }
         Ok(Self { rows, truncated: v["truncated"] == true || v["truncation_reason"].as_str().is_some_and(|s| !s.is_empty()) })
     }

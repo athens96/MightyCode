@@ -70,7 +70,10 @@ export function utf8Length(value: string): number {
   return bytes;
 }
 
-/** ResultFiles.LocalPath: a relative or file: link destination as a path, or null for any other scheme or a host. */
+/**
+ * ResultFiles.LocalPath: a relative or file: link destination as a path, or null for any other scheme or a host. The one
+ * place a link the page shows is percent-decoded: the host takes the path it is sent as the file's name (MC-423).
+ */
 export function localPath(destination: string): string | null {
   if (destination.length === 0) return null;
   const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(destination);

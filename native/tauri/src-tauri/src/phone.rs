@@ -33,7 +33,7 @@ use mighty_graph::result_files::StdFiles;
 use mighty_platform::BoxFuture;
 use mighty_remote::phone::desk::{
     ActionAnswer, MobileAskTarget, MobileBackgroundWork, MobileDesktopAction, MobileError, MobileImageResult, MobilePaneDigest,
-    MobilePaneExtras, MobileQueuedItem, MobileSandboxBlock, PhoneDesk,
+    MobilePaneExtras, MobileQueuedItem, MobileSandboxBlock, PhoneDesk, local_run_folder,
 };
 use mighty_remote::phone::mighty::{self, MobileOut, ResultFilesMemo, RunsInputs};
 use mighty_remote::phone::router::{Router, RouterOptions};
@@ -340,11 +340,6 @@ fn ask_targets_of(host: &Host, snapshot: &AppSnapshot, pane: &RunSession) -> (Ve
     let targets = crate::ask::targets_for(host, snapshot, pane);
     let effective = ask_targets::effective(pane.ask_target.as_deref(), &targets).map(|t| t.id.to_string());
     (targets, effective)
-}
-
-/// The list and its preview must resolve relative paths against the same local checkout.
-fn local_run_folder<'a>(pane: &'a RunSession, workspace: &'a Workspace) -> Option<&'a str> {
-    workspace.is_local().then(|| pane.working_folder.as_deref().unwrap_or_else(|| workspace.path()))
 }
 
 impl Desk {
