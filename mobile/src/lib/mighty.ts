@@ -415,6 +415,7 @@ function parseRun(raw: unknown, filtering: boolean): MobileMightyRun | undefined
   const resultFiles = parseResultFiles(raw.resultFiles);
   if (resultFiles) {
     run.resultFiles = resultFiles;
+    if (typeof raw.resultFolder === 'string' && /^[0-9a-f]{16}$/.test(raw.resultFolder)) run.resultFolder = raw.resultFolder;
     // An older answer only travels in the main block. Keep it with its links even if that step was trimmed.
     if (run.omittedBlocks && run.status === 'completed' && !run.result) {
       const main = parsed.find((block) => block.kind === 'main');

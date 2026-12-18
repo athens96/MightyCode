@@ -221,6 +221,11 @@
       "reason": "MC-377: identify KakaoTalk windows, transcript containers and controls by their external accessibility names."
     },
     {
+      "file": "native/tauri/src-tauri/src/agent_io/computer/desktop/kakao/tests.rs",
+      "literals": ["비밀번호 바꿨어, OTP 는 문자로 와", "비밀번호", "인증번호"],
+      "reason": "MC-419: a chat message and sign-in labels in KakaoTalk's own language, to test that a message about a password is read and a sign-in window is not. Test data, never shown."
+    },
+    {
       "file": "native/tauri/crates/mighty-terminal/src/predict.rs",
       "literals": ["암호", "비밀번호"],
       "reason": "MC-358 (GitHub #96): words matched against a terminal line to stop predictive typing at a password prompt. Never shown in the UI."

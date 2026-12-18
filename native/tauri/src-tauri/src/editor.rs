@@ -331,7 +331,7 @@ pub(crate) fn resolve_reference_target(
         return Some(target);
     }
     let worktree = deleted_worktree.filter(|w| !w.trim().is_empty())?;
-    let local = mighty_graph::result_files::local_path(named)?;
+    let local = mighty_graph::result_files::named_path(named)?;
     let local_norm = local.replace('\\', "/");
     let wt_norm = worktree.replace('\\', "/");
     let wt_trimmed = wt_norm.trim_end_matches('/');

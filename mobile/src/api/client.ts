@@ -881,7 +881,7 @@ export function createClient(channel: RelayChannel): MobileClient {
           changes
             ? `&changes=1${changes.session ? `&session=${encodeURIComponent(changes.session)}` : ''}${
                 changes.run ? `&run=${encodeURIComponent(changes.run)}` : ''
-              }`
+              }${changes.session && changes.run && changes.folder ? `&folder=${encodeURIComponent(changes.folder)}` : ''}`
             : ''
         }`,
         undefined,

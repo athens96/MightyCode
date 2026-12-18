@@ -308,7 +308,7 @@ pub trait PhoneDesk: Send + Sync {
 
     // ── files ──
 
-    /// `service.RunFolder`: a delegated child's worktree folder, else None (the workspace's folder).
+    /// `service.RunFolder`: the pane's folder on this computer ([`local_run_folder`]), None for another computer's.
     fn run_folder(&self, session_id: &str) -> Option<String>;
     /// `service.OriginalsRun`: the run whose kept originals a change is read against.
     fn originals_run(&self, session_id: &str, run_id: Option<&str>) -> Option<String>;
@@ -462,4 +462,11 @@ pub struct MobileLoopRequest {
     pub body: serde_json::Map<String, Value>,
     pub device: String,
     pub allowed: Option<Vec<String>>,
+}
+
+/// The folder a pane's runs work in on this computer: its own working folder (a worktree, a continuation's checkout, a bot's
+/// folder), else its workspace's. A run's result list and the preview of its files both resolve relative paths here, so the
+/// list's folder mark ([`mighty_graph::view::mobile::folder_mark`]) and the open agree. None for another computer's workspace.
+pub fn local_run_folder<'a>(pane: &'a mighty_core::model::RunSession, workspace: &'a mighty_core::model::Workspace) -> Option<&'a str> {
+    workspace.is_local().then(|| pane.working_folder.as_deref().unwrap_or_else(|| workspace.path()))
 }

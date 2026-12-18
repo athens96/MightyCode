@@ -279,7 +279,7 @@ mod tests {
                 if conn.read(&mut buf).await.is_err() {
                     continue;
                 }
-                let page = r#"<!doctype html><meta charset="utf-8"><label>검색<input></label><button onclick="document.querySelector('p').textContent=document.querySelector('input').value">찾기</button><p></p>"#;
+                let page = r#"<!doctype html><meta charset="utf-8"><label>검색<input></label><button onclick="document.querySelector('p').textContent=document.querySelector('input').value">찾기</button><p></p><div>Line one<br>Line two <b>bold</b>er</div><div style="width:4em">first <span>second</span></div>"#;
                 let wire = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     page.len(),
@@ -296,7 +296,12 @@ mod tests {
         ]});
         let pass = run(host.as_ref(), &runtime, &Plan::parse(&request).unwrap()).await.unwrap();
         assert_eq!(pass["passed"], true, "{pass}");
-        assert!(pass["steps"][3]["text"].as_str().unwrap().contains("테스트 결과"));
+        let text = pass["steps"][3]["text"].as_str().unwrap();
+        assert!(text.contains("테스트 결과"), "{text}");
+        // MC-419: fragments on different lines (after a <br>, or an inline element wrapped to the next line) stay apart,
+        // and inline formatting within a word does not split it.
+        assert!(text.contains("Line one Line two bolder"), "{text}");
+        assert!(text.contains("first second"), "{text}");
         request["steps"][2]["text"] = json!("absent");
         let fail = run(host.as_ref(), &runtime, &Plan::parse(&request).unwrap()).await.unwrap();
         assert_eq!(fail["passed"], false, "{fail}");

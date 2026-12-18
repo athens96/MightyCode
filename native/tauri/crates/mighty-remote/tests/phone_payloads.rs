@@ -376,6 +376,11 @@ fn mobile_host_runs_carry_the_result_files_the_desktop_lists() {
         serde_json::from_str::<Value>(&active[1].to_json()).unwrap().get("resultFiles").is_none(),
         "a run without files has no resultFiles on the wire"
     );
+    // MC-429: the list goes with the mark of the folder it was checked in, which a result link sends back.
+    assert_eq!(json["resultFolder"], mighty::folder_mark(&root_text));
+    assert_eq!(mighty::folder_mark(&root_text).len(), 16);
+    assert_ne!(mighty::folder_mark(&root_text), mighty::folder_mark(&root.join("docs").to_string_lossy()));
+    assert!(serde_json::from_str::<Value>(&active[1].to_json()).unwrap().get("resultFolder").is_none(), "no list, no mark");
 }
 
 #[test]

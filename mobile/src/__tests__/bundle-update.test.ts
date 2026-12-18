@@ -63,4 +63,21 @@ describe('over-the-air configuration', () => {
     // The Firebase file sits outside the repository at a path that differs in the build's work folder.
     expect(config.ignorePaths).toContain('**/google-services.json');
   });
+  it('leaves out only the masked-view manifest its own build.gradle rewrites (MC-435)', () => {
+    const config = require(path.join(root, 'fingerprint.config.js'));
+    const { Minimatch } = require(require.resolve('minimatch', { paths: [require.resolve('@expo/fingerprint')] }));
+    const ignored = (file: string) => config.ignorePaths.some((glob: string) => new Minimatch(glob, { dot: true }).match(file));
+    const masked = 'node_modules/@react-native-masked-view/masked-view/android';
+    // Gradle rewrites this file in node_modules on every configure, so a clean install and this Mac would disagree.
+    expect(ignored(`${masked}/src/main/AndroidManifest.xml`)).toBe(true);
+    // The build.gradle that decides what the build writes, the package's code and every other manifest still count.
+    expect(ignored(`${masked}/build.gradle`)).toBe(false);
+    expect(ignored(`${masked}/src/main/java/org/reactnative/maskedview/RNCMaskedView.java`)).toBe(false);
+    expect(ignored('node_modules/expo-updates/android/src/main/AndroidManifest.xml')).toBe(false);
+    expect(ignored('modules/live-progress/android/src/main/AndroidManifest.xml')).toBe(false);
+    // The rewrite it relies on: the published build.gradle strips the package attribute for AGP 7 and later.
+    const gradle = require('fs').readFileSync(path.join(root, masked, 'build.gradle'), 'utf8');
+    expect(gradle).toContain('manifestOutFile.write(manifestContent)');
+    expect(gradle).toContain("namespace = \"org.reactnative.maskedview\"");
+  });
 });
