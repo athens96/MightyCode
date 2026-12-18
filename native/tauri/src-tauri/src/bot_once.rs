@@ -614,6 +614,30 @@ fn keep_in_reports(host: &Arc<Host>, record: &OnceRecord, job: &Job, title: &str
     }
 }
 
+/// 취소 on the draft `id` of `pane`: nothing registered, its look and its press forgotten. The words saying so.
+pub fn dismiss(host: &Arc<Host>, pane: &str, id: &str) -> String {
+    let mut all = drafts();
+    if all.get(pane).is_some_and(|d| d.id == id) {
+        all.remove(pane);
+    }
+    drop(all);
+    held().remove(id);
+    starting().remove(id);
+    host.schedule();
+    host.locale.get("botOnce.dismissed")
+}
+
+/// MC-492: what the phone shows of the bot `handle` (its chat `pane`): the draft its chat shows (`draft`, the desktop's card) and its
+/// requests as its home lists them (`waiting`, newest first).
+pub fn phone_view(host: &Host, handle: &str, pane: &str) -> Value {
+    let draft = drafts().get(pane).filter(|d| same_bot(&d.handle, handle)).cloned();
+    let computer = crate::mobile::machine_name();
+    json!({
+        "draft": draft.map(|d| draft_card(&host.locale, &d, &computer)),
+        "waiting": waiting_cards(host, handle),
+    })
+}
+
 fn answers_of(args: &Value) -> Answers {
     let text = |name: &str| args.get(name).and_then(Value::as_str).map(str::to_string);
     let keywords = args
@@ -639,16 +663,8 @@ pub fn register(methods: &mut Registry) {
         })
     });
     methods.add("botOnceDismiss", |host: Arc<Host>, args| async move {
-        let (pane, id) = (arg(&args, "paneId").unwrap_or_default(), arg(&args, "id").unwrap_or_default());
-        let mut all = drafts();
-        if all.get(pane).is_some_and(|d| d.id == id) {
-            all.remove(pane);
-        }
-        drop(all);
-        held().remove(id);
-        starting().remove(id);
-        host.schedule();
-        Ok(json!({ "ok": true, "note": host.locale.get("botOnce.dismissed") }))
+        let note = dismiss(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "id").unwrap_or_default());
+        Ok(json!({ "ok": true, "note": note }))
     });
     methods.add("botOnceCancel", |host: Arc<Host>, args| async move {
         Ok(match cancel(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "key").unwrap_or_default()) {

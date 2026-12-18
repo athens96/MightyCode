@@ -229,6 +229,11 @@
       "file": "native/tauri/crates/mighty-terminal/src/predict.rs",
       "literals": ["암호", "비밀번호"],
       "reason": "MC-358 (GitHub #96): words matched against a terminal line to stop predictive typing at a password prompt. Never shown in the UI."
+    },
+    {
+      "file": "native/tauri/src-tauri/src/phone_bots.rs",
+      "literals": ["하루 예산을 넘어 건너뜀 ({spent} / {budget})", "@{handle} 봇은 오늘 예산을 다 썼습니다({spent} / {budget})."],
+      "reason": "MC-492: the words a run held by the daily budget was saved with before MC-455 (keys since removed), matched against old run records to offer 사용 내역 보기. Never shown."
     }
   ]
 }
