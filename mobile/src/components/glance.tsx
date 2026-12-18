@@ -466,7 +466,7 @@ const makeStyles = (palette: Palette) => StyleSheet.create({
   label: { color: palette.text, fontWeight: '600', fontSize: 14, flexShrink: 1 },
   caption: { color: palette.textMuted, fontSize: 13, flexShrink: 1 },
   waiting: { color: palette.warning, fontSize: 13, fontWeight: '700' },
-  indent: { marginLeft: 16 },
+  indent: { marginLeft: spacing.xxl },
   grow: { flex: 1, gap: spacing.sm },
   card: {
     backgroundColor: palette.surface, borderRadius: radius.card, padding: spacing.xxl, gap: spacing.xl,
