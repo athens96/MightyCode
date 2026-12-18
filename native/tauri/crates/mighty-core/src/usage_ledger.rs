@@ -394,6 +394,15 @@ impl UsageLedger {
             take(key, last.cost_usd, last.tokens);
         }
         let mut anchors: Vec<(Option<f64>, Option<i64>)> = anchors.into_values().collect();
+        // Records carry no session id, so honest runs of several sessions in one workspace can line up like one running
+        // total. A total counted again makes the records add up to more than every session's running total together (by at
+        // least the floor); when they do not, nothing was counted twice and that figure is left alone.
+        let recorded_cost: f64 = self.records.iter().map(|r| r.cost_usd).filter(|c| c.is_finite()).sum();
+        let recorded_tokens: i64 = self.records.iter().map(|r| r.tokens).sum();
+        let known_cost: f64 = anchors.iter().filter_map(|a| a.0).sum();
+        let known_tokens: i64 = anchors.iter().filter_map(|a| a.1).sum();
+        let costs_over = recorded_cost > known_cost * 1.01 + REPAIR_COST_FLOOR;
+        let tokens_over = recorded_tokens as f64 > known_tokens as f64 * 1.01 + REPAIR_TOKEN_FLOOR as f64;
         // The biggest totals first, so a smaller session's chain cannot take a bigger one's readings.
         anchors.sort_by_key(|anchor| std::cmp::Reverse(anchor.1.unwrap_or(0)));
 
@@ -402,11 +411,11 @@ impl UsageLedger {
         let mut cost_fix: BTreeMap<usize, f64> = BTreeMap::new();
         let mut token_fix: BTreeMap<usize, i64> = BTreeMap::new();
         for (cost, tokens) in anchors {
-            let cost_chain = match cost.filter(|c| *c >= REPAIR_COST_FLOOR) {
+            let cost_chain = match cost.filter(|c| costs_over && *c >= REPAIR_COST_FLOOR) {
                 Some(top) => chain(&self.records, &mut claimed_cost, top, REPAIR_COST_FLOOR, |r| r.cost_usd),
                 None => vec![],
             };
-            let token_chain = match tokens.filter(|t| *t >= REPAIR_TOKEN_FLOOR) {
+            let token_chain = match tokens.filter(|t| tokens_over && *t >= REPAIR_TOKEN_FLOOR) {
                 Some(top) => chain(&self.records, &mut claimed_tokens, top as f64, REPAIR_TOKEN_FLOOR as f64, |r| r.tokens as f64),
                 None => vec![],
             };
@@ -759,6 +768,47 @@ mod tests {
         }
         // A new session's first run that cost a lot is its own, not a repeat.
         ledger.record("new", "ws", "claude", "m", &usage_of("t", Some(400.0), "session", Some(900_000_000), "session"), day);
+        let before = ledger.records.clone();
+        assert_eq!(ledger.repair_double_counts(), Repair::default());
+        assert_eq!(ledger.records, before);
+    }
+
+    // Records carry no session id, so honest runs of two sessions in one workspace can line up like one running total
+    // (session s: 100M, 150M, 150M of growth; session t's first run: 160M). The sessions' totals add up to the records, so
+    // nothing was counted twice and nothing may be taken out.
+    #[test]
+    fn the_repair_leaves_honest_runs_of_two_sessions_alone() {
+        let mut ledger = UsageLedger::default();
+        let day = "2026-12-10";
+        for (cost, tokens) in [(30.0, 100_000_000), (75.0, 250_000_000), (120.0, 400_000_000)] {
+            ledger.record("A", "ws", "claude", "m", &usage_of("s", Some(cost), "session", Some(tokens), "session"), day);
+        }
+        ledger.record("B", "ws", "claude", "m", &usage_of("t", Some(50.0), "session", Some(160_000_000), "session"), day);
+        let before = ledger.records.clone();
+        assert_eq!(ledger.repair_double_counts(), Repair::default());
+        assert_eq!(ledger.records, before);
+    }
+
+    // The same for costs: session s ran $110 and $120 (total $230), session t's first run cost $115.
+    #[test]
+    fn the_repair_leaves_an_honest_cost_of_another_session_alone() {
+        let mut ledger = UsageLedger::default();
+        let day = "2026-12-10";
+        ledger.record("A", "ws", "claude", "m", &usage_of("s", Some(110.0), "session", Some(1_000_000), "session"), day);
+        ledger.record("A", "ws", "claude", "m", &usage_of("s", Some(230.0), "session", Some(2_000_000), "session"), day);
+        ledger.record("B", "ws", "claude", "m", &usage_of("t", Some(115.0), "session", Some(1_000_000), "session"), day);
+        let before = ledger.records.clone();
+        assert_eq!(ledger.repair_double_counts(), Repair::default());
+        assert_eq!(ledger.records, before);
+    }
+
+    // Two conversations, each with one large first run, are not one running total.
+    #[test]
+    fn the_repair_leaves_two_large_first_runs_alone() {
+        let mut ledger = UsageLedger::default();
+        let day = "2026-12-18";
+        ledger.record("pane-a", "ws", "claude", "m", &usage_of("a", Some(120.0), "session", Some(120_000_000), "session"), day);
+        ledger.record("pane-b", "ws", "claude", "m", &usage_of("b", Some(150.0), "session", Some(150_000_000), "session"), day);
         let before = ledger.records.clone();
         assert_eq!(ledger.repair_double_counts(), Repair::default());
         assert_eq!(ledger.records, before);
