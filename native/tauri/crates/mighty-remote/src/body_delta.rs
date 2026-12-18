@@ -9,7 +9,7 @@
 //! The host builds a delta from the windows it sent lately ([`BodyHistory`]: the last [`KEPT_WINDOWS`] of each of the last
 //! [`KEPT_PANES`] panes asked for, as entry fingerprints, not the entries), never from the disk: the body journal
 //! (`mighty_core::store::read_body_deltas_since`) lags the run by a save, holds only what the store keeps of a pane (the stored
-//! kinds, written logs, and only until the run ends or the pane outgrows 400 entries, when every save writes the file whole), so a
+//! kinds, written logs, and only until the run ends or the journal fills, when the save writes the file whole), so a
 //! window of the pane as it runs now could not be rebuilt from it. A revision the host no longer holds (another computer's start,
 //! a window pushed out of the history), a change that is not "the front dropped, some replaced, some added" (an entry gone from
 //! the middle, reordered ids, a missing id) and a delta no smaller than the window are all answered whole, the mark saying so.

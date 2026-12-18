@@ -65,6 +65,7 @@
 한 줄당 하나의 compact JSON 레코드(`O_APPEND` + `sync_data()`)를 추가합니다:
 - `rev: u64`: 단조 증가 `bodyRevision`
 - `sessionId: String`: 대상 창 ID 검증용 식별자
+- `trimFront: u64`, `firstId: String` (선택, MC-449): 이 레코드의 `ops`보다 먼저 로그 앞에서 엔트리 `trimFront`개를 덜어 낸다는 표시(400개 상한에 닿은 대화는 블록 하나가 늘 때마다 가장 오래된 하나가 빠짐). 재생은 `firstId` 엔트리가 맨 앞이 되도록 그 앞을 지우고, 기반 본문에 `firstId`가 없으면 아무것도 지우지 않습니다. 메모리에서는 `BodyJournalOp::LogTrimFront`로 `ops`의 첫 항목이지만, 파일에는 `ops` 안의 새 op가 아니라 레코드 필드로 씁니다: 0.8.6 이하의 앱은 모르는 op를 만나면 그 줄부터 저널 읽기를 멈춰 뒤의 레코드를 모두 잃지만, 모르는 필드는 건너뜁니다. 그러면 지워졌어야 할 앞부분이 남은 채 재생되고, 불러오기 정규화가 최신 400개만 남기므로 같은 대화가 됩니다.
 - `ops: Vec<BodyJournalOp>`:
   - `logAppend`: 새 `LogEntry` 끝에 추가
   - `logReplaceLast`: 스트리밍 중인 마지막 구간의 `LogEntry` 갱신 (`index`, `entry`). 재생은 위치(`index`)가 아니라 `entry.id`로 대상 엔트리를 찾습니다(정본이 앞부분 트림됐거나 `.bak` 폴백이면 위치가 어긋나므로). 기반 본문에 없는 엔트리의 갱신은 다른 엔트리 위에 덮지 않고 건너뜁니다. `index`는 id가 없는 엔트리에만 쓰입니다.
@@ -79,12 +80,13 @@
 - **컴팩션(`sessions/<stem>.json` 병합 후 `.jsonl` 삭제) 조건**:
   - 실행이 완료·중단·오류로 종료(`pane.status() != "running"`)된 첫 저장 시점
   - 저널 파일이 `512 KiB` 또는 `128`레코드 상한에 도달한 경우
-  - 400개 로그 캡 또는 2 MiB 그래프 예산 트림 등으로 앞부분 엔트리가 제거되어 순수 증분 diff가 아닌 경우
+  - 순수 증분 diff가 아닌 경우: 가운데 엔트리가 빠지거나 순서가 바뀌거나, 바뀐 엔트리가 끝 8개 밖이거나 5개 이상인 경우 등. 앞에서만 빠진 경우(400개 로그 캡)는 MC-449부터 `trimFront` 레코드 한 줄로 기록합니다(이전에는 상한에 닿은 긴 대화가 저장마다 수 MB 정본 전체를 다시 썼습니다).
   - `Store::evict_live_body` 호출 시점 (`Store::compact_pane_journal`은 같은 컴팩션을 단독으로 하는 API이지만 현재 앱 안에 호출처가 없습니다)
   - 창이 닫혀 인덱스에서 제거될 때(`remove_unlisted_bodies`가 `.json`, `.json.bak`, `.jsonl` 일괄 삭제)
 - **백업 최적화 (`portable_replace`)**:
   - Unix에서 정본 교체 전 `.bak` 생성 시 기존 `0600` 불변 정본 파일에 대해 `hard_link` + 원자적 `rename`을 우선 시도하여 수 MB 바이트 복사를 O(1) 메타데이터 연산으로 단축하고, 파일시스템 제약 시에만 바이트 복사로 폴백합니다.
 - **다운그레이드**: 이전 버전은 `sessions/<stem>.jsonl`을 알지 못하고 `<stem>.json`만 읽습니다. 실행 중 비정상 종료로 `.jsonl`이 남은 채 이전 버전으로 내려가면 그 저널에만 있던 마지막 증분(최대 `512 KiB` / `128`레코드)은 이전 버전에 보이지 않고, 이후 이전 버전이 `<stem>.json`을 다시 쓰면 `.jsonl`은 고아 파일이 됩니다. 정상 종료·실행 종료 시에는 항상 컴팩션되므로 영향은 비정상 종료 직후의 다운그레이드로 한정됩니다.
+- **인덱스 쓰기 미루기 (MC-449)**: 실행 중인 창은 저장마다 `bodyRevision`, `digest`, `runTiming`이 바뀌어 인덱스(`workspace-state.json`, 약 170 KB)를 매번 다시 썼습니다. 이번 저장이 저널 추가만 했고 인덱스가 실행 중인 창의 이 세 필드 말고는 그대로이면, 인덱스 쓰기를 마지막 쓰기 뒤 최대 `30초`(`INDEX_DEFERRAL`)까지 미룹니다. 그 사이 비정상 종료돼도 저널이 있는 창은 불러올 때 본문 전체를 읽고 더 큰 revision을 쓰므로 잃는 것은 실행의 관측 시각(최대 30초)뿐입니다. 정본을 쓰는 저장, 다른 필드의 변경, 실행 종료는 곧바로 씁니다.
 - **크래시 복구**:
   - `Store::load`, `Store::load_pane_body`, `store::read_cold_body_logs` 실행 시 `<stem>.jsonl`이 함께 존재하면 정본의 `bodyRevision`보다 큰 `rev`를 가진 유효 레코드들을 순서대로 재생(전원 차단 등으로 잘린 마지막 불완전 줄은 안전하게 무시)한 뒤 정규화합니다.
 
@@ -122,7 +124,7 @@
 1. **원격 증분 동기화 (`MC-13`)**
    - `Store`는 본문이 언로드되더라도 `written_revisions`에 창별 단조 증가 `bodyRevision`을 유지합니다.
    - `mighty_core::store::read_body_deltas_since(data_dir, session_id, since_rev)`는 `since_rev` 이후 연속된 `BodyJournalRecord` 증분 연산 목록을 조회하는 디스크 API이며, 이미 컴팩션된 경우에는 `None`을 반환합니다.
-   - **원격 증분 전송 (`MC-53`)**: 미러 상세(`/v2/mirror/sessions/{id}?bodySince=`)와 휴대폰 세션 상세(`/m1/sessions/{id}?bodySince=`, capability `"bodyDelta"`)는 클라이언트가 가진 기록 창의 revision 뒤에 바뀐 항목만 보냅니다. 증분의 바탕은 디스크 저널이 아니라 `mighty_remote::body_delta::BodyHistory`(호스트가 최근 보낸 창의 지문: 창마다 최근 `32`개, 창 `64`개까지, 항목마다 id·JSON 해시 16바이트만, 메모리에만, 재시작하면 비어 전체로 폴백)입니다. 저널을 쓰지 않는 이유: (1) 저널은 저장 지연만큼 실행 중인 메모리보다 늦고, (2) 저장은 정규화된 본문(`STORED_KINDS`·빈 글 제외)을 쓰므로 메모리의 창과 항목이 다를 수 있으며, (3) 저널은 `"running"` 동안, 그리고 기록이 `400`개 상한에 닿기 전까지만 쓰입니다(상한에 닿으면 앞이 밀려 `diff_body`가 `None` → 저장마다 정본 파일 전체를 씀) — 바로 증분이 필요한 긴 세션에서 저널은 비어 있습니다. 그래서 `read_body_deltas_since`는 디스크 복구·진단 API로 남고, 원격은 보낸 창끼리 비교합니다. 바탕 창을 모르거나(호스트 재시작·밀려난 창), 가운데 항목이 빠지거나, 증분이 창보다 작지 않으면 전체 창을 보내고 응답의 `body.kind`가 `"full"`이라고 알립니다. 클라이언트는 개수·id 해시로 맞춰 보고 어긋나면 전체를 다시 받습니다(`docs/mobile-remote.md` "기록 증분").
+   - **원격 증분 전송 (`MC-53`)**: 미러 상세(`/v2/mirror/sessions/{id}?bodySince=`)와 휴대폰 세션 상세(`/m1/sessions/{id}?bodySince=`, capability `"bodyDelta"`)는 클라이언트가 가진 기록 창의 revision 뒤에 바뀐 항목만 보냅니다. 증분의 바탕은 디스크 저널이 아니라 `mighty_remote::body_delta::BodyHistory`(호스트가 최근 보낸 창의 지문: 창마다 최근 `32`개, 창 `64`개까지, 항목마다 id·JSON 해시 16바이트만, 메모리에만, 재시작하면 비어 전체로 폴백)입니다. 저널을 쓰지 않는 이유: (1) 저널은 저장 지연만큼 실행 중인 메모리보다 늦고, (2) 저장은 정규화된 본문(`STORED_KINDS`·빈 글 제외)을 쓰므로 메모리의 창과 항목이 다를 수 있으며, (3) 저널은 `"running"` 동안만 쓰이고 `512 KiB`·`128`레코드마다 정본으로 합쳐져 비워집니다(MC-449 전에는 기록이 `400`개 상한에 닿으면 저장마다 정본 전체를 써서 긴 세션의 저널이 늘 비어 있었습니다). 그래서 `read_body_deltas_since`는 디스크 복구·진단 API로 남고, 원격은 보낸 창끼리 비교합니다. 바탕 창을 모르거나(호스트 재시작·밀려난 창), 가운데 항목이 빠지거나, 증분이 창보다 작지 않으면 전체 창을 보내고 응답의 `body.kind`가 `"full"`이라고 알립니다. 클라이언트는 개수·id 해시로 맞춰 보고 어긋나면 전체를 다시 받습니다(`docs/mobile-remote.md` "기록 증분").
 
 2. **교차 워크스페이스 온디맨드 조회 (`MC-14`)**
    - **`recent_workspace_activity` O(1) 무디스크 응답**: `SessionDigest::of`가 마지막 8개(`DIGEST_TAIL`) 엔트리 바깥에 위치한 최신 `"user"` 요청뿐 아니라 최신 `"assistant"` 응답도 시간순으로 함께 보존(`clamp_for_digest` 적용)하므로, 비활성 워크스페이스의 창이 Cold 상태(`body_on_disk == true`)여도 디스크 I/O나 메모리 재적재 없이 최신 요청(`request`)과 응답 요약(`summary`)을 즉시 반환합니다.
