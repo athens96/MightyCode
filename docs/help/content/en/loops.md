@@ -67,7 +67,7 @@ Past the time warning you only see that the loop has been running long. It does 
 - {{ui:loop.ui.action.resume}}: checks the folder as it is first, then goes on with a repair iteration if a criterion fails. You may fix things yourself in the bot's pane while it is paused, then continue.
 - {{ui:loop.ui.action.stop}}: stops at once. The changes so far stay in the worktree.
 
-A loop may also pause itself: when a check command ran out of time twice, when the independent judge said no three times in a row (while each judgement finds fewer parts missing, the loop keeps repairing instead), when the agent reached its usage limit, or when you quit the app. The detail says why and what to do next, and {{ui:loop.ui.action.resume}} continues it. Quitting the app does not end a loop; it stays paused.
+A loop may also pause itself: when a check command ran out of time twice, when the independent judge said no three times in a row (while each judgement finds fewer parts missing, the loop keeps repairing instead), when the agent reached its usage limit, when Claude Code stopped before continuing a conversation that began on another account (choose how to go on in the pane's card, then resume), or when you quit the app. The detail says why and what to do next, and {{ui:loop.ui.action.resume}} continues it. Quitting the app does not end a loop; it stays paused.
 
 A loop ends without passing when it reaches the iteration limit, the same failure happens twice, a criterion's command cannot run in this folder, or the worktree could not be prepared. Passing the daily budget only warns you; it never stops a loop.
 

@@ -400,6 +400,20 @@ pub fn register(methods: &mut Registry) {
                 return Ok(Value::Bool(false));
             }
             let Some(target) = target else {
+                // MC-490: an absolute path the pane's own answer named outside its folder opens from that file's folder.
+                if !pet
+                    && let Some(scope) = crate::files::reference_scope(&host, &args).await
+                    && scope.named.is_some()
+                {
+                    let line = line.or(scope.line.and_then(|l| u32::try_from(l).ok()));
+                    return match open_under(&host, &scope.root, &scope.path, line).await {
+                        Ok(()) => Ok(Value::Bool(true)),
+                        Err(error) => {
+                            banner(&host, error);
+                            Ok(Value::Bool(false))
+                        }
+                    };
+                }
                 banner(&host, host.locale.get("editor.error.refused"));
                 return Ok(Value::Bool(false));
             };

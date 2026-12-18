@@ -222,6 +222,7 @@ const knownPauseKeys: Readonly<Record<string, string>> = {
   restoreFailed: 'loop.ui.pause.restoreFailed',
   filesChanged: 'loop.ui.pause.filesChanged',
   usageLimit: 'loop.ui.pause.usageLimit',
+  accountSwitch: 'loop.ui.pause.accountSwitch',
 };
 
 /** MC-227: agents eligible for in-place usage-limit continuation (matches USAGE_LIMIT_PROVIDERS). */
@@ -456,6 +457,7 @@ const pauseGuideKeys: Readonly<Record<string, string>> = {
   filesChanged: 'loop.ui.pause.guide.filesChanged',
   guardLost: 'loop.ui.pause.guide.guardLost',
   restoreFailed: 'loop.ui.pause.guide.restoreFailed',
+  accountSwitch: 'loop.ui.pause.guide.accountSwitch',
 };
 
 /**
