@@ -472,14 +472,32 @@ pub(crate) fn facts(host: &Host, snapshot: &AppSnapshot, pane: &str, now: DateTi
     })
 }
 
+/// The sidebar's bots whose pane is in a workspace the phone sees.
+fn seen_bots(snapshot: &AppSnapshot, allowed: Option<&[String]>) -> Vec<SidebarBot> {
+    sidebar_bots(snapshot)
+        .into_iter()
+        .filter(|bot| snapshot.session(&bot.id).is_some_and(|pane| sees(allowed, pane.workspace_id())))
+        .collect()
+}
+
+/// MC-487: the bots the phone sees, each with the `state` `GET /m1/bots` gives it, without the jobs, reports and homes: what a push's
+/// widget summary counts, as the phone counts the bots it is sent.
+pub(crate) fn states(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> Vec<(SidebarBot, &'static str)> {
+    let now = DateTimeOffset::now();
+    seen_bots(snapshot, allowed)
+        .into_iter()
+        .map(|bot| {
+            let state = state_of(bot.asleep, facts(host, snapshot, &bot.id, now).as_ref());
+            (bot, state)
+        })
+        .collect()
+}
+
 /// The bots the phone sees, with their pane's facts and job names; `next` fills their next run (left out of the digest).
 fn bots(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>, next: bool) -> Vec<PhoneBot> {
     let now = DateTimeOffset::now();
     let jobs: Vec<_> = crate::automation::jobs().into_iter().filter(|job| sees(allowed, &job.workspace)).collect();
-    let mut rows: Vec<SidebarBot> = sidebar_bots(snapshot)
-        .into_iter()
-        .filter(|bot| snapshot.session(&bot.id).is_some_and(|pane| sees(allowed, pane.workspace_id())))
-        .collect();
+    let mut rows = seen_bots(snapshot, allowed);
     crate::bot_report::last_reports(host, &mut rows);
     rows.into_iter()
         .map(|mut bot| {

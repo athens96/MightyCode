@@ -1,13 +1,18 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { utf8Encode } from '@/api/relay/crypto';
+import type { MobileSessionSummary } from '@/api/types';
+import { parseBots } from '@/lib/bots';
+import { parseLoops } from '@/lib/loops';
 import {
   appReadings, createWidgetReadings, followPushWidget, parsePushWidget, readingSaver, widgetFromReadings,
   type WidgetReading,
 } from '@/lib/glance/push-widget';
-import { summarize } from '@/lib/glance/model';
+import { hostTasks, summarize } from '@/lib/glance/model';
 import { refreshWidget, type RefreshDeps } from '@/lib/glance/refresh';
 import type { WidgetSnapshot } from '@/lib/glance/widget';
 import { parseAnyPushMessage } from '@/lib/push/message';
-import { host, now, paired, salt, state, usage } from './glance-fixtures';
+import { host, now, pane, paired, salt, state, usage } from './glance-fixtures';
 
 jest.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
 
@@ -150,3 +155,35 @@ describe('pushes after a refresh, and out of order (0.8.7 review)', () => {
   });
 });
 
+
+describe('MC-487: a push counts tasks and waits as the open app does', () => {
+  interface CountCase {
+    name: string;
+    workspaces: string[];
+    sessions: (Partial<MobileSessionSummary> & { id: string })[];
+    bots: unknown[];
+    loops: unknown;
+    expect: { tasks: number; waiting: number };
+  }
+  // The computer's `glance::widget_counts` test reads the same cases (native/tauri/src-tauri/src/glance.rs).
+  const { cases } = JSON.parse(readFileSync(
+    resolve(__dirname, '../../../native/contracts/fixtures/widget-counts-v1.json'), 'utf8')) as { cases: CountCase[] };
+
+  it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    const base = host();
+    const counted = {
+      ...base,
+      state: {
+        ...base.state!,
+        workspaces: c.workspaces.map((id) => ({ id, name: id, path: '/' + id })),
+        sessions: c.sessions.map((s) => pane(s.id, { ...s, terminal: s.kind !== 'claude' })),
+      },
+      bots: parseBots({ bots: c.bots }),
+      loops: parseLoops(c.loops),
+    };
+    const tasks = hostTasks(counted);
+    expect({ tasks: tasks.length, waiting: tasks.filter((t) => t.waiting).length }).toEqual(c.expect);
+    // What the open app keeps as this computer's reading for the widget.
+    expect(appReadings(summarize([counted], now))[base.id]).toMatchObject(c.expect);
+  });
+});

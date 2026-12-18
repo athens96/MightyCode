@@ -63,6 +63,88 @@ fn resolve_named(path: &str, root: &str, line: Option<i32>, search: bool) -> Opt
     Some(Target { relative_path: relative, line: line.filter(|l| *l > 0) })
 }
 
+static LINE_SUFFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?::(\d{1,7})(?::\d{1,7})?|#L(\d{1,7})(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$").expect("regex"));
+
+/// MC-490: an absolute path a reply named (Codex links every file it writes by its full path), as the file it names and the line a
+/// `:12`, `:12:3` or `#L12` suffix asks for; None for a relative path, a web address or a host's `file:` link.
+pub fn absolute_named(path: &str) -> Option<(String, Option<i32>)> {
+    let mut local = result_files::named_path(path)?;
+    let mut line = None;
+    if let Some(found) = LINE_SUFFIX.captures(&local)
+        && let Some(whole) = found.get(0)
+        && whole.start() > 1
+    {
+        line = found.get(1).or(found.get(2)).and_then(|n| line_number(n.as_str())).filter(|n| *n > 0);
+        local.truncate(whole.start());
+    }
+    Path::new(&local).is_absolute().then_some((local, line))
+}
+
+/// Whether `text` names `path` as a whole path (not a longer one it starts): as written, with its spaces percent-encoded, or as a
+/// `file://` link (which holds the path itself).
+pub fn mentions(text: &str, path: &str) -> bool {
+    let encoded = path.replace(' ', "%20");
+    [path, encoded.as_str()]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .any(|wanted| text.match_indices(wanted).any(|(at, _)| !continues_path(&text[at + wanted.len()..])))
+}
+
+/// Whether `rest` carries on the path just before it (`a.html` in `a.html.bak` or `a.html2`), rather than ending it with a
+/// parenthesis, a space, a line suffix or a sentence's full stop.
+fn continues_path(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    match chars.next() {
+        None => false,
+        Some('.') => chars.next().is_some_and(|c| c.is_alphanumeric() || c == '_'),
+        Some(c) => c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '\\' | '%'),
+    }
+}
+
+/// Folders below the home folder whose files are never shown from outside a workspace, whoever named them: keys, tokens and the
+/// app's own data.
+const PRIVATE: [&str; 9] = [
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".config/mightycode",
+    ".mcp-auth",
+    ".netrc",
+    "Library/Keychains",
+    "Library/Application Support/MightyCode",
+    "Library/Cookies",
+];
+
+/// A file outside the pane's folder: the real folder it is in and its name there, which the workspace readers take as a root and a
+/// relative path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outside {
+    pub folder: String,
+    pub name: String,
+}
+
+/// MC-490: `local` (an absolute path [`absolute_named`] read) when it is an existing regular file the reference bubble and the
+/// answer's tiles may show from outside the pane's folder: never under `home`'s [`PRIVATE`] folders, never in the home or root
+/// folder itself (an HTML page's frame serves its folder). The caller has checked the pane's own transcript names it.
+pub fn outside_file(local: &str, home: Option<&Path>) -> Option<Outside> {
+    let real = workspace_files::real_path(Path::new(local))?;
+    if !std::fs::metadata(&real).ok()?.is_file() {
+        return None;
+    }
+    let folder = real.parent()?;
+    let real_home = home.and_then(workspace_files::real_path);
+    if folder.parent().is_none() || real_home.as_deref() == Some(folder) {
+        return None;
+    }
+    if let Some(home) = real_home.as_deref()
+        && PRIVATE.iter().any(|private| real.starts_with(home.join(private)))
+    {
+        return None;
+    }
+    Some(Outside { folder: folder.to_string_lossy().into_owned(), name: real.file_name()?.to_string_lossy().into_owned() })
+}
+
 /// Folders never searched for a file a reply named: tools' caches, dependencies and build output (hidden folders too).
 const SKIPPED: [&str; 12] =
     ["node_modules", "target", "dist", "build", "venv", "__pycache__", "Pods", "DerivedData", "coverage", "obj", "out", "vendor"];
@@ -248,5 +330,67 @@ mod ending_tests {
         assert!(resolve("src/other/Missing.tsx", &root.to_string_lossy(), None).is_none());
         assert!(resolve("../outside.tsx", &root.to_string_lossy(), None).is_none());
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod outside_tests {
+    use super::*;
+
+    #[test]
+    fn an_absolute_link_names_its_file_and_the_line_any_suffix_asks_for() {
+        let named = |s: &str| absolute_named(s);
+        assert_eq!(named("/tmp/a/index.html"), Some(("/tmp/a/index.html".into(), None)));
+        assert_eq!(named("/tmp/a/main.rs:218"), Some(("/tmp/a/main.rs".into(), Some(218))));
+        assert_eq!(named("/tmp/a/main.rs:12:3"), Some(("/tmp/a/main.rs".into(), Some(12))));
+        assert_eq!(named("/tmp/a/main.rs#L12"), Some(("/tmp/a/main.rs".into(), Some(12))));
+        assert_eq!(named("/tmp/a/main.rs#L12-L20"), Some(("/tmp/a/main.rs".into(), Some(12))));
+        assert_eq!(named("/tmp/a/main.rs:0"), Some(("/tmp/a/main.rs".into(), None)));
+        assert_eq!(named("file:///tmp/a/b.png"), Some(("/tmp/a/b.png".into(), None)));
+        assert_eq!(named("src/main.rs:12"), None);
+        assert_eq!(named("https://example.com/a.html"), None);
+    }
+
+    #[test]
+    fn a_transcript_names_a_path_only_where_the_path_ends() {
+        let text = "보세요: [시안](/tmp/mock/index.html). 그리고 `/tmp/mock/a b.png`, /tmp/mock/c%20d.png 도.";
+        assert!(mentions(text, "/tmp/mock/index.html"));
+        assert!(mentions(text, "/tmp/mock/a b.png"));
+        assert!(mentions(text, "/tmp/mock/c d.png"));
+        assert!(!mentions(text, "/tmp/mock/index.htm"));
+        assert!(!mentions(text, "/tmp/mock"));
+        assert!(!mentions("/tmp/mock/index.html.bak", "/tmp/mock/index.html"));
+        assert!(!mentions("/tmp/mock/index.html-old", "/tmp/mock/index.html"));
+        assert!(mentions("(/tmp/mock/index.html)", "/tmp/mock/index.html"));
+        assert!(mentions("/tmp/mock/index.html:12", "/tmp/mock/index.html"));
+        assert!(!mentions("anything", ""));
+    }
+
+    #[test]
+    fn only_an_existing_file_outside_home_and_its_private_folders_is_offered() {
+        let base = std::env::temp_dir().join(format!("mc-outside-{}", mighty_core::wire::new_id()));
+        let home = base.join("home");
+        let mock = home.join("work/mockups");
+        std::fs::create_dir_all(&mock).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(mock.join("index.html"), "<p>시안</p>").unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), "key").unwrap();
+        std::fs::write(home.join("notes.txt"), "home").unwrap();
+        let outside = |p: &std::path::Path| outside_file(&p.to_string_lossy(), Some(&home));
+        let real_mock = workspace_files::real_path(&mock).unwrap();
+        assert_eq!(
+            outside(&mock.join("index.html")),
+            Some(Outside { folder: real_mock.to_string_lossy().into_owned(), name: "index.html".into() })
+        );
+        assert_eq!(outside(&mock), None, "a folder is not a file");
+        assert_eq!(outside(&mock.join("missing.html")), None);
+        assert_eq!(outside(&home.join(".ssh/id_ed25519")), None, "never a private folder");
+        assert_eq!(outside(&home.join("notes.txt")), None, "never the home folder itself");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join(".ssh/id_ed25519"), mock.join("link.txt")).unwrap();
+            assert_eq!(outside(&mock.join("link.txt")), None, "a link is judged by the file it reaches");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
