@@ -286,6 +286,31 @@ mod tests {
         assert!(!client_id("abcdefghijklmnopqrstu") && !client_id("abcdefghijklmnopqrstuv\n\n") && !client_id("abcdefghijklmnopqrst.v"));
     }
 
+    /// A signature made outside this crate (OpenSSL, through Python's `cryptography`), so a p256 or ecdsa update that changes what
+    /// verifies shows here: the phones' Keystore and Secure Enclave, like C#'s ECDsa, leave S high about half the time.
+    #[test]
+    fn a_fixed_der_vector_verifies_with_high_and_low_s() {
+        let hex = |s: &str| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
+        let key = hex(concat!(
+            "04bd7c73b88b2e9b4ceda62022b2da8be13193a5b56edc26e7df7842e24cd0b5eb",
+            "0605ada7bda83ac6a2b80d7e314040fa47ff16b83bac85cedb014451bb7ce71a"
+        ));
+        let high = hex(concat!(
+            "3046022100e15d7edc269f9755bccadca06978a36aad995f1f9ace4a61c1155ac8b596f622",
+            "022100eeda4981da733513228695b24464fdb4b5b244f8f168d92233efae8ba7d0b40e"
+        ));
+        let low = hex(concat!(
+            "3045022100cdb38f1ff6fa4fe4fd6d382119abcbaf9812e1cb3f979b4757b71f0cda7ca163",
+            "022067ec9582d5c9f91ef7f65e0623da5dd8595ee5203b3e722fc2b1fcf114c98217"
+        ));
+        let message = b"mighty-p256-interop-vector";
+        assert!(valid_key(&key));
+        assert!(verify(message, &high, &key), "high S");
+        assert!(verify(message, &low, &key), "low S");
+        assert!(!verify(b"mighty-p256-interop-vectoR", &high, &key));
+        assert!(!verify(message, &high[..high.len() - 1], &key));
+    }
+
     #[test]
     fn a_fingerprint_is_four_groups_of_upper_case_hex() {
         let print = fingerprint(b"key");
