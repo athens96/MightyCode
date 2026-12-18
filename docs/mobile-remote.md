@@ -786,11 +786,17 @@ MobilePushMessage {
   hostId, hostName, workspace, title, summary, sessionId,   // hostName·workspace·title 80자, summary 200자(유니코드 스칼라), summary는 한 줄
   permission?: { requestId, runId, buttons: "claude" | "antigravity" | "antigravityOnce" | "none" },  // kind가 permission일 때만
   changes?: { count, files: [..] }, // kind가 completed·failed이고 바뀐 파일을 알 때만(MC-284)
+  widget?: { ..GlanceUsage, tasks, waiting },  // 홈 화면 위젯의 요약(MC-433), 자리가 남을 때만
   at                              // ISO 8601 UTC, 초 단위
 }
 ```
 
 인코딩한 평문이 2048바이트를 넘으면(제어 문자는 6바이트로 이스케이프된다) `changes`를 빼고, 그래도 넘으면 `summary`를 비워 보내고, 비워도 넘으면 그 푸시를 건너뛴다(로그에는 id만).
+
+**`widget`(MC-433).** 앱이 닫혀 있어도 휴대폰의 홈 화면 위젯이 따라오도록, 모든 알림과 진행 알림(`progress`)에 이 컴퓨터의 요약을 싣는다. 메시지와 함께 봉인되므로 릴레이는 읽지 못한다.
+- 내용은 그 휴대폰이 `GET /m1/glance`로 받는 것과 같다(휴대폰에서 볼 워크스페이스, 한도는 휴대폰에 공유할 때만): `version`, `day`, `timeZone`, `todayUntil`, `measuredAt`, 비용이 큰 순서의 `models`, `quotaState`, `quotas`(5시간 한도 중 가장 많이 쓴 것, 그다음 다른 제공자 것 순), `weekCostUsd`. 여기에 그 워크스페이스의 에이전트 창 가운데 실행 중이거나 사람을 기다리는 수 `tasks`와 그중 기다리는 수 `waiting`을 더한다. 작업 이름이나 요청 내용은 싣지 않는다.
+- 메시지 자신의 글이 먼저다. 위의 규칙으로 줄인 평문에 모델 6개·한도 4개짜리를 넣어 2048바이트를 넘으면 2개·2개짜리를, 그래도 넘으면 싣지 않는다. 알림은 보낼 때마다 새로 읽고, 진행 알림은 30초 안에 읽은 것을 다시 쓴다.
+- 휴대폰(`mobile/src/lib/glance/push-widget.ts`)은 글랜스와 같은 검사를 하고 컴퓨터마다 키체인에 둔다. 앱이 백그라운드이면 15분 안에 받은 컴퓨터들의 요약을 앱처럼 합쳐 위젯을 다시 그린다(그 컴퓨터들만 연결된 것으로 센다, 작업 목록 대신 수만). 열린 앱이 읽은 요약도 같은 곳에 두므로 한 컴퓨터의 푸시가 다른 컴퓨터를 빼지 않는다. 그 알림을 끈 종류나 음소거한 워크스페이스의 푸시도 위젯은 따른다. iOS는 백그라운드 깨우기를 줄이고, 앱을 밀어 닫으면 깨우지 않는다.
 
 **`changes`(MC-284).** 완료·실패 알림에 그 실행이 바꾼 파일을 싣는다. 휴대폰은 결과 줄 아래에 바뀐 파일을 보인다(MC-283).
 - `count`는 바뀐 파일 수(1~9999), `files`는 그중 앞의 최대 3개다. 각 항목은 저장소 맨 위 폴더에서 본 경로(`/`로 구분)이고, 유니코드 스칼라 60개를 넘으면 앞쪽 폴더를 통째로 덜어 `…/`를 붙인다(파일 이름이 중요하므로 끝을 남긴다: `…/src/features/Login.tsx`). 파일 이름만으로도 넘으면 `…`와 끝 59자다.
