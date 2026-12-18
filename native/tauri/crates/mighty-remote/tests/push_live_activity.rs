@@ -378,3 +378,58 @@ async fn a_phone_without_the_live_activity_kind_gets_no_live_activity_update() {
     hub.dispose();
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// MC-433 (0.8.7 review): the `stopped` live update that closes a run's card reads the widget summary afresh; one read
+/// up to 30 s earlier, while the run was going, would tell a phone with the app closed that the task still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stopped_update_carries_a_fresh_widget_summary() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let directory = temp("stopped-widget");
+    let (identity, client, token) = paired(&directory);
+    let transport = Arc::new(Recording::default());
+    let clock = Arc::new(Mutex::new(NOW));
+    let clock_ref = clock.clone();
+    let seams = PushSeams {
+        transport: transport.clone(),
+        retry_delays: vec![],
+        wait: Arc::new(|_| Box::pin(async {})),
+        clock: Arc::new(move || *clock_ref.lock().unwrap()),
+        relay: Arc::new(|| "wss://relay.example.invalid".to_string()),
+        remote_on: Arc::new(|| true),
+    };
+    let hub = PushHub::new(identity.clone(), "Test Mac", seams);
+    let handle = "h".repeat(43);
+    assert_eq!(hub.register(&client, &handle, &[PROGRESS.to_string()]), PushRegistrationResult::Saved);
+    let running = Arc::new(AtomicU32::new(0));
+    let reads = running.clone();
+    hub.set_widget_summary(Some(Arc::new(move || {
+        let n = reads.load(Ordering::SeqCst);
+        vec![format!("{{\"version\":1,\"tasks\":{n},\"waiting\":0}}")]
+    })));
+    async fn observe(hub: &Arc<PushHub>, snapshots: &[LiveProgressSnapshot]) {
+        for handle in hub.observe_progress(snapshots) {
+            handle.await.unwrap();
+        }
+    }
+    observe(&hub, &[snapshot("pane-1", "idle", 0)]).await;
+    *clock.lock().unwrap() += 6_000;
+    running.store(1, Ordering::SeqCst);
+    observe(&hub, &[snapshot("pane-1", "running", 30)]).await;
+    // The run ends 20 s later; the app's summary now counts nothing running.
+    *clock.lock().unwrap() += 20_000;
+    running.store(0, Ordering::SeqCst);
+    observe(&hub, &[snapshot("pane-1", "idle", 0)]).await;
+    let key = seal::key(&hash(&token), &client).unwrap();
+    let sent: Vec<Value> = transport
+        .pushes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| serde_json::from_slice(&seal::open(&r.payload, &key, &r.handle).unwrap()).unwrap())
+        .collect();
+    let last = sent.last().expect("a stopped update");
+    assert_eq!(last["progress"]["phase"], PHASE_STOPPED);
+    assert_eq!(last["widget"]["tasks"], 0, "the stopped update should say nothing runs any more");
+    hub.dispose();
+    let _ = std::fs::remove_dir_all(&directory);
+}

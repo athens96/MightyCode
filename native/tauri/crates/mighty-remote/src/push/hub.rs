@@ -648,7 +648,10 @@ impl PushHub {
             viewing.retain(|_, view| view.until_ms > now);
             viewing.clone()
         };
-        let summary = self.widget_summary(now, true).await;
+        // A `stopped` closes a run: the summary it carries is read afresh, as an alert's is, or a phone with the app closed
+        // keeps counting the run that just ended.
+        let closes = messages.iter().any(|message| message.progress.phase == "stopped");
+        let summary = self.widget_summary(now, !closes).await;
         let mut deliveries = tokio::task::JoinSet::new();
         for message in &messages {
             let Some(plaintext) = message.encoded_for_push() else {
