@@ -882,7 +882,7 @@ async fn answer_to(host: &Arc<Host>, pane: &str, id: &str) -> Value {
     let _ = tauri::async_runtime::spawn_blocking(move || crate::bodies::ensure(&loader, &[loading.as_str()])).await;
     let Some(turn) = turn_now(host, pane, id) else { return json!({ "status": "gone", "request": id }) };
     let locale = host.locale;
-    let (status, words) = match turn {
+    let (status, words, cost) = match turn {
         Turn::Queued => {
             return json!({ "status": "queued", "answer": "", "cut": false, "request": id, "message": locale.get("bot.answer.queued") });
         }
@@ -894,7 +894,12 @@ async fn answer_to(host: &Arc<Host>, pane: &str, id: &str) -> Value {
             let view = host.view();
             let logs = view.snapshot.session(pane).map(|s| s.logs()).unwrap_or_default();
             match locate(logs, &entry) {
-                Some(Turn::Found { from, to, latest, .. }) => (if latest { status } else { "done" }, answer_of(&logs[from..to])),
+                Some(Turn::Found { from, to, latest, .. }) => {
+                    let status = if latest { status } else { "done" };
+                    // MC-492: what this request's own run cost, once it ended and the agent said (never another request's).
+                    let cost = (status != "running").then(|| crate::request_cost::of_entry(host, pane, &entry)).flatten();
+                    (status, answer_of(&logs[from..to]), cost)
+                }
                 _ => {
                     let message = locale.get("bot.answer.unconfirmed");
                     return json!({ "status": "unconfirmed", "answer": "", "cut": false, "request": id, "message": message });
@@ -905,7 +910,11 @@ async fn answer_to(host: &Arc<Host>, pane: &str, id: &str) -> Value {
     let words = crate::git_workbench::redact_secret_text(&words);
     let cut = words.chars().count() > ANSWER_LIMIT;
     let words: String = words.chars().take(ANSWER_LIMIT).collect();
-    json!({ "status": status, "answer": words, "cut": cut, "request": id })
+    let mut answer = json!({ "status": status, "answer": words, "cut": cut, "request": id });
+    if let Some(cost) = cost {
+        answer["costUsd"] = json!(cost);
+    }
+    answer
 }
 
 /// The pane of the bot `handle`, when the agent in pane `caller` may ask it now.

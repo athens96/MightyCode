@@ -123,6 +123,7 @@ mod quick_bot;
 mod release_review_072_tests;
 mod remote;
 mod repo_tasks;
+mod request_cost;
 mod research;
 mod retention_gc;
 mod review;

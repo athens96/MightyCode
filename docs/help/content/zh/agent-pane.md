@@ -217,7 +217,7 @@ mighty bot run @pr-keeper --job daily # 立即运行机器人的计划或触发�
 - **调用方法**：用 `@名字` 代替窗格 id。
   - `mighty agent send @reviewer "看看 PR 12"`、`mighty agent wait @reviewer --until done`、`mighty pane read @reviewer`
   - 计划任务的 heartbeat：`pane: "@reviewer"`。可以调用其他工作区的机器人；没有该名字的机器人时不会新建窗格，而是记录为失败。
-  - 其他代理（Claude、Codex 窗格）：mighty-terminal 工具 `list_bots`、`ask_bot`、`bot_answer`。`ask_bot` 发送后立即返回；`bot_answer` 返回状态和最后的回答（隐去机密；`wait: true` 时最多等待 20 秒）。
+  - 其他代理（Claude、Codex 窗格）：mighty-terminal 工具 `list_bots`、`ask_bot`、`bot_answer`。`ask_bot` 发送后立即返回；`bot_answer` 返回状态和最后的回答（隐去机密；`wait: true` 时最多等待 20 秒）。 请求完成且代理报告了费用时，`bot_answer` 还会返回该请求那次运行的费用（`costUsd`）。不会混入其他请求的费用，费用未知时不返回。
 - **安全规则**
   - 请求始终按机器人窗格自己的设置和权限运行。调用方无法扩大权限。
   - 机器人不能向自己发送请求；正在处理其他机器人交给它的请求时，也不能调用机器人（只能调用一层）。被拒绝时，`ask_bot` 会在 `refused` 中返回原因。

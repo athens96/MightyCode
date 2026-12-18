@@ -217,7 +217,7 @@ mighty bot run @pr-keeper --job daily # ボットのスケジュールやトリ�
 - **呼び出し方**：ペイン ID の代わりに `@名前` を使います。
   - `mighty agent send @reviewer "PR 12 を見て"`、`mighty agent wait @reviewer --until done`、`mighty pane read @reviewer`
   - スケジュールの heartbeat：`pane: "@reviewer"`。ほかのワークスペースのボットも呼べます。その名前のボットがない場合は新しいペインを作らず、失敗として記録します。
-  - ほかのエージェント（Claude、Codex のペイン）：mighty-terminal のツール `list_bots`、`ask_bot`、`bot_answer`。`ask_bot` は送ってすぐ戻り、`bot_answer` が状態と最後の答えを返します（秘密の値は伏せる。`wait: true` なら最大 20 秒待つ）。
+  - ほかのエージェント（Claude、Codex のペイン）：mighty-terminal のツール `list_bots`、`ask_bot`、`bot_answer`。`ask_bot` は送ってすぐ戻り、`bot_answer` が状態と最後の答えを返します（秘密の値は伏せる。`wait: true` なら最大 20 秒待つ）。 頼んだ仕事が終わり、エージェントが費用を報告していれば、`bot_answer` はその依頼の実行費用（`costUsd`）も返します。ほかの依頼の費用は混ぜず、わからないときは返しません。
 - **安全のルール**
   - リクエストはいつもボットペイン自身の設定と権限で実行されます。呼び出す側が権限を広げることはできません。
   - ボットは自分自身にリクエストできず、ほかのボットから頼まれたリクエストを処理している間はボットを呼べません（一段階まで）。断られた `ask_bot` は `refused` に理由を返します。

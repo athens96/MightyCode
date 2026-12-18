@@ -748,6 +748,22 @@ fn store_digest(store: &Store) -> String {
     format!("{}\u{1f}{:016x}", store.reports.len(), hash.finish())
 }
 
+/// MC-492: the run `run` of a bot's pane cost `cost`: a report of it that is no schedule's or trigger's run (those take their record's
+/// cost) and says no cost yet shows it, so a request's report carries its own run's cost, never another's.
+pub fn run_cost(host: &Arc<Host>, run: &str, cost: f64) {
+    let changed = with_store(host, |store| {
+        let mut changed = false;
+        for report in store.reports.iter_mut().filter(|r| r.run.as_deref() == Some(run) && r.record.is_none() && r.cost_usd.is_none()) {
+            report.cost_usd = Some(cost);
+            changed = true;
+        }
+        (changed, changed)
+    });
+    if changed {
+        host.schedule();
+    }
+}
+
 /// The report `id`, if it is kept.
 pub fn find(host: &Host, id: &str) -> Option<Report> {
     with_store(host, |store| (store.reports.iter().find(|r| r.id == id).cloned(), false))

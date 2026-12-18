@@ -217,7 +217,7 @@ mighty bot run @pr-keeper --job daily # run a bot's schedule or trigger now
 - **Calling it**: use `@name` in place of a pane id.
   - `mighty agent send @reviewer "look at PR 12"`, `mighty agent wait @reviewer --until done`, `mighty pane read @reviewer`
   - A schedule's heartbeat: `pane: "@reviewer"`. It can call a bot in another workspace; when no bot has that name, no new pane is made and the run is recorded as failed.
-  - Other agents (Claude and Codex panes): the mighty-terminal tools `list_bots`, `ask_bot` and `bot_answer`. `ask_bot` sends and returns at once; `bot_answer` returns the state and the last answer (secrets redacted; with `wait: true` it waits up to 20 seconds).
+  - Other agents (Claude and Codex panes): the mighty-terminal tools `list_bots`, `ask_bot` and `bot_answer`. `ask_bot` sends and returns at once; `bot_answer` returns the state and the last answer (secrets redacted; with `wait: true` it waits up to 20 seconds). Once the request has finished and the agent reported a cost, `bot_answer` also returns what that request's run cost (`costUsd`). It never mixes in another request's cost and leaves it out when the cost is unknown.
 - **Safety rules**
   - A request always runs with the bot pane's own settings and permissions. The caller cannot widen them.
   - A bot cannot ask itself, and while working on a request another bot sent it cannot ask a bot (one level deep). A refused `ask_bot` returns the reason in `refused`.

@@ -217,7 +217,7 @@ mighty bot run @콩이 --job 아침       # 그 봇의 예약·트리거를 지�
 - **부르는 방법**: 창 id 대신 `@이름`을 씁니다.
   - `mighty agent send @리뷰어 "PR 12 봐 줘"`, `mighty agent wait @리뷰어 --until done`, `mighty pane read @리뷰어`
   - 예약의 heartbeat: `pane: "@리뷰어"`. 다른 워크스페이스의 봇도 부를 수 있고, 그 이름의 봇이 없으면 새 창을 만들지 않고 실패로 기록합니다.
-  - 다른 에이전트(Claude, Codex 창): mighty-terminal 도구 `list_bots`, `ask_bot`, `bot_answer`. `ask_bot`은 보내고 바로 돌아오고, `bot_answer`가 상태와 마지막 답을 돌려줍니다(비밀값은 가림, `wait: true`면 최대 20초 기다림).
+  - 다른 에이전트(Claude, Codex 창): mighty-terminal 도구 `list_bots`, `ask_bot`, `bot_answer`. `ask_bot`은 보내고 바로 돌아오고, `bot_answer`가 상태와 마지막 답을 돌려줍니다(비밀값은 가림, `wait: true`면 최대 20초 기다림). 요청한 일이 끝났고 에이전트가 비용을 알려 주었으면 `bot_answer`가 그 요청의 실행 비용(`costUsd`)도 돌려줍니다. 다른 요청의 비용은 섞지 않고, 알 수 없으면 비웁니다.
 - **안전 규칙**
   - 요청은 언제나 봇 창의 설정과 권한으로 실행됩니다. 부르는 쪽이 권한을 넓힐 수 없습니다.
   - 봇은 자기 자신에게 요청할 수 없고, 다른 봇이 맡긴 요청을 처리하는 동안에는 봇을 부를 수 없습니다(한 단계까지만 부름). 거절되면 `ask_bot`이 `refused`에 이유를 돌려줍니다.

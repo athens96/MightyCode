@@ -403,6 +403,8 @@ impl Runs {
                     crate::accounts::on_request_starting(&pump, request);
                     crate::usage_limit::on_request_starting(&pump, request);
                     crate::bot_snapshot::on_request_starting(&pump, request);
+                    // MC-492: the request this run starts as, so what it costs stays that request's.
+                    crate::request_cost::on_request_starting(&pump, request);
                     crate::automation::folder::on_bot_run_started(&pump, &request.session_id);
                 }
                 pump.service_event(event);
@@ -426,6 +428,8 @@ impl Runs {
                             // MC-90: the 알림 함's notice of the run, read before the automation bus settles a schedule's record.
                             crate::notices::on_run_ended(&pump, session, ended);
                             let cost = crate::usage_report::on_run_finished(&pump, session);
+                            // MC-492: what it cost, kept under the request it started as.
+                            crate::request_cost::on_run_finished(&pump, session, cost);
                             crate::control::run_finished(&pump, session, ended, cost);
                             // MC-118 / MC-227: a loop's turn ended (its checks replace the verification gate, and usage limits either
                             // switch the loop pane's agent in-place or pause the loop cleanly); else MC-48's gate.
