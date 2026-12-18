@@ -26,6 +26,12 @@ by provider and model for the same day and time zone, until `todayUntil`.
 The examples total 128,000 tokens across three models, including 39,000
 Sonnet tokens. Showing just the first host yields 100,000 tokens.
 
+The summary a push carries for the phone's widget adds `tasks` and `waiting`
+(MC-433). The computer counts them as the open app does (MC-487): a pane at
+work or waiting for the user, a bot that works or needs you, a running or
+paused loop, each pane once (a loop before its bot, a bot before its pane).
+[The cases](fixtures/widget-counts-v1.json) give the same counts on both sides.
+
 The independent account usage windows require explicit sharing for each
 audience (phones and computers). `private` and `unavailable` carry no rows.
 With `shared`, keep each source's latest percentage per provider, group and
