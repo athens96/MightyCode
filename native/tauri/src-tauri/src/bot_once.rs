@@ -825,8 +825,10 @@ mod tests {
         let l = Locale::new("ko");
         let mut d = draft("2026-12-18 18:00");
         d.answer(&Answers::default(), chrono::NaiveDateTime::default(), &LocalZone).unwrap();
-        let mut record = OnceRecord::of(&d, "w:app:t:once-abcdef12", Utc::now());
-        record.looked(Utc::now(), 60);
+        // A fixed clock before its end (the 18th), so the test reads the same whatever day it runs.
+        let asked = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z").unwrap().with_timezone(&Utc);
+        let mut record = OnceRecord::of(&d, "w:app:t:once-abcdef12", asked);
+        record.looked(asked, 60);
         let card = waiting_card(&l, &record, OnceStatus::Watching, Some("HTTP 500".into()), true);
         assert_eq!(card["status"], "watching");
         assert!(card["why"].is_null(), "a reason only when it could not check");
@@ -835,7 +837,7 @@ mod tests {
         assert_eq!(card["untilWords"], "12월 18일 금요일 오후 6시");
         let unreachable = waiting_card(&l, &record, OnceStatus::Unreachable, Some("HTTP 500".into()), true);
         assert_eq!(unreachable["why"], "HTTP 500");
-        record.arrive("h", "Sign-up open", None, "web:swim", Utc::now(), false, &LocalZone);
+        record.arrive("h", "Sign-up open", None, "web:swim", asked + chrono::Duration::hours(2), false, &LocalZone);
         let met = waiting_card(&l, &record, OnceStatus::Met, None, false);
         assert_eq!(met["status"], "met");
         assert!(met["nextCheck"].is_null(), "an ended request looks no more");
