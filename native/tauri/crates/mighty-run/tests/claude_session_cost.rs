@@ -39,3 +39,26 @@ fn the_cost_the_mods_reported_is_not_overridden_by_a_result() {
     let last = seen.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last.cost_usd, Some(3.0));
 }
+
+fn mod_cost(sequence: i64, cost: f64) -> serde_json::Value {
+    json!({"event":"session.usage","claudeSessionId":"s1","sequence":sequence,
+        "usage":{"provider":"claude","tokenScope":"session","providerSessionId":"s1","source":"claude.mods","costUSD":cost,"costScope":"session","updatedAt":"2026-12-18T00:00:00Z"}})
+}
+
+// MC-474: the mods and the `result` report the same running total (Claude Code 2.1.352 restores it when a session resumes and
+// both read it), but the mods post on their own: the highest reading of the run stands, whichever came first.
+#[test]
+fn the_run_ends_on_the_highest_session_cost_either_source_reported() {
+    let (mut t, seen) = tracker();
+    t.consume(&json!({"type":"system","subtype":"init","session_id":"s1","model":"claude-opus-5-5"}));
+    t.consume_mod(&mod_cost(1, 5_300.0));
+    t.consume(&result(5_306.99, 3000));
+    assert_eq!(seen.lock().unwrap().last().unwrap().cost_usd, Some(5_306.99));
+    // A late post with the reading from before the turn does not take it back.
+    t.consume_mod(&mod_cost(2, 5_300.5));
+    assert_eq!(seen.lock().unwrap().last().unwrap().cost_usd, Some(5_306.99));
+    // A steered follow-up grows it again, from either source.
+    t.consume_mod(&mod_cost(3, 5_310.0));
+    assert_eq!(seen.lock().unwrap().last().unwrap().cost_usd, Some(5_310.0));
+    assert_eq!(seen.lock().unwrap().last().unwrap().cost_scope.as_deref(), Some("session"));
+}
