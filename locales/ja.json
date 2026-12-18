@@ -5050,6 +5050,7 @@
   "bot.error.taken": "@{handle} はすでに別のペインの名前です。",
   "bot.error.instructions": "指示は 16 KB までです。",
   "bot.ask.noBot": "@{handle} というボットはありません。list_bots で一覧を確認してください。",
+  "bot.ask.noBotJobsRemoved": "@{handle} というボットはありません。ボットのウィンドウが閉じられたため、このボットのスケジュールとトリガーを削除しました。",
   "bot.ask.fromBot": "ほかのボットから頼まれたリクエストを処理している間は、ボットにリクエストできません。",
   "bot.ask.itself": "ボットは自分自身にリクエストできません。",
   "bot.answer.queued": "この依頼はボットの待ち行列で順番を待っています。送り直さず、後で bot_answer で確かめてください。",

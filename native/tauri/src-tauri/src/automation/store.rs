@@ -45,6 +45,31 @@ pub struct WorkspaceJobs {
     pub triggers: Vec<TriggerSpec>,
 }
 
+impl WorkspaceJobs {
+    /// MC-483: the schedules and triggers that call the bot `key` (as [`mighty_core::model::PaneBot::key`]) taken out, their names
+    /// returned (`true` for a trigger).
+    pub fn drop_bot(&mut self, key: &str) -> Vec<(bool, String)> {
+        let calls =
+            |action: &mighty_core::automation::spec::Action| action.bot().is_some_and(|b| mighty_core::model::PaneBot::key(&b) == key);
+        let mut dropped = Vec::new();
+        self.schedules.retain(|s| {
+            let gone = calls(&s.action);
+            if gone {
+                dropped.push((false, s.name.clone()));
+            }
+            !gone
+        });
+        self.triggers.retain(|t| {
+            let gone = calls(&t.action);
+            if gone {
+                dropped.push((true, t.name.clone()));
+            }
+            !gone
+        });
+        dropped
+    }
+}
+
 /// The webhook listener: off until turned on, on 127.0.0.1 only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listener {
@@ -285,5 +310,42 @@ mod chosen_skips_tests {
         assert!(back.chosen_skips.contains("rec-1"));
         let older: State = serde_json::from_str("{}").unwrap();
         assert!(older.chosen_skips.is_empty());
+    }
+
+    /// MC-483: a closed bot's schedules and triggers go with it (its name in any case or form); jobs to other bots, to a titled
+    /// pane and that open a new pane stay.
+    #[test]
+    fn a_closed_bots_jobs_are_dropped_and_others_kept() {
+        use mighty_core::automation::spec::{Action, FireMode, TriggerSource};
+        let heartbeat = |pane: &str| Action { prompt: "p".into(), mode: FireMode::Heartbeat, pane: Some(pane.into()), ..Action::default() };
+        let schedule = |name: &str, action: Action| ScheduleSpec {
+            name: name.into(),
+            cron: Some("*/5 9-18 * * 1-5".into()),
+            enabled: true,
+            action,
+            ..ScheduleSpec::default()
+        };
+        let mut jobs = WorkspaceJobs {
+            schedules: vec![
+                schedule("라떼-schedule-1", heartbeat("@라떼")),
+                schedule("mocha", heartbeat("@모카")),
+                schedule("titled", heartbeat("라떼")),
+                schedule("fresh", Action { prompt: "p".into(), ..Action::default() }),
+            ],
+            triggers: vec![TriggerSpec {
+                name: "hook".into(),
+                on: TriggerSource::webhook(),
+                enabled: true,
+                conditions: vec![],
+                action: heartbeat(" @라떼 "),
+                policy: Default::default(),
+            }],
+        };
+        let dropped = jobs.drop_bot(&mighty_core::model::PaneBot::key("@라떼"));
+        assert_eq!(dropped, vec![(false, "라떼-schedule-1".to_string()), (true, "hook".to_string())]);
+        let left: Vec<&str> = jobs.schedules.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(left, ["mocha", "titled", "fresh"]);
+        assert!(jobs.triggers.is_empty());
+        assert!(jobs.drop_bot(&mighty_core::model::PaneBot::key("라떼")).is_empty(), "nothing left to drop");
     }
 }

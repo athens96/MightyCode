@@ -5050,6 +5050,7 @@
   "bot.error.taken": "@{handle} 已被另一个窗格使用。",
   "bot.error.instructions": "说明最多 16 KB。",
   "bot.ask.noBot": "没有名为 @{handle} 的机器人。请用 list_bots 查看机器人列表。",
+  "bot.ask.noBotJobsRemoved": "没有名为 @{handle} 的机器人。机器人窗口已关闭，因此已删除它的计划和触发器。",
   "bot.ask.fromBot": "正在处理其他机器人请求时，不能向机器人发送请求。",
   "bot.ask.itself": "机器人不能向自己发送请求。",
   "bot.answer.queued": "这个请求正在机器人的队列中排队。请勿重复发送，稍后用 bot_answer 查看。",
