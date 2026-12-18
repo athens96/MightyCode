@@ -25,6 +25,7 @@ use crate::push::planner::{Planner, PushPane};
 use crate::push::progress::{self, LiveProgressMessage, LiveProgressPlanner, LiveProgressSnapshot};
 use crate::push::recipients::{self, VIEWING_WINDOW, Viewing};
 use crate::push::seal;
+use crate::push::widget::{self, WidgetSummary};
 use crate::push::transport::{
     HttpPushTransport, LiveActivitySendRequest, PushOutcome, PushSendRequest, PushStatus, PushTransport, live_uri, send_uri,
 };
@@ -45,6 +46,8 @@ pub const PROGRESS_SEND_CEILING: usize = 90;
 /// While a run is live the hub looks at the panes this often even when nothing was reported, so a held-back update and the
 /// heartbeat still go out.
 pub const PROGRESS_RECHECK_MS: i64 = 5_000;
+/// MC-433: how long live updates reuse the widget summary they last carried (an alert always reads it afresh).
+pub const WIDGET_REUSE_MS: i64 = 30_000;
 
 /// What the hub reads at an observation (C#'s `MobilePushPane.Project` over `DesktopService`, and `SignInLost`).
 pub trait PushSource {
@@ -138,6 +141,9 @@ pub struct PushHub {
     /// True once disposed: nothing is sent or tried again after that.
     stopping: watch::Sender<bool>,
     rotation: Mutex<Option<RotationSubscription>>,
+    /// MC-433: the app's widget summary for the phones, and the one live updates last carried (when, what).
+    widget: RwLock<Option<WidgetSummary>>,
+    widget_read: Mutex<Option<(i64, Arc<Vec<String>>)>>,
 }
 
 /// Whether a delivery is tried again when the relay cannot take it, and which budget its retries count against.
@@ -227,6 +233,8 @@ impl PushHub {
             moved: AtomicBool::new(true),
             stopping: watch::channel(false).0,
             rotation: Mutex::new(None),
+            widget: RwLock::new(None),
+            widget_read: Mutex::new(None),
         });
         let weak: Weak<PushHub> = Arc::downgrade(&hub);
         let subscription = identity.on_rotated(move |device| {
@@ -245,6 +253,27 @@ impl PushHub {
 
     fn seams(&self) -> PushSeams {
         self.seams.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// MC-433: how the app reads the widget summary every alert and live update carries; None: they carry none.
+    pub fn set_widget_summary(&self, summary: Option<WidgetSummary>) {
+        *self.widget.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = summary;
+        lock(&self.widget_read).take();
+    }
+
+    /// The widget summary's encodings, read off the async workers (it may read the usage ledger); a live update reuses one
+    /// read in the last [`WIDGET_REUSE_MS`].
+    async fn widget_summary(&self, now: i64, reuse: bool) -> Arc<Vec<String>> {
+        let kept = lock(&self.widget_read).clone();
+        if reuse && let Some((at, read)) = kept && (0..WIDGET_REUSE_MS).contains(&(now - at)) {
+            return read;
+        }
+        let Some(summary) = self.widget.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() else {
+            return Arc::new(vec![]);
+        };
+        let read = Arc::new(tokio::task::spawn_blocking(move || summary()).await.unwrap_or_default());
+        *lock(&self.widget_read) = Some((now, read.clone()));
+        read
     }
 
     /// Replaces the seams (the checks).
@@ -577,12 +606,14 @@ impl PushHub {
             viewing.retain(|_, view| view.until_ms > now);
             viewing.clone()
         };
+        let summary = self.widget_summary(now, false).await;
         let mut deliveries = tokio::task::JoinSet::new();
         for message in &messages {
             let Some(plaintext) = message.encoded_for_push() else {
                 eprintln!("mobile push: {} is too large even without its summary; skipped", message.id);
                 continue;
             };
+            let plaintext = widget::with_widget(plaintext, &summary);
             for device in recipients::targets(message, &devices, &seen, now) {
                 let Some(key) = seal::key(&device.token_hash, &device.device_id) else {
                     eprintln!("mobile push: {} could not be sealed for a phone; skipped", message.id);
@@ -614,11 +645,13 @@ impl PushHub {
             viewing.retain(|_, view| view.until_ms > now);
             viewing.clone()
         };
+        let summary = self.widget_summary(now, true).await;
         let mut deliveries = tokio::task::JoinSet::new();
         for message in &messages {
             let Some(plaintext) = message.encoded_for_push() else {
                 continue;
             };
+            let plaintext = widget::with_widget(plaintext, &summary);
             // A live update the next one replaces is not tried again; a `stopped` is, as it closes the card.
             let retries = if message.progress.phase == "stopped" { Retries::Progress } else { Retries::None };
             for device in recipients::progress_targets(&message.session_id, &devices, &seen, now) {

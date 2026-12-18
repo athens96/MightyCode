@@ -10,3 +10,4 @@ pub mod recipients;
 pub mod seal;
 pub mod steps;
 pub mod transport;
+pub mod widget;

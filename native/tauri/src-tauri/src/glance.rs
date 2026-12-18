@@ -305,6 +305,65 @@ pub(crate) fn shared(host: &Host, snapshot: &AppSnapshot, workspaces: &[String],
     serde_json::to_value(usage).ok()
 }
 
+/// MC-433: the most models and limits a push's widget summary carries, and the fewer it falls back to when the message leaves less
+/// room. The phone's widget shows two of each; the rest of a day's models only add to a total the cost already gives.
+const PUSH_MODELS: [usize; 2] = [6, 2];
+const PUSH_QUOTAS: [usize; 2] = [4, 2];
+
+/// MC-433: the summary every alert and live update carries to the phones, so their widget follows with the app closed: what
+/// `GET /m1/glance` gives a phone now (the workspaces it may see, limits only when the user shares them with phones), and how many
+/// of the agent panes there run or wait for the user. Its encodings, most complete first; none when the app has no runs.
+pub(crate) fn push_widget(host: &Host) -> Vec<String> {
+    let Some(runs) = host.runs().cloned() else { return vec![] };
+    let service = &runs.service;
+    let snapshot = service.snapshot();
+    let allowed =
+        mighty_remote::phone::desk::phone_workspace_ids(snapshot.mobile_remote.as_ref(), crate::phone::shared_workspace_ids);
+    let ids = scope(&snapshot, allowed.as_deref());
+    let limits = !ids.is_empty() && snapshot.mobile_remote.as_ref().is_some_and(|s| s.phone_share_limits);
+    let usage = read(host, &ids, limits);
+    let (mut tasks, mut waiting) = (0u32, 0u32);
+    for pane in snapshot.sessions() {
+        // As the phone's widget counts them: the agent panes of the workspaces it sees (never an agent's own terminal).
+        if !ids.contains(pane.workspace_id()) || pane.kind() != "claude" {
+            continue;
+        }
+        let asks = service.pending_permissions(pane.id()).iter().any(|p| p.state == "pending" && crate::styles::shows(p))
+            || service.antigravity_card(pane.id()).is_some();
+        tasks += u32::from(asks || pane.status() == "running");
+        waiting += u32::from(asks);
+    }
+    push_encodings(usage, tasks, waiting)
+}
+
+fn push_encodings(usage: GlanceUsage, tasks: u32, waiting: u32) -> Vec<String> {
+    let mut models = usage.models.clone();
+    models.sort_by(|a, b| b.cost_usd.total_cmp(&a.cost_usd).then(b.tokens.cmp(&a.tokens)));
+    // The phone keeps the first limit of the shortest period, then another provider's: send those first.
+    let mut quotas = usage.quotas.clone();
+    quotas.sort_by(|a, b| (b.period == "5h").cmp(&(a.period == "5h")).then(b.used_percent.total_cmp(&a.used_percent)));
+    if let Some(other) = quotas.iter().skip(1).position(|q| quotas.first().is_some_and(|first| first.provider != q.provider)) {
+        let row = quotas.remove(other + 1);
+        quotas.insert(1.min(quotas.len()), row);
+    }
+    PUSH_MODELS
+        .iter()
+        .zip(PUSH_QUOTAS)
+        .filter_map(|(&m, q)| {
+            let trimmed = GlanceUsage {
+                models: models.iter().take(m).cloned().collect(),
+                quotas: quotas.iter().take(q).cloned().collect(),
+                ..usage.clone()
+            };
+            let mut value = serde_json::to_value(trimmed).ok()?;
+            let object = value.as_object_mut()?;
+            object.insert("tasks".into(), tasks.into());
+            object.insert("waiting".into(), waiting.into());
+            serde_json::to_string(&value).ok()
+        })
+        .collect()
+}
+
 /// Strictly project a peer's optional summary. A bad extension can never prevent ordinary mirror use.
 fn peer(value: serde_json::Value, now: i64) -> Option<GlanceUsage> {
     let data: GlanceUsage = serde_json::from_value(value).ok()?;
@@ -409,6 +468,64 @@ mod tests {
             assert!(peer(raw.clone(), usage.today_until).is_none());
         }
         assert_eq!(total, 128_000);
+    }
+
+    // MC-433: the summary a push carries is the phone's glance cut to what the widget shows, with the task counts, and small.
+    #[test]
+    fn push_widget_summary_is_the_phone_glance_trimmed_with_its_counts() {
+        let now = Local::now();
+        let model = |provider: &str, model: &str, tokens: i64, cost_usd: f64| ModelUsage {
+            provider: provider.into(),
+            model: model.into(),
+            tokens,
+            cost_usd,
+        };
+        let quota = |provider: &str, period: &str, used: f64| Quota {
+            provider: provider.into(),
+            group: provider.into(),
+            period: period.into(),
+            used_percent: used,
+            measured_at: now.timestamp_millis(),
+            resets_at: Some(now.timestamp_millis() + 3_600_000),
+        };
+        let usage = GlanceUsage {
+            version: 1,
+            day: now.date_naive().to_string(),
+            time_zone: "Asia/Seoul".into(),
+            today_until: day_end(now),
+            measured_at: now.timestamp_millis(),
+            models: (0..9).map(|i| model("codex", &format!("gpt-6.{i}"), 1_000 + i, f64::from(i as u8))).collect(),
+            quota_state: "shared".into(),
+            quotas: vec![
+                quota("claude", "7d", 95.0),
+                quota("codex", "5h", 40.0),
+                quota("codex", "7d", 99.0),
+                quota("codex", "5h", 60.0),
+                quota("gemini", "5h", 10.0),
+            ],
+            week_cost_usd: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 36.0],
+        };
+        let encodings = push_encodings(usage.clone(), 3, 1);
+        assert_eq!(encodings.len(), 2);
+        let full: serde_json::Value = serde_json::from_str(&encodings[0]).unwrap();
+        let small: serde_json::Value = serde_json::from_str(&encodings[1]).unwrap();
+        assert!(encodings[1].len() < encodings[0].len() && encodings[0].len() < 1_400, "{}", encodings[0].len());
+        assert_eq!((full["tasks"].as_u64(), full["waiting"].as_u64()), (Some(3), Some(1)));
+        // The costliest models, and the limits the phone keeps: the fullest 5h one, then another provider's.
+        let names: Vec<_> = full["models"].as_array().unwrap().iter().map(|m| m["model"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["gpt-6.8", "gpt-6.7", "gpt-6.6", "gpt-6.5", "gpt-6.4", "gpt-6.3"]);
+        assert_eq!(small["models"].as_array().unwrap().len(), 2);
+        let limits: Vec<_> =
+            small["quotas"].as_array().unwrap().iter().map(|q| (q["provider"].as_str().unwrap(), q["period"].as_str().unwrap())).collect();
+        assert_eq!(limits, [("codex", "5h"), ("gemini", "5h")]);
+        // The rest is the glance itself, which the phone and the pet already accept.
+        let mut glance = full.clone();
+        glance.as_object_mut().unwrap().retain(|key, _| key != "tasks" && key != "waiting");
+        assert!(peer(glance, now.timestamp_millis()).is_some());
+        // Limits the user does not share never ride along.
+        let private = GlanceUsage { quota_state: "private".into(), quotas: vec![], ..usage };
+        let value: serde_json::Value = serde_json::from_str(&push_encodings(private, 0, 0)[0]).unwrap();
+        assert_eq!((value["quotaState"].as_str(), value["quotas"].as_array().map(Vec::len)), (Some("private"), Some(0)));
     }
 
     #[test]
