@@ -1,0 +1,83 @@
+{
+  "about": "MC-487: the widget's task counts. The phone counts the open app's tasks with hostTasks (mobile/src/lib/glance/model.ts); the computer counts the ones a push carries with glance::widget_counts. Both read each case and must give its expect.",
+  "cases": [
+    {
+      "name": "the 0.8.7 review's case: a chat at work, a bot that needs you and a paused loop",
+      "workspaces": ["team"],
+      "sessions": [
+        { "id": "chat", "workspaceId": "team", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "helper-pane", "workspaceId": "team", "kind": "claude", "status": "idle", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "loop-pane", "workspaceId": "team", "kind": "claude", "status": "idle", "pendingQuestions": 0, "pendingPermissions": 0 }
+      ],
+      "bots": [
+        { "id": "helper-pane", "handle": "helper", "kind": "workspace", "workspaceId": "team", "state": "needsYou" }
+      ],
+      "loops": {
+        "enabled": true,
+        "loops": [{ "id": "l", "paneId": "loop-pane", "workspaceId": "team", "state": "paused" }]
+      },
+      "expect": { "tasks": 3, "waiting": 2 }
+    },
+    {
+      "name": "every kind of task, each pane counted once (a loop before its bot, a bot before its pane)",
+      "workspaces": ["team", "side"],
+      "sessions": [
+        { "id": "chat-run", "workspaceId": "team", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "chat-ask", "workspaceId": "side", "kind": "claude", "status": "idle", "pendingQuestions": 1, "pendingPermissions": 0 },
+        { "id": "chat-idle", "workspaceId": "team", "kind": "claude", "status": "idle", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "chat-done", "workspaceId": "team", "kind": "claude", "status": "completed", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "shell", "workspaceId": "team", "kind": "shell", "status": "running", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "hidden-run", "workspaceId": "elsewhere", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 1 },
+        { "id": "bot-pane", "workspaceId": "team", "kind": "claude", "status": "idle", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "bot-busy", "workspaceId": "team", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "bot-quiet", "workspaceId": "team", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "loop-pane", "workspaceId": "team", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 1 },
+        { "id": "loop-bot-pane", "workspaceId": "team", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 0 }
+      ],
+      "bots": [
+        { "id": "bot-pane", "handle": "helper", "kind": "workspace", "workspaceId": "team", "state": "needsYou" },
+        { "id": "bot-busy", "handle": "busy", "kind": "workspace", "workspaceId": "team", "state": "working" },
+        { "id": "bot-quiet", "handle": "quiet", "kind": "workspace", "workspaceId": "team", "state": "idle" },
+        { "id": "bot-asleep", "handle": "zzz", "kind": "independent", "state": "asleep" },
+        { "id": "bot-hidden", "handle": "hidden", "kind": "workspace", "workspaceId": "elsewhere", "state": "needsYou" },
+        { "id": "solo", "handle": "solo", "kind": "independent", "state": "needsYou" },
+        { "id": "loop-bot-pane", "handle": "looper", "kind": "workspace", "workspaceId": "team", "state": "working" }
+      ],
+      "loops": {
+        "enabled": true,
+        "loops": [
+          { "id": "l-run", "paneId": "loop-pane", "workspaceId": "team", "state": "running" },
+          { "id": "l-paused", "paneId": "loop-bot-pane", "workspaceId": "team", "state": "paused" },
+          { "id": "l-closed", "paneId": "gone-pane", "workspaceId": "team", "state": "paused" },
+          { "id": "l-passed", "paneId": "chat-done", "workspaceId": "team", "state": "passed" },
+          { "id": "l-hidden", "paneId": "hidden-run", "workspaceId": "elsewhere", "state": "running" },
+          { "id": "l-completed", "paneId": "chat-idle", "workspaceId": "team", "state": "running", "completedAt": "2026-12-15T05:00:00Z" }
+        ]
+      },
+      "expect": { "tasks": 9, "waiting": 6 }
+    },
+    {
+      "name": "the same with the Loops switch off: no loop counts, their panes count as their bots or as panes",
+      "workspaces": ["team", "side"],
+      "sessions": [
+        { "id": "chat-run", "workspaceId": "team", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "chat-ask", "workspaceId": "side", "kind": "claude", "status": "idle", "pendingQuestions": 1, "pendingPermissions": 0 },
+        { "id": "bot-pane", "workspaceId": "team", "kind": "claude", "status": "idle", "pendingQuestions": 0, "pendingPermissions": 0 },
+        { "id": "loop-pane", "workspaceId": "team", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 1 },
+        { "id": "loop-bot-pane", "workspaceId": "team", "kind": "claude", "status": "running", "pendingQuestions": 0, "pendingPermissions": 0 }
+      ],
+      "bots": [
+        { "id": "bot-pane", "handle": "helper", "kind": "workspace", "workspaceId": "team", "state": "needsYou" },
+        { "id": "loop-bot-pane", "handle": "looper", "kind": "workspace", "workspaceId": "team", "state": "working" }
+      ],
+      "loops": {
+        "enabled": false,
+        "loops": [
+          { "id": "l-run", "paneId": "loop-pane", "workspaceId": "team", "state": "running" },
+          { "id": "l-paused", "paneId": "loop-bot-pane", "workspaceId": "team", "state": "paused" }
+        ]
+      },
+      "expect": { "tasks": 5, "waiting": 3 }
+    }
+  ]
+}

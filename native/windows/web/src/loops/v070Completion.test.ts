@@ -20,7 +20,7 @@ import { LoopFinalReport, LoopFinishBar, finishStepStates } from './LoopFinish';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopRoundCard } from './LoopRoundCard';
 import { LoopTab } from './LoopTab';
-import { loopReview, pauseGuideKey, sanitizeDisplayText, unreadAgentNotesCount, whyProgressNow } from './model';
+import { loopReview, pauseGuideKey, pauseReasonWords, sanitizeDisplayText, unreadAgentNotesCount, whyProgressNow } from './model';
 import { buildLoopReport, formatLoopReportMarkdown } from './report';
 import type { LoopRound, LoopRoundsAnswer } from './rounds';
 import type { LoopRecord } from './types';
@@ -335,6 +335,9 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     expect(pauseGuideKey(paused, true)).toBe('loop.ui.pause.guide.usageLimit');
     expect(pauseGuideKey({ pauseReason: 'checkTimedOut' }, true)).toBe('loop.ui.pause.guide.checkTimedOut');
     expect(pauseGuideKey({ pauseReason: null })).toBe('loop.ui.pause.guide.manual');
+    // MC-489: a loop paused for the pane's account-switch card says why and what to do.
+    expect(pauseGuideKey({ pauseReason: 'accountSwitch' }, true)).toBe('loop.ui.pause.guide.accountSwitch');
+    expect(pauseReasonWords({ state: 'paused', pauseReason: 'accountSwitch' }, tEn)).toBe(tEn('loop.ui.pause.accountSwitch'));
 
     const pausedHtml = render(createElement(LoopDetail, { loop: paused }), tEn, makeStoreWithWorkspace(true));
     expect(pausedHtml).not.toContain('data-testid="loop-detail-fallback-toggle"');

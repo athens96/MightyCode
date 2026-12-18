@@ -200,6 +200,8 @@ describe('mobile v0.7.0 loop completion parity, security & performance', () => {
     // MC-245: the phone has no fallback switch, so a usage-limit pause only says to wait.
     expect(pauseGuideKey({ pauseReason: 'usageLimit' })).toBe('loop.ui.pause.guide.usageLimitWait');
     expect(t('loop.ui.pause.guide.usageLimitWait')).not.toContain('아래');
+    // MC-489: a loop paused for the pane's account-switch card says what to do.
+    expect(pauseGuideKey({ pauseReason: 'accountSwitch' })).toBe('loop.ui.pause.guide.accountSwitch');
     expect(sanitizeDisplayText('clean\u202Ebidi\u0007text')).toBe('cleanbiditext');
   });
 

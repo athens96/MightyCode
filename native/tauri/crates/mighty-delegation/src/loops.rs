@@ -922,6 +922,10 @@ pub struct LoopRecord {
     /// MC-139: how many judgements the person has answered by going on after "judgeRejected": only those after it count as in a row.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub judged_before: usize,
+    /// MC-472: how many judgements there were when the person, having stopped the loop, went on: its last "no" among them is answered
+    /// by what the person fixed in the bot's pane meanwhile, so the folder is checked and judged as it is before any repair of it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub person_answered: usize,
     /// MC-145: the commit its bot's branch was merged as, so a loop already merged does not go on offering it; None again when the merge
     /// is undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1211,6 +1215,7 @@ impl LoopRecord {
             rubric: None,
             judgements: Vec::new(),
             judged_before: 0,
+            person_answered: 0,
             merged_commit: None,
             merged_base_branch: None,
             fresh_context: false,
@@ -1281,6 +1286,24 @@ impl LoopRecord {
         let batch = self.rounds_per_run();
         self.round_budget = Some(batch);
         self.limits.max_iterations = used.saturating_add(batch);
+    }
+
+    /// MC-208: a loop that ended by the person's hand or its own rule (the app's `resumable_end`) goes on when the person asks (계속,
+    /// 다시 돌리기): it is not over, so what ended it is cleared and it checks the folder as it is first.
+    pub fn go_on_after_end(&mut self) {
+        // MC-472: stopped by the person, who fixed the folder in the bot's pane meanwhile: that answers the judge's last "no", so the
+        // fix is checked and judged first. Ended by its rounds (MC-465) or a failed turn, nobody answered it: it is repaired first.
+        if self.stop_reason == Some(LoopStop::Person) {
+            self.person_answered = self.judgements.len();
+        }
+        self.grant_rounds();
+        self.stop_reason = None;
+        self.stop_detail = None;
+        self.finished_at = None;
+        self.phase = LoopPhase::Verify;
+        // MC-465: going on is the person's word to try again, as after "judgeRejected": the judge's earlier refusals no longer count
+        // toward the three that pause it.
+        self.judged_before = self.judgements.len();
     }
 
     /// Whether the criteria still are the ones approved at start.
@@ -3257,6 +3280,9 @@ pub enum TurnOutcome {
     AppClosed,
     /// MC-227: the agent hit a usage/quota limit. The host may switch agents in-place and retry, or the loop pauses cleanly.
     UsageLimit { run_id: Option<String>, cost_usd: Option<f64>, resets_at: Option<String>, resets_at_epoch: Option<i64> },
+    /// MC-489: the run stopped on something only the person may decide (`reason` is the loop's pause reason, e.g. [`ACCOUNT_SWITCH`]).
+    /// The loop pauses and the turn counts as cut off, as one a usage limit cut off does, so 계속 goes on from it once the person chose.
+    NeedsPerson { run_id: Option<String>, cost_usd: Option<f64>, reason: String },
 }
 
 /// One criterion's check after a turn.
@@ -3504,6 +3530,10 @@ pub enum Start {
 
 /// MC-237: `pauseReason` of a loop the app's quit paused.
 pub const APP_CLOSED: &str = "appClosed";
+
+/// MC-489: `pauseReason` of a loop whose Claude run stopped before a conversation another sign-in began went on (MC-426): who pays
+/// would change, so only the person's choice on the pane's card goes on.
+pub const ACCOUNT_SWITCH: &str = "accountSwitch";
 
 /// [`Baseline`] of the criteria's first run.
 pub fn baseline_of(results: &[CheckResult], at: String) -> Baseline {
@@ -3792,12 +3822,10 @@ fn same_files(a: &str, b: &str) -> bool {
     a.split(' ').next() == b.split(' ').next()
 }
 
-/// How many times in a row the newest judgements said no without progress. MC-459: a "no" that found fewer parts of the goal missing
-/// than the one before it (both said how many) is progress, so the count starts again from it: a loop that keeps closing what the judge
-/// finds goes on repairing (its `maxIterations` still ends it), and only one that stalls pauses.
 /// MC-465: the judge's last judgement when it said no and no turn (a repair or an improvement) started after it.
+/// MC-472: nor did the person answer it by stopping the loop and going on after fixing the folder.
 pub fn unanswered_rejection(record: &LoopRecord) -> Option<&Judgement> {
-    let last = record.judgements.last().filter(|j| j.verdict == Verdict::NotMet)?;
+    let last = record.judgements.last().filter(|j| j.verdict == Verdict::NotMet && !answered_by_person(record))?;
     // The times are the host's, all in one format: they compare as text.
     // A turn the usage limit cut off (MC-230) answered it as well: what it already did is checked first.
     let started = record
@@ -3810,6 +3838,14 @@ pub fn unanswered_rejection(record: &LoopRecord) -> Option<&Judgement> {
     (!answered).then_some(last)
 }
 
+/// MC-472: whether the judge's last judgement came before the person stopped the loop and went on.
+fn answered_by_person(record: &LoopRecord) -> bool {
+    record.judgements.len() <= record.person_answered
+}
+
+/// How many times in a row the newest judgements said no without progress. MC-459: a "no" that found fewer parts of the goal missing
+/// than the one before it (both said how many) is progress, so the count starts again from it: a loop that keeps closing what the judge
+/// finds goes on repairing (its `maxIterations` still ends it), and only one that stalls pauses.
 fn rejections(record: &LoopRecord) -> usize {
     let since = record.judgements.get(record.judged_before..).unwrap_or_default();
     let mut count = 0;
@@ -3900,6 +3936,27 @@ enum Improved {
     },
     /// The loop ends or pauses here.
     Left(LoopState, Option<LoopStop>),
+}
+
+/// MC-230 / MC-489: an improvement cut off before its end (a usage limit, a stop only the person may decide) has what it changed taken
+/// back (from `before`) and counts as no turn of its own: the turn that goes on from it takes it over. Some: the loop pauses for
+/// another reason first (the files changed while it looked, or could not be taken back).
+async fn improvement_cut_off<H: LoopHost>(host: &mut H, record: &mut LoopRecord, before: &str) -> Option<Improved> {
+    let left = host.snapshot().await;
+    if !left.as_ref().is_some_and(|now| same_files(now, before)) {
+        if host.snapshot().await != left {
+            record.pause_reason = Some("filesChanged".into());
+            return Some(Improved::Left(LoopState::Paused, None));
+        }
+        if host.restore(before).await.is_none() {
+            record.pause_reason = Some("restoreFailed".into());
+            return Some(Improved::Left(LoopState::Paused, None));
+        }
+    }
+    if let Some(cut) = record.improvements.pop_if(|imp| imp.outcome == ImprovementOutcome::Running) {
+        record.cut_off = Some(CutOff { started_at: cut.started_at, runs: Vec::new(), cost_usd: cut.cost_usd });
+    }
+    None
 }
 
 /// MC-137: each lens of each round: a turn of the same agent, then every criterion and the guard again. What passes stays; what does
@@ -4007,22 +4064,28 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                         if host.person_acted() {
                             return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
                         }
-                        let left = host.snapshot().await;
-                        if !left.as_ref().is_some_and(|now| same_files(now, &before)) {
-                            if host.snapshot().await != left {
-                                record.pause_reason = Some("filesChanged".into());
-                                return Improved::Left(LoopState::Paused, None);
-                            }
-                            if host.restore(&before).await.is_none() {
-                                record.pause_reason = Some("restoreFailed".into());
-                                return Improved::Left(LoopState::Paused, None);
-                            }
-                        }
-                        if let Some(cut) = record.improvements.pop_if(|imp| imp.outcome == ImprovementOutcome::Running) {
-                            record.cut_off = Some(CutOff { started_at: cut.started_at, runs: Vec::new(), cost_usd: cut.cost_usd });
+                        if let Some(left) = improvement_cut_off(host, record, &before).await {
+                            return left;
                         }
                         record.pause_reason = Some("usageLimit".into());
                         record.limit_resets_at = resets_at;
+                        return Improved::Left(LoopState::Paused, None);
+                    }
+                    TurnOutcome::NeedsPerson { run_id, cost_usd, reason } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        record.cost_usd += cost;
+                        if run_id.is_some() {
+                            record.improvements[at].run_id = run_id;
+                        }
+                        record.improvements[at].cost_usd += cost;
+                        if host.control() == Control::Stop || host.person_acted() {
+                            return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
+                        }
+                        host.return_notes(record, &pending_notes);
+                        if let Some(left) = improvement_cut_off(host, record, &before).await {
+                            return left;
+                        }
+                        record.pause_reason = Some(reason);
                         return Improved::Left(LoopState::Paused, None);
                     }
                     TurnOutcome::Person => return Improved::Left(LoopState::Stopped, Some(LoopStop::Person)),
@@ -4202,6 +4265,10 @@ async fn turn_went_on<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Opt
             record.limit_resets_at = resets_at;
             (run_id, cost_usd, Some((LoopState::Paused, None)))
         }
+        TurnOutcome::NeedsPerson { run_id, cost_usd, reason } => {
+            record.pause_reason = Some(reason);
+            (run_id, cost_usd, Some((LoopState::Paused, None)))
+        }
         TurnOutcome::Person => (None, None, Some((LoopState::Stopped, Some(LoopStop::Person)))),
         TurnOutcome::PaneClosed => (None, None, Some((LoopState::Stopped, Some(LoopStop::PaneClosed)))),
         TurnOutcome::AppClosed => {
@@ -4266,7 +4333,10 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
     // MC-465: so does any loop that goes on (계속 after the rounds ran out, the app's restart) while the judge's last "no" has had no
     // turn yet: checking and judging the same files again would only hear it once more.
     let rejected_repair = match (&start, record.judgements.last()) {
-        (Start::Check, Some(last)) if after_rejections && last.verdict == Verdict::NotMet => Some(last.reason.clone()),
+        // MC-472: not when the person stopped it after that and fixed the folder: their fix is checked first.
+        (Start::Check, Some(last)) if after_rejections && last.verdict == Verdict::NotMet && !answered_by_person(record) => {
+            Some(last.reason.clone())
+        }
         (Start::Check, _) => unanswered_rejection(record).map(|j| j.reason.clone()),
         _ => None,
     };
@@ -4420,6 +4490,26 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                         }
                         record.pause_reason = Some("usageLimit".into());
                         record.limit_resets_at = resets_at;
+                        return pause(host, record);
+                    }
+                    TurnOutcome::NeedsPerson { run_id, cost_usd, reason } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        if let Some(last) = record.iterations.last_mut() {
+                            if run_id.is_some() {
+                                last.run_id = run_id;
+                            }
+                            last.cost_usd += cost;
+                        }
+                        record.cost_usd += cost;
+                        if host.control() == Control::Stop || host.person_acted() {
+                            return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
+                        }
+                        host.return_notes(record, &pending_notes);
+                        if let Some(cut) = record.iterations.pop_if(|it| it.outcome == IterationOutcome::Running) {
+                            let runs = cut.earlier_runs.into_iter().chain(cut.run_id).collect();
+                            record.cut_off = Some(CutOff { started_at: cut.started_at, runs, cost_usd: cut.cost_usd });
+                        }
+                        record.pause_reason = Some(reason);
                         return pause(host, record);
                     }
                     TurnOutcome::Person => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),

@@ -67,6 +67,7 @@ const PAUSE_KEYS: Readonly<Record<string, string>> = {
   restoreFailed: 'loop.ui.pause.restoreFailed',
   filesChanged: 'loop.ui.pause.filesChanged',
   usageLimit: 'loop.ui.pause.usageLimit',
+  accountSwitch: 'loop.ui.pause.accountSwitch',
 };
 
 const GUARD_KEYS: Readonly<Record<string, string>> = {
@@ -583,6 +584,7 @@ const PAUSE_GUIDE_KEYS: Readonly<Record<string, string>> = {
   filesChanged: 'loop.ui.pause.guide.filesChanged',
   guardLost: 'loop.ui.pause.guide.guardLost',
   restoreFailed: 'loop.ui.pause.guide.restoreFailed',
+  accountSwitch: 'loop.ui.pause.guide.accountSwitch',
 };
 
 export function pauseGuideKey(loop: Pick<MobileLoop, 'pauseReason'>): string {

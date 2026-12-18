@@ -46,6 +46,7 @@ pub mod store;
 pub mod text_appearance;
 pub mod time;
 pub mod usage_ledger;
+pub mod value_patch;
 pub mod wire;
 pub mod workspace_create;
 pub mod workspace_files;
