@@ -67,14 +67,17 @@ export function showsChanges(changes: FileChanges | undefined): changes is FileC
  */
 export function changesRequest(
   canAsk: boolean,
-  params: { session?: string | string[]; run?: string | string[] },
+  params: { session?: string | string[]; run?: string | string[]; folder?: string | string[] },
 ): FileChangesRequest | undefined {
   if (!canAsk) return undefined;
   const one = (value: string | string[] | undefined) => (typeof value === 'string' && value.length > 0 ? value : undefined);
   const request: FileChangesRequest = {};
   const session = one(params.session);
   const run = one(params.run);
+  const folder = one(params.folder);
   if (session) request.session = session;
   if (run) request.run = run;
+  // MC-429: the result list's folder mark goes only with a result link's pane and run.
+  if (session && run && folder && /^[0-9a-f]{16}$/.test(folder)) request.folder = folder;
   return request;
 }

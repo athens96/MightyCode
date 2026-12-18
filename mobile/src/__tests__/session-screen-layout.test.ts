@@ -333,7 +333,7 @@ describe('mobile agent session screen layout and tight composer', () => {
     detail.mighty!.runs = [{
       id: 'child-run', input: '시안', status: 'completed', result,
       blocks: [{ id: 'main', kind: 'main', title: '시안', status: 'completed' }],
-      resultFiles: [{ path: 'out/view.html' }],
+      resultFiles: [{ path: 'out/view.html' }], resultFolder: '0123456789abcdef',
     }];
     useLiveStore.getState().applyState(HOST_ID, {
       protocol: 1, revision: 1, hostName: 'Mac', sessions: [detail.session],
@@ -350,7 +350,7 @@ describe('mobile agent session screen layout and tight composer', () => {
     expect(links()[0]!.props.children).toContain('작업본');
     act(() => links()[0]!.props.onPress());
     expect(router.push).toHaveBeenCalledWith(expect.objectContaining({
-      params: { hostId: HOST_ID, workspaceId: 'ws-1', session: SESSION_ID, run: 'child-run', path: 'out/view.html' },
+      params: { hostId: HOST_ID, workspaceId: 'ws-1', session: SESSION_ID, run: 'child-run', path: 'out/view.html', folder: '0123456789abcdef' },
     }));
   });
 

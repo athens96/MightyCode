@@ -96,6 +96,13 @@ describe('the preview 변경사항 request', () => {
     expect(changesRequest(true, { session: 's1', run: 'r1' })).toEqual({ session: 's1', run: 'r1' });
     expect(changesRequest(true, { session: ['s1', 's2'], run: '' })).toEqual({});
   });
+
+  it('sends the result list folder mark only with both the pane and the run (MC-429)', () => {
+    const folder = '0123456789abcdef';
+    expect(changesRequest(true, { session: 's1', run: 'r1', folder })).toEqual({ session: 's1', run: 'r1', folder });
+    expect(changesRequest(true, { session: 's1', folder })).toEqual({ session: 's1' });
+    expect(changesRequest(true, { session: 's1', run: 'r1', folder: '../x' })).toEqual({ session: 's1', run: 'r1' });
+  });
 });
 
 describe('the DiffView', () => {

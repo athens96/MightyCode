@@ -1300,10 +1300,14 @@ export default function SessionScreen() {
   const workspacePath = paneFolder ? undefined : hostState?.workspaces.find((workspace) => workspace.id === resultFilesWorkspace)?.path;
   const logResults = useMemo(() => (blocksShown || !mighty ? undefined : resultsByEntry(mighty.runs)), [blocksShown, mighty]);
   // The run the list belongs to rides along, so the preview's 변경사항 compare with that request's originals.
+  // MC-429: with the folder mark the list came with, so a pane that has moved since opens no same-named file elsewhere.
+  const runsRef = useRef(mighty?.runs);
+  runsRef.current = mighty?.runs;
   const openResultFile = useCallback(
     (file: MobileResultFile, runId: string) => {
       if (hostId && resultFilesWorkspace) {
-        router.push(resultFileRoute(hostId, resultFilesWorkspace, file, sessionId ? { session: sessionId, run: runId } : undefined));
+        const folder = runsRef.current?.find((run) => run.id === runId)?.resultFolder;
+        router.push(resultFileRoute(hostId, resultFilesWorkspace, file, sessionId ? { session: sessionId, run: runId, folder } : undefined));
       }
     },
     [hostId, resultFilesWorkspace, sessionId],
