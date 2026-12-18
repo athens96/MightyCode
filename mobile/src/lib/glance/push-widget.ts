@@ -2,7 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { GlanceUsage } from '@/api/types';
 import { setSecretItem, type SecretStore } from '@/lib/host-secrets';
 import { combinedTokens, hostQuotas, hostTasks, parseGlanceUsage, type GlanceHost, type GlanceSummary } from './model';
-import { updateWidget, widgetSnapshot, type WidgetSnapshot } from './widget';
+import { updateWidget, WIDGET_TASKS, widgetSnapshot, type WidgetSnapshot } from './widget';
 
 /**
  * MC-433: the phone's widget follows the computers with the app closed. Each sealed alert or live update carries the
@@ -24,6 +24,35 @@ export interface WidgetReading {
 /** A reading counts as the computer being connected this long, as the app's glance does. */
 export const READING_FRESH_MS = 15 * 60_000;
 const PREFIX = 'mightycode.widget.reading.v1.';
+/** The task rows the refresh button last drew, with the counts they belong to (0.8.7 review). */
+const ROWS_KEY = 'mightycode.widget.rows.v1';
+
+/** The widget's last task rows from a refresh; a push keeps them while its counts still match. */
+export interface WidgetRows {
+  at: number;
+  active: number;
+  waiting: number;
+  tasks: WidgetSnapshot['tasks'];
+}
+
+function parseRows(text: string | null): WidgetRows | undefined {
+  if (!text) return;
+  try {
+    const value = JSON.parse(text) as Partial<WidgetRows> | null;
+    if (!value || typeof value.at !== 'number' || !Number.isFinite(value.at) || !Array.isArray(value.tasks)) return;
+    const active = count(value.active, 1_000_000);
+    const waiting = count(value.waiting, 1_000_000);
+    if (active === undefined || waiting === undefined) return;
+    const tasks = value.tasks.filter((task): task is WidgetSnapshot['tasks'][number] =>
+      !!task && typeof task === 'object' && typeof task.key === 'string' &&
+      (task.kind === 'session' || task.kind === 'bot' || task.kind === 'loop') &&
+      (task.title === null || typeof task.title === 'string') && (task.host === null || typeof task.host === 'string') &&
+      typeof task.waiting === 'boolean');
+    return { at: value.at, active, waiting, tasks: tasks.slice(0, WIDGET_TASKS) };
+  } catch {
+    return;
+  }
+}
 
 function count(value: unknown, max: number): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max ? value : undefined;
@@ -67,6 +96,12 @@ export function createWidgetReadings(store: SecretStore) {
     },
     forget(id: string): Promise<void> {
       return store.deleteItemAsync(PREFIX + id);
+    },
+    async loadRows(): Promise<WidgetRows | undefined> {
+      return parseRows(await store.getItemAsync(ROWS_KEY).catch(() => null));
+    },
+    saveRows(rows: WidgetRows): Promise<void> {
+      return setSecretItem(store, ROWS_KEY, JSON.stringify(rows));
     },
   };
 }
@@ -155,8 +190,19 @@ export async function followPushWidget(
   const host = paired.find((entry) => entry.id === storageId);
   const parsed = parsePushWidget(raw, now);
   if (!host || !parsed) return;
+  // Alerts and live updates leave the computer from separate tasks and may arrive out of order: a summary the computer
+  // measured before the one already kept is stale and changes nothing.
+  const kept = (await readings.load([storageId], now))[storageId];
+  if (kept && kept.pairedAt === host.pairedAt && parsed.usage.measuredAt < kept.usage.measuredAt) return;
   await readings.save(storageId, { pairedAt: host.pairedAt, at: now, ...parsed });
   if (!background) return;
   const snapshot = widgetFromReadings(paired, await readings.load(paired.map((entry) => entry.id), now), now);
-  if (snapshot) await write(snapshot);
+  if (!snapshot) return;
+  // A push names no tasks. The rows the refresh button drew a moment ago stay while the counts still match them.
+  const rows = await readings.loadRows();
+  if (rows && now - rows.at < READING_FRESH_MS && rows.at <= now + 60_000 &&
+    rows.active === snapshot.active && rows.waiting === snapshot.needsAttention) {
+    snapshot.tasks = rows.tasks;
+  }
+  await write(snapshot);
 }

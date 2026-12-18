@@ -4,9 +4,10 @@ import {
   type WidgetReading,
 } from '@/lib/glance/push-widget';
 import { summarize } from '@/lib/glance/model';
+import { refreshWidget, type RefreshDeps } from '@/lib/glance/refresh';
 import type { WidgetSnapshot } from '@/lib/glance/widget';
 import { parseAnyPushMessage } from '@/lib/push/message';
-import { host, now, paired, usage } from './glance-fixtures';
+import { host, now, paired, salt, state, usage } from './glance-fixtures';
 
 jest.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
 
@@ -107,3 +108,45 @@ describe('MC-433: the widget follows pushes with the app closed', () => {
     expect(set).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('pushes after a refresh, and out of order (0.8.7 review)', () => {
+  it('keeps a newer reading when an older summary of the same computer arrives late', async () => {
+    const readings = createWidgetReadings(memory());
+    const written: WidgetSnapshot[] = [];
+    const write = async (snapshot: WidgetSnapshot) => { written.push(snapshot); };
+    const hosts = [paired('one')];
+    await followPushWidget(hosts, 'one', pushed({ measuredAt: now, tasks: 0, waiting: 0 }), now, true, readings, write);
+    await followPushWidget(hosts, 'one', pushed({ measuredAt: now - 120_000, tasks: 1, waiting: 0 }), now + 1_000, true, readings, write);
+    expect(written[written.length - 1]!.active).toBe(0);
+    expect((await readings.load(['one'], now + 1_000)).one!.tasks).toBe(0);
+  });
+
+  it('a push right after the refresh button keeps the computers, cost and task rows the refresh showed', async () => {
+    const store = memory();
+    const readings = createWidgetReadings(store);
+    const hosts = [paired('one'), paired('two')];
+    const client = {
+      info: async () => ({ protocol: 1, hostId: 'h', hostName: 'Studio', appVersion: '0.8.7', platform: 'mac', capabilities: ['glance'] }),
+      state: async () => state(), glance: async () => priced(), bots: jest.fn(), loops: jest.fn(),
+    };
+    const written: (WidgetSnapshot | null)[] = [];
+    const deps = {
+      paired: async () => ({ hosts, keys: {}, tokens: { one: 't', two: 't' }, status: {}, clientId: salt }),
+      read: (_h: string, use: (c: typeof client, s: AbortSignal) => Promise<unknown>) => use(client, new AbortController().signal),
+      showNames: async () => false, write: async (s: WidgetSnapshot | null) => { written.push(s); },
+      end: () => undefined, now: () => now, readings,
+    } as unknown as RefreshDeps;
+    expect(await refreshWidget(deps)).toBe(true);
+    const refreshed = written[0]!;
+    expect(refreshed.tasks.length).toBeGreaterThan(0);
+    const counts = { tasks: refreshed.active, waiting: refreshed.needsAttention };
+    await followPushWidget(hosts, 'one', pushed({ ...counts, tasks: counts.tasks / 2, waiting: Math.floor(counts.waiting / 2) }),
+      now + 5_000, true, readings, async (s) => { written.push(s); });
+    const after = written[1]!;
+    expect(after.connected).toBe(refreshed.connected);
+    expect(after.cost).toBe(refreshed.cost);
+    expect(after.active).toBe(refreshed.active);
+    expect(after.tasks).toEqual(refreshed.tasks);
+  });
+});
+

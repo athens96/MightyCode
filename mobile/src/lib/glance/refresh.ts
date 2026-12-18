@@ -6,6 +6,7 @@ import { parseLoops } from '@/lib/loops';
 import { loadedHosts, withHostClient } from '@/lib/push/host-lease';
 import { glanceSettings } from './settings';
 import { parseGlanceUsage, summarize, type GlanceHost } from './model';
+import { appReadings, readingSaver, widgetReadings, type WidgetReadings } from './push-widget';
 import { updateWidget, widgetSnapshot, type WidgetSnapshot } from './widget';
 
 /**
@@ -28,6 +29,8 @@ export interface RefreshDeps {
   write(snapshot: WidgetSnapshot | null): Promise<void>;
   end(): void;
   now(): number;
+  /** Where the readings it took are kept, so the next push does not drop the computers it just read. */
+  readings?: WidgetReadings;
 }
 
 /** One computer, read the way the tab poll reads it: state first, then the lists and usage its capabilities offer. */
@@ -68,7 +71,15 @@ export async function refreshWidget(deps: RefreshDeps): Promise<boolean> {
     const hosts = await Promise.all(paired.hosts.map((host) => readHost(host, paired, deps)));
     const summary = summarize(hosts, deps.now());
     if (!summary.connected) return false;
-    await deps.write(widgetSnapshot(summary, paired.clientId ?? '', await deps.showNames(), deps.now()));
+    const snapshot = widgetSnapshot(summary, paired.clientId ?? '', await deps.showNames(), deps.now());
+    await deps.write(snapshot);
+    // Kept as the open app keeps its own: a push right after redraws from these, not from older readings.
+    const readings = deps.readings ?? widgetReadings;
+    await readingSaver(readings)(appReadings(summary)).catch(() => undefined);
+    if (snapshot) {
+      await readings.saveRows({ at: deps.now(), active: snapshot.active, waiting: snapshot.needsAttention, tasks: snapshot.tasks })
+        .catch(() => undefined);
+    }
     return true;
   } catch {
     return false;
