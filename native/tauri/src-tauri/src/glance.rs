@@ -10,6 +10,7 @@ use mighty_accounts::usage::{self, AccountUsageSnapshot, AccountUsageWindow};
 use mighty_core::model::AppSnapshot;
 use mighty_core::usage_ledger::UsageRecord;
 use mighty_core::wire::PROVIDERS;
+use mighty_delegation::loops::LoopState;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
@@ -312,7 +313,8 @@ const PUSH_QUOTAS: [usize; 2] = [4, 2];
 
 /// MC-433: the summary every alert and live update carries to the phones, so their widget follows with the app closed: what
 /// `GET /m1/glance` gives a phone now (the workspaces it may see, limits only when the user shares them with phones), and how many
-/// of the agent panes there run or wait for the user. Its encodings, most complete first; none when the app has no runs.
+/// tasks there run or wait for the user, counted as the open app counts them ([`widget_counts`]). Its encodings, most complete first;
+/// none when the app has no runs.
 pub(crate) fn push_widget(host: &Host) -> Vec<String> {
     let Some(runs) = host.runs().cloned() else { return vec![] };
     let service = &runs.service;
@@ -321,18 +323,141 @@ pub(crate) fn push_widget(host: &Host) -> Vec<String> {
     let ids = scope(&snapshot, allowed.as_deref());
     let limits = !ids.is_empty() && snapshot.mobile_remote.as_ref().is_some_and(|s| s.phone_share_limits);
     let usage = read(host, &ids, limits);
-    let (mut tasks, mut waiting) = (0u32, 0u32);
-    for pane in snapshot.sessions() {
-        // As the phone's widget counts them: the agent panes of the workspaces it sees (never an agent's own terminal).
-        if !ids.contains(pane.workspace_id()) || pane.kind() != "claude" {
+    // Each pane's waiting requests as `/m1/state` counts them (the router's `pending`, the desk's `pending_permissions`).
+    let panes: Vec<CountedPane> = snapshot
+        .sessions()
+        .iter()
+        .filter(|pane| ids.contains(pane.workspace_id()))
+        .map(|pane| {
+            let pending: Vec<_> = service
+                .pending_permissions(pane.id())
+                .into_iter()
+                .filter(|p| p.state == "pending" && p.run_id == pane.id() && crate::styles::shows(p))
+                .collect();
+            let questions = pending.iter().filter(|p| p.can_answer_questions).count();
+            let antigravity = usize::from(service.antigravity_card(pane.id()).is_some());
+            CountedPane {
+                id: pane.id(),
+                workspace_id: pane.workspace_id(),
+                kind: pane.kind(),
+                status: pane.status(),
+                pending_questions: questions,
+                pending_permissions: pending.len() - questions + antigravity,
+            }
+        })
+        .collect();
+    let bots = crate::phone_bots::states(host, &snapshot, allowed.as_deref());
+    let bots: Vec<CountedBot> =
+        bots.iter().map(|(bot, state)| CountedBot { id: &bot.id, workspace_id: bot.workspace_id.as_deref(), state }).collect();
+    // `GET /m1/loops` sends no loop while the Loops switch is off; another computer's loops are counted by that computer.
+    let (tasks, waiting) = crate::loops::with_list_snapshot(host, |enabled, records| {
+        let loops: Vec<CountedLoop> = records
+            .iter()
+            .filter(|_| enabled)
+            .map(|r| CountedLoop {
+                id: &r.id,
+                pane_id: &r.pane_id,
+                workspace_id: &r.workspace_id,
+                state: loop_state(r.state),
+                completed_at: r.completed_at.as_deref(),
+            })
+            .collect();
+        widget_counts(&ids, &panes, &bots, &loops)
+    });
+    push_encodings(usage, tasks, waiting)
+}
+
+/// MC-487: a pane as the phone reads it from `/m1/state`, for [`widget_counts`].
+#[derive(Debug)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
+pub(crate) struct CountedPane<'a> {
+    pub id: &'a str,
+    pub workspace_id: &'a str,
+    pub kind: &'a str,
+    pub status: &'a str,
+    pub pending_questions: usize,
+    pub pending_permissions: usize,
+}
+
+/// MC-487: a bot as the phone reads it from `GET /m1/bots` (its id is its pane's), for [`widget_counts`].
+#[derive(Debug)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
+pub(crate) struct CountedBot<'a> {
+    pub id: &'a str,
+    #[cfg_attr(test, serde(default))]
+    pub workspace_id: Option<&'a str>,
+    pub state: &'a str,
+}
+
+/// MC-487: one of this computer's loops as the phone reads it from `GET /m1/loops`, for [`widget_counts`].
+#[derive(Debug)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
+pub(crate) struct CountedLoop<'a> {
+    pub id: &'a str,
+    pub pane_id: &'a str,
+    pub workspace_id: &'a str,
+    pub state: &'a str,
+    #[cfg_attr(test, serde(default))]
+    pub completed_at: Option<&'a str>,
+}
+
+/// A loop's state in the words `GET /m1/loops` sends it.
+fn loop_state(state: LoopState) -> &'static str {
+    match state {
+        LoopState::Draft => "draft",
+        LoopState::Running => "running",
+        LoopState::Paused => "paused",
+        LoopState::Passed => "passed",
+        LoopState::Failed => "failed",
+        LoopState::Stopped => "stopped",
+    }
+}
+
+/// What a widget row stands for: a pane, or a loop whose pane is unknown (the phone's `'loop|' + id`).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Row<'a> {
+    Pane(&'a str),
+    Loop(&'a str),
+}
+
+/// MC-487: how many tasks run or wait for the user in the workspaces `ids`, and how many of them wait: the phone's `hostTasks`
+/// (mobile/src/lib/glance/model.ts), so the widget a push redraws shows what the open app showed. An agent pane counts when it runs
+/// or a request waits on it; a bot when it works or needs you, or its pane counts; a loop while it runs or is paused (paused waits).
+/// Each pane counts once, as its loop, else its bot, else itself, and waits when what it counts as, or the pane, waits.
+pub(crate) fn widget_counts(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[CountedBot], loops: &[CountedLoop]) -> (u32, u32) {
+    let mut rows: BTreeMap<Row, bool> = BTreeMap::new();
+    for pane in panes {
+        // An agent's own terminal is not one the phone opens.
+        if !ids.contains(pane.workspace_id) || pane.kind != "claude" {
             continue;
         }
-        let asks = service.pending_permissions(pane.id()).iter().any(|p| p.state == "pending" && crate::styles::shows(p))
-            || service.antigravity_card(pane.id()).is_some();
-        tasks += u32::from(asks || pane.status() == "running");
-        waiting += u32::from(asks);
+        let waiting = pane.pending_questions + pane.pending_permissions > 0;
+        if waiting || pane.status == "running" {
+            rows.insert(Row::Pane(pane.id), waiting);
+        }
     }
-    push_encodings(usage, tasks, waiting)
+    for bot in bots {
+        if bot.workspace_id.is_some_and(|id| !ids.contains(id)) {
+            continue;
+        }
+        let pane = rows.get(&Row::Pane(bot.id)).copied();
+        let waiting = bot.state == "needsYou" || pane == Some(true);
+        if waiting || bot.state == "working" || pane.is_some() {
+            rows.insert(Row::Pane(bot.id), waiting);
+        }
+    }
+    for task in loops {
+        if task.completed_at.is_some() || !ids.contains(task.workspace_id) || !matches!(task.state, "running" | "paused") {
+            continue;
+        }
+        let waiting = task.state == "paused" || rows.get(&Row::Pane(task.pane_id)) == Some(&true);
+        rows.insert(if task.pane_id.is_empty() { Row::Loop(task.id) } else { Row::Pane(task.pane_id) }, waiting);
+    }
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    (count(rows.len()), count(rows.values().filter(|w| **w).count()))
 }
 
 fn push_encodings(usage: GlanceUsage, tasks: u32, waiting: u32) -> Vec<String> {
@@ -525,6 +650,91 @@ mod tests {
         let private = GlanceUsage { quota_state: "private".into(), quotas: vec![], ..usage };
         let value: serde_json::Value = serde_json::from_str(&push_encodings(private, 0, 0)[0]).unwrap();
         assert_eq!((value["quotaState"].as_str(), value["quotas"].as_array().map(Vec::len)), (Some("private"), Some(0)));
+    }
+
+    #[derive(Deserialize)]
+    struct CountCases<'a> {
+        #[serde(borrow)]
+        cases: Vec<CountCase<'a>>,
+    }
+
+    #[derive(Deserialize)]
+    struct CountCase<'a> {
+        name: &'a str,
+        #[serde(borrow)]
+        workspaces: Vec<&'a str>,
+        #[serde(borrow)]
+        sessions: Vec<CountedPane<'a>>,
+        #[serde(borrow)]
+        bots: Vec<CountedBot<'a>>,
+        #[serde(borrow)]
+        loops: CountLoops<'a>,
+        expect: Expected,
+    }
+
+    #[derive(Deserialize)]
+    struct CountLoops<'a> {
+        enabled: bool,
+        #[serde(borrow)]
+        loops: Vec<CountedLoop<'a>>,
+    }
+
+    #[derive(Deserialize)]
+    struct Expected {
+        tasks: u32,
+        waiting: u32,
+    }
+
+    // MC-487: the push's counts are the open app's. The phone's `hostTasks` test reads the same cases (glance-push-widget.test.ts).
+    #[test]
+    fn a_push_counts_tasks_and_waits_as_the_phone_does() {
+        let fixture: CountCases = serde_json::from_str(include_str!("../../../contracts/fixtures/widget-counts-v1.json")).unwrap();
+        assert_eq!(fixture.cases.len(), 3);
+        for case in &fixture.cases {
+            let ids: HashSet<&str> = case.workspaces.iter().copied().collect();
+            // The phone drops every loop while the switch is off, as the host sends none.
+            let loops: &[CountedLoop] = if case.loops.enabled { &case.loops.loops } else { &[] };
+            let counts = widget_counts(&ids, &case.sessions, &case.bots, loops);
+            assert_eq!(counts, (case.expect.tasks, case.expect.waiting), "{}", case.name);
+        }
+    }
+
+    // MC-487: before, a push counted only the agent panes (the review's {tasks: 3, waiting: 2} pushed as {1, 0}).
+    #[test]
+    fn a_loop_and_a_bot_count_once_for_their_pane() {
+        let ids = HashSet::from(["team"]);
+        let pane = |id, status, asks| CountedPane {
+            id,
+            workspace_id: "team",
+            kind: "claude",
+            status,
+            pending_questions: 0,
+            pending_permissions: asks,
+        };
+        let bot = |id, state| CountedBot { id, workspace_id: Some("team"), state };
+        let looping = |id, pane_id, state| CountedLoop { id, pane_id, workspace_id: "team", state, completed_at: None };
+        let panes = [pane("p", "running", 0)];
+        // A pane, its bot and its loop: one task, waiting as the paused loop does.
+        assert_eq!(widget_counts(&ids, &panes, &[bot("p", "working")], &[looping("l", "p", "paused")]), (1, 1));
+        assert_eq!(widget_counts(&ids, &panes, &[bot("p", "working")], &[]), (1, 0));
+        // The pane's waiting request makes its bot and its running loop wait too.
+        let asking = [pane("p", "running", 1)];
+        assert_eq!(widget_counts(&ids, &asking, &[bot("p", "working")], &[looping("l", "p", "running")]), (1, 1));
+        // A loop with no pane is a row of its own; two such loops are two.
+        assert_eq!(widget_counts(&ids, &[], &[], &[looping("a", "", "running"), looping("b", "", "paused")]), (2, 1));
+        // A sleeping or idle bot whose pane is quiet is no task; another workspace's bot neither.
+        let quiet = [pane("p", "idle", 0)];
+        let elsewhere = CountedBot { id: "q", workspace_id: Some("other"), state: "needsYou" };
+        assert_eq!(widget_counts(&ids, &quiet, &[bot("p", "asleep"), elsewhere], &[]), (0, 0));
+    }
+
+    // The states the push compares are the words `GET /m1/loops` sends.
+    #[test]
+    fn a_loop_state_reads_as_the_phone_is_sent_it() {
+        use LoopState::*;
+        for state in [Draft, Running, Paused, Passed, Failed, Stopped] {
+            assert_eq!(serde_json::to_value(state).unwrap(), loop_state(state));
+        }
     }
 
     #[test]
