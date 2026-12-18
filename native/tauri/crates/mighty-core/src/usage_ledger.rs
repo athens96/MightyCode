@@ -51,6 +51,13 @@ pub struct UsageSeen {
     pub cost_low: Option<f64>,
     #[serde(rename = "tokensLow", skip_serializing_if = "Option::is_none", default)]
     pub tokens_low: Option<i64>,
+    /// MC-474: the baseline came from a file an older app wrote, where a stopped run could have wiped it (no cost, one
+    /// response's tokens). The session's next running total sets it again and counts nothing: at most one run's growth is left
+    /// out, rather than the whole running total counted again.
+    #[serde(rename = "costRebase", skip_serializing_if = "std::ops::Not::not", default)]
+    pub cost_rebase: bool,
+    #[serde(rename = "tokensRebase", skip_serializing_if = "std::ops::Not::not", default)]
+    pub tokens_rebase: bool,
     /// The day it was last seen (`yyyy-MM-dd`); entries older than the ledger's records are dropped on save.
     #[serde(default)]
     pub day: String,
@@ -105,6 +112,8 @@ struct Series<T> {
     /// The last reading below `counted`: a source that reports less than the whole session (a new process's own total, a
     /// running total that started over). Its growth counts; a reading back at or above `counted` counts only from there.
     low: Option<T>,
+    /// The baseline may be wiped (see [`UsageSeen::cost_rebase`]): the next running total sets it and counts nothing.
+    rebase: bool,
 }
 
 trait Amount: Copy + PartialOrd + std::ops::Sub<Output = Self> {
@@ -134,6 +143,14 @@ impl<T: Amount> Series<T> {
     /// does, and a later total back above the baseline counts only what lies above it.
     fn step(&mut self, value: Option<T>, session_scope: bool) -> T {
         let Some(v) = value else { return T::ZERO };
+        if session_scope && self.rebase {
+            self.rebase = false;
+            if self.counted.is_none_or(|counted| v >= counted) {
+                self.counted = Some(v);
+                self.low = None;
+                return T::ZERO;
+            }
+        }
         if !session_scope {
             self.counted = Some(self.counted.unwrap_or(T::ZERO).plus(v));
             return v;
@@ -190,8 +207,8 @@ impl UsageLedger {
             None => (cost_value.unwrap_or(0.0), token_value.unwrap_or(0)),
             Some(id) => {
                 let seen = seen.unwrap_or_default();
-                let mut cost_series = Series { counted: seen.cost_usd, low: seen.cost_low };
-                let mut token_series = Series { counted: seen.tokens, low: seen.tokens_low };
+                let mut cost_series = Series { counted: seen.cost_usd, low: seen.cost_low, rebase: seen.cost_rebase };
+                let mut token_series = Series { counted: seen.tokens, low: seen.tokens_low, rebase: seen.tokens_rebase };
                 let cost = cost_series.step(cost_value, usage.cost_scope.as_deref() == Some("session"));
                 let tokens = token_series.step(token_value, usage.token_scope == "session");
                 self.sessions.insert(
@@ -201,6 +218,8 @@ impl UsageLedger {
                         tokens: token_series.counted,
                         cost_low: cost_series.low,
                         tokens_low: token_series.low,
+                        cost_rebase: cost_series.rebase,
+                        tokens_rebase: token_series.rebase,
                         day: day.to_string(),
                     },
                 );
@@ -347,10 +366,30 @@ impl UsageLedger {
         let mut repair = Repair::default();
         if ledger.version < VERSION {
             repair = ledger.repair_double_counts();
+            ledger.mark_old_baselines();
             ledger.version = VERSION;
             return (ledger, Some(bytes), repair);
         }
         (ledger, None, repair)
+    }
+
+    /// MC-474: every running total an older app kept (in `sessions`, or only in a pane's `last`) is set again by its session's
+    /// next one, since a stopped run could have wiped it.
+    fn mark_old_baselines(&mut self) {
+        let day = self.records.iter().map(|r| r.day.clone()).max().unwrap_or_default();
+        for last in self.last.values() {
+            let Some(id) = last.provider_session_id.clone().filter(|id| !id.is_empty()) else { continue };
+            self.sessions.entry(id).or_insert_with(|| UsageSeen {
+                cost_usd: last.cost_usd,
+                tokens: last.tokens,
+                day: day.clone(),
+                ..UsageSeen::default()
+            });
+        }
+        for seen in self.sessions.values_mut() {
+            seen.cost_rebase = true;
+            seen.tokens_rebase = true;
+        }
     }
 
     /// MC-474: [`UsageLedger::load`], and when it was an older file, the old bytes kept as [`BACKUP_NAME`] (an earlier copy is
@@ -523,6 +562,27 @@ mod tests {
             rate_limits_updated_at: None,
             updated_at: "2026-11-22T00:00:00Z".into(),
         }
+    }
+
+    // MC-474 judge: a 0.8.6 file whose last run of a long session was stopped kept no cost and one response's tokens as that
+    // session's baseline. The first run after the update counts only its own growth, not the whole running total again.
+    #[test]
+    fn the_first_run_after_the_update_does_not_count_a_wiped_baseline_again() {
+        let dir = std::env::temp_dir().join(format!("ledger-wiped-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = r#"{"records":[{"day":"2026-12-17","workspaceId":"ws","provider":"claude","model":"m","costUSD":5300.0,"tokens":13000000000},{"day":"2026-12-17","workspaceId":"ws","provider":"claude","model":"m","costUSD":0.0,"tokens":150000}],"last":{"pane":{"providerSessionId":"s1","tokens":150000}},"sessions":{"s1":{"tokens":150000,"day":"2026-12-17"}}}"#;
+        std::fs::write(dir.join(FILE_NAME), old).unwrap();
+        let (mut ledger, _) = UsageLedger::load_and_repair(&dir, true);
+        let next = sample_usage("s1", "session", Some(5306.99), Some(13_000_256_323), "claude-opus-5-5");
+        let counted = ledger.record("pane", "ws", "claude", "m", &next, "2026-12-18");
+        assert!(counted.as_ref().is_none_or(|r| r.cost_usd < 10.0 && r.tokens < 1_000_000), "{counted:?}");
+        // The ledger written back keeps that, and the session's next run counts its growth as usual.
+        ledger.write(&dir).unwrap();
+        let (mut reloaded, _) = UsageLedger::load_and_repair(&dir, true);
+        let after = sample_usage("s1", "session", Some(5310.0), Some(13_000_300_000), "claude-opus-5-5");
+        let grown = reloaded.record("pane", "ws", "claude", "m", &after, "2026-12-18").unwrap();
+        assert!((grown.cost_usd - 3.01).abs() < 1e-6 && grown.tokens == 43_677, "{grown:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
