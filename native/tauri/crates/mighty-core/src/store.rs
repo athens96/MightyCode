@@ -30,6 +30,7 @@ use crate::model::{
     AppSnapshot, BackgroundWork, LogEntry, PlanRecord, RemoteWorkspaceReference, RunSession, ShellBlockRun, TodoProgress, Workspace,
 };
 use crate::normalize;
+use crate::value_patch::ValuePatch;
 use crate::wire::{self, new_id};
 
 pub const STATE_FILE: &str = "workspace-state.json";
@@ -439,6 +440,20 @@ pub enum BodyJournalOp {
     GraphRunUpsert {
         run: Box<MightyGraphRun>,
     },
+    /// MC-488: what changed in the diagram run `id` (a running request's, at every save: a block more, a step done, the usage
+    /// counted), as a patch of the run's JSON ([`ValuePatch`]). The run used to go whole at each save ([`Self::GraphRunUpsert`],
+    /// 100 to 250 KB a line), which filled the journal in a few blocks and rewrote the pane's body file about every 6 blocks.
+    ///
+    /// Always after the record's other ops, and written in the record's own `graphPatches` field, not in `ops`, as MC-449's front
+    /// trim is: an app before 0.8.8 stops reading a journal at an op it does not know (and so loses every later record, log entries
+    /// too), but passes over a field it does not know. It then replays every entry and keeps the run as the body file (or the last
+    /// whole upsert) had it: the request's diagram a few blocks behind, never a misread one. A patch replayed over a run other than
+    /// the one it was made from (an array of another length, a member it does not hold) is not laid: the run stays as it was, and
+    /// the later patches of that run are passed over too, until a whole upsert of it.
+    GraphRunPatch {
+        id: String,
+        patch: ValuePatch,
+    },
     Meta {
         plan_history: Option<Vec<PlanRecord>>,
         todo_progress: Option<TodoProgress>,
@@ -476,6 +491,11 @@ impl Wire for BodyJournalOp {
             "graphRunUpsert" => {
                 let run_val = o.get("run").ok_or_else(|| json::ReadError("missing journal graph run".into()))?;
                 Ok(BodyJournalOp::GraphRunUpsert { run: Box::new(MightyGraphRun::read(run_val)?) })
+            }
+            "graphRunPatch" => {
+                let id = o.text("id").filter(|id| !id.is_empty()).ok_or_else(|| json::ReadError("missing journal graph run id".into()))?;
+                let patch = o.get("patch").ok_or_else(|| json::ReadError("missing journal graph run patch".into()))?;
+                Ok(BodyJournalOp::GraphRunPatch { id: id.to_string(), patch: ValuePatch::read(patch)? })
             }
             "meta" => {
                 let plan_history = match o.get("planHistory") {
@@ -520,6 +540,12 @@ impl Wire for BodyJournalOp {
                 out.name("run");
                 run.write_with(out, true);
             }
+            BodyJournalOp::GraphRunPatch { id, patch } => {
+                out.prop_str("op", Some("graphRunPatch"));
+                out.prop_str("id", Some(id));
+                out.name("patch");
+                patch.write(out);
+            }
             BodyJournalOp::Meta { plan_history, todo_progress, background_work, shell_runs } => {
                 out.prop_str("op", Some("meta"));
                 out.prop_list("planHistory", plan_history.as_ref());
@@ -555,6 +581,16 @@ impl Wire for BodyJournalRecord {
         for item in ops_arr {
             ops.push(BodyJournalOp::read(item)?);
         }
+        // MC-488: the diagram runs' patches ride on the record too (see `BodyJournalOp::GraphRunPatch`).
+        if let Some(patches) = o.get("graphPatches") {
+            let patches = patches.as_array().ok_or_else(|| json::ReadError("journal graph patches are not a list".into()))?;
+            for item in patches {
+                match BodyJournalOp::read(item)? {
+                    patch @ BodyJournalOp::GraphRunPatch { .. } => ops.push(patch),
+                    _ => return json::fail("a journal graph patch that is no graphRunPatch"),
+                }
+            }
+        }
         Ok(BodyJournalRecord { rev, session_id, ops })
     }
 
@@ -562,13 +598,28 @@ impl Wire for BodyJournalRecord {
         out.begin_object();
         out.prop_int("rev", self.rev as i64);
         out.prop_str("sessionId", Some(&self.session_id));
-        match self.ops.split_first() {
+        let rest = match self.ops.split_first() {
             Some((BodyJournalOp::LogTrimFront { count, first_id }, rest)) => {
                 out.prop_int("trimFront", *count as i64);
                 out.prop_str("firstId", first_id.as_deref());
-                out.prop_list("ops", Some(&rest.to_vec()));
+                rest
             }
-            _ => out.prop_list("ops", Some(&self.ops)),
+            _ => &self.ops[..],
+        };
+        let patch = |op: &&BodyJournalOp| matches!(op, BodyJournalOp::GraphRunPatch { .. });
+        out.name("ops");
+        out.begin_array();
+        for op in rest.iter().filter(|op| !patch(op)) {
+            op.write(out);
+        }
+        out.end_array();
+        if rest.iter().any(|op| patch(&op)) {
+            out.name("graphPatches");
+            out.begin_array();
+            for op in rest.iter().filter(patch) {
+                op.write(out);
+            }
+            out.end_array();
         }
         out.end_object();
     }
@@ -648,16 +699,25 @@ pub fn diff_body(prev: &RunSession, current: &RunSession) -> Option<Vec<BodyJour
         return None;
     }
     let mut upserted_runs = 0usize;
+    // MC-488: a run that was there is journalled as what changed in it, after the record's other ops.
+    let mut patches = Vec::new();
     for i in 0..prev_runs.len() {
         if prev_runs[i].id != curr_runs[i].id {
             return None;
         }
         if prev_runs[i] != curr_runs[i] {
-            upserted_runs += 1;
-            if upserted_runs > 4 {
-                return None;
+            match graph_run_patch(&prev_runs[i], &curr_runs[i]) {
+                Some(Some(patch)) => patches.push(patch),
+                // Different only in what is never written.
+                Some(None) => {}
+                None => {
+                    upserted_runs += 1;
+                    if upserted_runs > 4 {
+                        return None;
+                    }
+                    ops.push(BodyJournalOp::GraphRunUpsert { run: Box::new(curr_runs[i].clone()) });
+                }
             }
-            ops.push(BodyJournalOp::GraphRunUpsert { run: Box::new(curr_runs[i].clone()) });
         }
     }
     for run in &curr_runs[prev_runs.len()..] {
@@ -680,8 +740,25 @@ pub fn diff_body(prev: &RunSession, current: &RunSession) -> Option<Vec<BodyJour
             shell_runs: current.shell_block_runs.clone(),
         });
     }
+    ops.extend(patches);
 
     Some(ops)
+}
+
+/// MC-488: the [`BodyJournalOp::GraphRunPatch`] from `prev` to `current` (the same run): Some(None) when their JSON is the same,
+/// None when the patch would be no smaller than the run itself (then journalled whole).
+fn graph_run_patch(prev: &MightyGraphRun, current: &MightyGraphRun) -> Option<Option<BodyJournalOp>> {
+    let before = graph_run_value(prev)?;
+    let now = current.to_json();
+    let after: Value = serde_json::from_str(&now).ok()?;
+    let Some(patch) = crate::value_patch::diff(&before, &after) else { return Some(None) };
+    let op = BodyJournalOp::GraphRunPatch { id: current.id().to_string(), patch };
+    (op.to_json().len() < now.len()).then_some(Some(op))
+}
+
+/// A run's JSON as its body file holds it, which a [`BodyJournalOp::GraphRunPatch`] is made from and laid over.
+fn graph_run_value(run: &MightyGraphRun) -> Option<Value> {
+    serde_json::from_str(&run.to_json()).ok()
 }
 
 #[derive(Default)]
@@ -693,6 +770,8 @@ struct PaneBody {
     todo_progress: Option<TodoProgress>,
     background_work: Option<BackgroundWork>,
     shell_runs: Option<Vec<ShellBlockRun>>,
+    /// MC-488: the runs a patch did not fit (see [`BodyJournalOp::GraphRunPatch`]): their later patches are passed over.
+    unpatched_runs: HashSet<String>,
 }
 
 impl PaneBody {
@@ -713,6 +792,7 @@ impl PaneBody {
             todo_progress: session.todo_progress,
             background_work: session.background_work,
             shell_runs: session.shell_block_runs,
+            unpatched_runs: HashSet::new(),
         })
     }
 
@@ -747,10 +827,28 @@ impl PaneBody {
                 }
                 BodyJournalOp::GraphRunUpsert { run } => {
                     let run = *run;
+                    self.unpatched_runs.remove(run.id());
                     let runs = self.graph_runs.get_or_insert_with(Vec::new);
                     match runs.iter().position(|r| r.id == run.id) {
                         Some(at) => runs[at] = run,
                         None => runs.push(run),
+                    }
+                }
+                BodyJournalOp::GraphRunPatch { id, patch } => {
+                    if self.unpatched_runs.contains(&id) {
+                        continue;
+                    }
+                    let runs = self.graph_runs.get_or_insert_with(Vec::new);
+                    let patched = runs.iter().position(|r| r.id() == id).and_then(|at| {
+                        let mut value = graph_run_value(&runs[at])?;
+                        patch.apply(&mut value).ok()?;
+                        Some((at, MightyGraphRun::read(&value).ok()?))
+                    });
+                    match patched {
+                        Some((at, run)) => runs[at] = run,
+                        None => {
+                            self.unpatched_runs.insert(id);
+                        }
                     }
                 }
                 BodyJournalOp::Meta { plan_history, todo_progress, background_work, shell_runs } => {

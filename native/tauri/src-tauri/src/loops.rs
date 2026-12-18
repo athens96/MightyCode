@@ -722,12 +722,24 @@ pub fn on_run_finished(
         tauri::async_runtime::spawn(async move { after_merge_turn(&host, &id, &ended).await });
         return true;
     }
+    // MC-489: a stop only the person may decide (MC-426's account switch, its card waiting in the pane) pauses the loop for them.
+    let card = reason == Some(mighty_run::failure::ACCOUNT_SWITCH_REASON) && crate::account_switch::waiting(pane);
+    if let Some(why) = needs_person(ended, reason, card) {
+        return turn_ended(pane, || TurnOutcome::NeedsPerson { run_id: newest_run(host, pane), cost_usd: cost, reason: why.into() });
+    }
     // MC-274: how a turn that ended badly ended, for the loop's stop detail (taken by the driver, or replaced by the next end).
     if ended != "completed" && ended != "stopped" && lock(&LIVE).values().any(|l| l.pane == pane) {
         let words = reason.map_or_else(|| ended.to_string(), |r| format!("{ended}: {r}"));
         lock(&TURN_FAILURES).insert(pane.to_string(), words);
     }
     turn_ended(pane, || turn_outcome_with_limit(ended, newest_run(host, pane), cost, reason, resets_at, resets_at_epoch))
+}
+
+/// MC-489: the loop's pause reason for a turn that ended `ended` for `reason`, when only the person may decide how it goes on: Claude's
+/// account-switch stop (MC-426) while the pane's card offers the ways on (`card`). A remote workspace's pane has no card, so its loop's
+/// turn ends badly as before: nothing there would let the person choose.
+pub(crate) fn needs_person(ended: &str, reason: Option<&str>, card: bool) -> Option<&'static str> {
+    (ended == "error" && reason == Some(mighty_run::failure::ACCOUNT_SWITCH_REASON) && card).then_some(loops::ACCOUNT_SWITCH)
 }
 
 /// MC-274: per pane, how its loop's newest turn that ended badly ended (`error: reason`).
@@ -846,7 +858,8 @@ impl AppLoopHost {
         }
         if let TurnOutcome::Done { run_id: Some(run), .. }
         | TurnOutcome::Ended { run_id: Some(run), .. }
-        | TurnOutcome::UsageLimit { run_id: Some(run), .. } = &outcome
+        | TurnOutcome::UsageLimit { run_id: Some(run), .. }
+        | TurnOutcome::NeedsPerson { run_id: Some(run), .. } = &outcome
         {
             self.turn_run = Some(run.clone());
             self.keep_round(run);
@@ -3439,6 +3452,8 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
                 crate::pane_worktree::append_system_note(host, &record.pane_id, note);
                 let title = l.get_with("loop.host.notify.title", &[("title", &record.title)]);
                 crate::notifications::notify_custom(host, title, body);
+            } else if record.pause_reason.as_deref() == Some(loops::ACCOUNT_SWITCH) {
+                needs_you(host, record);
             } else {
                 crate::pane_worktree::append_system_note(
                     host,
@@ -3472,6 +3487,27 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
     };
     if let Some(name) = event_name {
         emit_loop_event(host, name, record);
+    }
+}
+
+/// MC-489: a loop paused for the person's choice on its pane's account-switch card (MC-426): a line in its pane, and, unless its pane is
+/// a bot's whose ⚠️ report already told, a notice and a push to the phone, as a bot's `needs` report gets.
+fn needs_you(host: &Arc<Host>, record: &LoopRecord) {
+    let l = host.locale;
+    crate::pane_worktree::append_system_note(
+        host,
+        &record.pane_id,
+        l.get_with("loop.host.note.pausedAccountSwitch", &[("title", &record.title)]),
+    );
+    let bot = host.view().snapshot.session(&record.pane_id).is_some_and(|pane| pane.bot.is_some());
+    if crate::account_switch::heard(bot, true) != crate::account_switch::Heard::Loop {
+        return;
+    }
+    let title = l.get_with("loop.host.notify.title", &[("title", &record.title)]);
+    let body = l.get("loop.ui.pause.accountSwitch");
+    crate::notifications::notify_custom(host, title.clone(), body.clone());
+    if let Some(push) = crate::mobile::push(host) {
+        let _ = push.send_custom(mighty_remote::push::message::QUESTION, &title, &body, &record.pane_id);
     }
 }
 
@@ -4600,6 +4636,23 @@ pub async fn set_usage_limit_fallback(host: &Arc<Host>, id: &str, fallback: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-489: a loop's turn stopped on the account switch, its card waiting, pauses the loop for the person; any other end does not.
+    #[test]
+    fn an_account_switch_stop_with_its_card_waiting_pauses_the_loop_for_the_person() {
+        let switch = Some(mighty_run::failure::ACCOUNT_SWITCH_REASON);
+        assert_eq!(needs_person("error", switch, true), Some(loops::ACCOUNT_SWITCH));
+        assert_eq!(needs_person("error", switch, false), None, "no card (a remote pane): nothing there lets the person choose");
+        assert_eq!(needs_person("error", Some("authentication"), true), None);
+        assert_eq!(needs_person("error", None, true), None);
+        assert_eq!(needs_person("completed", switch, true), None);
+        assert_eq!(needs_person("stopped", switch, true), None);
+        // Any other badly ended turn still reads as one.
+        assert_eq!(
+            turn_outcome_with_limit("error", None, None, Some("authentication"), None, None),
+            TurnOutcome::Ended { run_id: None, cost_usd: None }
+        );
+    }
 
     /// MC-274 review: a failed setup's output is masked whole before its end is kept: a private key whose header lies above the last
     /// 40 lines is still masked to its last line, and so is a `worktree.env` value.

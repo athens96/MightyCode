@@ -3280,6 +3280,9 @@ pub enum TurnOutcome {
     AppClosed,
     /// MC-227: the agent hit a usage/quota limit. The host may switch agents in-place and retry, or the loop pauses cleanly.
     UsageLimit { run_id: Option<String>, cost_usd: Option<f64>, resets_at: Option<String>, resets_at_epoch: Option<i64> },
+    /// MC-489: the run stopped on something only the person may decide (`reason` is the loop's pause reason, e.g. [`ACCOUNT_SWITCH`]).
+    /// The loop pauses and the turn counts as cut off, as one a usage limit cut off does, so 계속 goes on from it once the person chose.
+    NeedsPerson { run_id: Option<String>, cost_usd: Option<f64>, reason: String },
 }
 
 /// One criterion's check after a turn.
@@ -3527,6 +3530,10 @@ pub enum Start {
 
 /// MC-237: `pauseReason` of a loop the app's quit paused.
 pub const APP_CLOSED: &str = "appClosed";
+
+/// MC-489: `pauseReason` of a loop whose Claude run stopped before a conversation another sign-in began went on (MC-426): who pays
+/// would change, so only the person's choice on the pane's card goes on.
+pub const ACCOUNT_SWITCH: &str = "accountSwitch";
 
 /// [`Baseline`] of the criteria's first run.
 pub fn baseline_of(results: &[CheckResult], at: String) -> Baseline {
@@ -3931,6 +3938,27 @@ enum Improved {
     Left(LoopState, Option<LoopStop>),
 }
 
+/// MC-230 / MC-489: an improvement cut off before its end (a usage limit, a stop only the person may decide) has what it changed taken
+/// back (from `before`) and counts as no turn of its own: the turn that goes on from it takes it over. Some: the loop pauses for
+/// another reason first (the files changed while it looked, or could not be taken back).
+async fn improvement_cut_off<H: LoopHost>(host: &mut H, record: &mut LoopRecord, before: &str) -> Option<Improved> {
+    let left = host.snapshot().await;
+    if !left.as_ref().is_some_and(|now| same_files(now, before)) {
+        if host.snapshot().await != left {
+            record.pause_reason = Some("filesChanged".into());
+            return Some(Improved::Left(LoopState::Paused, None));
+        }
+        if host.restore(before).await.is_none() {
+            record.pause_reason = Some("restoreFailed".into());
+            return Some(Improved::Left(LoopState::Paused, None));
+        }
+    }
+    if let Some(cut) = record.improvements.pop_if(|imp| imp.outcome == ImprovementOutcome::Running) {
+        record.cut_off = Some(CutOff { started_at: cut.started_at, runs: Vec::new(), cost_usd: cut.cost_usd });
+    }
+    None
+}
+
 /// MC-137: each lens of each round: a turn of the same agent, then every criterion and the guard again. What passes stays; what does
 /// not is taken back, so the folder always holds a version that passed.
 async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &PromptWords) -> Improved {
@@ -4036,22 +4064,28 @@ async fn improved<H: LoopHost>(host: &mut H, record: &mut LoopRecord, words: &Pr
                         if host.person_acted() {
                             return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
                         }
-                        let left = host.snapshot().await;
-                        if !left.as_ref().is_some_and(|now| same_files(now, &before)) {
-                            if host.snapshot().await != left {
-                                record.pause_reason = Some("filesChanged".into());
-                                return Improved::Left(LoopState::Paused, None);
-                            }
-                            if host.restore(&before).await.is_none() {
-                                record.pause_reason = Some("restoreFailed".into());
-                                return Improved::Left(LoopState::Paused, None);
-                            }
-                        }
-                        if let Some(cut) = record.improvements.pop_if(|imp| imp.outcome == ImprovementOutcome::Running) {
-                            record.cut_off = Some(CutOff { started_at: cut.started_at, runs: Vec::new(), cost_usd: cut.cost_usd });
+                        if let Some(left) = improvement_cut_off(host, record, &before).await {
+                            return left;
                         }
                         record.pause_reason = Some("usageLimit".into());
                         record.limit_resets_at = resets_at;
+                        return Improved::Left(LoopState::Paused, None);
+                    }
+                    TurnOutcome::NeedsPerson { run_id, cost_usd, reason } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        record.cost_usd += cost;
+                        if run_id.is_some() {
+                            record.improvements[at].run_id = run_id;
+                        }
+                        record.improvements[at].cost_usd += cost;
+                        if host.control() == Control::Stop || host.person_acted() {
+                            return Improved::Left(LoopState::Stopped, Some(LoopStop::Person));
+                        }
+                        host.return_notes(record, &pending_notes);
+                        if let Some(left) = improvement_cut_off(host, record, &before).await {
+                            return left;
+                        }
+                        record.pause_reason = Some(reason);
                         return Improved::Left(LoopState::Paused, None);
                     }
                     TurnOutcome::Person => return Improved::Left(LoopState::Stopped, Some(LoopStop::Person)),
@@ -4229,6 +4263,10 @@ async fn turn_went_on<H: LoopHost>(host: &mut H, record: &mut LoopRecord) -> Opt
         TurnOutcome::UsageLimit { run_id, cost_usd, resets_at, .. } => {
             record.pause_reason = Some("usageLimit".into());
             record.limit_resets_at = resets_at;
+            (run_id, cost_usd, Some((LoopState::Paused, None)))
+        }
+        TurnOutcome::NeedsPerson { run_id, cost_usd, reason } => {
+            record.pause_reason = Some(reason);
             (run_id, cost_usd, Some((LoopState::Paused, None)))
         }
         TurnOutcome::Person => (None, None, Some((LoopState::Stopped, Some(LoopStop::Person)))),
@@ -4452,6 +4490,26 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
                         }
                         record.pause_reason = Some("usageLimit".into());
                         record.limit_resets_at = resets_at;
+                        return pause(host, record);
+                    }
+                    TurnOutcome::NeedsPerson { run_id, cost_usd, reason } => {
+                        let cost = cost_usd.unwrap_or(0.0);
+                        if let Some(last) = record.iterations.last_mut() {
+                            if run_id.is_some() {
+                                last.run_id = run_id;
+                            }
+                            last.cost_usd += cost;
+                        }
+                        record.cost_usd += cost;
+                        if host.control() == Control::Stop || host.person_acted() {
+                            return finish(host, record, LoopState::Stopped, Some(LoopStop::Person));
+                        }
+                        host.return_notes(record, &pending_notes);
+                        if let Some(cut) = record.iterations.pop_if(|it| it.outcome == IterationOutcome::Running) {
+                            let runs = cut.earlier_runs.into_iter().chain(cut.run_id).collect();
+                            record.cut_off = Some(CutOff { started_at: cut.started_at, runs, cost_usd: cut.cost_usd });
+                        }
+                        record.pause_reason = Some(reason);
                         return pause(host, record);
                     }
                     TurnOutcome::Person => return finish(host, record, LoopState::Stopped, Some(LoopStop::Person)),
