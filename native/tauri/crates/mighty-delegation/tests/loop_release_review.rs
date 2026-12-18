@@ -1,10 +1,10 @@
-//! The 0.8.6 release review of the loops (MC-459, MC-462, MC-464, MC-465): each case ran the wrong way before its fix.
+//! The 0.8.6 release review of the loops (MC-459, MC-462, MC-464, MC-465, MC-472): each case ran the wrong way before its fix.
 
 use std::collections::VecDeque;
 
 use mighty_delegation::loops::{
-    Baseline, Changes, CheckResult, Control, Criterion, Guard, Judgement, LoopHost, LoopPhase, LoopRecord, LoopState, PromptWords, Start,
-    TurnOutcome, Verdict, command_criterion, criteria_hash, drive, normalize_criteria, unanswered_rejection,
+    Baseline, Changes, CheckResult, Control, Criterion, Guard, Judgement, LoopHost, LoopPhase, LoopRecord, LoopState, LoopStop,
+    PromptWords, Start, TurnOutcome, Verdict, command_criterion, criteria_hash, drive, normalize_criteria, unanswered_rejection,
 };
 use mighty_delegation::verify::{CommandResult, RoundResult};
 
@@ -18,10 +18,26 @@ struct Host {
     checks: usize,
     /// The app is quitting: the judge it cuts off returns None.
     closing: bool,
+    /// What the loop did, in order: `turn(<prompt>)`, `check`, `judge`.
+    events: Vec<String>,
+    /// MC-472: the person presses 멈추기 once the loop has kept this many judgements.
+    stop_after_judged: Option<usize>,
+    stopping: bool,
 }
 
 fn host() -> Host {
-    Host { clock: 0, prompts: vec![], outcomes: VecDeque::new(), verdicts: VecDeque::new(), judged: 0, checks: 0, closing: false }
+    Host {
+        clock: 0,
+        prompts: vec![],
+        outcomes: VecDeque::new(),
+        verdicts: VecDeque::new(),
+        judged: 0,
+        checks: 0,
+        closing: false,
+        events: vec![],
+        stop_after_judged: None,
+        stopping: false,
+    }
 }
 
 impl Host {
@@ -34,11 +50,13 @@ impl Host {
 
 impl LoopHost for Host {
     async fn turn(&mut self, prompt: String) -> TurnOutcome {
+        self.events.push(format!("turn({prompt})"));
         self.prompts.push(prompt);
         self.outcomes.pop_front().unwrap_or(TurnOutcome::Done { run_id: Some(format!("r{}", self.prompts.len())), cost_usd: Some(0.1) })
     }
     async fn check(&mut self, criteria: &[Criterion]) -> Vec<CheckResult> {
         self.checks += 1;
+        self.events.push("check".into());
         criteria
             .iter()
             .map(|c| CheckResult {
@@ -67,7 +85,7 @@ impl LoopHost for Host {
         Changes { files: 1, added: 1, removed: 0 }
     }
     fn control(&mut self) -> Control {
-        Control::Go
+        if self.stopping { Control::Stop } else { Control::Go }
     }
     fn elapsed_minutes(&mut self) -> f64 {
         0.0
@@ -78,12 +96,15 @@ impl LoopHost for Host {
     fn summarize(&mut self, _round: &RoundResult) -> String {
         String::new()
     }
-    fn update(&mut self, _record: &LoopRecord) {}
+    fn update(&mut self, record: &LoopRecord) {
+        self.stopping = self.stop_after_judged.is_some_and(|n| record.judgements.len() >= n);
+    }
     fn closing(&mut self) -> bool {
         self.closing
     }
     async fn judge(&mut self, _record: &LoopRecord) -> Option<Judgement> {
         self.judged += 1;
+        self.events.push("judge".into());
         let verdict = self.verdicts.pop_front().unwrap_or(Some(Verdict::Met))?;
         Some(Judgement {
             at: self.tick(),
@@ -179,4 +200,62 @@ fn a_criterion_the_caller_named_area1_keeps_the_criteria_whole() {
     // As `loops::start` does.
     record.criteria_hash = criteria_hash(&record.criteria);
     assert!(record.criteria_intact(), "nothing changed the criteria");
+}
+
+/// MC-472: the judge said no, the person stopped the loop, fixed the folder in the bot's pane and pressed 계속: the folder as it is now is
+/// checked and judged first, as the button says; no repair of the old "no" goes before it.
+#[test]
+fn going_on_after_the_persons_fix_checks_the_folder_first() {
+    let mut h = host();
+    h.verdicts = VecDeque::from([Some(Verdict::NotMet)]);
+    h.stop_after_judged = Some(1);
+    let mut record = record();
+    run(&mut h, &mut record, Start::Goal("g".into()));
+    assert_eq!((record.state, record.stop_reason), (LoopState::Stopped, Some(LoopStop::Person)));
+    assert!(unanswered_rejection(&record).is_some(), "no turn answered the judge's no");
+    // 계속, as the app's `taken_up` does for a loop that ended.
+    record.go_on_after_end();
+    record.state = LoopState::Running;
+    (h.stop_after_judged, h.stopping, h.events) = (None, false, vec![]);
+    h.verdicts = VecDeque::from([Some(Verdict::Met)]);
+    run(&mut h, &mut record, Start::Check);
+    assert_eq!(h.events, ["check", "judge"], "the person's fix is checked and judged before any turn");
+    assert_eq!(record.state, LoopState::Passed);
+}
+
+/// MC-472: the same after three refusals paused it and the person stopped it there: the fix is checked first.
+#[test]
+fn going_on_after_the_persons_fix_of_a_judge_rejected_pause_checks_the_folder_first() {
+    let mut h = host();
+    h.verdicts = VecDeque::from([Some(Verdict::NotMet); 3]);
+    let mut record = record();
+    run(&mut h, &mut record, Start::Goal("g".into()));
+    assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("judgeRejected")));
+    // 멈추기 on the paused loop (the app's `stopped_while_paused` keeps the pause's reason).
+    (record.state, record.stop_reason) = (LoopState::Stopped, Some(LoopStop::Person));
+    record.go_on_after_end();
+    record.state = LoopState::Running;
+    h.events.clear();
+    h.verdicts = VecDeque::from([Some(Verdict::Met)]);
+    run(&mut h, &mut record, Start::Check);
+    assert_eq!(h.events, ["check", "judge"]);
+    assert_eq!(record.state, LoopState::Passed);
+}
+
+/// MC-465 (kept by MC-472): the rounds ran out on the judge's "no": nobody answered it, so 다시 돌리기 repairs what it found first.
+#[test]
+fn running_again_after_the_rounds_ran_out_on_a_no_repairs_first() {
+    let mut h = host();
+    h.verdicts = VecDeque::from([Some(Verdict::NotMet)]);
+    let mut record = record();
+    record.limits.max_iterations = 1;
+    run(&mut h, &mut record, Start::Goal("g".into()));
+    assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::MaxIterations)));
+    record.go_on_after_end();
+    record.state = LoopState::Running;
+    h.events.clear();
+    h.verdicts = VecDeque::from([Some(Verdict::Met)]);
+    run(&mut h, &mut record, Start::Check);
+    assert_eq!(h.events, ["turn(judge 2/2: reason 1)", "check", "judge"]);
+    assert_eq!(record.state, LoopState::Passed);
 }

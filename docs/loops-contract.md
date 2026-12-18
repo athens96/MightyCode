@@ -64,6 +64,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "bot": "모카",                  // MC-135: the handle of the loop's own bot
   "improve": { "lenses": ["security"], "rounds": 1 }, "improvements": [ /* the ledger */ ], "improveEnd": "rounds", // MC-137
   "judge": "auto", "judgements": [ /* oldest first */ ], "judgedBefore": 3, // MC-138; judgedBefore: refusals the person went on after
+  "personAnswered": 3,           // MC-472: judgements there were when the person, having stopped the loop, went on; absent when 0
   "rubric": "- A wrong password shows an error", // MC-295: the person's rubric for the judge; absent when none or nobody judges
   "pauseReason": "judgeRejected", // why it paused itself (see States; also "usageLimit" in MC-227)
   "freshContext": true,        // MC-345: optional, omitted when off
@@ -317,7 +318,9 @@ that an earlier version ended as `person` at the quit is given its lost turn whe
 
 `prepareFailed` (MC-136), `passed`, `maxIterations` (MC-456: `loopResume` runs it again, 다시 돌리기, like `person` and
 `repairEnded` under MC-208: checked first, then repaired, on the same bot and worktree; `limits.maxIterations` becomes the rounds used
-plus `roundBudget`, the limit it started with, which is written the first time and kept), `maxMinutes` (MC-150: no longer used: a loop has no time limit), `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
+plus `roundBudget`, the limit it started with, which is written the first time and kept; MC-465: when the judge's last no had no turn
+after it, the repair of that no goes first, except after `person` — MC-472: the person's own fix in the pane answered it, so
+`personAnswered` is set and the folder is checked and judged first), `maxMinutes` (MC-150: no longer used: a loop has no time limit), `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
 is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget; only old records since MC-455, when the budget became a warning), `sameFailure` (the same failure twice), `person`
 (the person sent something to the pane or stopped its run), `repairEnded` (a turn failed or waits for the person), `paneClosed`,
 `criterionUnrunnable` (MC-129: the baseline found a deciding criterion's command cannot run here at all — exit 127, a process that
