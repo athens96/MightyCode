@@ -613,12 +613,58 @@ export interface MobileBotRun {
   at: string;
   times: number;
   why?: string;
+  /** MC-492: a start the daily budget held (the phone offers its usage); absent from an older host. */
+  budget?: boolean;
 }
 
 export interface MobileBotHome {
   upcoming?: { key: string; name: string; enabled: boolean; own: boolean; kind: string; next?: string }[];
   recent: MobileBotRun[];
   metrics: MobileBotMetrics[];
+  /** MC-492: its one-time requests (the desktop bot home's 기다리는 부탁), newest first; absent from an older host. */
+  once?: MobileOnceRequest[];
+  /** MC-492: the one-time request its chat waits to have confirmed (the desktop's card); absent when there is none. */
+  onceDraft?: MobileOnceDraft;
+}
+
+/** MC-492: how a one-time request stands (bot_once.rs `OnceStatus`). */
+export type OnceStatus = 'watching' | 'met' | 'cancelled' | 'expired' | 'unreachable' | 'paused';
+
+/** MC-492: one question a draft still asks (bot_once.rs `draft_card`'s `gaps`); the phone answers only `confirmUntil`. */
+export interface MobileOnceGap {
+  kind: 'url' | 'condition' | 'until' | 'confirmUntil';
+  ask: string;
+  proposed?: string;
+}
+
+/** MC-492: the one-time request a bot proposed in its chat, as the desktop's card says it; nothing is watched until 이대로 시작. */
+export interface MobileOnceDraft {
+  id: string;
+  summary: string;
+  facts: string[];
+  gaps: MobileOnceGap[];
+  warnings: string[];
+  /** The address cannot be checked at all (a sign-in, no list of posts): it does not start. */
+  blocked: boolean;
+  /** The address is being opened once to see whether it can be checked. */
+  looking: boolean;
+}
+
+/** MC-492: one of a bot's one-time requests (bot_once.rs `waiting_card`). */
+export interface MobileOnceRequest {
+  key: string;
+  status: OnceStatus;
+  place: string;
+  what: string;
+  untilWords: string;
+  lastCheck?: string;
+  nextCheck?: string;
+  why?: string;
+  question?: string;
+  /** The chat it was asked in, while it is there. */
+  pane?: string;
+  /** What it found, and where that went. */
+  result?: { title: string; url?: string; to: 'chat' | 'reports' };
 }
 
 /** One line of a report: its words and, at most, an http(s) link. */
@@ -703,6 +749,11 @@ export interface MobileRerunPreview {
 }
 
 export type BotVerb = 'enable' | 'disable' | 'run' | 'sleep' | 'wake' | 'mute' | 'unmute';
+/** MC-492: a one-time request's card: 이대로 시작 or 취소 on the draft (`id`), 이 부탁만 취소 on a request (`key`). */
+export type BotOnceAct =
+  | { verb: 'once-start'; id: string; confirmUntil?: boolean }
+  | { verb: 'once-dismiss'; id: string }
+  | { verb: 'once-cancel'; key: string };
 export type BotReportVerb = 'read' | 'rerun' | 'rerun-preview';
 export type BotApprovalVerb = 'approve' | 'skip';
 

@@ -15,6 +15,7 @@ import type {
   MobileBots,
   MobileRerunPreview,
 } from '@/api/types';
+import { parseOnceDraft, parseOnceRequest } from '@/lib/bot-once';
 import { byActivity } from '@/lib/bot-report-view';
 import type { Tone } from '@/lib/status-tone';
 
@@ -204,6 +205,7 @@ function parseHome(value: unknown): MobileBotHome | undefined {
     if (why) out.why = why;
     const phase = text(run.phase);
     if (phase && phase in PHASE_KEYS) out.phase = phase as BotRunPhase;
+    if (run.budget === true) out.budget = true;
     return [out];
   });
   const metrics = list(raw.metrics).flatMap((item) => {
@@ -224,7 +226,12 @@ function parseHome(value: unknown): MobileBotHome | undefined {
     if (!job || !key || !name || typeof job.enabled !== 'boolean') return [];
     return [{ key, name, enabled: job.enabled, own: job.own === true, kind: text(job.kind) ?? '', next: text(job.next) }];
   });
-  return upcoming.length ? { recent, metrics, upcoming } : { recent, metrics };
+  const home: MobileBotHome = upcoming.length ? { recent, metrics, upcoming } : { recent, metrics };
+  // MC-492: its one-time requests and the draft its chat waits on; an older host sends neither and nothing is drawn.
+  if (Array.isArray(raw.once)) home.once = raw.once.flatMap((card) => parseOnceRequest(card) ?? []);
+  const draft = parseOnceDraft(raw.onceDraft);
+  if (draft) home.onceDraft = draft;
+  return home;
 }
 
 function parseBot(value: unknown): MobileBot | undefined {

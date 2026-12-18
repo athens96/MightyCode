@@ -6522,6 +6522,8 @@
   "phone.bots.unmute": "通知をオンにする",
   "phone.bots.toast.muted": "@{handle} の通知をオフにしました。",
   "phone.bots.toast.unmuted": "@{handle} の通知をオンにしました。",
+  "phone.bots.once.answerInChat": "残りの質問はこのボットとの会話で答えてください。ボットが依頼を直してもう一度表示します。",
+  "phone.bots.usage": "利用履歴を見る",
   "bot.draft.secret": "下書きにパスワードやキーのような文字列が含まれていたため、表示しませんでした。そのような値は含めずにもう一度お試しください。",
   "automation.jobs.stepsOf": "{job}: ステップ {count} 個",
   "bot.wizard.category.docs": "文書・整理",
