@@ -297,7 +297,56 @@ struct Book {
     seen: HashMap<String, RemoteConnectionStatus>,
     /// MC-293: each connection's loops as last read.
     loops: HashMap<String, RemoteLoops>,
+    /// MC-492: the connections whose host runs one send once (its list says `sendOnce`): only they are sent a send id.
+    send_once: HashSet<String>,
+    /// MC-492: the send ids of sends whose answer never came, for the same send sent again.
+    send_ids: SendIds,
     closing: bool,
+}
+
+/// MC-492: the send id of each mirror send (to a pane, or a bot's ask) whose answer never came (the connection dropped, the request
+/// timed out), by its target and its words. The same words sent there again are that send, under its id, so the host runs it once;
+/// once an answer comes (the host's outcome or its refusal) the next send of the same words is a new request with a new id.
+#[derive(Debug, Default)]
+pub struct SendIds {
+    unsent: HashMap<String, (u64, String)>,
+}
+
+/// MC-492: the most unanswered sends remembered.
+const MAXIMUM_UNSENT: usize = 256;
+
+impl SendIds {
+    /// The id for a send of `words` (its [`crate::send_once::fingerprint`]) to `target`: the unanswered one's when it is the same
+    /// words, else a new one (which stands for the send until it is answered).
+    pub fn take(&mut self, target: &str, words: u64) -> String {
+        if let Some((was, id)) = self.unsent.get(target)
+            && *was == words
+        {
+            return id.clone();
+        }
+        if self.unsent.len() >= MAXIMUM_UNSENT {
+            self.unsent.clear();
+        }
+        let id = mighty_core::wire::new_id();
+        self.unsent.insert(target.to_string(), (words, id.clone()));
+        id
+    }
+
+    /// The send `id` to `target` was answered: the next send there is its own.
+    pub fn answered(&mut self, target: &str, id: &str) {
+        if self.unsent.get(target).is_some_and(|(_, kept)| kept == id) {
+            self.unsent.remove(target);
+        }
+    }
+}
+
+/// MC-492: whether a send's failure says the host answered it (its refusal), so the same words sent again are a new request; a
+/// failure that may have lost the answer on the way (the network, a timeout, a busy host) keeps the send's id for a resend.
+fn answered(result: &Result<impl Sized, ClientError>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(error) => refusal_status(error).is_some() || matches!(error, ClientError::Message(_)),
+    }
 }
 
 struct Inner {
@@ -593,6 +642,7 @@ impl MirrorDesk {
         let removed = {
             let mut book = self.book();
             book.loops.remove(connection_id);
+            book.send_once.remove(connection_id);
             book.polls.remove(connection_id)
         };
         if let Some(poll) = removed {
@@ -705,6 +755,14 @@ impl MirrorDesk {
             return Ok(());
         }
         *failing_since = None;
+        {
+            let mut book = self.book();
+            if state.send_once {
+                book.send_once.insert(id.to_string());
+            } else {
+                book.send_once.remove(id);
+            }
+        }
         if !state.unchanged {
             self.apply_state(id, serial, &state);
         }
@@ -855,9 +913,32 @@ impl MirrorDesk {
         if let Some(reason) = self.loops_blocked(&bot.connection_id) {
             return Err(reason);
         }
-        let answer = self.0.client.mirror_ask_bot(&bot.connection_id, &bot.handle, prompt).await.map_err(|e| e.message())?;
+        // MC-492: the ask's own id, so the same ask sent again (its answer lost) is asked there once.
+        let target = format!("bot:{}:{}", bot.connection_id, mighty_core::model::PaneBot::key(&bot.handle));
+        let send_id = self.send_id_for(&bot.connection_id, &target, crate::send_once::fingerprint(prompt, &[]));
+        let answer = self.0.client.mirror_ask_bot(&bot.connection_id, &bot.handle, prompt, send_id.as_deref()).await;
+        self.sent(&target, send_id.as_deref(), answered(&answer));
+        let answer = answer.map_err(|e| e.message())?;
         self.wake(&bot.connection_id);
         Ok(answer)
+    }
+
+    /// MC-492: the send id for a send of `words` to `target` on the connection `connection_id`: None for a host that does not run one
+    /// send once (an older one is never sent one); the unanswered send's when the same words go there again, else a new one.
+    pub fn send_id_for(&self, connection_id: &str, target: &str, words: u64) -> Option<String> {
+        let mut book = self.book();
+        if !book.send_once.contains(connection_id) {
+            return None;
+        }
+        Some(book.send_ids.take(target, words))
+    }
+
+    /// MC-492: the send `send_id` to `target` came back; `answered` when the host answered it (its outcome or its refusal), so its id
+    /// is let go.
+    fn sent(&self, target: &str, send_id: Option<&str>, answered: bool) {
+        if let (Some(id), true) = (send_id, answered) {
+            self.book().send_ids.answered(target, id);
+        }
     }
 
     /// `MirrorPauseAsync`: one second while a pane of this connection runs or waits, or the user looks at one of its workspaces; five
@@ -1126,14 +1207,15 @@ impl MirrorDesk {
         if text.trim().is_empty() && attachments.is_empty() {
             return Err(get("validation.run.badInput"));
         }
-        let outcome = self
-            .0
-            .client
-            .mirror_submit(&mirror.connection_id, &mirror.host_session_id, text, attachments)
-            .await
-            .map_err(|e| e.message())?;
+        // MC-492: the send's own id, so the same send sent again (its answer lost) runs there once.
+        let target = format!("pane:{pane_id}");
+        let send_id = self.send_id_for(&mirror.connection_id, &target, crate::send_once::with_files(text, &attachments));
+        let sent =
+            self.0.client.mirror_submit_once(&mirror.connection_id, &mirror.host_session_id, text, attachments, send_id.as_deref()).await;
+        self.sent(&target, send_id.as_deref(), answered(&sent));
+        let sent = sent.map_err(|e| e.message())?;
         self.wake(&mirror.connection_id);
-        Ok(outcome)
+        Ok(sent.outcome)
     }
 
     /// MC-49: ×, 바로 실행, 고치기 or ↑/↓ on a queued request of a mirrored pane, taken on its host by the host's own rules (the phone's
@@ -1281,5 +1363,35 @@ impl MirrorRunner for MirrorDesk {
 
     fn looking_at(&self, workspace_id: &str) {
         self.wake_for(workspace_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MC-492: a send whose answer never came keeps its id for the same words sent again; once answered, or with other words, a send
+    /// is a new request with a new id.
+    #[test]
+    fn an_unanswered_send_keeps_its_id_for_a_resend() {
+        let mut ids = SendIds::default();
+        let first = ids.take("pane:p", 1);
+        assert_eq!(ids.take("pane:p", 1), first, "sent again before an answer: the same send");
+        assert_ne!(ids.take("pane:q", 1), first, "another pane: another send");
+        let other = ids.take("pane:p", 2);
+        assert_ne!(other, first, "other words: a new request");
+        ids.answered("pane:p", &first);
+        assert_eq!(ids.take("pane:p", 2), other, "an answer to an older send lets go of nothing newer");
+        ids.answered("pane:p", &other);
+        assert_ne!(ids.take("pane:p", 2), other, "answered: the same words again are a new request");
+    }
+
+    /// MC-492: the host's refusal is an answer; a failure on the way may have lost one.
+    #[test]
+    fn only_a_lost_answer_keeps_the_id() {
+        use crate::remote::transport::TransportError;
+        assert!(answered(&Ok::<(), ClientError>(())));
+        assert!(answered(&Err::<(), _>(ClientError::Message("not connected".into()))));
+        assert!(!answered(&Err::<(), _>(ClientError::Transport(TransportError::Timeout("timed out".into())))));
     }
 }

@@ -38,5 +38,6 @@ pub mod push;
 pub mod relay;
 pub mod remote;
 pub mod screen;
+pub mod send_once;
 pub mod tailscale;
 pub mod web;

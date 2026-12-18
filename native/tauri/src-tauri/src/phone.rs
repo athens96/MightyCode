@@ -663,7 +663,7 @@ fn send_fingerprint(text: &str, files: &[RunAttachment]) -> u64 {
 }
 
 /// MC-444: [`submit`] of the phone's own words, once per send id: the same send sent twice at once runs once and both are answered
-/// its receipt; sent again later it is answered again, marked a repeat, while the host keeps it ([`crate::send_dedupe::KEEP_FOR`]).
+/// its receipt; sent again later it is answered again, marked a repeat, while the host keeps it ([`mighty_remote::send_once::KEEP_FOR`]).
 /// A send that was refused is not kept, so sending it again tries again. Without a send id (an older phone) every send is its own.
 async fn submit_once(
     host: &Arc<Host>,

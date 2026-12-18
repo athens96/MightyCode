@@ -156,6 +156,9 @@ pub struct MirrorState {
     pub loops: Option<String>,
     /// Usage for the same workspace set, held only by this connection's current poll.
     pub glance: Option<Value>,
+    /// MC-492: the host takes a send's and a bot ask's `sendId` and runs one send once ([`crate::send_once`]); false for an older
+    /// host, which is never sent one.
+    pub send_once: bool,
 }
 
 /// C# `RemoteMirrorPane`: a pane's detail and the revision it was read at.
@@ -203,6 +206,7 @@ pub(crate) const STATE: &[Member] = &[
     Member("unchanged", Flag, Nullable),
     Member("loops", Text, Nullable),
     Member("glance", Object, Nullable),
+    Member("sendOnce", Flag, Nullable),
 ];
 pub(crate) const DETAIL: &[Member] = &[
     Member("protocol", Whole, Required),
@@ -211,8 +215,14 @@ pub(crate) const DETAIL: &[Member] = &[
     Member("session", Object, Required),
     Member("body", Object, Nullable),
 ];
-pub(crate) const SUBMIT: &[Member] = &[Member("text", Text, Required), Member("attachments", List(&Record(ATTACHMENT)), Nullable)];
-pub(crate) const OUTCOME: &[Member] = &[Member("protocol", Whole, Required), Member("outcome", Text, Required)];
+pub(crate) const SUBMIT: &[Member] =
+    &[Member("text", Text, Required), Member("attachments", List(&Record(ATTACHMENT)), Nullable), Member("sendId", Text, Nullable)];
+pub(crate) const OUTCOME: &[Member] = &[
+    Member("protocol", Whole, Required),
+    Member("outcome", Text, Required),
+    Member("sendId", Text, Nullable),
+    Member("repeat", Flag, Nullable),
+];
 pub(crate) const PERMISSION: &[Member] = &[
     Member("requestId", Text, Required),
     Member("runId", Text, Required),
@@ -315,6 +325,8 @@ pub struct WireMirrorState {
     pub loops: Option<String>,
     /// Optional in v2. A full response without this member clears the previous summary.
     pub glance: Option<Value>,
+    /// MC-492: `sendOnce: true` from a host that runs one send once (see [`MirrorState::send_once`]); left out by older hosts.
+    pub send_once: Option<bool>,
 }
 
 impl WireMirrorState {
@@ -333,6 +345,7 @@ impl WireMirrorState {
             unchanged: o.get("unchanged").and_then(Value::as_bool),
             loops: opt_text(&o, "loops"),
             glance: o.get("glance").filter(|v| v.is_object()).cloned(),
+            send_once: o.get("sendOnce").and_then(Value::as_bool),
         })
     }
 
@@ -347,6 +360,7 @@ impl WireMirrorState {
         put(&mut o, "unchanged", self.unchanged.map(Value::Bool));
         put(&mut o, "loops", self.loops.clone().map(Value::String));
         put(&mut o, "glance", self.glance.clone());
+        put(&mut o, "sendOnce", self.send_once.map(Value::Bool));
         Value::Object(o)
     }
 }
@@ -391,11 +405,13 @@ impl WireMirrorDetail {
     }
 }
 
-/// C# `RemoteWireMirrorSubmit(Text, Attachments?)`: `attachments` may be left out (no files).
+/// C# `RemoteWireMirrorSubmit(Text, Attachments?)`: `attachments` may be left out (no files). `sendId` (MC-492): the client's own
+/// key for this one send, sent only to a host that says `sendOnce`; the same send sent again answers the first's outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireMirrorSubmit {
     pub text: String,
     pub attachments: Option<Vec<RunAttachment>>,
+    pub send_id: Option<String>,
 }
 
 impl WireMirrorSubmit {
@@ -405,7 +421,7 @@ impl WireMirrorSubmit {
             Some(Value::Array(list)) => Some(list.iter().map(RunAttachment::read).collect::<Result<Vec<_>, _>>().map_err(|_| BadBody)?),
             _ => None,
         };
-        Ok(WireMirrorSubmit { text: text(&o, "text"), attachments })
+        Ok(WireMirrorSubmit { text: text(&o, "text"), attachments, send_id: opt_text(&o, "sendId") })
     }
 
     pub fn to_value(&self) -> Value {
@@ -416,27 +432,38 @@ impl WireMirrorSubmit {
             "attachments",
             self.attachments.as_ref().map(|list| Value::Array(list.iter().map(crate::remote::wire::written).collect())),
         );
+        put(&mut o, "sendId", self.send_id.clone().map(Value::String));
         Value::Object(o)
     }
 }
 
-/// C# `RemoteWireMirrorOutcome(Protocol, Outcome)`: the host's word for what a send did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// C# `RemoteWireMirrorOutcome(Protocol, Outcome)`: the host's word for what a send did. MC-492: `sendId`, the send it answers (when
+/// it carried one), and `repeat: true` when that send had already come and nothing ran again; both left out otherwise.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WireMirrorOutcome {
     pub protocol: i32,
     pub outcome: String,
+    pub send_id: Option<String>,
+    pub repeat: bool,
 }
 
 impl WireMirrorOutcome {
     pub fn decode(body: &[u8]) -> Result<WireMirrorOutcome, BadBody> {
         let o = object(checked(body, OUTCOME)?);
-        Ok(WireMirrorOutcome { protocol: whole(&o, "protocol") as i32, outcome: text(&o, "outcome") })
+        Ok(WireMirrorOutcome {
+            protocol: whole(&o, "protocol") as i32,
+            outcome: text(&o, "outcome"),
+            send_id: opt_text(&o, "sendId"),
+            repeat: o.get("repeat").and_then(Value::as_bool) == Some(true),
+        })
     }
 
     pub fn to_value(&self) -> Value {
         let mut o = Map::new();
         o.insert("protocol".into(), self.protocol.into());
         o.insert("outcome".into(), self.outcome.clone().into());
+        put(&mut o, "sendId", self.send_id.clone().map(Value::String));
+        put(&mut o, "repeat", self.repeat.then_some(Value::Bool(true)));
         Value::Object(o)
     }
 }

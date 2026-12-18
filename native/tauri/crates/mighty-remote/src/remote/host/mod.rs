@@ -215,6 +215,8 @@ pub(crate) struct HostInner {
     pub ssh_code: Mutex<Option<(Zeroizing<String>, Duration)>>,
     /// MC-53: the mirror's entry windows sent lately, which a detail asked with `bodySince` is built from.
     pub bodies: crate::body_delta::BodyHistory,
+    /// MC-492: the mirror's sends and bot asks that carried a send id lately, with what each was answered (`remote::mirror::host`).
+    pub sends: Mutex<crate::send_once::Sends<Result<Value, HostFailure>>>,
 }
 
 /// How long a pairing code of the SSH tunnel may be used.
@@ -339,6 +341,7 @@ impl RemoteHost {
             tunnel,
             ssh_code: Mutex::new(None),
             bodies: crate::body_delta::BodyHistory::default(),
+            sends: Mutex::default(),
         }))
     }
 

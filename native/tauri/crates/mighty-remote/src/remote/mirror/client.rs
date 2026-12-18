@@ -187,6 +187,7 @@ impl RemoteClient {
             sessions: state.sessions,
             loops: state.loops,
             glance: state.glance,
+            send_once: state.send_once == Some(true),
         })
     }
 
@@ -236,8 +237,23 @@ impl RemoteClient {
         text: &str,
         attachments: Vec<RunAttachment>,
     ) -> Result<String, ClientError> {
+        Ok(self.mirror_submit_once(connection_id, host_session_id, text, attachments, None).await?.outcome)
+    }
+
+    /// MC-492: [`Self::mirror_submit`] with the send's own id (`sendId`, only for a host that says `sendOnce`): the same send sent again
+    /// answers the first's outcome with `repeat`, and nothing runs again. The host's whole answer.
+    pub async fn mirror_submit_once(
+        &self,
+        connection_id: &str,
+        host_session_id: &str,
+        text: &str,
+        attachments: Vec<RunAttachment>,
+        send_id: Option<&str>,
+    ) -> Result<WireMirrorOutcome, ClientError> {
         let files = !attachments.is_empty();
-        let body = to_bytes(&WireMirrorSubmit { text: text.into(), attachments: files.then_some(attachments) }.to_value());
+        let submit =
+            WireMirrorSubmit { text: text.into(), attachments: files.then_some(attachments), send_id: send_id.map(str::to_string) };
+        let body = to_bytes(&submit.to_value());
         if body.len() > mighty_run::attachments::MAXIMUM_REQUEST_BYTES || !files && body.len() > remote_protocol::MAXIMUM_REQUEST_BYTES {
             return Err(ClientError::Message(get("remote.run.error.tooLarge")));
         }
@@ -252,7 +268,11 @@ impl RemoteClient {
         let timeout = if files { remote_protocol::UPLOAD_TIMEOUT } else { protocol::SEND_TIMEOUT };
         let path = session_path(host_session_id, "submit")?;
         let data = self.mirror_request(connection_id, Method::Post, &path, Some(body), Some(timeout)).await?;
-        Ok(WireMirrorOutcome::decode(&data).map(|o| o.outcome).unwrap_or_else(|_| "accepted".into()))
+        Ok(WireMirrorOutcome::decode(&data).unwrap_or_else(|_| WireMirrorOutcome {
+            outcome: "accepted".into(),
+            send_id: send_id.map(str::to_string),
+            ..Default::default()
+        }))
     }
 
     /// `MirrorStopAsync`.
@@ -410,12 +430,16 @@ impl RemoteClient {
         loop_answer(&data, |_| true)
     }
 
-    /// MC-293: `ask_bot` to a bot of the host (`POST /v2/mirror/bots/ask`): the host's answer as its own `ask_bot` gives it.
-    pub async fn mirror_ask_bot(&self, connection_id: &str, bot: &str, prompt: &str) -> Result<Value, ClientError> {
+    /// MC-293: `ask_bot` to a bot of the host (`POST /v2/mirror/bots/ask`): the host's answer as its own `ask_bot` gives it. MC-492:
+    /// `send_id`, the ask's own id (only for a host that says `sendOnce`): the same ask sent again answers the first's with `repeat`.
+    pub async fn mirror_ask_bot(&self, connection_id: &str, bot: &str, prompt: &str, send_id: Option<&str>) -> Result<Value, ClientError> {
         let path = format!("{}/bots/ask", routes::PREFIX);
         let mut body = Map::new();
         body.insert("bot".into(), bot.into());
         body.insert("prompt".into(), prompt.into());
+        if let Some(id) = send_id {
+            body.insert("sendId".into(), id.into());
+        }
         let bytes = to_bytes(&Value::Object(body));
         if bytes.len() > remote_protocol::MAXIMUM_REQUEST_BYTES {
             return Err(ClientError::Message(get("remote.run.error.tooLarge")));

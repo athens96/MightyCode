@@ -11,6 +11,10 @@
 //! `POST /v2/mirror/loops/{id}/pause|resume|stop|note|merge|forget` and `POST /v2/mirror/bots/ask`. A loop runs any command its
 //! criteria name and a bot's request runs with the bot's own permission, so all of them answer only while this computer lets others
 //! run with full access (the SSH tunnel always does: its person is this computer's own user); otherwise 403 with words that say so.
+//!
+//! MC-492: a send (`submit`) and a bot ask may carry the client's `sendId`; this host says so in its list (`sendOnce: true`). The same
+//! send sent again (its answer lost on the way) is answered the first's answer with `repeat: true` and runs nothing again, as the
+//! phone's sends ([`crate::send_once`]); a send without one (an older client) is always its own.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -145,6 +149,15 @@ pub trait MirrorHost: Send + Sync {
     }
 }
 
+/// MC-492: a send id as a body carries it: none, or an identifier (anything else refuses the request).
+fn send_id_of(value: Option<&Value>) -> Result<Option<String>, HostFailure> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if crate::send_once::valid_send_id(id) => Ok(Some(id.clone())),
+        Some(_) => Err(bad_request()),
+    }
+}
+
 /// MC-293: a loop route's body: one JSON object (the phone's handlers read its members strictly); an empty body is none.
 fn loop_body(body: &[u8]) -> Result<Map<String, Value>, crate::remote::wire::BadBody> {
     if body.iter().all(u8::is_ascii_whitespace) {
@@ -276,7 +289,9 @@ impl RemoteHost {
                 else {
                     return Err(bad_request());
                 };
-                if body.len() != 2
+                // MC-492: `sendId` too, from a client this host told it runs one send once.
+                let send_id = send_id_of(body.get("sendId"))?;
+                if body.len() != 2 + usize::from(body.contains_key("sendId"))
                     || mighty_core::model::PaneBot::handle_of(bot).is_none()
                     || prompt.trim().is_empty()
                     || prompt.len() > MAXIMUM_PROMPT
@@ -284,10 +299,58 @@ impl RemoteHost {
                 {
                     return Err(bad_request());
                 }
-                host.ask_bot(bot.to_string(), prompt.to_string(), shared.clone()).await.map(loop_answer).map_err(refused)
+                let target = format!("bot:{}", mighty_core::model::PaneBot::key(bot));
+                let words = crate::send_once::fingerprint(prompt, &[]);
+                let (bot, prompt, shared, asking) = (bot.to_string(), prompt.to_string(), shared.clone(), host.clone());
+                let ask = async move { asking.ask_bot(bot, prompt, shared).await.map_err(refused) };
+                // A refusal (an error, or words the bot's host refused it with) is not kept: sent again, it is asked again.
+                let kept = |answer: &Result<Value, HostFailure>| answer.as_ref().is_ok_and(|v| v.get("refused").is_none());
+                let answer = self.send_once(target, send_id.clone(), words, kept, ask).await?;
+                Ok(loop_answer(answer))
             }
             _ => Err(HostFailure::new(404, get("remote.host.error.badPath"))),
         }
+    }
+
+    /// MC-492: `send` once per send id (see the module's notes), on a task of its own so a client that goes away midway neither stops
+    /// it nor lets the same send run again. Its answer (an object) with `sendId` and, for a send that had already come, `repeat: true`.
+    async fn send_once<F>(
+        &self,
+        target: String,
+        send_id: Option<String>,
+        words: u64,
+        kept: fn(&Result<Value, HostFailure>) -> bool,
+        send: F,
+    ) -> Result<Value, HostFailure>
+    where
+        F: std::future::Future<Output = Result<Value, HostFailure>> + Send + 'static,
+    {
+        use crate::send_once::{Once, once};
+        let inner = self.0.clone();
+        let id = send_id.clone();
+        let task = tokio::spawn(async move { once(&inner.sends, &target, id.as_deref(), words, kept, send).await });
+        let ran = task.await.map_err(|_| HostFailure::new(500, get("remote.error.startFailed")))?;
+        let (answer, repeat) = match ran {
+            Once::Ran(answer) => (answer?, false),
+            Once::Repeat(answer) => (answer?, true),
+            Once::Conflict => return Err(bad_request()),
+            Once::Lost => return Err(HostFailure::new(409, get("remote.error.startFailed"))),
+        };
+        let mut answer = match answer {
+            Value::Object(o) => o,
+            other => {
+                let mut o = Map::new();
+                o.insert("value".into(), other);
+                o
+            }
+        };
+        if let Some(id) = send_id {
+            answer.insert("sendId".into(), Value::String(id));
+            if repeat {
+                answer.insert("repeat".into(), Value::Bool(true));
+            }
+        }
+        Ok(Value::Object(answer))
     }
 
     /// `StillSharing(revision)`: the sharing this request came in on is still the one on (503 otherwise).
@@ -348,6 +411,8 @@ impl RemoteHost {
                 unchanged: unchanged.then_some(true),
                 loops,
                 glance: if unchanged { None } else { glance },
+                // MC-492: a send and a bot ask may carry a send id here.
+                send_once: Some(true),
             };
             return Ok(reply(200, &state.to_value()));
         }
@@ -455,7 +520,7 @@ impl RemoteHost {
                 return Err(HostFailure::new(403, refusal));
             }
             let outcome = host.queue_run_now(id, item.to_string()).await.map_err(conflict)?;
-            return Ok(reply(200, &WireMirrorOutcome { protocol: remote_protocol::VERSION, outcome }.to_value()));
+            return Ok(reply(200, &WireMirrorOutcome { protocol: remote_protocol::VERSION, outcome, ..Default::default() }.to_value()));
         }
         if request.method != "POST" || route.len() != 3 {
             return Err(HostFailure::new(404, get("remote.host.error.badPath")));
@@ -463,6 +528,7 @@ impl RemoteHost {
         match route[2] {
             "submit" => {
                 let submit = body(request, WireMirrorSubmit::decode)?;
+                let send_id = send_id_of(submit.send_id.clone().map(Value::String).as_ref())?;
                 let attachments = submit.attachments.unwrap_or_default();
                 if submit.text.len() > protocol::MAXIMUM_TEXT
                     || submit.text.contains('\0')
@@ -483,8 +549,16 @@ impl RemoteHost {
                 if let Some(refusal) = refused {
                     return Err(HostFailure::new(403, refusal));
                 }
-                let outcome = host.submit(id, submit.text, attachments).await.map_err(conflict)?;
-                return Ok(reply(200, &WireMirrorOutcome { protocol: remote_protocol::VERSION, outcome }.to_value()));
+                // MC-492: the same send sent again (its answer lost on the way) is answered, never run twice.
+                let words = crate::send_once::with_files(&submit.text, &attachments);
+                let (sending, target, answered) = (host.clone(), format!("pane:{id}"), send_id.clone());
+                let send = async move {
+                    let outcome = sending.submit(id, submit.text, attachments).await.map_err(conflict)?;
+                    let wire = WireMirrorOutcome { protocol: remote_protocol::VERSION, outcome, send_id: answered, repeat: false };
+                    Ok(wire.to_value())
+                };
+                let answer = self.send_once(target, send_id, words, Result::is_ok, send).await?;
+                return Ok(reply(200, &answer));
             }
             // As a run's stop and the Mac's, a stop and a close read no body. Neither `stop` nor `close` is gated behind
             // `mirror_refusal`: `allows_full_access` confines starting/continuing unconfined agent execution, whereas stopping or

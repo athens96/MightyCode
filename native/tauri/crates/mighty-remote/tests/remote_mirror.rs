@@ -210,6 +210,30 @@ fn the_samples_decode_validate_and_round_trip() {
     }
 }
 
+/// MC-492: a send's `sendId`, the outcome's `sendId` and `repeat`, and the list's `sendOnce` travel as members a Mac or an older app
+/// leaves out (read as none) and an older reader passes over; the shared samples stay as they are.
+#[test]
+fn the_send_once_members_travel_as_additions() {
+    let submit = WireMirrorSubmit::decode(br#"{"text":"hi","sendId":"s-1"}"#).unwrap();
+    assert_eq!(submit.send_id.as_deref(), Some("s-1"));
+    assert_eq!(submit.to_value(), json!({"text":"hi","sendId":"s-1"}));
+    assert_eq!(WireMirrorSubmit::decode(&bytes("submit.json")).unwrap().send_id, None, "an older client sends none");
+    assert!(WireMirrorSubmit::decode(br#"{"text":"hi","sendId":5}"#).is_err(), "a send id is words");
+    let repeat = WireMirrorOutcome::decode(br#"{"protocol":2,"outcome":"queued","sendId":"s-1","repeat":true}"#).unwrap();
+    assert!(repeat.repeat && repeat.send_id.as_deref() == Some("s-1") && repeat.outcome == "queued");
+    assert_eq!(repeat.to_value(), json!({"protocol":2,"outcome":"queued","sendId":"s-1","repeat":true}));
+    let older = WireMirrorOutcome::decode(&bytes("outcome.json")).unwrap();
+    assert!(!older.repeat && older.send_id.is_none(), "an older host's outcome is no repeat");
+    assert!(same(&node("outcome.json"), &older.to_value()), "and writes back without them");
+    let state = WireMirrorState::decode(&bytes("state.json")).unwrap();
+    assert_eq!(state.send_once, None, "an older host says nothing of it");
+    let mut value = node("state.json");
+    value["sendOnce"] = json!(true);
+    let says = WireMirrorState::decode(value.to_string().as_bytes()).unwrap();
+    assert!(says.send_once == Some(true) && mirror::valid_state(&says));
+    assert!(same(&value, &says.to_value()), "the list writes it back");
+}
+
 /// "remote mirror: a client refuses lists outside the rules" (the Mac's aClientRefusesListsOutsideTheRules), and the bodies are read
 /// as strictly as the Mac reads them.
 /// MC-49: what 바로 실행 does on a queued row, whether its words came cut, and the queue actions the host takes travel as members a Mac
@@ -906,6 +930,68 @@ async fn the_host_serves_its_loops_only_with_full_access() {
     *host.refuse.lock().unwrap() = Some("The loop is not paused.".into());
     let busy = ask(port, &key, Method::Post, "/v2/mirror/loops/loop-1/resume", Some("{}")).await;
     assert!(busy.0 == 409 && error_of(&busy) == "The loop is not paused.", "the app's refusal is the answer: {busy:?}");
+    fixture.dispose().await;
+}
+
+/// MC-492: "a mirror send sent again runs once": the host says `sendOnce` in its list; a send or a bot ask that carries a send id and
+/// comes again (its answer lost on the way, or twice at once) is answered the first's answer with `repeat` and reaches the app once; a
+/// send without one (an older client) is always its own; one send id with other words, or an id that is no identifier, is refused; a
+/// refused send is not kept, so sending it again tries again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mirror_send_sent_again_runs_once() {
+    let fixture = make_host(MakeHost::default()).await;
+    let state = fixture.host.start(&[fixture.shared.id().to_string()], 0).await.unwrap();
+    let (port, key) = (state.port.unwrap(), state.key.clone().unwrap());
+    let host = FakeMirrorHost::new(fixture.shared.id(), fixture.private.id());
+    fixture.host.set_mirror(Some(host.clone()));
+    fixture.host.set_allows_full_access(true);
+    let list = ask(port, &key, Method::Get, "/v2/mirror", None).await;
+    assert_eq!(list.1["sendOnce"], json!(true), "the host says it runs one send once");
+    let count = |what: &str| host.actions().iter().filter(|a| *a == what).count();
+
+    let submit = "/v2/mirror/sessions/pane-1/submit";
+    let first = ask(port, &key, Method::Post, submit, Some(r#"{"text":"go","sendId":"s-1"}"#)).await;
+    assert!(first.0 == 200 && first.1["outcome"] == "queued" && first.1["sendId"] == "s-1" && first.1.get("repeat").is_none(), "{first:?}");
+    let again = ask(port, &key, Method::Post, submit, Some(r#"{"text":"go","sendId":"s-1"}"#)).await;
+    assert!(again.0 == 200 && again.1["outcome"] == "queued" && again.1["repeat"] == json!(true), "{again:?}");
+    let read = WireMirrorOutcome::decode(again.1.to_string().as_bytes()).unwrap();
+    assert!(read.repeat && read.send_id.as_deref() == Some("s-1") && read.outcome == "queued");
+    assert_eq!(count("submit pane-1 go 0"), 1, "sent again, it ran once");
+    // Twice at once: one runs, the other waits for its answer.
+    let body = Some(r#"{"text":"together","sendId":"s-2"}"#);
+    let (a, b) = tokio::join!(ask(port, &key, Method::Post, submit, body), ask(port, &key, Method::Post, submit, body));
+    assert!(a.0 == 200 && b.0 == 200 && (a.1.get("repeat").is_some() != b.1.get("repeat").is_some()), "{a:?} {b:?}");
+    assert_eq!(count("submit pane-1 together 0"), 1, "twice at once, it ran once");
+    // An older client's sends (no id) are each their own, even of the same words.
+    for _ in 0..2 {
+        let plain = ask(port, &key, Method::Post, submit, Some(r#"{"text":"go"}"#)).await;
+        assert!(plain.0 == 200 && plain.1.get("sendId").is_none() && plain.1.get("repeat").is_none(), "{plain:?}");
+    }
+    assert_eq!(count("submit pane-1 go 0"), 3);
+    let other = ask(port, &key, Method::Post, submit, Some(r#"{"text":"other words","sendId":"s-1"}"#)).await;
+    assert_eq!(other.0, 400, "one send id never stands for two requests");
+    for bad in [r#"{"text":"go","sendId":"a b"}"#, r#"{"text":"go","sendId":5}"#] {
+        assert_eq!(ask(port, &key, Method::Post, submit, Some(bad)).await.0, 400, "{bad}");
+    }
+    // The same id to another pane is another send.
+    let elsewhere = ask(port, &key, Method::Post, "/v2/mirror/sessions/pane-2/submit", Some(r#"{"text":"go","sendId":"s-1"}"#)).await;
+    assert!(elsewhere.0 == 200 && elsewhere.1.get("repeat").is_none(), "{elsewhere:?}");
+
+    let bot = "/v2/mirror/bots/ask";
+    let asked = ask(port, &key, Method::Post, bot, Some(r#"{"bot":"리뷰어","prompt":"review it","sendId":"a-1"}"#)).await;
+    assert!(asked.0 == 200 && asked.1["sent"] == "started" && asked.1["sendId"] == "a-1" && asked.1.get("repeat").is_none(), "{asked:?}");
+    let asked_again = ask(port, &key, Method::Post, bot, Some(r#"{"bot":"리뷰어","prompt":"review it","sendId":"a-1"}"#)).await;
+    assert!(asked_again.0 == 200 && asked_again.1["repeat"] == json!(true) && asked_again.1["sent"] == "started", "{asked_again:?}");
+    assert_eq!(count("ask 리뷰어 review it"), 1, "the bot was asked once");
+    assert_eq!(ask(port, &key, Method::Post, bot, Some(r#"{"bot":"리뷰어","prompt":"review it","sendId":"a b"}"#)).await.0, 400);
+    // A refusal is not kept: sent again once the bot may be asked, it is asked.
+    *host.refuse.lock().unwrap() = Some("Asleep.".into());
+    let refused = ask(port, &key, Method::Post, bot, Some(r#"{"bot":"리뷰어","prompt":"later","sendId":"a-2"}"#)).await;
+    assert_eq!(refused.0, 409);
+    *host.refuse.lock().unwrap() = None;
+    let tried = ask(port, &key, Method::Post, bot, Some(r#"{"bot":"리뷰어","prompt":"later","sendId":"a-2"}"#)).await;
+    assert!(tried.0 == 200 && tried.1.get("repeat").is_none(), "{tried:?}");
+    assert_eq!(count("ask 리뷰어 later"), 1);
     fixture.dispose().await;
 }
 
@@ -1708,6 +1794,7 @@ async fn a_list_read_after_its_connection_left_changes_nothing() {
         sessions: vec![],
         loops: None,
         glance: None,
+        send_once: false,
     };
     for serial in [0, 1, u64::MAX] {
         desk.apply_state("conn", serial, &state);
@@ -1825,6 +1912,40 @@ async fn a_client_keeps_each_computers_loops() {
     assert_eq!(group.loops.loops.len(), 1, "the loops stay as last shown");
     let blocked = desk.loop_action(&info.id, LoopTarget::Loop("loop-1"), "stop", &serde_json::Map::new()).await;
     assert_eq!(blocked, Err(get_with("remote.mirror.error.disconnected", &[("host", &info.name)])), "nothing goes while disconnected");
+    desk.dispose();
+    fixture.dispose().await;
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// MC-492: "a client sends a send id only to a host that takes one": once the host's list says `sendOnce`, a send there carries an id,
+/// the same one while its answer has not come (sent again, the host answers it as a repeat and runs nothing again), a new one after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_sends_one_send_once() {
+    let fixture = make_host(MakeHost::default()).await;
+    let host = FakeMirrorHost::new(fixture.shared.id(), fixture.private.id());
+    fixture.host.set_mirror(Some(host.clone()));
+    let sharing = fixture.host.start(&[fixture.shared.id().to_string()], 0).await.unwrap();
+    let (store, directory) = client_store();
+    let client_world = World::over(Temp::new("send-once"), AppSnapshot::default(), "c", "c", |_| {});
+    let service = client_world.desk.service.clone();
+    let seen = Arc::new(Collected::default());
+    let client = client_with(&store, &directory, Arc::new(MemoryVault::default()), &seen, loopback_options());
+    let stage = Arc::new(Stage { service: service.clone(), permissions: Mutex::new(vec![]), failures: Mutex::new(vec![]) });
+    let desk = MirrorDesk::new(client.clone(), stage, spawn());
+    desk.set_intervals(Duration::from_millis(100), Duration::from_millis(200));
+    assert_eq!(desk.send_id_for("nobody", "pane:x", 1), None, "a host not heard from is sent no id");
+    desk.attach();
+    service.set_mirror(Arc::new(desk.clone()));
+    let info = client.connect("", &format!("127.0.0.1:{}", sharing.port.unwrap()), sharing.key.as_deref().unwrap()).await.unwrap();
+    until(|| desk.is_current(&info.id), 10_000, "the mirror reads the host").await;
+    let words = mighty_remote::send_once::fingerprint("go", &[]);
+    let id = desk.send_id_for(&info.id, "pane:p", words).expect("this host takes a send id");
+    assert_eq!(desk.send_id_for(&info.id, "pane:p", words).as_deref(), Some(id.as_str()), "unanswered, the same send keeps its id");
+    assert_ne!(desk.send_id_for(&info.id, "pane:p", words + 1).as_deref(), Some(id.as_str()), "other words are another send");
+    let lost = client.mirror_submit_once(&info.id, "pane-1", "go", vec![], Some(&id)).await.unwrap();
+    let resent = client.mirror_submit_once(&info.id, "pane-1", "go", vec![], Some(&id)).await.unwrap();
+    assert!(!lost.repeat && resent.repeat && resent.outcome == "queued", "{lost:?} {resent:?}");
+    assert_eq!(host.actions().iter().filter(|a| *a == "submit pane-1 go 0").count(), 1, "the resend ran nothing again");
     desk.dispose();
     fixture.dispose().await;
     let _ = std::fs::remove_dir_all(directory);
