@@ -525,11 +525,13 @@ mod checks {
                     }
                     file = next;
                 }
+                // The pad is a failed child: it reports no more, so admission keeps no room for its report (an open one would).
                 let room = MAXIMUM_FILE_BYTES - store::encode(&file).len();
-                file.children.push(record("pad", ChildState::Running, "other-pad"));
-                let file = file.setting_copy(copy("pad", DelegationCopyKind::Report, &"p".repeat(room.saturating_sub(3_000)), None));
+                file.children.push(record("pad", ChildState::Failed, "other-pad"));
+                let file = file.setting_copy(copy("pad", DelegationCopyKind::Report, &"p".repeat(room.saturating_sub(16_000)), None));
                 let size = store::encode(&file).len();
-                assert!(size <= MAXIMUM_FILE_BYTES && MAXIMUM_FILE_BYTES - size < 4_000, "the file is nearly full");
+                // The running fillers' kept reports are a little under a full copy's room, which admission keeps for them.
+                assert!(size <= MAXIMUM_FILE_BYTES && MAXIMUM_FILE_BYTES - size < 20_000, "the file is nearly full");
                 file
             }
             let packed = make(Some(1), Some(nearly_full(false)), "auto", 50_000_000_000, 40).await;
@@ -2758,5 +2760,36 @@ mod checks {
             Some(NoticeKind::EndedWithoutReport)
         );
         drop(fixture);
+    }
+
+    // MC-485 review: with no cap on open children, one pane's run can open children until the store is full. Each admission must
+    // still keep room for the report of every child that is open, so every report that comes back is saved to disk.
+    #[tokio::test]
+    async fn every_open_child_keeps_room_for_its_report() {
+        Box::pin(every_open_child_keeps_room_for_its_report_body()).await;
+    }
+
+    async fn every_open_child_keeps_room_for_its_report_body() {
+        let _lane = lane::enter().await;
+        let fixture = make_default().await;
+        let mut refusal = None;
+        for i in 0..200 {
+            let answer = fixture.delegate(&format!("part {i}: {}", "x".repeat(60_000)), "plan").await;
+            if answer.child.is_none() {
+                refusal = answer.refused;
+                break;
+            }
+        }
+        assert_eq!(refusal, Some(DelegationReasonCode::StoreFull));
+        let children: Vec<ChildRecord> = fixture.file().children.iter().filter(|c| c.parent_session_id == "parent").cloned().collect();
+        for (i, child) in children.iter().enumerate() {
+            commit_work(&fixture, child, &format!("work-{i}")).await;
+            write_report(child, &format!("Report {i}\n{}", "r".repeat(70_000)));
+            fixture.coordinator.child_run_ended(&child.id, &format!("run-of-{}", child.id), ChildRunEnd::Finished).await;
+        }
+        let reports = |file: &DelegationFile| file.copies.iter().filter(|c| c.kind == DelegationCopyKind::Report).count();
+        assert_eq!(reports(&fixture.file()), children.len());
+        assert_eq!(reports(&fixture.loaded()), children.len(), "every admitted child's report is saved");
+        assert_eq!(fixture.loaded().notices.len(), fixture.file().notices.len());
     }
 }

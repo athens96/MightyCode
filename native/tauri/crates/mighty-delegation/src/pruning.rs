@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use serde::Serialize;
 
 use crate::copy::{DelegationCopy, DelegationCopyKind, MAXIMUM_COPY_BYTES};
-use crate::model::{ChildRecord, ChildState, DeliveryLane, MergeRecord};
+use crate::model::{ChildRecord, ChildState, ChildStates, DeliveryLane, MergeRecord};
 use crate::request::DelegationReasonCode;
 use crate::store::{self, DelegationFile, MAXIMUM_FILE_BYTES};
 
@@ -112,15 +112,30 @@ impl DelegationFile {
         None
     }
 
-    /// `Admitting`: room for one more child — the file with `child`'s record (and its TASK copy) added and pruned until the child's full
-    /// report copy still fits, or store_full when it does not fit even after pruning.
+    /// `Admitting`: room for one more child — the file with `child`'s record (and its TASK copy) added and pruned until a full report
+    /// copy of every open child (this one included) still fits, or store_full when it does not fit even after pruning. With no cap on
+    /// open children (MC-485), keeping room for the newcomer's report alone let one run admit children whose reports could not be
+    /// saved.
     pub fn admitting(&self, child: ChildRecord, context: &DelegationPruneContext, task: Option<DelegationCopy>) -> DelegationAdmission {
-        let room = report_copy_room(&child.id) as i64;
         let mut file = self.clone();
         file.children.push(child);
         if let Some(task) = task {
             file = file.setting_copy(task);
         }
+        // Pruning removes only closed children's copies, so the room open children need is the same before and after it.
+        let room: i64 = file
+            .children
+            .iter()
+            .filter(|open| open.state.is_open())
+            .map(|open| {
+                let kept = file
+                    .copies
+                    .iter()
+                    .find(|copy| copy.child_id == open.id && copy.kind == DelegationCopyKind::Report)
+                    .map_or(0, element_bytes);
+                report_copy_room(&open.id).saturating_sub(kept) as i64
+            })
+            .sum();
         match file.pruned(context, room) {
             Some(pruned) => DelegationAdmission::Admitted(pruned),
             None => DelegationAdmission::Refused(DelegationReasonCode::StoreFull),
