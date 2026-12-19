@@ -4577,7 +4577,6 @@
   "automation.approvals.when": "요청 시각",
   "automation.approvals.run": "실행",
   "automation.approvals.skip": "건너뛰기",
-  "automation.skip.budget": "하루 예산을 넘어 건너뜀 ({spent} / {budget})",
   "automation.state.running": "실행 중",
   "automation.state.blocked": "승인·질문 대기",
   "automation.state.done": "완료",

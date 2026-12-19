@@ -4577,7 +4577,6 @@
   "automation.approvals.when": "Asked at",
   "automation.approvals.run": "Run",
   "automation.approvals.skip": "Skip",
-  "automation.skip.budget": "Skipped: over the daily budget ({spent} / {budget})",
   "automation.state.running": "Running",
   "automation.state.blocked": "Waiting for you",
   "automation.state.done": "Done",

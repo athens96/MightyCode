@@ -4577,7 +4577,6 @@
   "automation.approvals.when": "依頼時刻",
   "automation.approvals.run": "実行",
   "automation.approvals.skip": "スキップ",
-  "automation.skip.budget": "1日の予算を超えるためスキップ ({spent} / {budget})",
   "automation.state.running": "実行中",
   "automation.state.blocked": "承認・質問待ち",
   "automation.state.done": "完了",
