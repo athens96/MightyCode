@@ -81,14 +81,18 @@ pub fn absolute_named(path: &str) -> Option<(String, Option<i32>)> {
     Path::new(&local).is_absolute().then_some((local, line))
 }
 
-/// Whether `text` names `path` as a whole path (not a longer one it starts): as written, with its spaces percent-encoded, or as a
-/// `file://` link (which holds the path itself).
+/// Whether `text` names `path` as a whole path (not a longer one it starts): as written, with its spaces percent-encoded, as a
+/// `file://` link (which holds the path itself), or percent-encoded in any other way (a Korean name, `(1)`), since the page decodes
+/// a link before it asks.
 pub fn mentions(text: &str, path: &str) -> bool {
     let encoded = path.replace(' ', "%20");
-    [path, encoded.as_str()]
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .any(|wanted| text.match_indices(wanted).any(|(at, _)| !continues_path(&text[at + wanted.len()..])))
+    let names = |text: &str| {
+        [path, encoded.as_str()]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .any(|wanted| text.match_indices(wanted).any(|(at, _)| !continues_path(&text[at + wanted.len()..])))
+    };
+    names(text) || (text.contains('%') && names(&percent_encoding::percent_decode_str(text).decode_utf8_lossy()))
 }
 
 /// Whether `rest` carries on the path just before it (`a.html` in `a.html.bak` or `a.html2`), rather than ending it with a
@@ -395,6 +399,15 @@ mod outside_tests {
         assert!(mentions("(/tmp/mock/index.html)", "/tmp/mock/index.html"));
         assert!(mentions("/tmp/mock/index.html:12", "/tmp/mock/index.html"));
         assert!(!mentions("anything", ""));
+    }
+
+    #[test]
+    fn a_link_percent_encoded_names_the_path_the_page_decodes() {
+        let said = "Done: [preview](file:///tmp/mock/%EC%8B%9C%EC%95%88.html) and ![shot](/tmp/mock/shot%20%281%29.png)";
+        assert!(mentions(said, "/tmp/mock/시안.html"));
+        assert!(mentions(said, "/tmp/mock/shot (1).png"));
+        assert!(!mentions("[old](/tmp/mock/%EC%8B%9C%EC%95%88.html.bak)", "/tmp/mock/시안.html"), "a longer path is not this one");
+        assert!(!mentions(said, "/tmp/mock/other.html"));
     }
 
     #[test]
