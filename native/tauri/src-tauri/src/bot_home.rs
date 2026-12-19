@@ -59,21 +59,52 @@ fn snapshot_json(l: &Locale, snapshot: &mighty_core::bot_snapshot::FolderSnapsho
 }
 
 /// MC-492: whether `record` could not start because the day's budget was crossed, so its card offers 사용 내역 보기. Before MC-455
-/// (0.8.5) such a run was skipped with `automation.skip.budget`'s words in the app's language then; since then the budget only warns,
-/// so only such older records say it.
+/// (0.8.5) such a run was skipped with the daily budget's (`automation.skip.budget`) or the bot's own (`bot.budget.spent`) words in
+/// the app's language then; since then the budget only warns, so only such older records say it.
 pub fn budget_skip(record: &RunRecord) -> bool {
-    static WORDS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-        mighty_core::locale::LANGUAGES
-            .iter()
-            .filter_map(|language| {
-                let words = Locale::new(language).get("automation.skip.budget");
-                let head = words.split('{').next().unwrap_or_default().trim().to_string();
-                (!head.is_empty() && head != "automation.skip.budget").then_some(head)
-            })
-            .collect()
-    });
-    record.state == RecordState::Skipped
-        && record.error.as_deref().is_some_and(|why| WORDS.iter().any(|head| why.trim_start().starts_with(head.as_str())))
+    record.state == RecordState::Skipped && record.error.as_deref().is_some_and(budget_words)
+}
+
+/// Whether `why` is one of [`BUDGET_WORDS`] with its blanks filled, so the desktop and the phone mark the same runs.
+pub(crate) fn budget_words(why: &str) -> bool {
+    BUDGET_WORDS.iter().any(|template| fits(template, why.trim()))
+}
+
+/// The words a run held by the daily budget was kept with before MC-455 (the budget now only warns): the daily budget's
+/// (`automation.skip.budget`) and the bot's own (`bot.budget.spent`), in each language, as they were.
+const BUDGET_WORDS: [&str; 8] = [
+    "하루 예산을 넘어 건너뜀 ({spent} / {budget})",
+    "Skipped: over the daily budget ({spent} / {budget})",
+    "1日の予算を超えるためスキップ ({spent} / {budget})",
+    "超出每日预算，已跳过（{spent} / {budget}）",
+    "@{handle} 봇은 오늘 예산을 다 썼습니다({spent} / {budget}).",
+    "@{handle} has spent its budget for today ({spent} of {budget}).",
+    "@{handle} は今日の予算を使い切りました（{spent} / {budget}）。",
+    "@{handle} 今天的预算已用完（{spent} / {budget}）。",
+];
+
+/// Whether `text` reads as `template` with its `{…}` filled: its own words, in their order, from its start to its end.
+pub(crate) fn fits(template: &str, text: &str) -> bool {
+    let mut parts = Vec::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        parts.push(&rest[..open]);
+        rest = rest[open..].find('}').map_or("", |close| &rest[open + close + 1..]);
+    }
+    parts.push(rest);
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !text.starts_with(first) || !text.ends_with(last) || text.len() < first.len() + last.len() {
+        return false;
+    }
+    let mut at = first.len();
+    let end = text.len() - last.len();
+    for part in &parts[1..parts.len() - 1] {
+        match text[at..end].find(part) {
+            Some(found) => at += found + part.len(),
+            None => return false,
+        }
+    }
+    true
 }
 
 /// One run: which job, how it went and why, what it cost, its link, and any non-Git snapshot summary.
@@ -532,6 +563,8 @@ mod tests {
             "1日の予算を超えるためスキップ ($5.20 / $5.00)",
             "하루 예산을 넘어 건너뜀 ($5.20 / $5.00)",
             "超出每日预算，已跳过（$5.20 / $5.00）",
+            "@kong has spent its budget for today ($2.00 of $2.00).",
+            "@콩 봇은 오늘 예산을 다 썼습니다($2.00 / $2.00).",
         ] {
             assert!(budget_skip(&record("b", "a", RecordState::Skipped, Some(words))), "{words}");
             assert_eq!(run_row(&l, &record("b", "a", RecordState::Skipped, Some(words)))["budget"], true);

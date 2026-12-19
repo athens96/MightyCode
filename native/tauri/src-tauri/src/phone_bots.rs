@@ -545,47 +545,10 @@ fn run_phase(row: &Value) -> Option<&'static str> {
     })
 }
 
-/// The words a run held by the daily budget was kept with before MC-455 (the budget now only warns): the daily budget's
-/// (`automation.skip.budget`) and the bot's own (`bot.budget.spent`), in each language, as they were.
-const BUDGET_WORDS: [&str; 8] = [
-    "하루 예산을 넘어 건너뜀 ({spent} / {budget})",
-    "Skipped: over the daily budget ({spent} / {budget})",
-    "1日の予算を超えるためスキップ ({spent} / {budget})",
-    "超出每日预算，已跳过（{spent} / {budget}）",
-    "@{handle} 봇은 오늘 예산을 다 썼습니다({spent} / {budget}).",
-    "@{handle} has spent its budget for today ({spent} of {budget}).",
-    "@{handle} は今日の予算を使い切りました（{spent} / {budget}）。",
-    "@{handle} 今天的预算已用完（{spent} / {budget}）。",
-];
-
-/// Whether `text` reads as `template` with its `{…}` filled: its own words, in their order, from its start to its end.
-fn fits(template: &str, text: &str) -> bool {
-    let mut parts = Vec::new();
-    let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        parts.push(&rest[..open]);
-        rest = rest[open..].find('}').map_or("", |close| &rest[open + close + 1..]);
-    }
-    parts.push(rest);
-    let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if !text.starts_with(first) || !text.ends_with(last) || text.len() < first.len() + last.len() {
-        return false;
-    }
-    let mut at = first.len();
-    let end = text.len() - last.len();
-    for part in &parts[1..parts.len() - 1] {
-        match text[at..end].find(part) {
-            Some(found) => at += found + part.len(),
-            None => return false,
-        }
-    }
-    true
-}
-
 /// MC-492: whether a run row is a start the daily budget held (its phase 시작하지 못함, its words the budget's).
 fn held_by_budget(row: &Value) -> bool {
     let why = row.get("why").and_then(Value::as_str).unwrap_or_default();
-    run_phase(row) == Some("startFailed") && BUDGET_WORDS.iter().any(|template| fits(template, why.trim()))
+    run_phase(row) == Some("startFailed") && crate::bot_home::budget_words(why)
 }
 
 /// MC-183: a bot's home as the phone shows it: its last runs (newest first) and its figures over 7 and 30 days.
@@ -1307,6 +1270,7 @@ mod mc492_once_tests {
         let mut chosen = row("skipped", "Skipped: over the daily budget ($4.10 / $4.00)");
         chosen["chosen"] = json!(true);
         assert!(!held_by_budget(&chosen), "a skip the person chose");
+        let fits = crate::bot_home::fits;
         assert!(fits("{a}", "anything") && fits("x{a}y{b}z", "x1y2z") && !fits("x{a}y{b}z", "x1z"));
     }
 }
