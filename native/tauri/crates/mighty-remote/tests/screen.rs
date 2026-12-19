@@ -198,7 +198,7 @@ fn key() -> SigningKey {
 
 /// `Public(key)`: `04 ‖ X ‖ Y`.
 fn public(key: &SigningKey) -> Vec<u8> {
-    key.verifying_key().to_encoded_point(false).as_bytes().to_vec()
+    key.verifying_key().to_sec1_point(false).as_bytes().to_vec()
 }
 
 /// `SignData(…, SHA256, Rfc3279DerSequence)`.

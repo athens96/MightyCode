@@ -1,5 +1,5 @@
 import { p256 } from '@noble/curves/p256';
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { fromBase64, toBase64 } from '@/api/relay/crypto';
 import type { ControlKeyNative, ControlKeyPrompt } from '@/lib/screen-share/control-key';
 

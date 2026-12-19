@@ -35,7 +35,7 @@ fn signing(n: u8) -> SigningKey {
     SigningKey::from_bytes((&[n; 32]).into()).unwrap()
 }
 fn point(n: u8) -> String {
-    B64.encode(signing(n).verifying_key().to_encoded_point(false).as_bytes())
+    B64.encode(signing(n).verifying_key().to_sec1_point(false).as_bytes())
 }
 fn sign(n: u8, text: &str) -> String {
     let sig: Signature = signing(n).sign(text.as_bytes());
