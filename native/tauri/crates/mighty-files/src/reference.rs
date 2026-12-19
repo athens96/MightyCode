@@ -133,16 +133,47 @@ pub fn outside_file(local: &str, home: Option<&Path>) -> Option<Outside> {
         return None;
     }
     let folder = real.parent()?;
-    let real_home = home.and_then(workspace_files::real_path);
-    if folder.parent().is_none() || real_home.as_deref() == Some(folder) {
-        return None;
-    }
-    if let Some(home) = real_home.as_deref()
-        && PRIVATE.iter().any(|private| real.starts_with(home.join(private)))
+    // By what each folder is on disk, not how the path spells it: a volume that ignores letter case (macOS, Windows) and macOS's
+    // `/System/Volumes/Data` name the same folders other ways.
+    let ident = |path: &Path| identity(path);
+    if folder.parent().is_none() || [Path::new("/"), Path::new("/System/Volumes/Data")].iter().any(|root| same(ident(root), ident(folder)))
     {
         return None;
     }
+    if let Some(home) = home.and_then(workspace_files::real_path) {
+        if same(ident(&home), ident(folder)) {
+            return None;
+        }
+        let private: Vec<Identity> = PRIVATE.iter().filter_map(|p| ident(&home.join(p))).collect();
+        if real.ancestors().filter_map(ident).any(|seen| private.contains(&seen)) {
+            return None;
+        }
+    }
     Some(Outside { folder: folder.to_string_lossy().into_owned(), name: real.file_name()?.to_string_lossy().into_owned() })
+}
+
+/// What a file or folder is on disk, however a path names it: its device and inode on Unix; elsewhere its real path with letters
+/// folded (Windows' volumes ignore letter case).
+#[cfg(unix)]
+type Identity = (u64, u64);
+#[cfg(not(unix))]
+type Identity = String;
+
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(path: &Path) -> Option<Identity> {
+    Some(workspace_files::real_path(path)?.to_string_lossy().to_lowercase())
+}
+
+/// Whether two identities are known and the same.
+fn same(a: Option<Identity>, b: Option<Identity>) -> bool {
+    a.is_some() && a == b
 }
 
 /// Folders never searched for a file a reply named: tools' caches, dependencies and build output (hidden folders too).
@@ -391,6 +422,35 @@ mod outside_tests {
             std::os::unix::fs::symlink(home.join(".ssh/id_ed25519"), mock.join("link.txt")).unwrap();
             assert_eq!(outside(&mock.join("link.txt")), None, "a link is judged by the file it reaches");
         }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_private_folder_spelled_another_way_is_still_refused() {
+        let base = std::env::temp_dir().join(format!("mc-outside-case-{}", mighty_core::wire::new_id()));
+        let home = base.join("home");
+        let mock = home.join("work/mockups");
+        std::fs::create_dir_all(&mock).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join("Library/Keychains")).unwrap();
+        std::fs::write(mock.join("index.html"), "<p>시안</p>").unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), "key").unwrap();
+        std::fs::write(home.join("Library/Keychains/login.db"), "db").unwrap();
+        std::fs::write(home.join(".netrc"), "machine x").unwrap();
+        let outside = |p: &std::path::Path| outside_file(&p.to_string_lossy(), Some(&home));
+        let real_home = workspace_files::real_path(&home).unwrap();
+        let other_home = real_home.parent().unwrap().join("HOME");
+        // On a volume that tells letter case apart these files do not exist, which refuses them too.
+        assert_eq!(outside(&home.join(".SSH/id_ed25519")), None, "a private folder in capitals");
+        assert_eq!(outside(&home.join("library/keychains/login.db")), None, "a private folder in small letters");
+        assert_eq!(outside(&other_home.join(".netrc")), None, "home itself in capitals");
+        assert_eq!(outside(&other_home.join(".ssh/id_ed25519")), None, "a private folder under home in capitals");
+        let data = std::path::Path::new("/System/Volumes/Data").join(real_home.strip_prefix("/").unwrap());
+        if data.exists() {
+            assert_eq!(outside(&data.join(".ssh/id_ed25519")), None, "a private folder through the data volume");
+            assert_eq!(outside(&data.join(".netrc")), None, "home through the data volume");
+        }
+        assert!(outside(&mock.join("index.html")).is_some(), "an ordinary file outside is still offered");
         std::fs::remove_dir_all(&base).unwrap();
     }
 }
