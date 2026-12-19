@@ -20,7 +20,7 @@ struct Replies {
 }
 fn issuer(n: u8) -> String {
     let key = SigningKey::from_bytes((&[n; 32]).into()).unwrap();
-    B64.encode(key.verifying_key().to_encoded_point(false).as_bytes())
+    B64.encode(key.verifying_key().to_sec1_point(false).as_bytes())
 }
 impl HttpsSend for Replies {
     fn get(&self, _: HttpsRequest, _: usize) -> BoxFuture<'_, PlatformResult<HttpsResponse>> {

@@ -614,6 +614,30 @@ fn keep_in_reports(host: &Arc<Host>, record: &OnceRecord, job: &Job, title: &str
     }
 }
 
+/// 취소 on the draft `id` of `pane`: nothing registered, its look and its press forgotten. The words saying so.
+pub fn dismiss(host: &Arc<Host>, pane: &str, id: &str) -> String {
+    let mut all = drafts();
+    if all.get(pane).is_some_and(|d| d.id == id) {
+        all.remove(pane);
+    }
+    drop(all);
+    held().remove(id);
+    starting().remove(id);
+    host.schedule();
+    host.locale.get("botOnce.dismissed")
+}
+
+/// MC-492: what the phone shows of the bot `handle` (its chat `pane`): the draft its chat shows (`draft`, the desktop's card) and its
+/// requests as its home lists them (`waiting`, newest first).
+pub fn phone_view(host: &Host, handle: &str, pane: &str) -> Value {
+    let draft = drafts().get(pane).filter(|d| same_bot(&d.handle, handle)).cloned();
+    let computer = crate::mobile::machine_name();
+    json!({
+        "draft": draft.map(|d| draft_card(&host.locale, &d, &computer)),
+        "waiting": waiting_cards(host, handle),
+    })
+}
+
 fn answers_of(args: &Value) -> Answers {
     let text = |name: &str| args.get(name).and_then(Value::as_str).map(str::to_string);
     let keywords = args
@@ -639,16 +663,8 @@ pub fn register(methods: &mut Registry) {
         })
     });
     methods.add("botOnceDismiss", |host: Arc<Host>, args| async move {
-        let (pane, id) = (arg(&args, "paneId").unwrap_or_default(), arg(&args, "id").unwrap_or_default());
-        let mut all = drafts();
-        if all.get(pane).is_some_and(|d| d.id == id) {
-            all.remove(pane);
-        }
-        drop(all);
-        held().remove(id);
-        starting().remove(id);
-        host.schedule();
-        Ok(json!({ "ok": true, "note": host.locale.get("botOnce.dismissed") }))
+        let note = dismiss(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "id").unwrap_or_default());
+        Ok(json!({ "ok": true, "note": note }))
     });
     methods.add("botOnceCancel", |host: Arc<Host>, args| async move {
         Ok(match cancel(&host, arg(&args, "paneId").unwrap_or_default(), arg(&args, "key").unwrap_or_default()) {
@@ -809,8 +825,10 @@ mod tests {
         let l = Locale::new("ko");
         let mut d = draft("2026-12-18 18:00");
         d.answer(&Answers::default(), chrono::NaiveDateTime::default(), &LocalZone).unwrap();
-        let mut record = OnceRecord::of(&d, "w:app:t:once-abcdef12", Utc::now());
-        record.looked(Utc::now(), 60);
+        // A fixed clock before its end (the 18th), so the test reads the same whatever day it runs.
+        let asked = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z").unwrap().with_timezone(&Utc);
+        let mut record = OnceRecord::of(&d, "w:app:t:once-abcdef12", asked);
+        record.looked(asked, 60);
         let card = waiting_card(&l, &record, OnceStatus::Watching, Some("HTTP 500".into()), true);
         assert_eq!(card["status"], "watching");
         assert!(card["why"].is_null(), "a reason only when it could not check");
@@ -819,7 +837,7 @@ mod tests {
         assert_eq!(card["untilWords"], "12월 18일 금요일 오후 6시");
         let unreachable = waiting_card(&l, &record, OnceStatus::Unreachable, Some("HTTP 500".into()), true);
         assert_eq!(unreachable["why"], "HTTP 500");
-        record.arrive("h", "Sign-up open", None, "web:swim", Utc::now(), false, &LocalZone);
+        record.arrive("h", "Sign-up open", None, "web:swim", asked + chrono::Duration::hours(2), false, &LocalZone);
         let met = waiting_card(&l, &record, OnceStatus::Met, None, false);
         assert_eq!(met["status"], "met");
         assert!(met["nextCheck"].is_null(), "an ended request looks no more");

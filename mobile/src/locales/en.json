@@ -6527,6 +6527,8 @@
   "phone.bots.unmute": "Unmute its notices",
   "phone.bots.toast.muted": "@{handle}'s notices are off.",
   "phone.bots.toast.unmuted": "@{handle}'s notices are on.",
+  "phone.bots.once.answerInChat": "Answer the questions left in your chat with this bot. It will update the request and show it again.",
+  "phone.bots.usage": "View usage",
   "bot.draft.secret": "The draft held what looks like a password or key, so it was not shown. Leave such values out of your words and try again.",
   "automation.jobs.stepsOf": "{job}: {count} steps",
   "bot.wizard.category.docs": "Docs & Organize",

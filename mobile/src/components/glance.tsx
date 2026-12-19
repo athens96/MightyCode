@@ -264,11 +264,13 @@ function ModelRows({ models }: { models: GlanceUsage['models'] }) {
   ));
 }
 
-/** Today's usage, folded: the cost is a detail now, not the headline (MC-475). */
-export function UsageFooter({ summary }: { summary: GlanceSummary }) {
+/** Today's usage, folded: the cost is a detail now, not the headline (MC-475). MC-492: opened from outside when held (`open`). */
+export function UsageFooter({ summary, open: held, onToggle }: { summary: GlanceSummary; open?: boolean; onToggle?: (open: boolean) => void }) {
   const styles = useStyles(makeStyles);
   const palette = usePalette();
-  const [open, setOpen] = useState(false);
+  const [own, setOwn] = useState(false);
+  const open = held ?? own;
+  const setOpen = onToggle ?? setOwn;
   const counts = summary.counts;
   if (!counts) return null;
   const amount = counts.cost !== null ? `$${counts.cost.toFixed(2)}` : t('glanceMobile.tokens', { count: number(counts.tokens) });

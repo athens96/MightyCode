@@ -358,3 +358,22 @@ impl AccountClient {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::verify;
+
+    /// Raw `r ‖ s` signatures made outside this crate (OpenSSL, through Python's `cryptography`), as Web Crypto signs: one with S high
+    /// and one with S low. A p256 or ecdsa update that changes what verifies fails here.
+    #[test]
+    fn a_fixed_raw_vector_verifies_with_high_and_low_s() {
+        let key = "BL18c7iLLptM7aYgIrLai-Exk6W1btwm5994QuJM0LXrBgWtp72oOsaiuA1-MUBA-kf_Frg7rIXO2wFEUbt85xo";
+        let high = "4V1-3Cafl1W8ytygaXijaq2ZXx-azkphwRVayLWW9iLu2kmB2nM1EyKGlbJEZP20tbJE-PFo2SIz766Lp9C0Dg";
+        let low = "zbOPH_b6T-T9bTghGavLr5gS4cs_l5tHV7cfDNp8oWNn7JWC1cn5Hvf2XgYj2l3YWV7lIDs-ci_CsfzxFMmCFw";
+        let message = "mighty-p256-interop-vector";
+        assert!(verify(key, message, high).is_ok(), "high S");
+        assert!(verify(key, message, low).is_ok(), "low S");
+        assert!(verify(key, "mighty-p256-interop-vectoR", high).is_err());
+        assert!(verify(key, message, &high[..high.len() - 2]).is_err());
+    }
+}

@@ -242,6 +242,23 @@ pub enum BotAction {
         id: String,
         run: bool,
     },
+    /// MC-492: 이대로 시작 on the one-time request card in the bot's chat (its draft `id`), the proposed end confirmed as it is when
+    /// `confirm_until`; every other open question is answered in the chat.
+    OnceStart {
+        handle: String,
+        id: String,
+        confirm_until: bool,
+    },
+    /// MC-492: 취소 on that card: nothing is registered.
+    OnceDismiss {
+        handle: String,
+        id: String,
+    },
+    /// MC-492: 이 부탁만 취소 on one of the bot's waiting requests (its trigger `key`).
+    OnceCancel {
+        handle: String,
+        key: String,
+    },
 }
 
 impl BotAction {
@@ -254,6 +271,7 @@ impl BotAction {
                 | BotAction::ReportRerun(_)
                 | BotAction::ResumeAll
                 | BotAction::Decide { run: true, .. }
+                | BotAction::OnceStart { .. }
         )
     }
 }
@@ -273,7 +291,8 @@ pub const RERUN_PREVIEW: &str = "rerunPreview";
 pub const ALL: &str = "_all";
 
 /// The route and body read: `bots/{handle}/run|sleep|wake|mute|unmute`, `bots/_all/pause|resume` (`pause` may take `stop`), `bot-reports/{id}/read|rerun`, `bot-approvals/{id}/approve|skip`; only
-/// `run` takes a body member (`job`, a name), every other member is refused.
+/// `run` takes a body member (`job`, a name), every other member is refused. MC-492: `bots/{handle}/once-start|once-dismiss` name
+/// the draft (`id`; `once-start` may take `confirmUntil`) and `bots/{handle}/once-cancel` the request's trigger (`key`).
 pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, MobileError> {
     if body.get("version").is_some_and(|v| !v.is_string()) {
         return Err(refusal(400, "Invalid request body."));
@@ -292,9 +311,30 @@ pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, M
     let takes_stop = scope == "bots" && id == ALL && verb == "pause";
     // MC-441: a report's 다시 실행 carries the version its preview showed ([`shown_version`]).
     let takes_version = scope == "bot-reports" && verb == "rerun";
-    if body.keys().any(|k| !((takes_job && k == "job") || (takes_stop && k == "stop") || (takes_version && k == "version"))) {
+    // MC-492: a one-time request's card names its draft (`id`, and on 이대로 시작 the end confirmed) or its trigger (`key`).
+    let once = scope == "bots" && id != ALL && matches!(verb.as_str(), "once-start" | "once-dismiss" | "once-cancel");
+    let takes_once = |k: &str| {
+        once && match verb.as_str() {
+            "once-start" => k == "id" || k == "confirmUntil",
+            "once-dismiss" => k == "id",
+            _ => k == "key",
+        }
+    };
+    if body
+        .keys()
+        .any(|k| !((takes_job && k == "job") || (takes_stop && k == "stop") || (takes_version && k == "version") || takes_once(k)))
+    {
         return Err(refusal(400, "Invalid request body."));
     }
+    let named = |member: &str| match body.get(member) {
+        Some(Value::String(value)) if !value.trim().is_empty() => Ok(value.trim().to_string()),
+        _ => Err(refusal(400, "Invalid request body.")),
+    };
+    let confirm_until = match body.get("confirmUntil") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(confirm)) => *confirm,
+        Some(_) => return Err(refusal(400, "Invalid request body.")),
+    };
     let stop = match body.get("stop") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(stop)) => *stop,
@@ -317,6 +357,9 @@ pub fn parse(route: &[String], body: &Map<String, Value>) -> Result<BotAction, M
         ("bots", "wake") => BotAction::Sleep { handle: id, asleep: false },
         ("bots", "mute") => BotAction::Mute { handle: id, on: true },
         ("bots", "unmute") => BotAction::Mute { handle: id, on: false },
+        ("bots", "once-start") => BotAction::OnceStart { id: named("id")?, handle: id, confirm_until },
+        ("bots", "once-dismiss") => BotAction::OnceDismiss { id: named("id")?, handle: id },
+        ("bots", "once-cancel") => BotAction::OnceCancel { key: named("key")?, handle: id },
         ("bot-reports", "read") => BotAction::ReportRead(id),
         ("bot-reports", "rerun") => BotAction::ReportRerun(id),
         ("bot-reports", "rerun-preview") => BotAction::ReportRerunPreview(id),
@@ -383,9 +426,12 @@ pub fn check(action: &BotAction, seen: &Seen, device: &str, l: &mighty_core::loc
             Ok(Target::Bot { pane: pane.clone(), job: Some(chosen.clone()) })
         }
         BotAction::PauseAll { .. } | BotAction::ResumeAll => Ok(Target::All),
-        BotAction::SetJob { handle, .. } | BotAction::Mute { handle, .. } | BotAction::Sleep { handle, .. } => {
-            bot(handle).map(|(_, pane, _)| Target::Bot { pane: pane.clone(), job: None })
-        }
+        BotAction::SetJob { handle, .. }
+        | BotAction::Mute { handle, .. }
+        | BotAction::Sleep { handle, .. }
+        | BotAction::OnceStart { handle, .. }
+        | BotAction::OnceDismiss { handle, .. }
+        | BotAction::OnceCancel { handle, .. } => bot(handle).map(|(_, pane, _)| Target::Bot { pane: pane.clone(), job: None }),
         BotAction::ReportRead(id) | BotAction::ReportRerun(id) | BotAction::ReportRerunPreview(id) => {
             let (_, reruns) =
                 seen.reports.iter().find(|(r, _)| r == id).ok_or_else(|| refusal(404, l.get("remote.error.reportNotFound")))?;
@@ -466,7 +512,14 @@ fn bots(host: &Host, snapshot: &AppSnapshot, allowed: Option<&[String]>, next: b
             }
             let facts = facts(host, snapshot, &bot.id, now);
             let muted = crate::automation::is_muted(&bot.id);
-            let home = next.then(|| home_of(host, &bot.handle, &jobs));
+            let home = next.then(|| {
+                let mut home = home_of(host, &bot.handle, &jobs);
+                // MC-492: its one-time requests and the draft its chat shows, as the desktop's bot home and chat do.
+                let mut once = crate::bot_once::phone_view(host, &bot.handle, &bot.id);
+                home["once"] = once["waiting"].take();
+                home["onceDraft"] = once["draft"].take();
+                home
+            });
             PhoneBot { bot, facts, jobs: names, muted, home }
         })
         .collect()
@@ -492,6 +545,49 @@ fn run_phase(row: &Value) -> Option<&'static str> {
     })
 }
 
+/// The words a run held by the daily budget was kept with before MC-455 (the budget now only warns): the daily budget's
+/// (`automation.skip.budget`) and the bot's own (`bot.budget.spent`), in each language, as they were.
+const BUDGET_WORDS: [&str; 8] = [
+    "하루 예산을 넘어 건너뜀 ({spent} / {budget})",
+    "Skipped: over the daily budget ({spent} / {budget})",
+    "1日の予算を超えるためスキップ ({spent} / {budget})",
+    "超出每日预算，已跳过（{spent} / {budget}）",
+    "@{handle} 봇은 오늘 예산을 다 썼습니다({spent} / {budget}).",
+    "@{handle} has spent its budget for today ({spent} of {budget}).",
+    "@{handle} は今日の予算を使い切りました（{spent} / {budget}）。",
+    "@{handle} 今天的预算已用完（{spent} / {budget}）。",
+];
+
+/// Whether `text` reads as `template` with its `{…}` filled: its own words, in their order, from its start to its end.
+fn fits(template: &str, text: &str) -> bool {
+    let mut parts = Vec::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        parts.push(&rest[..open]);
+        rest = rest[open..].find('}').map_or("", |close| &rest[open + close + 1..]);
+    }
+    parts.push(rest);
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !text.starts_with(first) || !text.ends_with(last) || text.len() < first.len() + last.len() {
+        return false;
+    }
+    let mut at = first.len();
+    let end = text.len() - last.len();
+    for part in &parts[1..parts.len() - 1] {
+        match text[at..end].find(part) {
+            Some(found) => at += found + part.len(),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// MC-492: whether a run row is a start the daily budget held (its phase 시작하지 못함, its words the budget's).
+fn held_by_budget(row: &Value) -> bool {
+    let why = row.get("why").and_then(Value::as_str).unwrap_or_default();
+    run_phase(row) == Some("startFailed") && BUDGET_WORDS.iter().any(|template| fits(template, why.trim()))
+}
+
 /// MC-183: a bot's home as the phone shows it: its last runs (newest first) and its figures over 7 and 30 days.
 fn home_of(host: &Host, handle: &str, jobs: &[crate::automation::Job]) -> Value {
     let key = PaneBot::key(handle);
@@ -505,7 +601,14 @@ fn home_of(host: &Host, handle: &str, jobs: &[crate::automation::Job]) -> Value 
     crate::bot_home::mark_queued(&mut rows, &crate::automation::awaiting_start());
     let recent: Vec<Value> = rows
         .into_iter()
-        .map(|row| json!({ "name": row["name"], "state": row["state"], "word": row["word"], "phase": run_phase(&row), "at": row["at"], "times": row["times"], "why": row["why"], "costUsd": row["costUsd"] }))
+        .map(|row| {
+            let mut run = json!({ "name": row["name"], "state": row["state"], "word": row["word"], "phase": run_phase(&row), "at": row["at"], "times": row["times"], "why": row["why"], "costUsd": row["costUsd"] });
+            // MC-492: a start the daily budget held: the phone offers its usage.
+            if held_by_budget(&row) {
+                run["budget"] = json!(true);
+            }
+            run
+        })
         .collect();
     let next = crate::automation::next_fires();
     let upcoming: Vec<_> = own
@@ -557,7 +660,14 @@ pub fn read(host: &Arc<Host>, snapshot: &AppSnapshot, allowed: Option<&[String]>
 pub fn read_digest(host: &Arc<Host>, snapshot: &AppSnapshot, allowed: Option<&[String]>) -> String {
     let bots = bots(host, snapshot, allowed, false);
     let approvals: Vec<String> = approvals(host, allowed).into_iter().map(|a| a.id).collect();
-    digest(&bots, &crate::bot_report::digest(host), &approvals, crate::automation::paused())
+    // MC-492: a draft proposed, looked at or gone and a request that moved read the bots again.
+    let once: String = bots.iter().map(|b| crate::bot_once::phone_view(host, &b.bot.handle, &b.bot.id).to_string()).collect();
+    let once = format!("{:016x}", {
+        let mut hash = DefaultHasher::new();
+        once.hash(&mut hash);
+        hash.finish()
+    });
+    digest(&bots, &format!("{}:{once}", crate::bot_report::digest(host)), &approvals, crate::automation::paused())
 }
 
 /// [`mighty_remote::phone::desk::PhoneDesk::bot_action`]: read, checked against what the phone sees, then done through the desktop's
@@ -662,6 +772,20 @@ pub async fn act(host: &Arc<Host>, snapshot: &AppSnapshot, request: MobileBotReq
         (BotAction::Decide { run, .. }, Target::Approval(id)) => {
             host.log.line(&format!("phone: approval {id} {}", if *run { "run" } else { "skipped" }));
             Some(crate::automation::policy::decide(host, &id, *run).map_err(busy)?)
+        }
+        // MC-492: the one-time request's card through the desktop's own calls (bot_once.rs), on the bot's own chat: the draft must be
+        // that chat's and the request that bot's, as on the desktop.
+        (BotAction::OnceStart { handle, id, confirm_until }, Target::Bot { pane, .. }) => {
+            let answers = mighty_core::automation::once::Answers { confirm_until: *confirm_until, ..Default::default() };
+            let note = crate::bot_once::start(host, &pane, id, &answers).await.map_err(busy)?;
+            host.log.line(&format!("phone: @{handle} one-time request started"));
+            Some(note)
+        }
+        (BotAction::OnceDismiss { id, .. }, Target::Bot { pane, .. }) => Some(crate::bot_once::dismiss(host, &pane, id)),
+        (BotAction::OnceCancel { handle, key }, Target::Bot { pane, .. }) => {
+            crate::bot_once::cancel(host, &pane, key).map_err(busy)?;
+            host.log.line(&format!("phone: @{handle} one-time request cancelled"));
+            Some(l.get("botOnce.wait.cancelled"))
         }
         _ => return Err(unknown()),
     };
@@ -1100,5 +1224,89 @@ mod rerun_version_tests {
         assert_eq!(shown_version(&Map::new()), None);
         assert!(parse(&route(&["bot-reports", "r1", "read"]), &with).is_err(), "only a rerun takes a version");
         assert!(parse(&route(&["bot-reports", "r1", "rerun"]), &body(json!({"version": 3}))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod mc492_once_tests {
+    use super::*;
+
+    fn route(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|p| p.to_string()).collect()
+    }
+
+    fn body(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    /// MC-492: the phone's one-time request card names its draft or its request and nothing more; 이대로 시작 may confirm the end.
+    #[test]
+    fn a_one_time_request_route_names_only_its_draft_or_request() {
+        let start = parse(&route(&["bots", "kong", "once-start"]), &body(json!({"id": "d1", "confirmUntil": true}))).unwrap();
+        assert_eq!(start, BotAction::OnceStart { handle: "kong".into(), id: "d1".into(), confirm_until: true });
+        let plain = parse(&route(&["bots", "kong", "once-start"]), &body(json!({"id": "d1"}))).unwrap();
+        assert_eq!(plain, BotAction::OnceStart { handle: "kong".into(), id: "d1".into(), confirm_until: false });
+        assert_eq!(
+            parse(&route(&["bots", "kong", "once-dismiss"]), &body(json!({"id": "d1"}))).unwrap(),
+            BotAction::OnceDismiss { handle: "kong".into(), id: "d1".into() }
+        );
+        assert_eq!(
+            parse(&route(&["bots", "kong", "once-cancel"]), &body(json!({"key": "w:app:t:once-1"}))).unwrap(),
+            BotAction::OnceCancel { handle: "kong".into(), key: "w:app:t:once-1".into() }
+        );
+        // Nothing else the desktop's card takes travels from the phone: an address, an end or words are answered in the chat.
+        for bad in [
+            json!({}),
+            json!({"id": ""}),
+            json!({"id": 3}),
+            json!({"id": "d1", "url": "https://x.example"}),
+            json!({"id": "d1", "until": "2026-12-20 18:00"}),
+            json!({"id": "d1", "confirmUntil": "yes"}),
+            json!({"key": "k"}),
+        ] {
+            assert!(parse(&route(&["bots", "kong", "once-start"]), &body(bad.clone())).is_err(), "{bad}");
+        }
+        assert!(parse(&route(&["bots", "kong", "once-dismiss"]), &body(json!({"id": "d1", "confirmUntil": true}))).is_err());
+        assert!(parse(&route(&["bots", "kong", "once-cancel"]), &body(json!({"id": "d1"}))).is_err());
+        assert!(parse(&route(&["bots", ALL, "once-cancel"]), &body(json!({"key": "k"}))).is_err(), "never every bot at once");
+        assert!(parse(&route(&["bots", "kong", "run"]), &body(json!({"id": "d1"}))).is_err(), "only the card's routes take them");
+    }
+
+    /// MC-492: a card acts only on a bot the phone sees; 이대로 시작 starts work, so a phone paired before device ids may not press it.
+    #[test]
+    fn a_one_time_request_acts_only_on_a_bot_the_phone_sees() {
+        let l = mighty_core::locale::Locale::new("en");
+        let seen = Seen { bots: vec![("kong".into(), "p1".into(), vec![])], ..Seen::default() };
+        let legacy = mighty_platform::pairing::identity_file::LEGACY;
+        let start = BotAction::OnceStart { handle: "@Kong".into(), id: "d1".into(), confirm_until: false };
+        assert_eq!(check(&start, &seen, "phone-1", &l).unwrap(), Target::Bot { pane: "p1".into(), job: None });
+        let code = |r: Result<Target, MobileError>| match r {
+            Err(MobileError::Request { status, .. }) => status,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(code(check(&start, &seen, legacy, &l)), 403);
+        let cancel = BotAction::OnceCancel { handle: "kong".into(), key: "k".into() };
+        assert_eq!(check(&cancel, &seen, legacy, &l).unwrap(), Target::Bot { pane: "p1".into(), job: None }, "a cancel starts nothing");
+        let other = BotAction::OnceDismiss { handle: "other".into(), id: "d1".into() };
+        assert_eq!(code(check(&other, &seen, "phone-1", &l)), 404);
+    }
+
+    /// MC-492: a start the daily budget held (a record from before MC-455) is marked so the phone offers its usage; another start
+    /// that failed, or a skip the person chose, is not.
+    #[test]
+    fn a_start_the_budget_held_is_marked() {
+        let row = |state: &str, why: &str| json!({ "state": state, "why": why, "chosen": false });
+        assert!(held_by_budget(&row("skipped", "하루 예산을 넘어 건너뜀 ($4.10 / $4.00)")));
+        assert!(held_by_budget(&row("skipped", "Skipped: over the daily budget ($4.10 / $4.00)")));
+        assert!(held_by_budget(&row("skipped", "超出每日预算，已跳过（$4.10 / $4.00）")));
+        assert!(held_by_budget(&row("skipped", "@kong has spent its budget for today ($2.00 of $2.00).")));
+        assert!(held_by_budget(&row("skipped", "@콩 봇은 오늘 예산을 다 썼습니다($2.00 / $2.00).")));
+        assert!(!held_by_budget(&row("skipped", "@kong is asleep.")));
+        assert!(!held_by_budget(&row("failed", "Skipped: over the daily budget")), "words cut short are not the budget's");
+        assert!(!held_by_budget(&row("done", "Skipped: over the daily budget ($4.10 / $4.00)")), "a run that ran");
+        let mut chosen = row("skipped", "Skipped: over the daily budget ($4.10 / $4.00)");
+        chosen["chosen"] = json!(true);
+        assert!(!held_by_budget(&chosen), "a skip the person chose");
+        assert!(fits("{a}", "anything") && fits("x{a}y{b}z", "x1y2z") && !fits("x{a}y{b}z", "x1z"));
     }
 }

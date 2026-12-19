@@ -39,6 +39,7 @@ import {
   type TerminalPromptAnswerKind,
   type SubmitMode,
 } from '@/api/types';
+import { OnceInChat } from '@/components/bot-once';
 import { Composer } from '@/components/composer';
 import { LogEntryView } from '@/components/log-entry-view';
 import { GuidedPanel } from '@/components/guided-panel';
@@ -1585,6 +1586,9 @@ export default function SessionScreen() {
       {!closed && hostId ? (
         <PaneMarks hostId={hostId} session={session} detail={detail} sessions={hostSessions} />
       ) : null}
+
+      {/* MC-492: a bot's chat: the one-time request it proposed, to start or cancel here. */}
+      {!closed && hostId && sessionId ? <OnceInChat hostId={hostId} paneId={sessionId} onFix={fillComposer} /> : null}
 
       {!closed && hostId && sessionId && compareRuns.length > 0 ? (
         <CompareRunsCards

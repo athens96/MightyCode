@@ -1,5 +1,5 @@
-import { hmac } from '@noble/hashes/hmac';
-import { sha256 } from '@noble/hashes/sha256';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { toBase64Url, utf8Encode } from '@/api/relay/crypto';
 import type {
   GlanceUsage, MobileBots, MobileLoops, MobileSessionSummary, MobileState, Provider,

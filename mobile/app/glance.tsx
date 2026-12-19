@@ -64,6 +64,9 @@ export default function GlanceScreen() {
   const [picker, setPicker] = useState(false);
   const scroll = useRef<ScrollView>(null);
   const [limitsAt, setLimitsAt] = useState<number>();
+  // MC-492: `view=spend` (a bot screen's 사용 내역 보기) opens today's usage and goes to it.
+  const [usageAt, setUsageAt] = useState<number>();
+  const [usageOpen, setUsageOpen] = useState(false);
   const pending = useRef(0);
   const now = useNow(15_000, focused);
   const summary = useGlance(now);
@@ -148,8 +151,13 @@ export default function GlanceScreen() {
     } else if ((view === 'limits' || view === 'usage') && limitsAt !== undefined) {
       scroll.current?.scrollTo({ y: limitsAt, animated: true });
       router.setParams({ view: undefined });
+    } else if (view === 'spend') {
+      setUsageOpen(true);
+      if (usageAt === undefined) return;
+      scroll.current?.scrollTo({ y: usageAt, animated: true });
+      router.setParams({ view: undefined });
     }
-  }, [view, focused, loaded, online, settled, limitsAt]);
+  }, [view, focused, loaded, online, settled, limitsAt, usageAt]);
 
   const stamp = updatedAt > 0
     ? new Date(updatedAt).toLocaleTimeString(language(), { hour: '2-digit', minute: '2-digit' }) : '';
@@ -231,7 +239,9 @@ export default function GlanceScreen() {
                 ) : null}
               </View>
             ) : null}
-            <UsageFooter summary={summary} />
+            <View onLayout={(event) => setUsageAt(event.nativeEvent.layout.y)}>
+              <UsageFooter summary={summary} open={usageOpen} onToggle={setUsageOpen} />
+            </View>
           </>
         )}
       </ScrollView>

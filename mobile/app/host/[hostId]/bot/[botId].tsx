@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { describeError } from '@/api/client';
 import type { BotVerb, MobileBot } from '@/api/types';
 import { BotsPoller } from '@/components/bots-poller';
+import { OnceDraftCard, OnceRequestCard } from '@/components/bot-once';
 import { ReceivedNote, ReportRow, openBotPane } from '@/components/bots';
 import { StatusDot } from '@/components/status-dot';
 import { BetaBadge, Button, EmptyState, ErrorBanner } from '@/components/ui';
@@ -202,6 +203,8 @@ export default function BotScreen() {
               <ReceivedNote hostId={hostId} hostName={hostName} />
               <BotActions hostId={hostId} bot={bot} />
             </View>
+            {/* MC-492: the one-time request its chat waits to have confirmed, first: nothing is watched until it starts. */}
+            {bot.home?.onceDraft ? <OnceDraftCard hostId={hostId} bot={bot} draft={bot.home.onceDraft} /> : null}
             {/* MC-183: its last runs and its figures over 7 and 30 days. */}
             {bot.home && (bot.home.recent.length > 0 || bot.home.metrics.length > 0) ? (
               <View style={styles.card} testID="bot-home">
@@ -219,13 +222,32 @@ export default function BotScreen() {
                   </Text>
                 ) : null}
                 {bot.home.recent.map((run, index) => (
-                  <Text key={`${run.at}:${index}`} style={styles.meta}>
-                    {[timeWords(run.at, new Date(now), language(), t), runWord(run, t), run.name, run.why]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </Text>
+                  <View key={`${run.at}:${index}`} style={styles.run}>
+                    <Text style={styles.meta}>
+                      {[timeWords(run.at, new Date(now), language(), t), runWord(run, t), run.name, run.why]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Text>
+                    {/* MC-492: a start the daily budget held: what was spent, on the phone's usage. */}
+                    {run.budget ? (
+                      <View style={styles.actions}>
+                        <Button compact label={t('phone.bots.usage')} onPress={() => router.push('/glance?view=spend')} />
+                      </View>
+                    ) : null}
+                  </View>
                 ))}
               </View>
+            ) : null}
+            {/* MC-492: its one-time requests (the desktop bot home's 기다리는 부탁). */}
+            {bot.home?.once && bot.home.once.length > 0 ? (
+              <>
+                <Text accessibilityRole="header" style={styles.groupTitle}>
+                  {t('botOnce.wait.title')}
+                </Text>
+                {bot.home.once.map((card) => (
+                  <OnceRequestCard key={card.key} hostId={hostId} handle={bot.handle} card={card} />
+                ))}
+              </>
             ) : null}
             <Text accessibilityRole="header" style={styles.groupTitle}>
               {t('phone.bots.detail.reports')}
@@ -269,6 +291,7 @@ const makeStyles = (palette: Palette) =>
     meta: { color: palette.textMuted, fontSize: 12.5, lineHeight: 17 },
     line: { color: palette.text, fontSize: 14, lineHeight: 20 },
     actionsBlock: { gap: spacing.md, marginTop: spacing.sm },
+    run: { gap: spacing.xs },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
     label: { color: palette.textFaint, fontSize: 12, fontWeight: '700' },
     hint: { color: palette.textMuted, fontSize: 12.5, lineHeight: 17 },
