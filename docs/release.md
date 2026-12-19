@@ -37,7 +37,7 @@ check → version → push → ci → download → manifest → page → upload 
    | 스크립트 테스트 | `node --test scripts/tests/*.test.mjs`(네 개), `python -m unittest scripts/tests/test_release.py scripts/test_delegation_record.py`, `scripts/tests/`의 셸 검사 네 개 | `mobile-relay-scripts.yml` scripts |
    | 페이지 | `native/windows/web`에서 `npm run typecheck`, `npm test` | `native-tauri.yml` tauri, `native-windows.yml` windows |
    | Claude 모드 | `mods/mighty-bridge/tests`에서 `npm run check` | `native-macos.yml` macos-tests |
-   | 폰 앱 | `mobile`에서 `npm run typecheck`, `npm test` — `mobile/`, `native/contracts/`, `native/tauri/crates/mighty-remote/src/push/`, `assets/icons/`가 바뀌었을 때만 | `mobile-relay-scripts.yml` mobile |
+   | 폰 앱 | `mobile`의 `package.json`·`package-lock.json` 사본에서 CI의 npm(`npx npm@10.9.9 ci --dry-run`, Node 22에 든 npm)으로 lock 파일을 검사하고(MC-493: 이 맥의 npm 11이 받아 준 lock을 CI의 npm 10이 거절한 적이 있다), `mobile`에서 `npm run typecheck`, `npm test` — `mobile/`, `native/contracts/`, `native/tauri/crates/mighty-remote/src/push/`, `assets/icons/`가 바뀌었을 때만 | `mobile-relay-scripts.yml` mobile |
    | 릴레이·폰 업데이트 Worker | `relay`·`relay/cloudflare`·`phone-updates`의 빌드나 타입 검사와 테스트 — 그 폴더가 바뀌었을 때만 | `mobile-relay-scripts.yml` relay, relay-cloudflare, phone-updates |
    | Tauri 소스 가드 | `native-tauri.yml` guards 잡의 스크립트를 그대로 `pwsh`로 (pwsh가 없으면 건너뜀) | `native-tauri.yml` guards |
    | Rust | `cargo fmt --all --check`(Windows에서는 패키지마다), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace --no-fail-fast -- --skip …`(`.claude/rules/checks.md`의 세 개)와 nextest가 돌리지 않는 문서 테스트 `cargo test --workspace --doc`(MC-317), 테스트 뒤 고정 스타일 파일이 그대로인지 | `native-tauri.yml` tauri, `native-macos.yml` macos-rust, `native-windows.yml` rust |
