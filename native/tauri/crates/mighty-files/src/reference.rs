@@ -375,13 +375,17 @@ mod outside_tests {
     #[test]
     fn an_absolute_link_names_its_file_and_the_line_any_suffix_asks_for() {
         let named = |s: &str| absolute_named(s);
-        assert_eq!(named("/tmp/a/index.html"), Some(("/tmp/a/index.html".into(), None)));
-        assert_eq!(named("/tmp/a/main.rs:218"), Some(("/tmp/a/main.rs".into(), Some(218))));
-        assert_eq!(named("/tmp/a/main.rs:12:3"), Some(("/tmp/a/main.rs".into(), Some(12))));
-        assert_eq!(named("/tmp/a/main.rs#L12"), Some(("/tmp/a/main.rs".into(), Some(12))));
-        assert_eq!(named("/tmp/a/main.rs#L12-L20"), Some(("/tmp/a/main.rs".into(), Some(12))));
-        assert_eq!(named("/tmp/a/main.rs:0"), Some(("/tmp/a/main.rs".into(), None)));
-        assert_eq!(named("file:///tmp/a/b.png"), Some(("/tmp/a/b.png".into(), None)));
+        // `/tmp/a` is absolute only where a path needs no drive letter.
+        #[cfg(unix)]
+        {
+            assert_eq!(named("/tmp/a/index.html"), Some(("/tmp/a/index.html".into(), None)));
+            assert_eq!(named("/tmp/a/main.rs:218"), Some(("/tmp/a/main.rs".into(), Some(218))));
+            assert_eq!(named("/tmp/a/main.rs:12:3"), Some(("/tmp/a/main.rs".into(), Some(12))));
+            assert_eq!(named("/tmp/a/main.rs#L12"), Some(("/tmp/a/main.rs".into(), Some(12))));
+            assert_eq!(named("/tmp/a/main.rs#L12-L20"), Some(("/tmp/a/main.rs".into(), Some(12))));
+            assert_eq!(named("/tmp/a/main.rs:0"), Some(("/tmp/a/main.rs".into(), None)));
+            assert_eq!(named("file:///tmp/a/b.png"), Some(("/tmp/a/b.png".into(), None)));
+        }
         assert_eq!(named("src/main.rs:12"), None);
         assert_eq!(named("https://example.com/a.html"), None);
     }
@@ -458,10 +462,13 @@ mod outside_tests {
         assert_eq!(outside(&home.join("library/keychains/login.db")), None, "a private folder in small letters");
         assert_eq!(outside(&other_home.join(".netrc")), None, "home itself in capitals");
         assert_eq!(outside(&other_home.join(".ssh/id_ed25519")), None, "a private folder under home in capitals");
-        let data = std::path::Path::new("/System/Volumes/Data").join(real_home.strip_prefix("/").unwrap());
-        if data.exists() {
-            assert_eq!(outside(&data.join(".ssh/id_ed25519")), None, "a private folder through the data volume");
-            assert_eq!(outside(&data.join(".netrc")), None, "home through the data volume");
+        #[cfg(target_os = "macos")]
+        {
+            let data = std::path::Path::new("/System/Volumes/Data").join(real_home.strip_prefix("/").unwrap());
+            if data.exists() {
+                assert_eq!(outside(&data.join(".ssh/id_ed25519")), None, "a private folder through the data volume");
+                assert_eq!(outside(&data.join(".netrc")), None, "home through the data volume");
+            }
         }
         assert!(outside(&mock.join("index.html")).is_some(), "an ordinary file outside is still offered");
         std::fs::remove_dir_all(&base).unwrap();
