@@ -220,7 +220,7 @@ fn the_bytes_written_for_many_blocks_at_the_cap_are_about_the_blocks_themselves(
         "{appends} blocks at the cap: {written} bytes written ({rewrites} whole-file compactions, {index_writes} index writes); \
          before MC-449 at least {before_fix} bytes ({appends} whole-file writes of {body_size} bytes)"
     );
-    // The journal is compacted when it reaches its cap (128 lines or 512 KB), not at every block.
+    // The journal is compacted when it reaches its cap (128 lines or 1.5 MiB), not at every block.
     assert!(rewrites <= appends / 60, "{rewrites}");
     assert!(written * 20 < before_fix, "{written} vs {before_fix}");
     // Within the deferral, the index is written for its running pane's revision and time once, not at every save.

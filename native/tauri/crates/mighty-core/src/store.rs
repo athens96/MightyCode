@@ -415,8 +415,14 @@ pub fn journal_file_name(id: &str) -> String {
 }
 
 pub const JOURNAL_MAX_LINE_BYTES: usize = 256 * 1024;
-pub const JOURNAL_MAX_FILE_BYTES: u64 = 512 * 1024;
+/// MC-491: 1.5 MiB (512 KiB before): a running request's record is about the block it adds (5 to 9 KB beside a long pane's
+/// diagrams), so 512 KiB filled after about 60 records and rewrote the pane's whole body file about every 50 blocks; the
+/// [`JOURNAL_MAX_RECORDS`] cap (about 100 blocks) now comes first. An app before 0.8.9 reads a journal up to 2 MiB (four times its
+/// 512 KiB), so it still reads one this size.
+pub const JOURNAL_MAX_FILE_BYTES: u64 = 1536 * 1024;
 pub const JOURNAL_MAX_RECORDS: usize = 128;
+/// The largest journal a load reads (a bigger one is not this app's and is passed over).
+const JOURNAL_READ_LIMIT: u64 = 4 * JOURNAL_MAX_FILE_BYTES;
 
 /// Incremental mutation operation recorded in `sessions/<stem>.jsonl` while a pane is `"running"`.
 #[derive(Debug, Clone, PartialEq)]
@@ -459,6 +465,23 @@ pub enum BodyJournalOp {
         todo_progress: Option<TodoProgress>,
         background_work: Option<BackgroundWork>,
         shell_runs: Option<Vec<ShellBlockRun>>,
+    },
+    /// MC-491: the oldest diagram runs dropped, the runs then starting at `first_id`. A running request's run grows at every save,
+    /// and in a pane whose runs fill the diagram budget (2 MiB) the normalize then leaves the oldest run out; that save used to
+    /// rewrite the pane's whole body file. Written as the record's own `trimRuns`/`firstRunId` fields, not in `ops`, as
+    /// [`Self::LogTrimFront`] is: an app before 0.8.9 passes over them, keeps the dropped run in front, and its load leaves it out
+    /// again (the budget is still full).
+    GraphRunTrimFront {
+        count: usize,
+        first_id: String,
+    },
+    /// MC-491: what changed in the record's [`Self::Meta`] fields, as a patch of the JSON a `meta` op holds (without `op`). The
+    /// checklist (`todoProgress`, up to about 13 KB) went whole into the journal each time any of the four changed (a step done, a
+    /// background task started). Written as the record's own `metaPatch` field: an app before 0.8.9 passes over it and keeps the
+    /// fields as the body file (or the last whole `meta`) had them. A patch that does not fit is not laid, nor are the later ones
+    /// until a whole `meta`.
+    MetaPatch {
+        patch: ValuePatch,
     },
 }
 
@@ -514,6 +537,20 @@ impl Wire for BodyJournalOp {
                 };
                 Ok(BodyJournalOp::Meta { plan_history, todo_progress, background_work, shell_runs })
             }
+            "graphRunTrimFront" => {
+                let count = o
+                    .get("count")
+                    .and_then(json::as_integer)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| json::ReadError("invalid journal run trim count".into()))?;
+                let first_id =
+                    o.text("firstId").filter(|id| !id.is_empty()).ok_or_else(|| json::ReadError("missing journal first run id".into()))?;
+                Ok(BodyJournalOp::GraphRunTrimFront { count, first_id: first_id.to_string() })
+            }
+            "metaPatch" => {
+                let patch = o.get("patch").ok_or_else(|| json::ReadError("missing journal meta patch".into()))?;
+                Ok(BodyJournalOp::MetaPatch { patch: ValuePatch::read(patch)? })
+            }
             other => json::fail(format!("unknown body journal op: {other}")),
         }
     }
@@ -553,6 +590,16 @@ impl Wire for BodyJournalOp {
                 out.prop("backgroundWork", background_work.as_ref());
                 out.prop_list("shellRuns", shell_runs.as_ref());
             }
+            BodyJournalOp::GraphRunTrimFront { count, first_id } => {
+                out.prop_str("op", Some("graphRunTrimFront"));
+                out.prop_int("count", *count as i64);
+                out.prop_str("firstId", Some(first_id));
+            }
+            BodyJournalOp::MetaPatch { patch } => {
+                out.prop_str("op", Some("metaPatch"));
+                out.name("patch");
+                patch.write(out);
+            }
         }
         out.end_object();
     }
@@ -578,6 +625,12 @@ impl Wire for BodyJournalRecord {
         if let Some(count) = o.get("trimFront").and_then(json::as_integer).and_then(|n| usize::try_from(n).ok()) {
             ops.push(BodyJournalOp::LogTrimFront { count, first_id: o.text("firstId").map(str::to_string) });
         }
+        // MC-491: so does the runs' (see `BodyJournalOp::GraphRunTrimFront`).
+        if let Some(count) = o.get("trimRuns").and_then(json::as_integer).and_then(|n| usize::try_from(n).ok()) {
+            let first_id =
+                o.text("firstRunId").filter(|id| !id.is_empty()).ok_or_else(|| json::ReadError("missing journal first run id".into()))?;
+            ops.push(BodyJournalOp::GraphRunTrimFront { count, first_id: first_id.to_string() });
+        }
         for item in ops_arr {
             ops.push(BodyJournalOp::read(item)?);
         }
@@ -590,6 +643,10 @@ impl Wire for BodyJournalRecord {
                     _ => return json::fail("a journal graph patch that is no graphRunPatch"),
                 }
             }
+        }
+        // MC-491: and the meta fields' patch (see `BodyJournalOp::MetaPatch`).
+        if let Some(patch) = o.get("metaPatch") {
+            ops.push(BodyJournalOp::MetaPatch { patch: ValuePatch::read(patch)? });
         }
         Ok(BodyJournalRecord { rev, session_id, ops })
     }
@@ -606,10 +663,19 @@ impl Wire for BodyJournalRecord {
             }
             _ => &self.ops[..],
         };
+        for op in rest {
+            if let BodyJournalOp::GraphRunTrimFront { count, first_id } = op {
+                out.prop_int("trimRuns", *count as i64);
+                out.prop_str("firstRunId", Some(first_id));
+            }
+        }
         let patch = |op: &&BodyJournalOp| matches!(op, BodyJournalOp::GraphRunPatch { .. });
+        let field = |op: &&BodyJournalOp| {
+            matches!(op, BodyJournalOp::GraphRunPatch { .. } | BodyJournalOp::GraphRunTrimFront { .. } | BodyJournalOp::MetaPatch { .. })
+        };
         out.name("ops");
         out.begin_array();
-        for op in rest.iter().filter(|op| !patch(op)) {
+        for op in rest.iter().filter(|op| !field(op)) {
             op.write(out);
         }
         out.end_array();
@@ -620,6 +686,12 @@ impl Wire for BodyJournalRecord {
                 op.write(out);
             }
             out.end_array();
+        }
+        for op in rest {
+            if let BodyJournalOp::MetaPatch { patch } = op {
+                out.name("metaPatch");
+                patch.write(out);
+            }
         }
         out.end_object();
     }
@@ -656,7 +728,10 @@ impl<'de> serde::Deserialize<'de> for BodyJournalRecord {
 /// Computes purely incremental body operations from `prev` to `current`; returns `None` if reordering, removal from the middle or
 /// bulk replacement happened (signalling compaction back into `sessions/<stem>.json`). MC-449: entries dropped from the front (a
 /// conversation at its 400-entry cap drops the oldest for each one added) are a [`BodyJournalOp::LogTrimFront`]; they used to send
-/// every change of such a pane to a rewrite of its whole file, megabytes several times a minute.
+/// every change of such a pane to a rewrite of its whole file, megabytes several times a minute. MC-491: so are the diagram runs
+/// dropped from the front ([`BodyJournalOp::GraphRunTrimFront`]), and a change of the meta fields smaller than the four whole is a
+/// [`BodyJournalOp::MetaPatch`]. The ops come in the order a record reads back in: the trims, the ops written in `ops`, the run
+/// patches, the meta patch.
 pub fn diff_body(prev: &RunSession, current: &RunSession) -> Option<Vec<BodyJournalOp>> {
     let prev_logs = prev.logs();
     let curr_logs = current.logs();
@@ -693,8 +768,18 @@ pub fn diff_body(prev: &RunSession, current: &RunSession) -> Option<Vec<BodyJour
         ops.push(BodyJournalOp::LogAppend { entry: entry.clone() });
     }
 
-    let prev_runs = prev.graph_runs();
+    let all_prev_runs = prev.graph_runs();
     let curr_runs = current.graph_runs();
+    // MC-491: the oldest runs the diagram budget no longer holds, as the logs' front trim is.
+    let run_trim = match (all_prev_runs.first(), curr_runs.first()) {
+        (Some(first), Some(now)) if first.id != now.id => {
+            let at = all_prev_runs.iter().position(|run| run.id.is_some() && run.id == now.id)?;
+            ops.insert(usize::from(trim > 0), BodyJournalOp::GraphRunTrimFront { count: at, first_id: now.id().to_string() });
+            at
+        }
+        _ => 0,
+    };
+    let prev_runs = &all_prev_runs[run_trim..];
     if curr_runs.len() < prev_runs.len() {
         return None;
     }
@@ -728,21 +813,54 @@ pub fn diff_body(prev: &RunSession, current: &RunSession) -> Option<Vec<BodyJour
         ops.push(BodyJournalOp::GraphRunUpsert { run: Box::new(run.clone()) });
     }
 
+    let mut meta_patch = None;
     if prev.plan_history != current.plan_history
         || prev.todo_progress != current.todo_progress
         || prev.background_work != current.background_work
         || prev.shell_block_runs != current.shell_block_runs
     {
-        ops.push(BodyJournalOp::Meta {
+        let whole = BodyJournalOp::Meta {
             plan_history: current.plan_history.clone(),
             todo_progress: current.todo_progress.clone(),
             background_work: current.background_work.clone(),
             shell_runs: current.shell_block_runs.clone(),
-        });
+        };
+        // MC-491: what changed in them when that is smaller than the four whole.
+        match meta_value_of(prev).and_then(|before| Some(crate::value_patch::diff(&before, &meta_value(&whole)?))) {
+            // Different only in what is never written.
+            Some(None) => {}
+            Some(Some(patch)) => {
+                let op = BodyJournalOp::MetaPatch { patch };
+                if op.to_json().len() < whole.to_json().len() {
+                    meta_patch = Some(op);
+                } else {
+                    ops.push(whole);
+                }
+            }
+            None => ops.push(whole),
+        }
     }
     ops.extend(patches);
+    ops.extend(meta_patch);
 
     Some(ops)
+}
+
+/// MC-491: the JSON a `meta` op holds for these fields, without its `op`: what a [`BodyJournalOp::MetaPatch`] is made from and laid
+/// over.
+fn meta_value(meta: &BodyJournalOp) -> Option<Value> {
+    let Value::Object(mut fields) = serde_json::from_str(&meta.to_json()).ok()? else { return None };
+    fields.shift_remove("op");
+    Some(Value::Object(fields))
+}
+
+fn meta_value_of(pane: &RunSession) -> Option<Value> {
+    meta_value(&BodyJournalOp::Meta {
+        plan_history: pane.plan_history.clone(),
+        todo_progress: pane.todo_progress.clone(),
+        background_work: pane.background_work.clone(),
+        shell_runs: pane.shell_block_runs.clone(),
+    })
 }
 
 /// MC-488: the [`BodyJournalOp::GraphRunPatch`] from `prev` to `current` (the same run): Some(None) when their JSON is the same,
@@ -772,6 +890,8 @@ struct PaneBody {
     shell_runs: Option<Vec<ShellBlockRun>>,
     /// MC-488: the runs a patch did not fit (see [`BodyJournalOp::GraphRunPatch`]): their later patches are passed over.
     unpatched_runs: HashSet<String>,
+    /// MC-491: a meta patch did not fit (see [`BodyJournalOp::MetaPatch`]): the later ones are passed over until a whole `meta`.
+    unpatched_meta: bool,
 }
 
 impl PaneBody {
@@ -793,6 +913,7 @@ impl PaneBody {
             background_work: session.background_work,
             shell_runs: session.shell_block_runs,
             unpatched_runs: HashSet::new(),
+            unpatched_meta: false,
         })
     }
 
@@ -852,14 +973,56 @@ impl PaneBody {
                     }
                 }
                 BodyJournalOp::Meta { plan_history, todo_progress, background_work, shell_runs } => {
+                    self.unpatched_meta = false;
                     self.plan_history = plan_history;
                     self.todo_progress = todo_progress;
                     self.background_work = background_work;
                     self.shell_runs = shell_runs;
                 }
+                // By the id the runs start at, as the logs' front trim: an id the base does not hold drops nothing.
+                BodyJournalOp::GraphRunTrimFront { first_id, .. } => {
+                    if let Some(runs) = self.graph_runs.as_mut()
+                        && let Some(at) = runs.iter().position(|run| run.id() == first_id)
+                    {
+                        let gone: Vec<String> = runs.drain(..at).map(|run| run.id().to_string()).collect();
+                        for id in gone {
+                            self.unpatched_runs.remove(&id);
+                        }
+                    }
+                }
+                BodyJournalOp::MetaPatch { patch } => {
+                    if self.unpatched_meta {
+                        continue;
+                    }
+                    let patched = self.meta().and_then(|mut value| {
+                        patch.apply(&mut value).ok()?;
+                        let Value::Object(mut fields) = value else { return None };
+                        fields.insert("op".into(), Value::String("meta".into()));
+                        BodyJournalOp::read(&Value::Object(fields)).ok()
+                    });
+                    match patched {
+                        Some(BodyJournalOp::Meta { plan_history, todo_progress, background_work, shell_runs }) => {
+                            self.plan_history = plan_history;
+                            self.todo_progress = todo_progress;
+                            self.background_work = background_work;
+                            self.shell_runs = shell_runs;
+                        }
+                        _ => self.unpatched_meta = true,
+                    }
+                }
             }
         }
         self.body_revision = record.rev;
+    }
+
+    /// The meta fields as a `meta` op holds them, which a [`BodyJournalOp::MetaPatch`] is laid over.
+    fn meta(&self) -> Option<Value> {
+        meta_value(&BodyJournalOp::Meta {
+            plan_history: self.plan_history.clone(),
+            todo_progress: self.todo_progress.clone(),
+            background_work: self.background_work.clone(),
+            shell_runs: self.shell_runs.clone(),
+        })
     }
 
     fn into_map_and_rev(self) -> Option<(Map<String, Value>, u64)> {
@@ -883,7 +1046,7 @@ impl PaneBody {
 
 fn read_journal_records(journal_path: &Path, id: &str) -> Vec<BodyJournalRecord> {
     let Ok(meta) = fs::metadata(journal_path) else { return Vec::new() };
-    if !meta.is_file() || meta.len() > JOURNAL_MAX_FILE_BYTES * 4 {
+    if !meta.is_file() || meta.len() > JOURNAL_READ_LIMIT {
         return Vec::new();
     }
     let Ok(bytes) = fs::read(journal_path) else { return Vec::new() };
@@ -2492,6 +2655,72 @@ mod tests {
         let texts: Vec<(&str, &str)> = body.logs.iter().map(|e| (e.id(), e.text())).collect();
         assert_eq!(texts, [("b", "b0"), ("c", "c1"), ("d", "d1")]);
         assert_eq!(body.body_revision, 2);
+    }
+
+    fn checklist(statuses: &[&str]) -> TodoProgress {
+        TodoProgress {
+            items: Some(
+                statuses
+                    .iter()
+                    .enumerate()
+                    .map(|(n, status)| crate::model::TodoItem {
+                        content: Some(format!("item {n}")),
+                        status: Some(status.to_string()),
+                        active_form: None,
+                        id: Some(format!("t{n}")),
+                    })
+                    .collect(),
+            ),
+            run_id: Some("run".into()),
+        }
+    }
+
+    /// MC-491: a meta patch is laid over the fields it was made from; one that does not fit is passed over with the later ones until
+    /// a whole `meta`; a run trim drops the runs before the id it names, and nothing for an id the base does not hold.
+    #[test]
+    fn meta_patches_and_run_trims_replay_over_the_base_they_were_made_from() {
+        let pane = |todo: TodoProgress| RunSession { todo_progress: Some(todo), ..RunSession::default() };
+        let patch_of = |from: &[&str], to: &[&str]| {
+            let ops = diff_body(&pane(checklist(from)), &pane(checklist(to))).unwrap();
+            assert!(matches!(ops.as_slice(), [BodyJournalOp::MetaPatch { .. }]), "{ops:?}");
+            ops
+        };
+        let record = |rev: u64, ops: Vec<BodyJournalOp>| BodyJournalRecord { rev, session_id: "s".into(), ops };
+        let many = ["pending"; 12];
+        let mut one = many;
+        one[0] = "in_progress";
+        let mut two = one;
+        two[0] = "completed";
+
+        let mut body = PaneBody { body_revision: 1, todo_progress: Some(checklist(&many)), ..PaneBody::default() };
+        body.apply(record(2, patch_of(&many, &one)));
+        body.apply(record(3, patch_of(&one, &two)));
+        assert_eq!(body.todo_progress, Some(checklist(&two)));
+
+        // A base of another length: not laid, nor the next one, until a whole meta.
+        let mut body = PaneBody { body_revision: 1, todo_progress: Some(checklist(&["pending"])), ..PaneBody::default() };
+        body.apply(record(2, patch_of(&many, &one)));
+        body.apply(record(3, patch_of(&one, &two)));
+        assert_eq!(body.todo_progress, Some(checklist(&["pending"])));
+        let whole =
+            BodyJournalOp::Meta { plan_history: None, todo_progress: Some(checklist(&one)), background_work: None, shell_runs: None };
+        body.apply(record(4, vec![whole]));
+        body.apply(record(5, patch_of(&one, &two)));
+        assert_eq!(body.todo_progress, Some(checklist(&two)));
+
+        let run = |id: &str| MightyGraphRun { id: Some(id.into()), ..MightyGraphRun::default() };
+        let trim = |first: &str| BodyJournalOp::GraphRunTrimFront { count: 1, first_id: first.into() };
+        let mut body = PaneBody { body_revision: 1, graph_runs: Some(vec![run("a"), run("b"), run("c")]), ..PaneBody::default() };
+        body.apply(record(2, vec![trim("x")]));
+        body.apply(record(3, vec![trim("c")]));
+        let ids: Vec<&str> = body.graph_runs.iter().flatten().map(MightyGraphRun::id).collect();
+        assert_eq!(ids, ["c"]);
+        // On disk the trim is the record's own fields, and reads back the same.
+        let written = record(4, vec![trim("c"), BodyJournalOp::LogAppend { entry: journal_entry("e", "e") }]);
+        let value: Value = serde_json::from_str(&written.to_json()).unwrap();
+        assert_eq!((value["trimRuns"].as_i64(), value["firstRunId"].as_str()), (Some(1), Some("c")));
+        assert_eq!(value["ops"].as_array().map(Vec::len), Some(1));
+        assert_eq!(BodyJournalRecord::read(&value).unwrap(), written);
     }
 
     #[test]
