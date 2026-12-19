@@ -2202,8 +2202,9 @@ pub const INDEX_DEFERRAL: Duration = Duration::from_secs(30);
 
 /// The index as [`encode_index`] writes it, with what a running pane changes at every save left out: its body revision, its
 /// summary (`digest`: the newest entries, read only for a pane whose body a load leaves on disk, which a pane with a journal never
-/// is) and its run's times (`runTiming`, `lastObservedAt` moving on). Two saves whose indexes differ only there have the same
-/// bytes here.
+/// is), its run's times (`runTiming`, `lastObservedAt` moving on) and, MC-491, its usage (`sessionUsage`: tokens, rate limits and
+/// their times, new at each response; measured in the app, it wrote the index 6 to 9 seconds after a deferred write). Two saves
+/// whose indexes differ only there have the same bytes here.
 fn index_without_running_ticks(stored: &AppSnapshot, revision: &dyn Fn(&str) -> u64) -> Vec<u8> {
     let running: HashSet<&str> = stored.sessions().iter().filter(|p| p.status() == "running").map(|p| p.id()).collect();
     let panes = stored
@@ -2212,6 +2213,7 @@ fn index_without_running_ticks(stored: &AppSnapshot, revision: &dyn Fn(&str) -> 
         .map(|pane| match () {
             _ if running.contains(pane.id()) => Arc::new(RunSession {
                 run_timing: None,
+                session_usage: None,
                 body_on_disk: true,
                 stored_digest: Some(Arc::new(crate::model::SessionDigest::default())),
                 ..(**pane).clone()
