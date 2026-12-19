@@ -305,12 +305,17 @@ struct Book {
 }
 
 /// MC-492: the send id of each mirror send (to a pane, or a bot's ask) whose answer never came (the connection dropped, the request
-/// timed out), by its target and its words. The same words sent there again are that send, under its id, so the host runs it once;
-/// once an answer comes (the host's outcome or its refusal) the next send of the same words is a new request with a new id.
+/// timed out), by its target and its words. The same words sent there again within [`RESEND_WITHIN`] are that send, under its id, so
+/// the host runs it once; once an answer comes (the host's outcome or its refusal), or later than that, the next send of the same
+/// words is a new request with a new id.
 #[derive(Debug, Default)]
 pub struct SendIds {
-    unsent: HashMap<String, (u64, String)>,
+    unsent: HashMap<String, (u64, String, std::time::Instant)>,
 }
+
+/// MC-492: how long after an unanswered send the same words to the same target are taken as its resend rather than a new request
+/// ("계속" sent again a while later is the person asking again).
+pub const RESEND_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// MC-492: the most unanswered sends remembered.
 const MAXIMUM_UNSENT: usize = 256;
@@ -319,8 +324,13 @@ impl SendIds {
     /// The id for a send of `words` (its [`crate::send_once::fingerprint`]) to `target`: the unanswered one's when it is the same
     /// words, else a new one (which stands for the send until it is answered).
     pub fn take(&mut self, target: &str, words: u64) -> String {
-        if let Some((was, id)) = self.unsent.get(target)
+        self.take_at(target, words, std::time::Instant::now())
+    }
+
+    fn take_at(&mut self, target: &str, words: u64, now: std::time::Instant) -> String {
+        if let Some((was, id, at)) = self.unsent.get(target)
             && *was == words
+            && now.saturating_duration_since(*at) <= RESEND_WITHIN
         {
             return id.clone();
         }
@@ -328,13 +338,13 @@ impl SendIds {
             self.unsent.clear();
         }
         let id = mighty_core::wire::new_id();
-        self.unsent.insert(target.to_string(), (words, id.clone()));
+        self.unsent.insert(target.to_string(), (words, id.clone(), now));
         id
     }
 
     /// The send `id` to `target` was answered: the next send there is its own.
     pub fn answered(&mut self, target: &str, id: &str) {
-        if self.unsent.get(target).is_some_and(|(_, kept)| kept == id) {
+        if self.unsent.get(target).is_some_and(|(_, kept, _)| kept == id) {
             self.unsent.remove(target);
         }
     }
@@ -1384,6 +1394,17 @@ mod tests {
         assert_eq!(ids.take("pane:p", 2), other, "an answer to an older send lets go of nothing newer");
         ids.answered("pane:p", &other);
         assert_ne!(ids.take("pane:p", 2), other, "answered: the same words again are a new request");
+    }
+
+    /// MC-492: the same words a while after an unanswered send are the person asking again, a new request the host runs.
+    #[test]
+    fn the_same_words_later_are_a_new_request() {
+        let mut ids = SendIds::default();
+        let start = std::time::Instant::now();
+        let first = ids.take_at("pane:p", 1, start);
+        assert_eq!(ids.take_at("pane:p", 1, start + RESEND_WITHIN), first, "a resend in time: the same send");
+        let later = ids.take_at("pane:p", 1, start + RESEND_WITHIN + std::time::Duration::from_secs(1));
+        assert_ne!(later, first, "later: a new request");
     }
 
     /// MC-492: the host's refusal is an answer; a failure on the way may have lost one.
