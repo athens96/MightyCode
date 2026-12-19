@@ -1698,6 +1698,7 @@
   "delegation.reason.parentBusy": "부모 창이 실행 중입니다. 쉬고 있을 때 다시 하세요 (parent_busy).",
   "delegation.reason.mergeHumanOnly": "이 권한 모드에서는 이 자식을 카드에서 직접 병합합니다 (merge_human_only).",
   "delegation.reason.notGit": "이 창의 폴더가 git 저장소가 아닙니다 (not_git).",
+  "delegation.reason.gitTimedOut": "git이 제때 응답하지 않아 위임을 시작하지 못했습니다. 잠시 뒤 다시 시도하세요 (git_timed_out).",
   "delegation.reason.detachedHead": "이 창의 폴더가 브랜치가 아닌 커밋에 체크아웃되어 있습니다 (detached_head).",
   "delegation.reason.unbornBranch": "이 창의 브랜치에 아직 커밋이 없습니다 (unborn_branch).",
   "delegation.reason.widthCap": "이 창의 비교 실행 자식 창이 이미 4개 열려 있습니다. 끝난 자식 창을 닫으면 자리가 납니다 (width_cap).",
