@@ -1527,10 +1527,13 @@ async fn a_windows_client_mirrors_a_windows_host() {
         "the mirror goes with the connection",
     )
     .await;
-    assert!(
-        stage.permissions.lock().unwrap().iter().any(|p| p.id == "perm-1" && p.run_id == pane_id && p.state != "pending"),
-        "its cards are withdrawn"
-    );
+    // The panes go first and the cards are withdrawn right after (`desk.rs` drops the mirror, then forgets its cards): wait for both.
+    until(
+        || stage.permissions.lock().unwrap().iter().any(|p| p.id == "perm-1" && p.run_id == pane_id && p.state != "pending"),
+        10_000,
+        "its cards are withdrawn",
+    )
+    .await;
     assert!(client.connection(&info.id).is_none());
     desk.dispose();
     client.dispose().await;
