@@ -13,7 +13,7 @@ function fixture(t: TestContext) {
   const devices = new Devices(db, signingPair().privateKey)
   const passkeys = new Passkeys(db, origin)
   async function register(recovery?: string) {
-    const flow = await passkeys.beginRegistration(recovery)
+    const flow = await passkeys.beginRegistration(recovery, digest('tester'))
     const result = await passkeys.register(flow.ticket, authenticator(origin).register(flow.options))
     return { ...result, session: db.authenticate(result.tokens.access) }
   }

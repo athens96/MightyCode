@@ -33,9 +33,12 @@ const assertion = credential.extend({
     userHandle: bytes.optional(),
   }),
 })
-type Flow = { challenge: string; expires: number } & (
+type Flow = { challenge: string; expires: number; address: string } & (
   { kind: 'register'; account: string; recovery?: string } | { kind: 'login' }
 )
+
+const flowCapacity = 2048,
+  flowsPerAddress = 8
 
 export class Passkeys {
   readonly store: Store
@@ -47,9 +50,20 @@ export class Passkeys {
     this.origin = origin
     this.rpID = new URL(origin).hostname
   }
+  // A full table drops the oldest flow instead of refusing everyone, and one address keeps only its newest few,
+  // so a handful of addresses cannot lock out every login and registration (MC-500).
   private issue(flow: Flow) {
-    for (const [key, pending] of this.flows) if (pending.expires <= this.store.now()) this.flows.delete(key)
-    if (this.flows.size >= 2048) throw new Refusal(429)
+    const now = this.store.now()
+    const own: string[] = []
+    for (const [key, pending] of this.flows) {
+      if (pending.expires <= now) this.flows.delete(key)
+      else if (pending.address === flow.address) own.push(key)
+    }
+    for (const key of own.slice(0, Math.max(0, own.length - flowsPerAddress + 1))) this.flows.delete(key)
+    for (const key of this.flows.keys()) {
+      if (this.flows.size < flowCapacity) break
+      this.flows.delete(key)
+    }
     const ticket = random()
     this.flows.set(ticket, flow)
     return ticket
@@ -60,7 +74,7 @@ export class Passkeys {
     if (!flow || flow.expires <= this.store.now()) throw new Refusal()
     return flow
   }
-  async beginRegistration(code?: string) {
+  async beginRegistration(code: string | undefined, address: string) {
     const recovery = code ? digest(code) : undefined
     const row = recovery ? this.store.one('SELECT id FROM accounts WHERE recovery=?', recovery) : undefined
     if (recovery && !row) throw new Refusal()
@@ -78,6 +92,7 @@ export class Passkeys {
       ticket: this.issue({
         kind: 'register',
         account,
+        address,
         recovery,
         challenge: options.challenge,
         expires: this.store.now() + 5 * minute,
@@ -137,11 +152,16 @@ export class Passkeys {
     })
     return { tokens, recovery }
   }
-  async beginLogin() {
+  async beginLogin(address: string) {
     const options = await generateAuthenticationOptions({ rpID: this.rpID, userVerification: 'required' })
     return {
       options,
-      ticket: this.issue({ kind: 'login', challenge: options.challenge, expires: this.store.now() + 5 * minute }),
+      ticket: this.issue({
+        kind: 'login',
+        address,
+        challenge: options.challenge,
+        expires: this.store.now() + 5 * minute,
+      }),
     }
   }
   async login(ticket: string, body: unknown) {

@@ -42,17 +42,27 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-class Attempts {
+// Windows are kept in the order they started. A full table drops the oldest window rather than refusing every
+// new key, so many real addresses at once cannot block sign-in or host sync for everyone else (MC-500).
+export class Attempts {
   private entries = new Map<string, { count: number; end: number }>()
+  private readonly capacity: number
+  constructor(capacity = 4096) {
+    this.capacity = capacity
+  }
   take(key: string, limit: number, now: number) {
     const bucket = this.entries.get(key)
     if (bucket && bucket.end > now) {
       if (++bucket.count > limit) throw new Refusal(429)
       return
     }
-    if (this.entries.size >= 4096) {
+    this.entries.delete(key)
+    if (this.entries.size >= this.capacity) {
       for (const [k, b] of this.entries) if (b.end <= now) this.entries.delete(k)
-      if (this.entries.size >= 4096) throw new Refusal(429)
+      for (const k of this.entries.keys()) {
+        if (this.entries.size < this.capacity) break
+        this.entries.delete(k)
+      }
     }
     this.entries.set(key, { count: 1, end: now + minute })
   }
@@ -143,7 +153,9 @@ export function accountServer({
             : undefined
         if (!code) empty.parse(input)
         const { ticket, options } =
-          path === 'login/options' ? await passkeys.beginLogin() : await passkeys.beginRegistration(code)
+          path === 'login/options'
+            ? await passkeys.beginLogin(digest(address))
+            : await passkeys.beginRegistration(code, digest(address))
         res.setHeader('Set-Cookie', cookie('flow', ticket, 5 * minute))
         return options
       }
