@@ -2,18 +2,17 @@ name: Web & Account server
 on:
   # Pushes to main only: a pull request's branch runs once, as the pull request (MC-280).
   # The browser client reads the desktop locales, labels, icons and app icon, the web contract fixture and the phone's relay crypto,
-  # so a change to any of them can break its build (MC-498).
+  # and its flow view builds the desktop page's own components, so a change to any of them can break its build (MC-498, MC-503).
   push:
     branches: [main]
     paths:
       - 'web/**'
       - 'auth/**'
       - 'locales/**'
-      - 'native/windows/web/src/i18n/**'
-      - 'native/windows/web/src/icons/**'
-      - 'native/windows/web/src/assets/**'
+      - 'native/windows/web/src/**'
+      - 'native/windows/web/package-lock.json'
       - 'native/licenses/lucide-LICENSE'
-      - 'native/contracts/fixtures/web-0.9.json'
+      - 'native/contracts/fixtures/**'
       - 'mobile/src/api/**'
       - 'scripts/install-web.mjs'
       - '.github/workflows/web.yml'
@@ -22,11 +21,10 @@ on:
       - 'web/**'
       - 'auth/**'
       - 'locales/**'
-      - 'native/windows/web/src/i18n/**'
-      - 'native/windows/web/src/icons/**'
-      - 'native/windows/web/src/assets/**'
+      - 'native/windows/web/src/**'
+      - 'native/windows/web/package-lock.json'
       - 'native/licenses/lucide-LICENSE'
-      - 'native/contracts/fixtures/web-0.9.json'
+      - 'native/contracts/fixtures/**'
       - 'mobile/src/api/**'
       - 'scripts/install-web.mjs'
       - '.github/workflows/web.yml'
@@ -51,9 +49,15 @@ jobs:
           # The build and the bundle check run TypeScript directly (Node 24.15+ or 26+, web/README.md).
           node-version: '24'
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            native/windows/web/package-lock.json
       - name: Install web dependencies
         run: node scripts/install-web.mjs web
+      # The flow view's desktop components resolve their packages (react-dom, @tauri-apps/api, @pierre/diffs) from the page's folder.
+      - name: Install desktop page dependencies
+        working-directory: native/windows/web
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Typecheck, build and test web
         working-directory: web
         run: |

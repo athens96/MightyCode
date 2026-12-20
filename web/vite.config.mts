@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv, type UserConfig } from 'vite'
 import { browserLabels } from '../native/windows/web/src/i18n/browser.ts'
 import { deskModules, deskScopeCss, flowAssets, flowCoverage } from './flowBuild.mts'
 import metadata from './package-lock.json' with { type: 'json' }
@@ -10,7 +10,6 @@ const { version } = metadata
 const release = process.env.MIGHTY_WEB_BUILD
 if (release && !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(release)) throw new Error('Invalid release ID')
 const here = (file: string) => resolve(import.meta.dirname, file)
-relayAddress(process.env.VITE_MIGHTY_RELAY)
 
 // Keep the native and phone dictionaries out of the browser bundle.
 const labels = ['en', 'ko', 'ja', 'zh'].map((language) => {
@@ -75,7 +74,7 @@ const labels = ['en', 'ko', 'ja', 'zh'].map((language) => {
 // The flow view's entry: the desktop components it draws, and the words they use, are found from here (flowBuild.mts).
 const flowEntries = [here('src/Flow.tsx')]
 
-export default defineConfig({
+const config: UserConfig = {
   // One tsconfig for every file, also the desktop and phone modules the web imports (whose own extend Expo's).
   tsconfig: './tsconfig.json',
   plugins: [
@@ -128,4 +127,10 @@ export default defineConfig({
     license: { fileName: 'licenses.txt' },
     rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'vendor', test: /node_modules/ }] } } },
   },
+}
+
+// The relay is checked as Vite reads it: from the environment or from a web/.env* file (loadEnv gives both, the environment first).
+export default defineConfig(({ mode }) => {
+  relayAddress(loadEnv(mode, import.meta.dirname, 'VITE_MIGHTY_').VITE_MIGHTY_RELAY)
+  return config
 })

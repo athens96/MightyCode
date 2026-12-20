@@ -14,7 +14,7 @@ briefs use this file. Run each check from the repository root, or from the workt
 (cd native/windows/web && npx tsc --noEmit && npx vitest run)
 (cd mobile && npx tsc --noEmit)          # only when mobile/ changed
 # web: only when web/ or its inputs changed (see below); auth: only when auth/ changed. Install first in a new worktree.
-node scripts/install-web.mjs web && node scripts/install-web.mjs auth
+node scripts/install-web.mjs web && node scripts/install-web.mjs auth   # web also needs native/windows/web's npm ci
 (cd web && node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build && node_modules/.bin/vitest run) && node web/qa/bundle.mjs
 (cd auth && node_modules/.bin/tsc --noEmit && node --test test/*.test.ts) \
   && python3 -B -m unittest discover -s auth/deploy/oracle/tests
@@ -27,7 +27,7 @@ node scripts/help/build.mjs --check
   Install it once with `brew install cargo-nextest` or `cargo install cargo-nextest --locked`. It runs no doctests, so
   `cargo test --workspace --doc` follows it. `cargo test --workspace` with the same skips still runs every test, one binary at a time.
 - CI runs `cargo fmt --check`. A format failure blocks the release.
-- The web client (`web/`) builds from `locales/`, `native/windows/web/src/{i18n,icons,assets}/`, `native/contracts/fixtures/web-0.9.json`
+- The web client (`web/`) builds from `locales/`, `native/windows/web/src/` (its packages too: the flow view, MC-503), `native/contracts/fixtures/`
   and `mobile/src/api/`, so run the web line when any of them changed too (MC-498; CI: `web.yml`). Both need Node 24.15+ (24.x) or 26+;
   the account server (`auth/`) runs its `.ts` files directly.
 - In `mobile`, errors from a stale `.expo/types` about `/loops` routes are not real. Delete `.expo/types` and run the check again.

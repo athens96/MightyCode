@@ -1533,8 +1533,8 @@ FROZEN_STYLE_PATHS = ["styles", "native/tauri/crates/mighty-styles/bundled", "mo
 MOBILE_PATHS = ("mobile/", "native/contracts/", "native/tauri/crates/mighty-remote/src/push/", "assets/icons/")
 # MC-498: what web.yml's path filters watch. The browser client builds from the desktop locales, labels, icons and app icon, the web
 # contract fixture and the phone's relay crypto; the account server only from its own folder.
-WEB_PATHS = ("web/", "locales/", "native/windows/web/src/i18n/", "native/windows/web/src/icons/", "native/windows/web/src/assets/",
-             "native/licenses/lucide-LICENSE", "native/contracts/fixtures/web-0.9.json", "mobile/src/api/", "scripts/install-web.mjs",
+WEB_PATHS = ("web/", "locales/", "native/windows/web/src/", "native/windows/web/package-lock.json",
+             "native/licenses/lucide-LICENSE", "native/contracts/fixtures/", "mobile/src/api/", "scripts/install-web.mjs",
              ".github/workflows/web.yml")
 AUTH_PATHS = ("auth/", "scripts/install-web.mjs", ".github/workflows/web.yml")
 PREFLIGHT_LOG_LINES = 30
@@ -1634,6 +1634,10 @@ def web_check(project, steps):
     node_modules is missing or stale, then each step in its folder. The tools run through node, so no .bin shim (or .cmd) is needed."""
     cwd = os.path.join(ROOT, project)
     install = [(["node", "scripts/install-web.mjs", project], ROOT)] if npm_stale(cwd) else []
+    # The web's flow view builds the desktop page's own components, so their packages come from that page's lockfile (MC-503).
+    desk = os.path.join(ROOT, "native", "windows", "web")
+    if project == "web" and npm_stale(desk):
+        install.append((["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], desk))
     return install + [(args, cwd) for args in steps]
 
 

@@ -138,11 +138,18 @@ release_id() {
   fi
   [[ "$RELEASE" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] || die "빌드 번호 형식: $RELEASE"
   grep -q "'$RELAY'" web/src/protocol.ts || die "web/src/protocol.ts 의 릴레이가 app.conf 의 RELAY($RELAY)와 다릅니다"
+  # 빌드가 다른 릴레이를 넣으면 페이지의 CSP(connect-src = RELAY)가 그 연결을 막는다
+  if [ -n "${VITE_MIGHTY_RELAY:-}" ] && [ "$VITE_MIGHTY_RELAY" != "$RELAY" ]; then
+    die "VITE_MIGHTY_RELAY($VITE_MIGHTY_RELAY)가 app.conf 의 RELAY($RELAY)와 다릅니다"
+  fi
+  if grep -qs '^[[:space:]]*VITE_MIGHTY_RELAY' web/.env web/.env.*; then die "web/.env* 에 VITE_MIGHTY_RELAY 가 있습니다: 배포는 app.conf 의 RELAY 만 씁니다"; fi
 }
 
 build_web() {
   say "웹 빌드 ($RELEASE)"
   [ -x web/node_modules/.bin/vite ] || node scripts/install-web.mjs web
+  # 흐름 보기는 데스크톱 페이지의 컴포넌트를 그대로 쓰므로, 그 패키지도 있어야 한다 (MC-503)
+  [ -d native/windows/web/node_modules ] || (cd native/windows/web && npm ci --ignore-scripts --no-audit --no-fund)
   (cd web && node_modules/.bin/tsc --noEmit && MIGHTY_WEB_BUILD="$RELEASE" node_modules/.bin/vite build --logLevel warn)
   [ -f web/dist/index.html ] || die "web/dist/index.html 이 없습니다"
   if find web/dist -name '*.map' | grep -q .; then die "web/dist 에 소스맵이 있습니다"; fi

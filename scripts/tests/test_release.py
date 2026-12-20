@@ -1645,7 +1645,9 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("계정 서버 — 건너뜀 (auth/", said)
 
         for changed in (["locales/ko.json"], ["native/windows/web/src/i18n/browser.ts"], ["native/windows/web/src/icons/Icon.tsx"],
-                        ["native/contracts/fixtures/web-0.9.json"], ["mobile/src/api/relay/crypto.ts"], ["web/src/App.tsx"]):
+                        ["native/contracts/fixtures/web-0.9.json"], ["mobile/src/api/relay/crypto.ts"], ["web/src/App.tsx"],
+                        # The flow view builds the desktop page's own components (MC-503).
+                        ["native/windows/web/src/store/store.ts"], ["native/contracts/fixtures/web-flow.json"]):
             self.ran.clear()
             self.run_preflight(("preflight", "--skip-tests"), changed=changed)
             web = [" ".join(args) for args, cwd, _ in self.ran if cwd == "web"]
