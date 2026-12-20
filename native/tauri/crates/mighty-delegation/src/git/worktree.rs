@@ -15,7 +15,7 @@ use mighty_run::os;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::paths::standardized;
-use super::{Git, GitRunner, branch_name, is_object_name, line, message, run};
+use super::{Git, GitFailure, GitResult, GitRunner, branch_name, is_object_name, line, message, run};
 use crate::request::DelegationReasonCode;
 
 /// `ChildWorktree.NotesFolder`.
@@ -82,9 +82,13 @@ pub enum ChildWorktreeCheck {
 
 impl ChildWorktreeCheck {
     /// `CanHostWorktree`: a repository with a branch checked out that has a commit. Free disk changes from minute to minute, so a low
-    /// disk still counts as one; the child's own check refuses it then.
+    /// disk still counts as one; the child's own check refuses it then. So does a git that did not answer in time (MC-494): a slow
+    /// moment says nothing about the folder.
     pub fn can_host_worktree(&self) -> bool {
-        matches!(self, ChildWorktreeCheck::Ready(_) | ChildWorktreeCheck::Refused(DelegationReasonCode::LowDisk))
+        matches!(
+            self,
+            ChildWorktreeCheck::Ready(_) | ChildWorktreeCheck::Refused(DelegationReasonCode::LowDisk | DelegationReasonCode::GitTimedOut)
+        )
     }
 }
 
@@ -249,25 +253,26 @@ where
     if !qualified(workspace) || workspace.contains('\0') {
         return Refused(DelegationReasonCode::NotGit);
     }
-    let Some(place) = run(git, &["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix"], workspace, 10.0)
-        .await
-        .filter(|place| place.exit_code == 0)
-    else {
-        return Refused(DelegationReasonCode::NotGit);
+    let place = match asked(git, &["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix"], workspace).await {
+        Ok(place) if place.exit_code == 0 => place,
+        Ok(_) => return Refused(DelegationReasonCode::NotGit),
+        Err(reason) => return Refused(reason),
     };
     let lines: Vec<&str> = place.stdout.split('\n').map(|line| line.trim_end_matches('\r')).collect();
     if lines.len() < 2 || lines[0] != "true" || !qualified(lines[1]) {
         return Refused(DelegationReasonCode::NotGit);
     }
-    let Some(head) = run(git, &["symbolic-ref", "-q", "HEAD"], workspace, 10.0).await else {
-        return Refused(DelegationReasonCode::NotGit);
+    let head = match asked(git, &["symbolic-ref", "-q", "HEAD"], workspace).await {
+        Ok(head) => head,
+        Err(reason) => return Refused(reason),
     };
     let reference = line(&head.stdout);
     if head.exit_code != 0 || !reference.starts_with("refs/heads/") || reference.len() <= 11 {
         return Refused(if matches!(head.exit_code, 0 | 1) { DelegationReasonCode::DetachedHead } else { DelegationReasonCode::NotGit });
     }
-    let Some(commit) = run(git, &["rev-parse", "-q", "--verify", "HEAD^{commit}"], workspace, 10.0).await else {
-        return Refused(DelegationReasonCode::NotGit);
+    let commit = match asked(git, &["rev-parse", "-q", "--verify", "HEAD^{commit}"], workspace).await {
+        Ok(commit) => commit,
+        Err(reason) => return Refused(reason),
     };
     let sha = line(&commit.stdout);
     if commit.exit_code != 0 || !is_object_name(sha) {
@@ -283,6 +288,17 @@ where
         parent_branch: reference[11..].to_string(),
         base_commit: sha.to_string(),
     })
+}
+
+/// One git question of [`check_with`] (C#'s 10 s): its answer, or the refusal when git gave none. MC-494: a git that did not answer in
+/// time is git_timed_out, not a folder that is no repository; any other failure (git missing or not started, its output unreadable) is
+/// not_git, as before.
+async fn asked<G: GitRunner + ?Sized>(git: &G, arguments: &[&str], workspace: &str) -> Result<GitResult, DelegationReasonCode> {
+    let answer = git.git_run(arguments, workspace, 10.0, None).await;
+    if answer.failure == GitFailure::TimedOut {
+        return Err(DelegationReasonCode::GitTimedOut);
+    }
+    answer.ok().ok_or(DelegationReasonCode::NotGit)
 }
 
 /// The notes folder with its `.gitignore` (`*\n`), TASK.md (`task` as UTF-8, no BOM) and an empty REPORT.md, each created new.
@@ -375,6 +391,53 @@ mod tests {
         git.0.notify_one();
         assert_eq!(first.await.unwrap_err(), "could not add");
         second.await.unwrap();
+    }
+
+    /// MC-494: a git question of the check that timed out refuses with git_timed_out, at whichever of the three it happens; git that
+    /// could not be started is still not_git, and a folder git answers for is ready.
+    #[tokio::test]
+    async fn a_git_that_did_not_answer_in_time_is_git_timed_out_not_not_git() {
+        use crate::git::{BoxFuture, GitRun};
+        struct Fixture {
+            fails_at: Option<(usize, GitFailure)>,
+            asked: std::sync::atomic::AtomicUsize,
+        }
+        impl GitRunner for Fixture {
+            fn git_available(&self) -> bool {
+                true
+            }
+            fn git_run<'a>(&'a self, args: &'a [&'a str], _: &'a str, timeout: f64, _: Option<&'a str>) -> BoxFuture<'a, GitRun> {
+                assert_eq!(timeout, 10.0);
+                let at = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    if let Some((step, failure)) = self.fails_at
+                        && step == at
+                    {
+                        return GitRun::failed(failure);
+                    }
+                    let stdout = match args {
+                        ["rev-parse", "--is-inside-work-tree", ..] => "true\n/repo\n\n".to_string(),
+                        ["symbolic-ref", ..] => "refs/heads/main\n".to_string(),
+                        ["rev-parse", "-q", "--verify", _] => format!("{}\n", "a".repeat(40)),
+                        _ => panic!("unexpected git arguments {args:?}"),
+                    };
+                    GitRun { result: Some(GitResult { exit_code: 0, stdout, stderr: String::new() }), failure: GitFailure::None }
+                })
+            }
+        }
+        let check = |fails_at| async move {
+            let git = Fixture { fails_at, asked: Default::default() };
+            check_with(&git, "/repo", &|path: &str| path.starts_with('/'), &|path: &str| path.to_string(), || async { true }).await
+        };
+        for step in 0..3 {
+            let timed_out = check(Some((step, GitFailure::TimedOut))).await;
+            assert_eq!(timed_out, ChildWorktreeCheck::Refused(DelegationReasonCode::GitTimedOut), "step {step}");
+            assert!(timed_out.can_host_worktree(), "a slow git says nothing about the folder");
+            let not_started = check(Some((step, GitFailure::NotStarted))).await;
+            assert_eq!(not_started, ChildWorktreeCheck::Refused(DelegationReasonCode::NotGit), "step {step}");
+            assert!(!not_started.can_host_worktree());
+        }
+        assert!(matches!(check(None).await, ChildWorktreeCheck::Ready(base) if base.parent_branch == "main" && base.repository == "/repo"));
     }
 
     #[test]

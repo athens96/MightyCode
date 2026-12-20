@@ -2771,9 +2771,14 @@ mod checks {
 
     async fn every_open_child_keeps_room_for_its_report_body() {
         let _lane = lane::enter().await;
-        let fixture = make_default().await;
+        // MC-494: open children of another pane, each with its task kept and no report yet, take most of the file before the run
+        // starts, so the store-full refusal comes after a few delegates (each a git check and a worktree) instead of some thirty.
+        // Their reports' room counts as much as the run's own children's.
+        let elders: Vec<ChildRecord> = (0..ELDERS).map(|i| record(&format!("elder-{i}"), ChildState::Reported, "elder")).collect();
+        let tasks = elders.iter().map(|elder| copy(&elder.id, DelegationCopyKind::Task, &"t".repeat(60_000), None)).collect();
+        let fixture = make(Some(1), Some(DelegationFile::of(elders, vec![], vec![], vec![], tasks)), "auto", 50_000_000_000, 40).await;
         let mut refusal = None;
-        for i in 0..200 {
+        for i in 0..ELDERS {
             let answer = fixture.delegate(&format!("part {i}: {}", "x".repeat(60_000)), "plan").await;
             if answer.child.is_none() {
                 refusal = answer.refused;
@@ -2782,6 +2787,8 @@ mod checks {
         }
         assert_eq!(refusal, Some(DelegationReasonCode::StoreFull));
         let children: Vec<ChildRecord> = fixture.file().children.iter().filter(|c| c.parent_session_id == "parent").cloned().collect();
+        assert!((2..=6).contains(&children.len()), "the run had a few children before the file was full: {}", children.len());
+        assert_eq!(fixture.file().children.iter().filter(|c| c.parent_session_id == "elder").count(), ELDERS);
         for (i, child) in children.iter().enumerate() {
             commit_work(&fixture, child, &format!("work-{i}")).await;
             write_report(child, &format!("Report {i}\n{}", "r".repeat(70_000)));
@@ -2792,4 +2799,7 @@ mod checks {
         assert_eq!(reports(&fixture.loaded()), children.len(), "every admitted child's report is saved");
         assert_eq!(fixture.loaded().notices.len(), fixture.file().notices.len());
     }
+
+    /// The open children already in the file when [`every_open_child_keeps_room_for_its_report`] starts.
+    const ELDERS: usize = 30;
 }

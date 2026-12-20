@@ -15,12 +15,12 @@ Mac または Windows のコンピュータ 2 台の Mighty Code をつなぐと
 
 ## ブラウザーから自分のコンピューターを使う {#web}
 
-作業を実行する Mac または Windows PC に Mighty Code 0.9.0 以降が必要です。Mac では Claude と Codex、Windows では Claude を使えます。最初にそのコンピューターでエージェントにログインします。
+ウェブサービスのアドレスは [https://mightycode.duckdns.org](https://mightycode.duckdns.org) です。作業を実行する Mac または Windows PC に Mighty Code 0.8.9 以降が必要です。Mac では Claude と Codex、Windows では Claude を使えます。最初にそのコンピューターでエージェントにログインします。
 
 1. アプリの {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}} で {{ui:settings.web.toggle}} をオンにします。
 2. {{ui:settings.web.new}} で共有するワークスペースと独立したボットを選びます。初期設定は {{ui:settings.web.read}} だけです。必要な場合だけ {{ui:settings.web.execute}} または {{ui:settings.web.respond}} を追加します。
-3. サービスの運営者から案内された HTTPS アドレスを確認します。アプリの {{ui:settings.web.origin}} に同じアドレスを入力し、{{ui:settings.web.account}} を選びます。
-4. ブラウザーで同じアドレスを直接開き、パスキーでログインします。初回登録時の復旧コードは安全な場所に保管してください。
+3. アプリの {{ui:settings.web.origin}} に `https://mightycode.duckdns.org` が入っていることを確認し、{{ui:settings.web.account}} を選びます。このコンピューターがそのアドレスのアカウントに接続されます。欄が空のときや別のアドレスが入っているときは、このアドレスを入力し直してください。
+4. ブラウザーで [https://mightycode.duckdns.org](https://mightycode.duckdns.org) を直接開き、パスキーでログインします。初回登録時の復旧コードは安全な場所に保管してください。
 5. アプリに表示された 12 桁のコードを 5 分以内にブラウザーに入力します。コンピューター名と公開鍵のフィンガープリントがアプリと一致する場合だけ接続を確定します。
 6. ブラウザーでコンピューターを選びます。アプリでブラウザー名と共有範囲を確認し、60 秒以内に許可します。新しいブラウザーごとに一度許可します。
 
