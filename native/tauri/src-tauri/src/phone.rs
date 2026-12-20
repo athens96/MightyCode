@@ -1233,6 +1233,10 @@ async fn settings(host: &Host, id: &str, body: &serde_json::Map<String, Value>) 
     let snapshot = Desk::snapshot_of(host);
     let pane = snapshot.session(id).cloned().ok_or_else(not_found_session)?;
     let current = pane.settings.clone().unwrap_or_default();
+    // MC-506: a browser (its requests keep the pane's view) leaves a pane in full access alone; only the desktop changes it from there.
+    if body.get("agentViewMode").and_then(Value::as_str) == Some("keep") && current.permission_mode == "fullAccess" {
+        return Err(request(403, "Full access is changed on the computer."));
+    }
     let catalog = catalog(host, pane.provider());
     let caps = capabilities(host, pane.provider());
     let registered = crate::runs::registered_models_for(pane.provider(), snapshot.workspace(pane.workspace_id()), &snapshot);
@@ -1310,7 +1314,11 @@ fn settings_choice(
         None => "default",
     }
     .to_string();
-    if !models.contains(&model) || !modes.contains(&mode) || (effort != "default" && !efforts(&model).contains(&effort)) {
+    // Only what the request names is checked against the offers: a browser that changes the mode alone must not fail on a model the
+    // desktop chose outside the picker's list (or a mode this provider's version no longer lists).
+    let named_model = text("model").is_some_and(|_| !models.contains(&model));
+    let named_mode = text("permissionMode").is_some_and(|_| !modes.contains(&mode));
+    if named_model || named_mode || (effort != "default" && !efforts(&model).contains(&effort)) {
         return Err(request(400, "Unsupported model, permission, or effort."));
     }
     if !matches!(text("agentViewMode"), None | Some("plain" | "mighty" | "keep")) {
@@ -2178,6 +2186,12 @@ mod tests {
         let from_opus = |body: Value| settings_choice(body.as_object().unwrap(), "opus", &high, &models, &modes, &efforts, &l).unwrap();
         assert_eq!(from_opus(json!({"model": "default"})).2, "default");
         assert_eq!(from_opus(json!({"permissionMode": "acceptEdits"})).2, "high");
+        // A change checks only what it names: a model the list no longer offers, or a mode it never did, stays as it is.
+        let unlisted = |body: Value| settings_choice(body.as_object().unwrap(), "sonnet", &current, &models, &modes, &efforts, &l);
+        assert_eq!(unlisted(json!({"permissionMode": "acceptEdits"})).unwrap(), ("sonnet".into(), "acceptEdits".into(), "default".into()));
+        let planning = RunSettings { permission_mode: "plan".into(), ..RunSettings::default() };
+        let from_plan = |body: Value| settings_choice(body.as_object().unwrap(), "default", &planning, &models, &modes, &efforts, &l);
+        assert_eq!(from_plan(json!({"model": "opus"})).unwrap(), ("opus".into(), "plan".into(), "default".into()));
     }
 
     /// The phone's 보낼 대상: a target the pane offers, or null for Claude.

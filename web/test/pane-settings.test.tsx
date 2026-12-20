@@ -64,10 +64,10 @@ test('with the grant a new model and permission mode are posted to the pane', as
   ])
 })
 
-test('a running pane, or one already in full access, keeps its pickers shut', async () => {
+test('a running pane keeps its pickers shut and says why', async () => {
   const posts: { path: string; body: unknown }[] = []
   const running = { ...session, status: 'running' }
-  const locked = { ...detail, session: running, settings: { ...settings, editable: false, permissionMode: 'fullAccess' } }
+  const locked = { ...detail, session: running, settings: { ...settings, editable: false } }
   const { user } = await openDesk((h, method, path, body) => {
     if (path === '/m1/state') return { ...state, sessions: [running, ...fixture.state.sessions.slice(1)] }
     return host(posts, locked)(h, method, path, body)
@@ -76,7 +76,21 @@ test('a running pane, or one already in full access, keeps its pickers shut', as
   const group = await screen.findByRole('region', { name: w('paneSettings') })
   const permission = within(group).getByLabelText(w('permission')) as HTMLSelectElement
   expect(permission.disabled).toBe(true)
-  expect(permission.selectedOptions[0]?.textContent).toBe(w('fullAccessDesktop'))
   expect(within(group).getByText(w('settingsWhileRunning'))).toBeTruthy()
+  expect(posts).toEqual([])
+})
+
+test('an idle pane in full access keeps its pickers shut even when the host marks it editable', async () => {
+  const posts: { path: string; body: unknown }[] = []
+  const full = { ...detail, settings: { ...settings, editable: true, permissionMode: 'fullAccess' } }
+  const { user } = await openDesk(host(posts, full), grant)
+  await user.click(screen.getByText(session.title))
+  const group = await screen.findByRole('region', { name: w('paneSettings') })
+  const permission = within(group).getByLabelText(w('permission')) as HTMLSelectElement
+  const model = within(group).getByLabelText(w('model')) as HTMLSelectElement
+  expect(permission.disabled).toBe(true)
+  expect(model.disabled).toBe(true)
+  expect(permission.selectedOptions[0]?.textContent).toBe(w('fullAccessDesktop'))
+  expect(within(group).queryByText(w('settingsWhileRunning'))).toBeNull()
   expect(posts).toEqual([])
 })

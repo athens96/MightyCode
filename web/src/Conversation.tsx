@@ -107,7 +107,9 @@ function Settings({ screen, path, settings, session }: { screen: Screen; path: s
   const { view, desk } = screen
   if (!view.info.access.settings || !view.info.access.execute) return null
   const running = session.status === 'running'
-  const locked = task.busy || running || !settings.editable
+  // A pane in full access stays the desktop's to change, whatever an older host says about `editable`.
+  const fullAccess = settings.permissionMode === 'fullAccess'
+  const locked = task.busy || running || fullAccess || !settings.editable
   const change = (input: { model: string } | { permissionMode: string }) =>
     void task.run(async () => {
       await desk.command(view, path + '/settings', input)
@@ -145,7 +147,7 @@ function Settings({ screen, path, settings, session }: { screen: Screen; path: s
           {choices(settings.options.permissionModes, settings.permissionMode)}
         </select>
       </label>
-      {(running || !settings.editable) && <small>{w('settingsWhileRunning')}</small>}
+      {!fullAccess && (running || !settings.editable) && <small>{w('settingsWhileRunning')}</small>}
       {task.notice}
     </section>
   )

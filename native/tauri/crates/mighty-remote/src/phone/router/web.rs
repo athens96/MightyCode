@@ -378,6 +378,10 @@ fn project_detail(data: &mut Value, settings: bool) {
     // MC-506: the model and the permission mode, and every mode but full access.
     if let Some(value) = fields.get_mut("settings").and_then(Value::as_object_mut) {
         value.retain(|k, _| matches!(k.as_str(), "editable" | "model" | "permissionMode" | "options"));
+        // A pane in full access is the desktop's to change: the browser sees it locked.
+        if value.get("permissionMode").and_then(Value::as_str) == Some(FULL_ACCESS) {
+            value.insert("editable".into(), json!(false));
+        }
         if let Some(options) = value.get_mut("options").and_then(Value::as_object_mut) {
             options.retain(|k, _| matches!(k.as_str(), "models" | "permissionModes"));
             if let Some(modes) = options.get_mut("permissionModes").and_then(Value::as_array_mut) {

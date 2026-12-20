@@ -92,6 +92,30 @@ async fn with_the_grant_the_browser_changes_model_and_mode_but_never_to_full_acc
 }
 
 #[tokio::test]
+async fn a_pane_in_full_access_is_shown_to_the_browser_as_locked() {
+    let world = World::new("web-settings-full");
+    world.desk.set_sessions(vec![pane("p", "w")]);
+    {
+        let mut calls = world.desk.calls();
+        calls.extras = Some(Arc::new(|_| MobilePaneExtras {
+            settings: Some(json!({
+                "editable": true, "model": "default", "permissionMode": "fullAccess",
+                "options": {
+                    "models": [{"id":"default","label":"Default"}],
+                    "permissionModes": [{"id":"manual","label":"Ask"}, {"id":"fullAccess","label":"Full access"}]
+                }
+            })),
+            ..Default::default()
+        }));
+    }
+    let web = router(&world, true);
+    let settings = get(&web, "/m1/sessions/p").await["settings"].clone();
+    assert_eq!(settings["editable"], false, "the computer changes full access, not the browser");
+    assert_eq!(settings["permissionMode"], "fullAccess");
+    assert_eq!(settings["options"]["permissionModes"], json!([{"id":"manual","label":"Ask"}]));
+}
+
+#[tokio::test]
 async fn the_grant_needs_execute_too() {
     let world = world();
     let web = WebRouter::new(&world.router, Scope { workspaces: vec!["w".into()], settings: true, ..Scope::read_only() });
