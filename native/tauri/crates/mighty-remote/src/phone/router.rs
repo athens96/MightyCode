@@ -134,6 +134,7 @@ const BOT_ROUTES: [&str; 3] = ["bots", "bot-reports", "bot-approvals"];
 
 mod web;
 pub use web::WebRouter;
+pub use web::flow::{FLOW_LIMIT, flow_model};
 
 struct Inner {
     web: Option<crate::web::Scope>,
@@ -2416,19 +2417,21 @@ pub fn private_web_address(url: &str) -> bool {
 
 /// A desk's answer written as a reply object: `protocol` first, then its own members (an answer that is no object is `ok: true`).
 fn value_reply(status: u16, value: &Value) -> MobileReply {
-    reply(
-        status,
-        object(|o| match value {
-            Value::Object(map) => {
-                for (key, member) in map {
-                    if key != "protocol" {
-                        prop_value(o, key, Some(member));
-                    }
+    reply(status, value_body(value))
+}
+
+/// [`value_reply`]'s body, as long as it goes on the wire (non-ASCII as `\uXXXX`): what a reply that must fit one frame is measured by.
+fn value_body(value: &Value) -> String {
+    object(|o| match value {
+        Value::Object(map) => {
+            for (key, member) in map {
+                if key != "protocol" {
+                    prop_value(o, key, Some(member));
                 }
             }
-            _ => o.prop_bool("ok", true),
-        }),
-    )
+        }
+        _ => o.prop_bool("ok", true),
+    })
 }
 
 /// `PhoneWorkMap`: the model without each commit's file list (its count stays), with `protocol`.

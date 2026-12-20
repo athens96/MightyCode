@@ -4,6 +4,7 @@ use super::*;
 use crate::identity::hash;
 use crate::web::{Intent, Scope, Target};
 
+pub(super) mod flow;
 mod loops;
 pub(super) use loops::loop_list;
 
@@ -166,7 +167,10 @@ impl WebRouter {
 
         match (method, route.as_slice()) {
             ("GET", ["m1", "info"]) => {
-                let capabilities: Vec<_> = ["bots", "loops", "loopControl"].into_iter().filter(|c| has(c)).collect();
+                let mut capabilities: Vec<_> = ["bots", "loops", "loopControl"].into_iter().filter(|c| has(c)).collect();
+                if desk.web_flow() {
+                    capabilities.push("flow");
+                }
                 return Ok(value_reply(
                     200,
                     &json!({
@@ -196,6 +200,18 @@ impl WebRouter {
                     ))
                 })
                 .await;
+            }
+            // MC-503: the pane's Mighty diagram, projected off the async threads and held to one relay frame.
+            ("GET", ["m1", "sessions", id, "mighty"]) if desk.web_flow() => {
+                if session(id)?.kind() != "claude" {
+                    return Err(not_found());
+                }
+                // Read before the projection: a pane that moves meanwhile shows a newer revision in `/m1/state`, and is read again.
+                self.router.changed();
+                self.router.observe();
+                let revision = self.router.session_revision(id);
+                let (desk, id) = (desk.clone(), (*id).to_owned());
+                return blocking(move || flow::fit(|skip| desk.web_mighty(&id, skip), revision)).await;
             }
             ("POST", ["m1", "workspaces", id, "sessions"]) => {
                 workspace(id)?;
