@@ -6990,5 +6990,9 @@
   "web.client.costRange": "请在所示范围内设置费用。",
   "web.client.linkHow": "在应用的网页标签中选择“关联账号”。在此登录并输入应用中的 12 位代码。",
   "web.client.linkSlow": "电脑尚未出现在列表中。请在应用中检查连接状态并刷新列表。",
-  "web.client.disconnected": "已断开连接"
+  "web.client.disconnected": "已断开连接",
+  "web.client.flowView": "流程",
+  "web.client.chatView": "对话",
+  "web.client.viewSwitch": "视图",
+  "web.client.flowTrimmed": "未显示 {count} 个较早的请求。"
 }

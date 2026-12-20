@@ -6990,5 +6990,9 @@
   "web.client.costRange": "表示された範囲内で費用を設定してください。",
   "web.client.linkHow": "アプリのウェブタブで「アカウントに接続」を選びます。ここでログインし、アプリの12文字のコードを入力します。",
   "web.client.linkSlow": "コンピューターがまだ一覧にありません。アプリの接続状態を確認し、一覧を更新してください。",
-  "web.client.disconnected": "未接続"
+  "web.client.disconnected": "未接続",
+  "web.client.flowView": "フロー",
+  "web.client.chatView": "会話",
+  "web.client.viewSwitch": "表示",
+  "web.client.flowTrimmed": "以前のリクエスト {count} 件は表示していません。"
 }

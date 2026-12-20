@@ -6990,5 +6990,9 @@
   "web.client.costRange": "Choose an amount within the cost range.",
   "web.client.linkHow": "In the Web tab, select Link to an account. Sign in here and enter the 12-character code from the app.",
   "web.client.linkSlow": "The computer has not appeared yet. Check the app and refresh this list.",
-  "web.client.disconnected": "Disconnected"
+  "web.client.disconnected": "Disconnected",
+  "web.client.flowView": "Flow",
+  "web.client.chatView": "Conversation",
+  "web.client.viewSwitch": "View",
+  "web.client.flowTrimmed": "{count} older requests are not shown."
 }

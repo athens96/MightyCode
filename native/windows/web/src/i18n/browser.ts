@@ -176,6 +176,10 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     linkHow: t('web.client.linkHow'),
     linkSlow: t('web.client.linkSlow'),
     disconnected: t('web.client.disconnected'),
+    flowView: t('web.client.flowView'),
+    chatView: t('web.client.chatView'),
+    viewSwitch: t('web.client.viewSwitch'),
+    flowTrimmed: t('web.client.flowTrimmed'),
   };
 }
 
