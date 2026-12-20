@@ -107,12 +107,27 @@ pub fn machine_name() -> String {
 /// The account server takes 1-64 characters with no control or format characters.
 fn clean_name(name: &str) -> String {
     let kept: String = name.chars().filter(|c| !c.is_control() && !is_format(*c)).collect();
-    kept.trim().chars().take(64).collect::<String>().trim_end().to_string()
+    // The server's `.max(64)` counts UTF-16 units (JavaScript's length), not characters: an emoji takes two.
+    let mut units = 0;
+    let fitted: String = kept
+        .trim()
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 64
+        })
+        .collect();
+    fitted.trim_end().to_string()
 }
 
-/// Unicode format characters (Cf) that show nothing: zero-width and bidi marks, soft hyphen, BOM.
+/// Unicode format characters (Cf), as the server's `\p{Cf}` refuses them: zero-width and bidi marks, soft hyphen, BOM, the
+/// Arabic and Syriac marks, interlinear annotation, the tag characters of subdivision flags, and the rest of Unicode 16's list.
 fn is_format(c: char) -> bool {
-    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}')
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}'
+        | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
 #[cfg(test)]
@@ -124,6 +139,11 @@ mod machine_name_tests {
         assert_eq!(clean_name("  Young\u{200B}의 MacBook\n "), "Young의 MacBook");
         assert_eq!(clean_name(&"가".repeat(80)).chars().count(), 64);
         assert_eq!(clean_name("\u{0007}"), "");
+        // 64 UTF-16 units, as the server counts: an emoji is two.
+        let laptops = clean_name(&format!("Mac {}", "💻".repeat(50)));
+        assert_eq!(laptops.encode_utf16().count(), 64);
+        // A subdivision flag's tag characters are format characters the server refuses.
+        assert_eq!(clean_name("Young 🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} Mac"), "Young 🏴 Mac");
     }
 
     /// MC-502: launched without `HOSTNAME` (as from the Dock), a Mac still has a name.

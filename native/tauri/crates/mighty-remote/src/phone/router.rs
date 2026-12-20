@@ -147,6 +147,9 @@ struct Inner {
     /// Counts the passes that found something moved. A browser's router reads the host router's count to skip its own pass
     /// (`changed()` alone cannot tell: the phone's tick calls it every 250 ms).
     moves: AtomicU64,
+    /// The last pass saw only some workspaces (a phone held to the shared ones): a browser given another workspace cannot use
+    /// `moves` to skip its pass, since a change there never moves this router.
+    partial: AtomicBool,
     notify: tokio::sync::Notify,
     submit_slots: Arc<Semaphore>,
     file_slots: Arc<Semaphore>,
@@ -464,6 +467,7 @@ impl Router {
                 sync: Mutex::new(Notes::default()),
                 moved: AtomicBool::new(true),
                 moves: AtomicU64::new(0),
+                partial: AtomicBool::new(false),
                 notify: tokio::sync::Notify::new(),
                 observing: Mutex::new(()),
                 submit_slots: Arc::new(Semaphore::new(2)),
@@ -614,6 +618,7 @@ impl Inner {
         let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let snapshot = self.desk.snapshot();
             let allowed = self.allowed(&snapshot);
+            self.partial.store(allowed.is_some(), Ordering::SeqCst);
             let panes = self.panes(&snapshot, allowed.as_deref());
             let children = self.desk.child_rows();
             let summaries: Vec<(MobilePaneDigest, String, String)> = panes

@@ -137,7 +137,8 @@ impl WebRouter {
     }
 
     /// A scoped state revision, never another device's session id or revision. A full pass (every pane's summary, the bots and
-    /// the loops) runs when the host's router saw something move, after this connection's own action, or every [`QUIET_PASS`].
+    /// the loops) runs when the host's router saw something move, after this connection's own action, or every [`QUIET_PASS`];
+    /// every time while the host's router sees only some workspaces.
     pub fn observe(&self) -> Option<i64> {
         if !self.scope.read {
             return None;
@@ -145,9 +146,11 @@ impl WebRouter {
         // The host's own pass is cheap unless its change hook marked something since the last one (its tick may have run it).
         let _ = self.source.observe();
         let epoch = self.source.moves.load(Ordering::SeqCst);
+        // A host router that sees only the phone's shared workspaces misses a change in another one this browser may see.
+        let partial = self.source.partial.load(Ordering::SeqCst);
         {
             let mut watch = self.watch.lock().unwrap_or_else(|p| p.into_inner());
-            if watch.seen != epoch || watch.at.is_none_or(|at| at.elapsed() >= QUIET_PASS) {
+            if partial || watch.seen != epoch || watch.at.is_none_or(|at| at.elapsed() >= QUIET_PASS) {
                 watch.seen = epoch;
                 watch.at = Some(std::time::Instant::now());
                 self.router.changed();
