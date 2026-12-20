@@ -1669,7 +1669,9 @@ class PreflightTests(unittest.TestCase):
 
     def test_web_and_auth_install_with_the_lockfile_tool_and_map_to_the_web_workflow(self):
         shutil.rmtree(os.path.join(self.root, "web", "node_modules"))
-        os.utime(os.path.join(self.root, "auth", "package-lock.json"))  # a merge brought a newer lockfile
+        # A merge brought a newer lockfile. Explicit times: "now" for both can land on one clock tick and look up to date.
+        os.utime(os.path.join(self.root, "auth", "node_modules", ".package-lock.json"), (1000, 1000))
+        os.utime(os.path.join(self.root, "auth", "package-lock.json"), (2000, 2000))
         self.failing = {"vite.js"}
         self.assertEqual(self.run_preflight(("preflight", "--skip-tests"), changed=["web/src/App.tsx", "auth/src/server.ts"]), 1)
         installs = [(" ".join(args), cwd) for args, cwd, _ in self.ran if "scripts/install-web.mjs" in args]
