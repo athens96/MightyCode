@@ -15,12 +15,12 @@ section: remote
 
 ## 在浏览器中使用自己的电脑 {#web}
 
-执行任务的 Mac 或 Windows 电脑需要安装 Mighty Code 0.9.0 或更高版本。Mac 支持 Claude 和 Codex，Windows 支持 Claude。请先在这台电脑上登录所用的智能体。
+网页服务地址为 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)。执行任务的 Mac 或 Windows 电脑需要安装 Mighty Code 0.8.9 或更高版本。Mac 支持 Claude 和 Codex，Windows 支持 Claude。请先在这台电脑上登录所用的智能体。
 
 1. 在应用中打开 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}}，开启 {{ui:settings.web.toggle}}。
 2. 在 {{ui:settings.web.new}} 下选择要共享的工作区和独立机器人。默认只有 {{ui:settings.web.read}} 权限。按需添加 {{ui:settings.web.execute}} 或 {{ui:settings.web.respond}} 权限。
-3. 核实服务运营方提供的 HTTPS 地址。在应用的 {{ui:settings.web.origin}} 中输入相同地址，选择 {{ui:settings.web.account}}。
-4. 在浏览器中直接打开相同地址，使用通行密钥登录。首次注册时，请将恢复码保存在安全的地方。
+3. 确认应用的 {{ui:settings.web.origin}} 中填有 `https://mightycode.duckdns.org`，然后选择 {{ui:settings.web.account}}。这一步会把这台电脑关联到该地址上的账号。如果输入框为空或填的是其他地址，请重新输入此地址。
+4. 在浏览器中直接打开 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)，使用通行密钥登录。首次注册时，请将恢复码保存在安全的地方。
 5. 在 5 分钟内将应用显示的 12 位代码输入网页。仅当电脑名称和公钥指纹都与应用一致时才确认连接。
 6. 在网页中选择电脑。在应用中核对浏览器名称和共享范围，60 秒内批准。每个新浏览器只需批准一次。
 

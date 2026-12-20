@@ -9,6 +9,30 @@ use mighty_remote::web::{Approval, Scope};
 use serde_json::json;
 use std::sync::Arc;
 
+/// The account service Mighty Code runs (MC-497). A build may name another with `MIGHTY_WEB_ORIGIN`.
+const SERVICE: &str = "https://mightycode.duckdns.org";
+
+/// The address the link field starts with: the build's `MIGHTY_WEB_ORIGIN`, or [`SERVICE`] when the build named none or an empty one.
+fn default_origin(built: Option<&'static str>) -> &'static str {
+    built.map(str::trim).filter(|origin| !origin.is_empty()).unwrap_or(SERVICE)
+}
+
+/// The message key for an address the account client would refuse (`validate_origin` in mighty-remote's web/account.rs): an https
+/// origin with a dotted domain and no port or path. `None` for one it takes.
+fn origin_problem(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some("settings.web.originMissing");
+    }
+    let usable = url::Url::parse(text).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.port().is_none()
+            && url.domain().is_some_and(|domain| domain.contains('.'))
+            && url.origin().ascii_serialization() == text.trim_end_matches('/')
+    });
+    (!usable).then_some("settings.web.originInvalid")
+}
+
 #[derive(Clone)]
 enum Choice {
     Read,
@@ -230,7 +254,7 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
             };
             rows.add(caption(ui, l.get(key)));
         }
-        let entry = ui.local("web-origin", || option_env!("MIGHTY_WEB_ORIGIN").unwrap_or_default().to_owned());
+        let entry = ui.local("web-origin", || default_origin(option_env!("MIGHTY_WEB_ORIGIN")).to_owned());
         let writing = entry.clone();
         rows.add(
             ui.settings_field(El::text_box(entry.get()), 12.0)
@@ -243,10 +267,18 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
             .button(l.get("settings.web.account"), move || {
                 let (host, account, origin) = (to.clone(), account.clone(), entry.get());
                 crate::native::act(&to, async move {
-                    account
-                        .begin(origin.trim(), &crate::mobile::machine_name(), crate::platform::profile().m1_platform)
-                        .await
-                        .map_err(|_| host.locale.get("settings.web.saveFailed"))?;
+                    if let Some(key) = origin_problem(&origin) {
+                        return Err(host.locale.get(key));
+                    }
+                    let origin = origin.trim();
+                    account.begin(origin, &crate::mobile::machine_name(), crate::platform::profile().m1_platform).await.map_err(
+                        |refusal| match refusal {
+                            mighty_remote::web::Refusal::Timeout | mighty_remote::web::Refusal::Busy => {
+                                host.locale.get_with("settings.web.unreachable", &[("origin", origin)])
+                            }
+                            _ => host.locale.get("settings.web.saveFailed"),
+                        },
+                    )?;
                     crate::mobile::touch(&host);
                     Ok(())
                 });
@@ -257,4 +289,47 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
         rows.add(caption(ui, l.get("settings.web.accountHint")));
     }
     rows.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mighty_core::locale::Locale;
+
+    /// MC-497: a build that names no service, or an empty one, links to the service Mighty Code runs; a named one wins.
+    #[test]
+    fn the_link_field_starts_with_the_service_address() {
+        assert_eq!(SERVICE, "https://mightycode.duckdns.org");
+        assert_eq!(default_origin(None), SERVICE);
+        assert_eq!(default_origin(Some("")), SERVICE);
+        assert_eq!(default_origin(Some("  ")), SERVICE);
+        assert_eq!(default_origin(Some("https://web.example.org")), "https://web.example.org");
+        assert_eq!(origin_problem(SERVICE), None, "the built-in address is one the account client takes");
+    }
+
+    /// MC-497: an empty or unusable address says what to type, not "check the relay and local storage".
+    #[test]
+    fn an_empty_or_unusable_address_asks_for_the_service_address() {
+        assert_eq!(origin_problem(""), Some("settings.web.originMissing"));
+        assert_eq!(origin_problem("   "), Some("settings.web.originMissing"));
+        for wrong in [
+            "mightycode.duckdns.org",
+            "http://mightycode.duckdns.org",
+            "https://mightycode.duckdns.org:8443",
+            "https://mightycode.duckdns.org/app",
+            "https://localhost",
+            "https://",
+        ] {
+            assert_eq!(origin_problem(wrong), Some("settings.web.originInvalid"), "{wrong}");
+        }
+        assert_eq!(origin_problem(" https://mightycode.duckdns.org/ "), None, "the field is trimmed and a trailing slash is fine");
+        for language in ["en", "ko", "ja", "zh"] {
+            let l = Locale::new(language);
+            for key in ["settings.web.originMissing", "settings.web.originInvalid", "settings.web.unreachable"] {
+                let text = l.get(key);
+                assert_ne!(text, key, "{language} {key}");
+                assert_ne!(text, l.get("settings.web.saveFailed"), "{language} {key}");
+            }
+        }
+    }
 }
