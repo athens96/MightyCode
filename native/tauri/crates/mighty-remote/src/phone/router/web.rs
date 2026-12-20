@@ -271,9 +271,16 @@ impl WebRouter {
         let valid = match operation {
             "permission" => {
                 check_fields(input, &["requestId", "runId", "allow"])?;
+                let card = inner.desk.pending_antigravity_card(id, request_id, run);
+                // A request only the app can answer is the contract's 403 (앱 전용), not a request that changed.
+                let app_only = pending.as_ref().is_some_and(|p| !p.can_answer_plan && !p.can_answer_questions && !p.can_allow)
+                    || card.as_ref().is_some_and(|c| !c.can_allow());
+                if app_only {
+                    return Err(request(403, "Answer this request in the app."));
+                }
                 pending.as_ref().is_some_and(|p| {
                     !p.can_answer_plan && if p.can_answer_questions { input.get("allow") == Some(&Value::Bool(false)) } else { p.can_allow }
-                }) || inner.desk.pending_antigravity_card(id, request_id, run).is_some_and(|p| p.can_allow())
+                }) || card.is_some_and(|p| p.can_allow())
             }
             "answers" => {
                 check_fields(input, &["requestId", "runId", "answers"])?;
