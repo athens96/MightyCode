@@ -206,3 +206,26 @@ test('an older computer keeps the conversation and is never asked for the flow',
   expect(screen.queryByRole('group', { name: w('viewSwitch') })).toBeNull()
   expect(reads.some((path) => path.endsWith('/mighty'))).toBe(false)
 })
+
+test("the host's sample reply parses and draws its blocks", async () => {
+  const sample = (await import('../../native/contracts/fixtures/web-flow.json')).default
+  const reply = flow.parse(JSON.parse(JSON.stringify(sample)))
+  expect(reply.session.id).toBe(sample.session.id)
+  const titled = Object.values(sample.mighty.blocks as Record<string, { title: string }>)
+    .map((block) => block.title)
+    .filter(Boolean)
+  expect(titled.length).toBeGreaterThan(0)
+  render(<FlowView paneId={sample.session.id} reply={reply} language="en" />)
+  await screen.findByTestId('mighty-diagram', {}, { timeout: 15000 })
+  for (const title of titled) expect((await screen.findAllByText(title)).length).toBeGreaterThan(0)
+})
+
+test('loading older requests stays a no-op in the browser', async () => {
+  const host = new FlowHost('pane-1', translate({}))
+  const reply = parsed()
+  reply.mighty = { ...reply.mighty, inputs: { ...reply.mighty.inputs!, history: { text: 'older', acts: false, phase: 'window' } } }
+  host.show(reply)
+  const before = host.store.getState()
+  await expect(host.bridge.call('mightyLoadOlder', { paneId: 'pane-1' })).resolves.toBeNull()
+  expect(host.store.getState()).toBe(before)
+})
