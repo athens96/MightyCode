@@ -95,9 +95,45 @@ pub fn ui(host: &Host) -> Arc<MobileState> {
     state(host)
 }
 
-/// `Environment.MachineName`.
+/// `Environment.MachineName`. A Mac app opened from the Dock or Finder has neither variable, so on macOS the computer
+/// name comes from the system (MC-502: an empty name made the web account refuse the link with 400).
 pub fn machine_name() -> String {
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default()
+    let given = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    let given = if given.trim().is_empty() { mighty_platform_macos::system::computer_name().unwrap_or_default() } else { given };
+    clean_name(&given)
+}
+
+/// The account server takes 1-64 characters with no control or format characters.
+fn clean_name(name: &str) -> String {
+    let kept: String = name.chars().filter(|c| !c.is_control() && !is_format(*c)).collect();
+    kept.trim().chars().take(64).collect::<String>().trim_end().to_string()
+}
+
+/// Unicode format characters (Cf) that show nothing: zero-width and bidi marks, soft hyphen, BOM.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}')
+}
+
+#[cfg(test)]
+mod machine_name_tests {
+    use super::clean_name;
+
+    #[test]
+    fn a_name_fits_the_account_server() {
+        assert_eq!(clean_name("  Young\u{200B}의 MacBook\n "), "Young의 MacBook");
+        assert_eq!(clean_name(&"가".repeat(80)).chars().count(), 64);
+        assert_eq!(clean_name("\u{0007}"), "");
+    }
+
+    /// MC-502: launched without `HOSTNAME` (as from the Dock), a Mac still has a name.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_has_a_name_without_hostname() {
+        if std::env::var("COMPUTERNAME").is_err() && std::env::var("HOSTNAME").is_err() {
+            assert!(!super::machine_name().is_empty());
+        }
+    }
 }
 
 /// The handler until the phone router exists (W8-B's `phone::handler`): every route is not found, as the router at rest answers.
