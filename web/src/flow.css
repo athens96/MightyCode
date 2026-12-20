@@ -1,5 +1,6 @@
-/* The flow's box in the conversation: it fills the room between the header and the composer, and nothing in it widens the page. */
-.desk-flow.desk-flow {
+/* The flow's box in the conversation: it fills the room between the header and the composer, and nothing in it widens the page.
+   The desktop sheets are scoped with `:is(.desk-flow, body > :not(#root))` (an id's weight), so these rules carry one too. */
+.desk-flow:not(#desk-flow) {
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -12,4 +13,8 @@
   font-weight: 400;
   letter-spacing: normal;
   text-align: start;
+}
+/* The web has no desktop font for the zoom's figure: keep "100%" on one line in the fallback font. */
+:is(.desk-flow, body > :not(#root)) .mighty-zoom-label {
+  white-space: nowrap;
 }

@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import type { MobileWorkspace, MobileSessionSummary } from '../../mobile/src/api/types'
 
+// The site's CSP allows no eval: zod's probe for compiled parsers (new Function) would only report a violation each load.
+z.config({ jitless: true })
+
 // The default relay. A build may name another one in VITE_MIGHTY_RELAY (a wss:// origin, checked in
 // vite.config.mts). The site's CSP connect-src and the hosts' invitations must name the same address.
 export const relay: string = import.meta.env.VITE_MIGHTY_RELAY || 'wss://mighty-relay.athens96.workers.dev'
