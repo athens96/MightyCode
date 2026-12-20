@@ -10,7 +10,7 @@
 //! the desk; the panes are read again at the next [`Router::observe`] (the 250 ms tick and every long poll).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -144,6 +144,9 @@ struct Inner {
     observing: Mutex<()>,
     sync: Mutex<Notes>,
     moved: AtomicBool,
+    /// Counts the passes that found something moved. A browser's router reads the host router's count to skip its own pass
+    /// (`changed()` alone cannot tell: the phone's tick calls it every 250 ms).
+    moves: AtomicU64,
     notify: tokio::sync::Notify,
     submit_slots: Arc<Semaphore>,
     file_slots: Arc<Semaphore>,
@@ -460,6 +463,7 @@ impl Router {
                 uploads,
                 sync: Mutex::new(Notes::default()),
                 moved: AtomicBool::new(true),
+                moves: AtomicU64::new(0),
                 notify: tokio::sync::Notify::new(),
                 observing: Mutex::new(()),
                 submit_slots: Arc::new(Semaphore::new(2)),
@@ -687,6 +691,7 @@ impl Inner {
             }
             drop(notes);
             if any_moved {
+                self.moves.fetch_add(1, Ordering::SeqCst);
                 self.notify.notify_waiters();
             }
         }));

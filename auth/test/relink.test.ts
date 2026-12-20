@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
 import test from 'node:test'
 import { Devices } from '../src/devices.ts'
 import { Store, certificateLife, digest, random } from '../src/store.ts'
+import { begin, computer } from './host.ts'
 import { signingPair } from './passkey.ts'
 
 test('the first host poll includes this account’s revocations even if the next sync is offline', (t) => {
   let now = 1_800_000_000
   const db = new Store(':memory:', () => now)
   t.after(() => db.db.close())
-  const service = new Devices(db, signingPair().privateKey)
+  const service = new Devices(db, signingPair().privateKey, 'https://studio.example.test')
   function account() {
     const owner = random()
     db.run('INSERT INTO accounts VALUES(?,?,?,?,?)', owner, random(), random(), random(), 0)
@@ -24,14 +24,10 @@ test('the first host poll includes this account’s revocations even if the next
   const { owner, device, family } = account()
   account()
   const session = db.authenticate(db.start(owner).access)
-  const machine = {
-    name: 'Local',
-    platform: 'win32',
-    publicKey: randomBytes(32).toString('base64'),
-    serverId: randomBytes(32).toString('hex'),
-  }
+  const host = computer('Local', 'win32')
+  const { machine } = host
   const bearer = digest(random())
-  const { code, attempt, issuer } = service.begin(machine, bearer)
+  const { code, attempt, issuer } = begin(service, host, bearer)
   const pending = service.poll(attempt, bearer)
   assert.deepEqual(pending, { pending: true })
   service.confirm(session, code, service.inspect(code).fingerprint)

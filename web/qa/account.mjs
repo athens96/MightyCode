@@ -67,7 +67,7 @@ export async function startAccounts() {
   }
   return {
     async host({ route, headers, body }) {
-      assert.match(route, /^\/api\/host\/(begin|poll|sync|unlink)$/)
+      assert.match(route, /^\/api\/host\/(challenge|begin|poll|sync|unlink)$/)
       const response = await send(url + route, { method: 'POST', headers, body, redirect: 'error' })
       return JSON.stringify([response.status, await response.text()])
     },

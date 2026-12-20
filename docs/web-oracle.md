@@ -1,8 +1,29 @@
-# 웹 0.9 인증 서버 운영
+# 웹 인증 서버 운영
 
-[연결 계약](web-client.md) · [배포 도구](../auth/deploy/oracle) · [예전 릴레이 운영 기록](relay-oracle.md)
+[연결 계약](web-client.md) · [VM 배포 도구](../auth/deploy/vm) · [Docker 배포 도구](../auth/deploy/oracle) · [예전 릴레이 운영 기록](relay-oracle.md)
 
-웹과 인증 API는 하나의 전용 HTTPS 호스트에 둔다. 호스트명이 패스키 RP ID다. 운영팀이 장기 소유한 도메인으로 고정하고, 시험용과 운영용은 도메인·컴파트먼트·키·DB를 각각 분리한다. 예시의 `web.example.org`는 실제 서비스 주소가 아니다. 도메인을 바꾸면 기존 패스키를 그대로 쓸 수 없다. 웹에 배포한 코드가 기기 키로 서명을 요청할 수 있으므로 배포 권한을 서명 키만큼 엄격히 관리한다. Caddy만 외부에서 접속할 수 있다. 릴레이는 기존 Cloudflare 서비스 그대로다.
+웹과 인증 API는 하나의 전용 HTTPS 호스트에 둔다. 호스트명이 패스키 RP ID다. 운영 주소는 `https://mightycode.duckdns.org`이다. 도메인을 바꾸면 기존 패스키를 그대로 쓸 수 없다. 웹에 배포한 코드가 기기 키로 서명을 요청할 수 있으므로 배포 권한을 서명 키만큼 엄격히 관리한다. 릴레이는 기존 Cloudflare 서비스 그대로다.
+
+## 0. 운영 배포: MightyTrade VM (nginx + systemd)
+
+운영 서비스는 MightyTrade·MightyWork가 도는 OCI VM에 같은 방식으로 올린다. nginx가 TLS(certbot)와 정적 웹을 맡고, 계정 서버는 systemd 서비스로 `127.0.0.1:5310`에서만 듣는다. 값은 `auth/deploy/vm/app.conf`에 있다.
+
+```sh
+scripts/deploy-web.sh setup      # 처음 한 번 (여러 번 실행해도 안전)
+scripts/deploy-web.sh            # 업데이트: 웹 빌드 → 업로드 → DB 백업 → 재시작 → verify.mjs
+scripts/deploy-web.sh status     # 서비스·백업 타이머·빌드 번호·/healthz
+scripts/deploy-web.sh rollback   # 직전 빌드와 맞바꾼다 (DB는 그대로, 먼저 백업)
+```
+
+- 접속 정보는 `auth/deploy/vm/.env.deploy`(`DEPLOY_HOST`, `DEPLOY_KEY`, git 제외)에 두고, 없으면 `~/MightyTrade/deploy/.env.deploy`의 두 값만 읽는다. 이 맥의 공인 IP가 VM 보안 목록의 SSH 허용에 있어야 한다.
+- `setup`은 nginx·certbot을 설치하고, Node 24(nodejs.org 공식 tarball, SHA-256 확인)를 `/opt/mighty-code/node`에 둔다. 시스템 node와 다른 앱은 건드리지 않는다. 서비스 전용 사용자 `mighty-code`를 만들고 `data/`·`backups/`(700)만 그 사용자에게 준다.
+- 서명 키 `data/signing.pem`(P-256)은 처음에만 VM에서 만든다. DB가 있는데 키가 없으면 새 키로 덮지 않고 멈춘다. 키는 저장소·로그·백업 폴더에 넣지 않는다.
+- nginx 사이트 파일은 처음에만 놓는다(이후 certbot이 고친 파일을 유지). 보안 헤더와 `X-Mighty-Build`는 `/etc/nginx/snippets/mighty-code-web.conf`에 있고 업데이트마다 다시 쓴다. 헤더와 경로 규칙은 Docker 배포의 Caddyfile과 같고, `verify.mjs`가 같은 기준으로 검사한다.
+- 계정 서버는 `MC_TRUST_PROXY=1`, `HOST=127.0.0.1`로 돈다. nginx가 `X-Real-IP`를 실제 접속 주소로 덮어쓰므로, 외부에서 계정 서버에 직접 닿거나 주소를 속일 수 없다.
+- 백업은 `mighty-code-backup.timer`가 매일 04:30(UTC)에 스냅샷 API로 만들고 7일 뒤 지운다. 업데이트와 되돌리기 직전에도 하나씩 만든다. 복원은 아래 3절과 같다.
+- 업데이트는 커밋된 소스만 올린다. 빌드 번호는 커밋 해시 12자리다. 웹 배포는 데스크톱 앱 릴리스와 따로 한다.
+
+아래 1~4절은 전용 VM에 Docker와 Caddy로 올리는 방법이다. 시험 환경을 따로 만들 때 쓴다.
 
 ## 1. 서버 한 대 준비
 

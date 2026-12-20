@@ -4,7 +4,7 @@ import { cleanup, screen, waitFor } from '@testing-library/react'
 import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { openDesk } from './render'
-import { w, t } from '../src/i18n'
+import { date, w, t } from '../src/i18n'
 
 const at = '2026-12-16T19:00:00+09:00'
 const schedule = (name: string) => ({
@@ -80,7 +80,8 @@ test('a manual run uses only the chosen name, toggling uses its stable key, slee
     [prefix + 'disable', { job: 'w:app:s:weekly' }],
     [prefix + 'sleep', {}],
   ])
-  expect(screen.getByText('2026-12-16 19:00 +09:00')).toBeTruthy()
+  expect(screen.getByText(w('next')).nextElementSibling?.textContent).toBe(date(at))
+  expect(screen.queryByText(/2026-12-16[T ]19/)).toBeNull()
   await user.click(screen.getByText('@dev'))
   expect(screen.getByText(w('noSchedules'))).toBeTruthy()
   expect(screen.getByText(w('runNow')).closest('button')?.disabled).toBe(true)

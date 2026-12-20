@@ -18,6 +18,10 @@ pub(super) struct Link {
     blocked: bool,
     pub(super) cutoff: i64,
     pub(super) withdrawn: BTreeMap<String, i64>,
+    /// Revoked ids the account server stopped listing, with when it first left them out (MC-499). A server restored from
+    /// a backup forgets later revocations, so they stay revoked here until any certificate made before could have run out.
+    #[serde(default)]
+    missing: BTreeMap<String, i64>,
 }
 
 impl Link {
@@ -171,6 +175,41 @@ struct Sync {
     sessions: BTreeSet<String>,
 }
 
+/// `HKDF-SHA256(X25519(secret, exchange), salt = none, info = "mighty-account-host-proof-v1\n" + fields joined by "\n")`:
+/// the fields are the origin, serverId, public key (standard base64), bearer hash and nonce, as the account server checks.
+fn host_proof(secret: &[u8; 32], exchange: &[u8; 32], fields: &[&str]) -> Result<String, Refusal> {
+    let shared = x25519_dalek::StaticSecret::from(*secret).diffie_hellman(&x25519_dalek::PublicKey::from(*exchange));
+    if !shared.was_contributory() {
+        return Err(Refusal::Invalid);
+    }
+    let info = std::iter::once("mighty-account-host-proof-v1").chain(fields.iter().copied()).collect::<Vec<_>>().join("\n");
+    let mut proof = [0u8; 32];
+    hkdf::Hkdf::<Sha256>::new(None, shared.as_bytes()).expand(info.as_bytes(), &mut proof).map_err(|_| Refusal::Invalid)?;
+    Ok(URL64.encode(proof))
+}
+
+/// The server's lists, plus the ids it stopped listing for less than [`LEASE_SECONDS`] (see [`Link`]'s `missing`).
+fn merge(link: &Link, sync: Sync, now: i64) -> Link {
+    let mut next = link.clone();
+    let mut missing = BTreeMap::new();
+    let mut carry = |before: &BTreeSet<String>, mut listed: BTreeSet<String>| {
+        let gone: Vec<String> = before.difference(&listed).cloned().collect();
+        for id in gone {
+            let since = link.missing.get(&id).copied().unwrap_or(now);
+            if since > now - LEASE_SECONDS {
+                missing.insert(id.clone(), since);
+                listed.insert(id);
+            }
+        }
+        listed
+    };
+    next.sessions = carry(&link.sessions, sync.sessions);
+    next.devices = carry(&link.devices, sync.devices);
+    next.missing = missing;
+    next.withdrawn.retain(|_, when| *when > now - LEASE_SECONDS);
+    next
+}
+
 impl AccountClient {
     pub fn new(identity: Arc<Identity>, access: Arc<Access>, https: Arc<dyn HttpsSend>) -> Self {
         Self { identity, access, https, busy: tokio::sync::Mutex::new(()) }
@@ -197,16 +236,22 @@ impl AccountClient {
         URL64.encode(Sha256::digest(point))
     }
 
-    async fn post(&self, origin: &str, route: &str, input: Value) -> Result<Value, Refusal> {
-        let origin = validate_origin(origin)?;
+    /// The bearer this computer uses with `origin`, derived from its key; the account server keeps only its hash.
+    fn bearer(&self, origin: &str) -> Result<Zeroizing<String>, Refusal> {
         let mut secret = Zeroizing::new([0u8; 32]);
         hkdf::Hkdf::<Sha256>::new(Some(origin.as_bytes()), self.identity.secret().as_slice())
             .expand(b"mighty-account-host-v1", secret.as_mut())
             .map_err(|_| Refusal::Invalid)?;
+        Ok(Zeroizing::new(URL64.encode(secret.as_slice())))
+    }
+
+    async fn post(&self, origin: &str, route: &str, input: Value) -> Result<Value, Refusal> {
+        let origin = validate_origin(origin)?;
+        let bearer = self.bearer(&origin)?;
         let request = HttpsRequest {
             url: format!("{origin}/api/host/{route}"),
             headers: vec![
-                ("Authorization".into(), format!("Bearer {}", URL64.encode(secret.as_slice()))),
+                ("Authorization".into(), format!("Bearer {}", bearer.as_str())),
                 ("Content-Type".into(), "application/json".into()),
             ],
             timeout: Duration::from_secs(10),
@@ -230,12 +275,21 @@ impl AccountClient {
             state.revision
         };
         let server = self.identity.server_id();
+        let public_key = self.identity.public_key();
+        // The account server cannot check the serverId (the relay token stays here), so it asks for proof that this
+        // computer holds the key it lists (MC-469).
+        let challenge = self.post(&origin, "challenge", json!({})).await?;
+        let nonce = challenge["nonce"].as_str().filter(|n| n.len() <= 128).ok_or(Refusal::Invalid)?;
+        let exchange: [u8; 32] =
+            challenge["key"].as_str().map(bytes).transpose()?.and_then(|k| k.try_into().ok()).ok_or(Refusal::Invalid)?;
+        let secret_hash = URL64.encode(Sha256::digest(self.bearer(&origin)?.as_bytes()));
+        let proof = host_proof(&self.identity.secret(), &exchange, &[&origin, &server, &public_key, &secret_hash, nonce])?;
         let result = self
             .post(
                 &origin,
                 "begin",
-                json!({"serverId":server,"publicKey":self.identity.public_key(),
-            "name":name,"platform":platform}),
+                json!({"serverId":server,"publicKey":public_key,
+            "name":name,"platform":platform,"nonce":nonce,"proof":proof}),
             )
             .await?;
         let text = |k: &str| result[k].as_str().map(String::from).ok_or(Refusal::Invalid);
@@ -321,6 +375,7 @@ impl AccountClient {
             sessions: sync.sessions,
             cutoff: 0,
             withdrawn: BTreeMap::new(),
+            missing: BTreeMap::new(),
         }))
     }
 
@@ -336,16 +391,13 @@ impl AccountClient {
             return Err(Refusal::Revoked);
         }
         let sync: Sync = serde_json::from_value(data?).map_err(|_| Refusal::Invalid)?;
-        let mut next = link.clone();
         if sync.account != link.account || sync.issuer != link.issuer {
+            let mut next = link.clone();
             next.blocked = true;
             self.access.update_link(Some(&link), Some(next))?;
             return Err(Refusal::KeyChanged);
         }
-        next.sessions = sync.sessions;
-        next.devices = sync.devices;
-        next.withdrawn.retain(|_, when| *when > now() - LEASE_SECONDS);
-        self.access.update_link(Some(&link), Some(next))
+        self.access.update_link(Some(&link), Some(merge(&link, sync, now())))
     }
 
     pub async fn unlink(&self) -> Result<(), Refusal> {
@@ -361,7 +413,73 @@ impl AccountClient {
 
 #[cfg(test)]
 mod tests {
-    use super::verify;
+    use super::*;
+
+    /// The same inputs as the account server's check in auth/test/hijack.test.ts: the host's proof must match it byte for byte.
+    #[test]
+    fn the_begin_proof_matches_the_account_servers_vector() {
+        let secret = [1u8; 32];
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.encode(crate::relay::cipher::public_key(&secret)),
+            "pOCSkrZRwni5dyxWn1+puxPZBrRqtoyd+dwrRAn4ogk="
+        );
+        let exchange: [u8; 32] = bytes("zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk").unwrap().try_into().unwrap();
+        let nonce = format!("1800000120.{}.{}", "A".repeat(22), "B".repeat(43));
+        let server = "ab".repeat(32);
+        let fields = [
+            "https://studio.example.test",
+            &server,
+            "pOCSkrZRwni5dyxWn1+puxPZBrRqtoyd+dwrRAn4ogk=",
+            "JFStYcKswE8KIPq_fyvJbyjRnENAUv3v27UbRv5TT4k",
+            &nonce,
+        ];
+        assert_eq!(host_proof(&secret, &exchange, &fields).unwrap(), "t-wVsVp-J6sBNTOJabFcc6Ln8YR4ii-fYFFU39p0EQY");
+        // Another computer that copied this one's serverId and public key cannot make the same proof.
+        assert_ne!(host_proof(&[3u8; 32], &exchange, &fields).unwrap(), "t-wVsVp-J6sBNTOJabFcc6Ln8YR4ii-fYFFU39p0EQY");
+        // A challenge key with no contribution would make the proof guessable.
+        assert_eq!(host_proof(&secret, &[0u8; 32], &fields), Err(Refusal::Invalid));
+    }
+
+    /// A server restored from a backup forgets revocations made after it; the computer keeps them for a lease (MC-499).
+    #[test]
+    fn revocations_the_server_forgets_stay_for_a_lease() {
+        let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        let sync = |sessions: &[&str], devices: &[&str]| Sync {
+            account: "a".into(),
+            issuer: "i".into(),
+            sessions: set(sessions),
+            devices: set(devices),
+        };
+        let link = Link {
+            origin: "https://web.example.org".into(),
+            issuer: "i".into(),
+            account: "a".into(),
+            devices: set(&["d1"]),
+            sessions: set(&["s1", "s2"]),
+            blocked: false,
+            cutoff: 0,
+            withdrawn: BTreeMap::new(),
+            missing: BTreeMap::new(),
+        };
+        let t = 1_800_000_000;
+        let restored = merge(&link, sync(&["s1"], &[]), t);
+        assert!(!restored.accepts("d1", "s9") && !restored.accepts("d9", "s2") && !restored.accepts("d9", "s1"));
+        assert!(restored.accepts("d9", "s9"));
+        // Still left out later: the time it first went missing counts, not the latest sync.
+        let later = merge(&restored, sync(&["s1", "s3"], &[]), t + LEASE_SECONDS - 1);
+        assert_eq!(later.sessions, set(&["s1", "s2", "s3"]));
+        assert_eq!(later.devices, set(&["d1"]));
+        let gone = merge(&later, sync(&["s1", "s3"], &[]), t + LEASE_SECONDS);
+        assert_eq!(gone.sessions, set(&["s1", "s3"]));
+        assert!(gone.devices.is_empty() && gone.missing.is_empty());
+        // An id listed again loses its clock.
+        let back = merge(&restored, sync(&["s1", "s2"], &["d1"]), t + 5);
+        assert!(back.missing.is_empty());
+        // A link saved before this field existed reads with an empty map.
+        let mut saved = serde_json::to_value(&link).unwrap();
+        saved.as_object_mut().unwrap().remove("missing");
+        assert!(serde_json::from_value::<Link>(saved).unwrap() == link);
+    }
 
     /// Raw `r ‖ s` signatures made outside this crate (OpenSSL, through Python's `cryptography`), as Web Crypto signs: one with S high
     /// and one with S low. A p256 or ecdsa update that changes what verifies fails here.

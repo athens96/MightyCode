@@ -765,7 +765,8 @@ impl ChildOutput {
     }
 
     /// Reads without waiting during the last look: bytes are handed on; the end of the pipe, nothing more to read or the budget spent
-    /// end it.
+    /// end it. MC-494: the read goes to the pipe itself, not through tokio's `try_read`, which answers WouldBlock from readiness the
+    /// reactor has not seen yet: on a runtime busy past the drain the child's whole output read as empty (git's answer lost, exit 0).
     fn look_once_more(&mut self, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let Some(pipe) = self.pipe.as_ref() else { return Poll::Ready(Ok(())) };
         let budget = self.last_look.unwrap_or(0);
@@ -775,16 +776,31 @@ impl ChildOutput {
         }
         let room = buf.remaining().min(budget);
         let mut bytes = vec![0u8; room];
-        match pipe.try_read(&mut bytes) {
-            Ok(read @ 1..) => {
+        match read_now(pipe.as_raw_fd(), &mut bytes) {
+            Some(read @ 1..) => {
                 buf.put_slice(&bytes[..read]);
                 self.last_look = Some(budget - read);
                 Poll::Ready(Ok(()))
             }
-            Ok(_) | Err(_) => {
+            Some(_) | None => {
                 self.pipe = None;
                 Poll::Ready(Ok(()))
             }
+        }
+    }
+}
+
+/// One `read` of a non-blocking pipe, whatever the reactor last saw of it: the bytes read (0 at its end), None when nothing is there
+/// now or the read failed.
+fn read_now(fd: RawFd, bytes: &mut [u8]) -> Option<usize> {
+    loop {
+        // SAFETY: a read into `bytes`, at most its length, from the open pipe `fd` (the ChildOutput's own; tokio made it non-blocking).
+        let read = unsafe { libc::read(fd, bytes.as_mut_ptr().cast(), bytes.len()) };
+        if read >= 0 {
+            return Some(read as usize);
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return None;
         }
     }
 }

@@ -1,0 +1,88 @@
+name: Web & Account server
+on:
+  # Pushes to main only: a pull request's branch runs once, as the pull request (MC-280).
+  # The browser client reads the desktop locales, labels, icons and app icon, the web contract fixture and the phone's relay crypto,
+  # so a change to any of them can break its build (MC-498).
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'auth/**'
+      - 'locales/**'
+      - 'native/windows/web/src/i18n/**'
+      - 'native/windows/web/src/icons/**'
+      - 'native/windows/web/src/assets/**'
+      - 'native/licenses/lucide-LICENSE'
+      - 'native/contracts/fixtures/web-0.9.json'
+      - 'mobile/src/api/**'
+      - 'scripts/install-web.mjs'
+      - '.github/workflows/web.yml'
+  pull_request:
+    paths:
+      - 'web/**'
+      - 'auth/**'
+      - 'locales/**'
+      - 'native/windows/web/src/i18n/**'
+      - 'native/windows/web/src/icons/**'
+      - 'native/windows/web/src/assets/**'
+      - 'native/licenses/lucide-LICENSE'
+      - 'native/contracts/fixtures/web-0.9.json'
+      - 'mobile/src/api/**'
+      - 'scripts/install-web.mjs'
+      - '.github/workflows/web.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # Cancel superseded PR runs; never cancel a push (main's only) or a dispatch.
+  group: web-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/main' && github.run_id || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  web:
+    name: Web client
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          # The build and the bundle check run TypeScript directly (Node 24.15+ or 26+, web/README.md).
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        run: node scripts/install-web.mjs web
+      - name: Typecheck, build and test web
+        working-directory: web
+        run: |
+          node_modules/.bin/tsc --noEmit
+          node_modules/.bin/vite build
+          node_modules/.bin/vitest run
+      - name: Web bundle in four languages
+        run: node web/qa/bundle.mjs
+
+  auth:
+    name: Account server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          # The account server runs its .ts files directly (Node 24.12+).
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: auth/package-lock.json
+      - name: Install account server dependencies
+        run: node scripts/install-web.mjs auth
+      - name: Typecheck and test account server
+        working-directory: auth
+        run: |
+          node_modules/.bin/tsc --noEmit
+          node --test test/*.test.ts
+      - name: Deployment script tests
+        run: python3 -B -m unittest discover -s auth/deploy/oracle/tests

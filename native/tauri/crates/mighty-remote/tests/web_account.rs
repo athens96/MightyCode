@@ -42,6 +42,31 @@ fn sign(n: u8, text: &str) -> String {
     B64.encode(sig.to_bytes())
 }
 const ORIGIN: &str = "https://web.example.org";
+const NONCE: &str = "1800000120.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+/// The account server's challenge key in these checks.
+fn exchange() -> x25519_dalek::StaticSecret {
+    x25519_dalek::StaticSecret::from([5u8; 32])
+}
+/// What the account server checks in `host/begin` (auth/src/devices.ts): the proof is made with the key the body lists,
+/// for this service, this bearer and this nonce.
+fn proven(body: &Value, bearer: &str) -> bool {
+    let listed: [u8; 32] =
+        base64::engine::general_purpose::STANDARD.decode(body["publicKey"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let shared = exchange().diffie_hellman(&x25519_dalek::PublicKey::from(listed));
+    let secret_hash = B64.encode(Sha256::digest(bearer.as_bytes()));
+    let info = [
+        "mighty-account-host-proof-v1",
+        ORIGIN,
+        body["serverId"].as_str().unwrap(),
+        body["publicKey"].as_str().unwrap(),
+        &secret_hash,
+        body["nonce"].as_str().unwrap(),
+    ]
+    .join("\n");
+    let mut proof = [0u8; 32];
+    hkdf::Hkdf::<Sha256>::new(None, shared.as_bytes()).expand(info.as_bytes(), &mut proof).unwrap();
+    body["proof"] == B64.encode(proof)
+}
 
 struct Host {
     temp: Temp,
@@ -64,6 +89,7 @@ impl Host {
         json!({"account":B64.encode([8;32]),"issuer":point(1),"devices":[],"sessions":[]})
     }
     async fn begin(&self, platform: &str) {
+        self.server.respond(200, json!({"nonce":NONCE,"key":B64.encode(x25519_dalek::PublicKey::from(&exchange()))}));
         self.server.respond(200, json!({"issuer":point(1),"attempt":B64.encode([9;32]),"code":"ABCDEF012345"}));
         self.client.begin(ORIGIN, "Computer", platform).await.unwrap();
         assert_eq!(self.client.code(), Some((ORIGIN.into(), "ABCDEF012345".into())));
@@ -97,12 +123,26 @@ async fn link_requires_an_https_origin_and_the_pinned_issuer_even_after_a_lost_p
         }
         assert!(h.server.0.posts().is_empty());
         h.begin(platform).await;
-        let (req, body) = &h.server.0.posts()[0];
+        let posts = h.server.0.posts();
+        assert_eq!(posts[0].0.url, format!("{ORIGIN}/api/host/challenge"));
+        assert_eq!(serde_json::from_slice::<Value>(&posts[0].1).unwrap(), json!({}));
+        let (req, body) = &posts[1];
         assert_eq!(req.url, format!("{ORIGIN}/api/host/begin"));
-        let data: Value = serde_json::from_slice(body).unwrap();
-        assert_eq!(data, json!({"serverId":h.id.server_id(),"name":"Computer","platform":platform,"publicKey":h.id.public_key()}));
+        let mut data: Value = serde_json::from_slice(body).unwrap();
         let bearer = req.headers.iter().find(|(k, _)| k == "Authorization").unwrap().1.strip_prefix("Bearer ").unwrap();
+        assert_eq!(posts[0].0.headers, req.headers);
         assert_ne!(mighty_remote::identity::hash(bearer), h.id.server_id());
+        // MC-469: the begin proves this computer holds the key it lists; a copy of its serverId and key cannot.
+        assert!(proven(&data, bearer));
+        let mut copied = data.clone();
+        copied["publicKey"] = json!(Host::new().id.public_key());
+        assert!(!proven(&copied, bearer));
+        assert!(!proven(&data, &format!("{bearer}x")));
+        data.as_object_mut().unwrap().remove("proof");
+        assert_eq!(
+            data,
+            json!({"serverId":h.id.server_id(),"name":"Computer","platform":platform,"publicKey":h.id.public_key(),"nonce":NONCE})
+        );
         h.server.respond(200, json!({"pending":true}));
         assert!(!h.client.poll().await.unwrap());
         h.server.respond(404, json!({}));

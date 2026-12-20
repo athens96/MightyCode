@@ -28,7 +28,9 @@ impl HttpsSend for Replies {
     }
     fn post_json(&self, req: HttpsRequest, _: Vec<u8>, _: usize) -> BoxFuture<'_, PlatformResult<(HttpsResponse, Option<String>)>> {
         Box::pin(async move {
-            let reply = if req.url.ends_with("/begin") {
+            let reply = if req.url.ends_with("/challenge") {
+                json!({"nonce":"1800000120.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","key":B64.encode([9;32])})
+            } else if req.url.ends_with("/begin") {
                 json!({"issuer":issuer(1),"attempt":B64.encode([7;32]),"code":"123456ABCDEF"})
             } else {
                 assert!(req.url.ends_with("/poll"));

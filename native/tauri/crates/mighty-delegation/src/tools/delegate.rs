@@ -151,7 +151,8 @@ impl Coordinator {
     ///    character or over 64 KiB: an error.
     /// 3. the same call earlier in the caller's current run (the same request key) gets that same child, in whatever state it is now.
     /// 4. child_cannot_delegate, wider_mode, agent_unavailable (MC-485: no width_cap, a delegate's children have no cap).
-    /// 5. not_git, detached_head, unborn_branch, low_disk: the caller's folder cannot host a child worktree.
+    /// 5. not_git, git_timed_out, detached_head, unborn_branch, low_disk: the caller's folder cannot host a child worktree (or git did
+    ///    not answer in time while it was checked).
     /// 6. store_full.
     ///
     /// Every refusal comes before anything is made and stores no key. Otherwise the child's record is saved in creating, with the call's
@@ -376,7 +377,7 @@ impl Coordinator {
     /// 1. delegation switched off, or `text` is no task (empty, with a NUL character or over 64 KiB): a failure in the app's language;
     /// 2. parent_closed, claude_only, agent_unknown, another agent whose CLI is not installed or signed out, or no mode in which the child
     ///    could change files; then delegate's own refusals (child_cannot_delegate, width_cap for a compare run's fifth open child, wider_mode; not_git, detached_head,
-    ///    unborn_branch, low_disk; store_full);
+    ///    unborn_branch, low_disk, git_timed_out; store_full);
     /// 3. a delegation file the disk refuses: a failure.
     ///
     /// Otherwise the child's record is saved in creating and the answer names it, while its worktree, pane and first run follow in the

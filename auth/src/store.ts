@@ -33,6 +33,11 @@ export const session = z.object({
 })
 export type Session = z.infer<typeof session>
 
+// A serverId is not reserved by the first account that links it (MC-469): one entry per account and computer secret.
+const hostTable = `
+ serverId TEXT NOT NULL, account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, platform TEXT NOT NULL, publicKey TEXT NOT NULL, secretHash TEXT NOT NULL,
+ lastSeen INTEGER NOT NULL, PRIMARY KEY(account,serverId), UNIQUE(serverId,secretHash)`
 const schema = `
 PRAGMA foreign_keys=ON;
 PRAGMA journal_mode=WAL;
@@ -56,11 +61,7 @@ CREATE INDEX IF NOT EXISTS account_sessions ON sessions(account);
 CREATE TABLE IF NOT EXISTS consumed(
  hash TEXT PRIMARY KEY, family TEXT NOT NULL REFERENCES sessions(family) ON DELETE CASCADE
 ) STRICT;
-CREATE TABLE IF NOT EXISTS hosts(
- serverId TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
- name TEXT NOT NULL, platform TEXT NOT NULL, publicKey TEXT NOT NULL, secretHash TEXT NOT NULL,
- lastSeen INTEGER NOT NULL
-) STRICT;
+CREATE TABLE IF NOT EXISTS hosts(${hostTable}) STRICT;
 CREATE TABLE IF NOT EXISTS linking(
  codeHash TEXT PRIMARY KEY, attempt TEXT UNIQUE NOT NULL, serverId TEXT NOT NULL,
  name TEXT NOT NULL, platform TEXT NOT NULL, publicKey TEXT NOT NULL, secretHash TEXT NOT NULL,
@@ -78,6 +79,14 @@ export class Store {
     this.db = new DatabaseSync(file)
     this.db.exec(schema)
     this.now = now
+    // Databases made before 0.8.9 keyed hosts by serverId alone.
+    if (!this.all('PRAGMA table_info(hosts)').some((column) => column.name === 'account' && column.pk))
+      this.db.exec(`BEGIN IMMEDIATE;
+        CREATE TABLE hosts_v2(${hostTable}) STRICT;
+        INSERT INTO hosts_v2 SELECT serverId,account,name,platform,publicKey,secretHash,lastSeen FROM hosts;
+        DROP TABLE hosts;
+        ALTER TABLE hosts_v2 RENAME TO hosts;
+        COMMIT;`)
   }
   one(sql: string, ...params: SQLInputValue[]) {
     return this.db.prepare(sql).get(...params)
@@ -104,8 +113,8 @@ export class Store {
   }
   prune() {
     const now = this.now()
-    // The first request after an upgrade may still find older codes for an active link.
-    this.run('DELETE FROM linking WHERE expires<=? OR serverId IN (SELECT serverId FROM hosts)', now)
+    // A linked computer may begin again to replace a link it lost, so only expiry retires a code here.
+    this.run('DELETE FROM linking WHERE expires<=?', now)
     this.run('DELETE FROM sessions WHERE expires<=? OR revoked<=?', now, now - certificateLife)
     this.run('DELETE FROM audit WHERE at<=?', now - 30 * day)
   }
