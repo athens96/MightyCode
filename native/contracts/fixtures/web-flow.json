@@ -1,0 +1,320 @@
+{
+  "protocol": 1,
+  "revision": 1,
+  "session": {
+    "id": "p",
+    "workspaceId": "w",
+    "title": "Login fix",
+    "kind": "claude",
+    "status": "running",
+    "model": "default",
+    "provider": "claude",
+    "settings": {
+      "effort": "default",
+      "permissionMode": "manual",
+      "maxTurns": null,
+      "maxBudgetUsd": null
+    },
+    "createdAt": "2026-12-01T09:00:00.0000000+00:00",
+    "graphRuns": [
+      {
+        "id": "r1",
+        "input": "Find where the login fails",
+        "status": "completed",
+        "rootEntries": [
+          {
+            "id": "r1-read",
+            "kind": "output",
+            "text": "",
+            "timestamp": "2026-12-01T09:00:20Z",
+            "provider": "claude",
+            "activity": {
+              "id": "t-read",
+              "provider": "claude",
+              "kind": "read",
+              "state": "completed",
+              "summary": "src/login.ts",
+              "toolName": "Read"
+            }
+          },
+          {
+            "id": "r1-result",
+            "kind": "assistant",
+            "text": "The token check in src/login.ts compares the wrong field.",
+            "timestamp": "2026-12-01T09:00:30Z",
+            "provider": "claude"
+          }
+        ],
+        "agents": [
+          {
+            "id": "explore",
+            "title": "Find the login code",
+            "input": "Find the code that handles login",
+            "status": "completed",
+            "entries": [
+              {
+                "id": "explore-answer",
+                "kind": "assistant",
+                "text": "src/login.ts handles it.",
+                "timestamp": "2026-12-01T09:00:15Z",
+                "provider": "claude"
+              }
+            ],
+            "identity": {
+              "type": "Explore"
+            }
+          }
+        ],
+        "resultEntries": [
+          {
+            "id": "r1-result",
+            "kind": "assistant",
+            "text": "The token check in src/login.ts compares the wrong field.",
+            "timestamp": "2026-12-01T09:00:30Z",
+            "provider": "claude"
+          }
+        ],
+        "finalOutput": "The token check in src/login.ts compares the wrong field.",
+        "provider": "claude"
+      },
+      {
+        "id": "r2",
+        "input": "Fix it and add a test",
+        "status": "running",
+        "rootEntries": [
+          {
+            "id": "r2-edit",
+            "kind": "output",
+            "text": "",
+            "timestamp": "2026-12-01T09:01:10Z",
+            "provider": "claude",
+            "activity": {
+              "id": "t-edit",
+              "provider": "claude",
+              "kind": "edit",
+              "state": "running",
+              "summary": "src/login.ts",
+              "toolName": "Edit"
+            }
+          }
+        ],
+        "agents": [],
+        "resultEntries": [],
+        "provider": "claude"
+      }
+    ],
+    "graphSizesLayout": 1,
+    "draft": "",
+    "logs": []
+  },
+  "mighty": {
+    "older": [],
+    "inputs": {
+      "planRecords": [],
+      "galleries": [],
+      "executions": [],
+      "files": {},
+      "older": 0,
+      "retainedStart": 0,
+      "summary": "Requests 2 · Sub-agents 1",
+      "summaryHelp": "",
+      "executionCards": {},
+      "animations": true,
+      "header": "Mighty",
+      "fanOut": true,
+      "log": {
+        "status": [
+          {
+            "text": "Claude Running",
+            "ink": "taskText"
+          }
+        ],
+        "statusText": "Claude Running",
+        "rows": [
+          {
+            "id": "r2:r2-edit",
+            "clock": "09:01:10",
+            "who": "Claude",
+            "ink": "taskText",
+            "what": "src/login.ts",
+            "nodeId": "2:r2:execution"
+          }
+        ],
+        "collapsed": false
+      },
+      "progress": {
+        "r1": {
+          "title": "Progress",
+          "heading": "Request 1",
+          "request": "Find where the login fails",
+          "stateWord": "Done",
+          "status": "completed",
+          "rows": [],
+          "hidden": 0,
+          "running": false,
+          "requestNodeId": "2:r1:request",
+          "requestHelp": "Go to this request",
+          "backgroundHidden": 0
+        },
+        "r2": {
+          "title": "Progress",
+          "heading": "Request 2",
+          "request": "Fix it and add a test",
+          "stateWord": "Running",
+          "status": "running",
+          "rows": [],
+          "hidden": 0,
+          "running": true,
+          "requestNodeId": "2:r2:request",
+          "requestHelp": "Go to this request",
+          "backgroundHidden": 0,
+          "now": {
+            "text": "Update implementation",
+            "startedAt": 1796115670000
+          }
+        }
+      }
+    },
+    "blocks": {
+      "2:r1:request": {
+        "kind": "request",
+        "title": "Request 1 · Claude",
+        "state": "",
+        "help": "",
+        "indicator": "none",
+        "outline": "none",
+        "status": "",
+        "tone": "idle",
+        "fromRecord": false,
+        "provider": "claude"
+      },
+      "2:r1:agent:explore": {
+        "kind": "agent",
+        "title": "Find the login code",
+        "state": "Done",
+        "help": "",
+        "indicator": "none",
+        "outline": "none",
+        "status": "completed",
+        "tone": "done",
+        "fromRecord": false,
+        "flow": {
+          "role": {
+            "name": "subagent",
+            "ink": "agentText",
+            "type": "Explore",
+            "typeChip": "Explore",
+            "marks": [],
+            "summary": "Sub-agent · Explore"
+          },
+          "card": {
+            "title": "Find the login code",
+            "identity": "Explore",
+            "activity": "src/login.ts handles it.",
+            "status": "completed",
+            "stateWord": "Done",
+            "before": [
+              "Done"
+            ],
+            "after": [],
+            "running": false,
+            "nested": 0,
+            "marks": [],
+            "ink": "agentText",
+            "summary": "Sub-agent · Explore",
+            "isTask": false,
+            "activateHelp": "Open as a block",
+            "prose": false,
+            "pending": false
+          }
+        }
+      },
+      "2:r1:result": {
+        "kind": "result",
+        "title": "Final result",
+        "state": "Done",
+        "help": "",
+        "indicator": "none",
+        "outline": "none",
+        "status": "completed",
+        "tone": "done",
+        "filesRunId": "r1",
+        "fromRecord": false
+      },
+      "2:r2:request": {
+        "kind": "request",
+        "title": "Request 2 · Claude",
+        "state": "",
+        "help": "",
+        "indicator": "none",
+        "outline": "none",
+        "status": "",
+        "tone": "idle",
+        "fromRecord": false,
+        "provider": "claude"
+      },
+      "2:r2:execution": {
+        "kind": "work",
+        "title": "Run · Request 2",
+        "state": "Running",
+        "help": "",
+        "indicator": "animating",
+        "outline": "marching",
+        "status": "running",
+        "tone": "run",
+        "fromRecord": false,
+        "flow": {
+          "role": {
+            "name": "lead",
+            "ink": "taskText",
+            "marks": [],
+            "summary": "Main"
+          },
+          "card": {
+            "title": "Run · Request 2",
+            "identity": "Claude",
+            "activity": "src/login.ts",
+            "status": "running",
+            "stateWord": "Running",
+            "before": [
+              "Running"
+            ],
+            "after": [
+              "1 tools"
+            ],
+            "startedAt": 1796115670000,
+            "running": true,
+            "nested": 0,
+            "marks": [],
+            "ink": "taskText",
+            "summary": "Claude",
+            "isTask": false,
+            "activateHelp": "Open as a block",
+            "prose": false,
+            "pending": false
+          }
+        }
+      },
+      "2:r1:delegate:main": {
+        "kind": "delegate",
+        "title": "",
+        "state": "",
+        "help": "",
+        "indicator": "none",
+        "outline": "none",
+        "status": "",
+        "tone": "idle",
+        "fromRecord": false,
+        "flow": {
+          "line": {
+            "head": "Delegated to 1 sub-agent",
+            "parts": [],
+            "text": "Delegated to 1 sub-agent"
+          }
+        }
+      }
+    },
+    "timeline": null
+  },
+  "trimmed": 0
+}

@@ -96,6 +96,9 @@ pub struct Calls {
     pub bots: Option<Value>,
     pub bots_digest: Option<String>,
     pub bot_requests: Vec<mighty_remote::phone::desk::MobileBotRequest>,
+    /// MC-503: the desk draws a pane's diagram for the browser ([`project_flow`]); the projections asked, by how many runs they left out.
+    pub web_flow: bool,
+    pub web_mighty: Vec<usize>,
 }
 
 pub type MobideskAction = MobileDesktopAction;
@@ -447,6 +450,48 @@ impl PhoneDesk for Desk {
         calls.bot_requests.push(request);
         Box::pin(async { Ok(serde_json::json!({"ok": true})) })
     }
+    fn web_flow(&self) -> bool {
+        self.calls().web_flow
+    }
+    fn web_mighty(&self, id: &str, skip: usize) -> Option<Value> {
+        let mut calls = self.calls();
+        if !calls.web_flow {
+            return None;
+        }
+        calls.web_mighty.push(skip);
+        drop(calls);
+        let pane = self.service.snapshot().session(id).filter(|p| p.kind() == "claude").cloned()?;
+        Some(project_flow(&pane, skip))
+    }
+}
+
+/// MC-503: the app's `web_mighty` without the app (src-tauri mighty.rs): the pane, `skip` of its oldest runs left out and its draft
+/// cleared, projected by mighty-graph from a fresh view state with nothing read from disk (English words).
+pub fn project_flow(pane: &RunSession, skip: usize) -> Value {
+    use mighty_graph::view::{MightyPane, NoDashboard, Sources, project};
+    let start = skip.min(pane.graph_runs().len().saturating_sub(1));
+    let mut window = pane.with_windows(0, start);
+    window.draft = None;
+    let locate = |_: &str, _: Option<&str>| mighty_graph::images::AgentImageLocation::Refused;
+    let (tails, definitions) = (HashMap::new(), HashMap::new());
+    let sources = Sources {
+        older: &[],
+        history: None,
+        pending_plan: false,
+        executions: &[],
+        dashboard: &NoDashboard,
+        root: None,
+        images: &locate,
+        tails: &tails,
+        definitions: &definitions,
+        catalog: None,
+        style: None,
+        animations: true,
+        zone: Some(chrono::FixedOffset::east_opt(0).expect("UTC")),
+        earlier_requests: pane.graph_runs()[..start].iter().filter(|r| !r.is_notice()).count(),
+    };
+    let model = project(&window, &mut MightyPane::new(), &sources, &mighty_core::locale::Locale::new("en"));
+    mighty_remote::phone::router::flow_model(&window, &model, start)
 }
 
 pub fn base64_of(bytes: &[u8]) -> String {
