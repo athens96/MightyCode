@@ -4,7 +4,7 @@ import { flow } from './flowData'
 import { date, language, t, w } from './i18n'
 import { Failure, label, pathId, type Session } from './protocol'
 import { detail, page, stopped, submitted, type Detail, type Page } from './sessions'
-import { Back, Loading, Status, Text, literal, bytes, useRead, useTask, type Screen } from './ui'
+import { Back, Loading, Status, Text, literal, bytes, useDraft, useRead, useTask, type Screen } from './ui'
 
 // The desktop's Mighty view, loaded the first time a flow is shown.
 const FlowView = lazy(() => import('./Flow'))
@@ -224,7 +224,8 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
 }
 
 function Composer({ screen, session, path }: { screen: Screen; session?: Session; path: string }) {
-  const [text, setText] = useState('')
+  const draft = useDraft(screen, path + '/submit')
+  const { text } = draft
   const [confirm, setConfirm] = useState(false)
   const stopButton = useRef<HTMLButtonElement>(null)
   const restoreStopFocus = useRef(false)
@@ -246,7 +247,7 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
       stopButton.current?.focus()
     }
   }, [confirm])
-  // Keep the draft and submission lock in this window while a failed read is retried.
+  // Keep the draft and submission lock in this window while a failed read is retried or the computer reconnects.
   if (!session) return null
   if (!allowed)
     return (
@@ -265,27 +266,35 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
       }}
       onSubmit={(e) => {
         e.preventDefault()
-        if (!text.trim() || large || confirm) return
+        if (!text.trim() || large || confirm || draft.waiting) return
         void task.run(async () => {
-          const result = submitted.parse(await desk.command(view, path + '/submit', { text }))
-          setText('')
+          let reply: unknown
+          try {
+            reply = await desk.command(view, path + '/submit', { text })
+          } catch (error) {
+            draft.hold(error)
+            throw error
+          }
+          const result = submitted.parse(reply)
+          draft.edit('')
           return result.accepted === 'queued' ? 'taskQueued' : 'taskAccepted'
         })
       }}
     >
       <textarea
         value={text}
-        disabled={task.busy}
+        disabled={task.busy || draft.waiting}
         aria-label={w('yourTask')}
         placeholder={w('yourTask')}
         rows={2}
         onChange={(e) => {
           task.clear()
-          setText(e.target.value)
+          draft.edit(e.target.value)
         }}
       />
       {large && <small role="alert">{w('tooLong')}</small>}
       {task.notice}
+      {draft.notice}
       <div className="row spread">
         <small>{label(view.host)}</small>
         {confirm && running ? (
@@ -323,7 +332,7 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
                 {w('stop')}
               </button>
             )}
-            <button className="primary" type="submit" disabled={task.busy || !text.trim() || large}>
+            <button className="primary" type="submit" disabled={task.busy || draft.waiting || !text.trim() || large}>
               <Icon name={running ? 'list-plus' : 'arrow-up'} size={17} />
               {w(running ? 'enqueue' : 'send')}
             </button>

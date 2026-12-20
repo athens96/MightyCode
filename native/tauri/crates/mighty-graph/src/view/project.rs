@@ -129,8 +129,9 @@ pub struct GalleryPage {
     pub shown: Vec<AgentImageItem>,
 }
 
-/// What a pane view keeps for its Mighty view between pushes (C# `PaneView`'s graph fields).
-#[derive(Debug, Default)]
+/// What a pane view keeps for its Mighty view between pushes (C# `PaneView`'s graph fields). Cloned for the browser's copy of the
+/// diagram (MC-503), which draws what the desktop opened without moving the desktop's own state.
+#[derive(Debug, Clone, Default)]
 pub struct MightyPane {
     /// `graphExpanded`: the blocks the user opened.
     pub expanded: HashSet<String>,

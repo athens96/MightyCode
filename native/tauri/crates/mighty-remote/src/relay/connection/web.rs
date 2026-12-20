@@ -79,7 +79,14 @@ impl Connection {
 
     pub(super) async fn watch_web(self: Arc<Self>) {
         let Some(peer) = lock(&self.web).clone() else { return };
+        let mut ticks = 0u32;
         loop {
+            // Old receipts go at the connection's start and every quarter hour, not only when a browser sends something.
+            if ticks.is_multiple_of(900) {
+                let access = peer.access.clone();
+                let _ = tokio::task::spawn_blocking(move || access.sweep_requests()).await;
+            }
+            ticks = ticks.wrapping_add(1);
             tokio::time::sleep(Duration::from_secs(1)).await;
             if !peer.valid() {
                 self.close_web().await;

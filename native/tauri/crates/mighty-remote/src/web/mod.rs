@@ -243,6 +243,8 @@ impl Access {
             state.saved = Saved::default();
             state.revision += 1;
         }
+        drop(state);
+        let _ = self.journal.clear();
         Ok(())
     }
 
@@ -267,7 +269,18 @@ impl Access {
                 link.cutoff = now();
             }
         }
-        self.save(&mut state, next)
+        self.save(&mut state, next)?;
+        drop(state);
+        if !on {
+            // Every browser grant ended with the switch, and with it every use of a receipt.
+            let _ = self.journal.clear();
+        }
+        Ok(())
+    }
+
+    /// Browser receipts past their retention are deleted. Blocking: the first call of a process reads the folder.
+    pub fn sweep_requests(&self) {
+        let _ = self.journal.tidy();
     }
 
     pub fn set_scope(&self, id: Option<&str>, scope: Scope) -> Result<(), Refusal> {

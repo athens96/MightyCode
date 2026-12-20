@@ -253,6 +253,19 @@ pub trait PhoneDesk: Send + Sync {
     fn web_bot_action(&self, _scope: crate::web::Scope, _request: MobileBotRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
         Box::pin(async { Err(MobileError::Unavailable) })
     }
+
+    /// MC-503: this host draws a pane's Mighty diagram for the browser ([`PhoneDesk::web_mighty`]; the web `/m1/info`'s `flow`).
+    fn web_flow(&self) -> bool {
+        false
+    }
+
+    /// MC-503: an agent pane's diagram as the desktop page would draw it, `{session, mighty, trimmed}`
+    /// ([`crate::phone::router::flow_model`]), with `skip` more of its oldest runs left out than the page's window does (`trimmed`:
+    /// how many were). Projected from a copy of the desktop's view state, never moving it. Called off the async threads; the router
+    /// checks the browser may see the pane. None: no such agent pane, or a host that cannot project it.
+    fn web_mighty(&self, _id: &str, _skip: usize) -> Option<Value> {
+        None
+    }
     /// The pane's body read from its file if the load left it on disk, before a route reads the pane (its detail, its entries, a
     /// send): the split state reads a pane outside the active workspace only when something asks for it.
     fn ensure_body(&self, id: &str) {

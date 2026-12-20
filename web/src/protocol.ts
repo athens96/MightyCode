@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import type { MobileWorkspace, MobileSessionSummary } from '../../mobile/src/api/types'
 
-export const relay = 'wss://mighty-relay.athens96.workers.dev'
+// The default relay. A build may name another one in VITE_MIGHTY_RELAY (a wss:// origin, checked in
+// vite.config.mts). The site's CSP connect-src and the hosts' invitations must name the same address.
+export const relay: string = import.meta.env.VITE_MIGHTY_RELAY || 'wss://mighty-relay.athens96.workers.dev'
 export const serverId = z
   .string()
   .regex(/^[a-f0-9]{64}$/)
@@ -64,6 +66,7 @@ export type Problem =
   | 'invalid'
   | 'unsupported'
   | 'timeout'
+  | 'slow'
   | 'keyChanged'
   | 'offline'
   | 'revoked'
@@ -84,6 +87,8 @@ export class Failure extends Error {
   constructor(
     readonly reason: Problem,
     readonly status?: number,
+    // Set when a command's reply is lost: the receipt to look up before anything is sent again.
+    readonly actionId?: string,
   ) {
     super(reason)
   }

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { z } from 'zod'
 import { Icon, type IconName } from '../../native/windows/web/src/icons/Icon'
 import { t, w, type Word } from './i18n'
-import type { Desk, Connected } from './desk'
-import { reason, type Problem, type Session } from './protocol'
+import type { Desk, Connected, Draft } from './desk'
+import { Failure, reason, type Problem, type Session } from './protocol'
 
 export type Route =
   | { section: 'workspaces'; sessionId?: string; createIn?: string }
@@ -77,6 +77,38 @@ export function useTask() {
   }
   const notice = message && <small role={message.error ? 'alert' : 'status'}>{w(message.key)}</small>
   return { busy, run, notice, live: () => mounted.current, clear: () => setMessage(undefined) }
+}
+
+// A form's text and its unconfirmed request, kept on the desk for this computer and command path.
+// After a lost reply the form stays locked until the receipt is accepted (the text is cleared),
+// rejected or dismissed (the text stays). Resending would get a new action ID that no lookup can match.
+export function useDraft({ desk, view }: Pick<Screen, 'desk' | 'view'>, path: string) {
+  const key = view.host.serverId + ' ' + path
+  const [draft, show] = useState<Draft>(() => desk.drafts.get(key) ?? { text: '' })
+  const latest = useRef(draft)
+  function save(next: Draft) {
+    latest.current = next
+    if (next.text || next.actionId) desk.drafts.set(key, next)
+    else desk.drafts.delete(key)
+    show(next)
+  }
+  const result = draft.actionId ? view.receipts.find((item) => item.actionId === draft.actionId) : undefined
+  const waiting = result?.state === 'unknown' || result?.state === 'pending'
+  const settled = draft.actionId && !waiting ? (result?.state ?? 'dismissed') : undefined
+  useEffect(() => {
+    if (settled) save({ text: settled === 'accepted' ? '' : latest.current.text })
+  }, [settled])
+  return {
+    text: draft.text,
+    waiting,
+    edit: (text: string) => save({ ...latest.current, text }),
+    // Call with a command's error. A lost reply holds the form even if it closed in the meantime.
+    hold(error: unknown) {
+      if (error instanceof Failure && error.reason === 'unknown' && error.actionId)
+        save({ ...latest.current, actionId: error.actionId })
+    },
+    notice: waiting && <small role="status">{w('sendLocked')}</small>,
+  }
 }
 
 export function Loading({ error, retry }: { error?: Problem; retry?: () => void }) {

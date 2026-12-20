@@ -39,7 +39,9 @@ async fn honor_the_desktop_decision_type_and_never_elevate_a_browser() {
     assert_eq!(send(&reader, "permission", action("request", true)).await, 403);
     assert_eq!(send(&router, "submit", json!({"text":"work"})).await, 403);
     assert_eq!(send(&router, "permission", action("q", true)).await, 409);
-    assert_eq!(send(&router, "permission", action("local", true)).await, 409);
+    // Only the app can answer it (docs/web-client.md: 403 앱 전용), with either choice.
+    assert_eq!(send(&router, "permission", action("local", true)).await, 403);
+    assert_eq!(send(&router, "permission", action("local", false)).await, 403);
     assert_eq!(send(&router, "permission", action("plan", true)).await, 409);
     assert_eq!(send(&router, "plan", plan("approveAutoEdit")).await, 403);
     assert_eq!(send(&router, "plan", plan("revise")).await, 400);

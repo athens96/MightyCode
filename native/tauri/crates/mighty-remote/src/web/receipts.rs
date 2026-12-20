@@ -4,14 +4,19 @@ use super::*;
 use crate::phone::router::WebRouter;
 use crate::relay::connection::MobileReply;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use tokio::sync::Semaphore;
 
 const RETENTION: i64 = 30 * 86400;
+/// A refused action changed nothing. Its receipt only answers a lost response for a while.
+const REFUSED_RETENTION: i64 = 3600;
+const SWEEP_SECONDS: i64 = 3600;
 const LIMIT: usize = 32_768;
+/// One browser cannot use up the receipts of every other browser.
+const DEVICE_LIMIT: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Target {
@@ -112,12 +117,45 @@ fn id(text: &str) -> bool {
         .is_ok_and(|u| u.get_version_num() == 4 && u.get_variant() == uuid::Variant::RFC4122 && u.to_string() == text)
 }
 
+struct Entry {
+    device: Option<String>,
+    expires: i64,
+}
+
 #[derive(Default)]
 struct Index {
+    loaded: bool,
     scanned: i64,
-    count: usize,
+    entries: HashMap<String, Entry>,
+    devices: HashMap<String, usize>,
     running: BTreeSet<String>,
     decisions: BTreeMap<String, i64>,
+}
+
+impl Index {
+    fn add(&mut self, key: String, device: Option<String>, expires: i64) {
+        if let Some(device) = &device {
+            *self.devices.entry(device.clone()).or_default() += 1;
+        }
+        let old = self.entries.insert(key, Entry { device, expires });
+        self.forget(old);
+    }
+
+    fn remove(&mut self, key: &str) {
+        let old = self.entries.remove(key);
+        self.forget(old);
+    }
+
+    fn forget(&mut self, entry: Option<Entry>) {
+        if let Some(device) = entry.and_then(|e| e.device)
+            && let Some(count) = self.devices.get_mut(&device)
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.devices.remove(&device);
+            }
+        }
+    }
 }
 
 pub(super) struct Journal {
@@ -135,6 +173,8 @@ struct Operation {
 enum Claim {
     New(Receipt),
     Existing(Receipt, bool),
+    /// Claimed, but the process ended before the receipt was written. Nothing was dispatched, yet only the app knows.
+    Unknown,
     Missing,
     Conflict,
     Busy,
@@ -144,52 +184,118 @@ fn persist(path: &Path, receipt: &Receipt) -> io::Result<()> {
     atomic_write(path, &serde_json::to_vec(receipt)?, None, portable_replace)
 }
 
+fn refused(receipt: &Receipt) -> bool {
+    receipt.intent.decision.is_none() && receipt.completed.as_ref().is_some_and(|o| (400..500).contains(&o.status))
+}
+
+fn modified(file: &fs::DirEntry) -> Option<i64> {
+    let time = file.metadata().ok()?.modified().ok()?;
+    Some(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
 impl Journal {
     pub(super) fn new(directory: PathBuf) -> Self {
         Self { directory, index: Mutex::new(Index::default()), slots: Semaphore::new(32) }
     }
 
-    fn sweep(&self, index: &mut Index) -> io::Result<()> {
-        let time = now();
-        if index.scanned > time - 3600 {
-            return Ok(());
-        }
-        fs::create_dir_all(&self.directory)?;
-        let mut count = 0;
-        for file in fs::read_dir(&self.directory)? {
+    fn lock(&self) -> MutexGuard<'_, Index> {
+        self.index.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn path(&self, key: &str) -> PathBuf {
+        self.directory.join(format!("{key}.json"))
+    }
+
+    // The only full read of the folder, once per process.
+    fn load(&self, index: &mut Index, time: i64) -> io::Result<()> {
+        let list = match fs::read_dir(&self.directory) {
+            Ok(list) => list,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                index.loaded = true;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        for file in list {
             let file = file?;
             let name = file.file_name();
             let Some(key) = name.to_str().and_then(|s| s.strip_suffix(".json")) else { continue };
             if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
                 continue;
             }
-            if !index.running.contains(key) && file.metadata()?.modified()?.elapsed().is_ok_and(|a| a.as_secs() >= RETENTION as u64) {
-                fs::remove_file(file.path())?;
-            } else {
-                count += 1;
-                // Browser tabs have independent action ids. Restore a decision taken before a restart, too.
-                if index.scanned == 0
-                    && let Ok(saved) = serde_json::from_slice::<Receipt>(&fs::read(file.path())?)
-                    && let Some(decision) = saved.intent.decision
-                    && saved.completed.is_none_or(|outcome| !(400..500).contains(&outcome.status))
-                {
-                    index.decisions.insert(decision, saved.created);
+            match serde_json::from_slice::<Receipt>(&fs::read(file.path())?) {
+                Ok(saved) => {
+                    let keep = if refused(&saved) { REFUSED_RETENTION } else { RETENTION };
+                    // Browser tabs have independent action ids. Restore a decision taken before a restart, too.
+                    if let Some(decision) = &saved.intent.decision
+                        && saved.completed.as_ref().is_none_or(|outcome| !(400..500).contains(&outcome.status))
+                    {
+                        index.decisions.insert(decision.clone(), saved.created);
+                    }
+                    index.add(key.to_owned(), Some(saved.grant), saved.created.saturating_add(keep));
                 }
+                Err(_) => index.add(key.to_owned(), None, modified(&file).unwrap_or(time).saturating_add(REFUSED_RETENTION)),
             }
         }
-        index.count = count;
+        index.loaded = true;
+        Ok(())
+    }
+
+    fn sweep(&self, index: &mut Index) -> io::Result<()> {
+        let time = now();
+        if !index.loaded {
+            self.load(index, time)?;
+        }
+        if index.scanned > time - SWEEP_SECONDS {
+            return Ok(());
+        }
+        let expired: Vec<String> = index
+            .entries
+            .iter()
+            .filter(|(key, entry)| entry.expires <= time && !index.running.contains(*key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            match fs::remove_file(self.path(&key)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            index.remove(&key);
+        }
         index.scanned = time;
         index.decisions.retain(|_, at| *at > time - RETENTION);
         Ok(())
     }
 
+    /// Expired receipts go even while no browser sends anything. Cheap after the first call of a process.
+    pub(super) fn tidy(&self) -> io::Result<()> {
+        self.sweep(&mut self.lock())
+    }
+
+    /// Web turned off or reset: no receipt is any use any more. A dispatch still running writes nothing.
+    pub(super) fn clear(&self) -> io::Result<()> {
+        let mut index = self.lock();
+        let running = std::mem::take(&mut index.running);
+        *index = Index { loaded: true, running, ..Index::default() };
+        match fs::remove_dir_all(&self.directory) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     fn claim(&self, op: &Operation, intent: Option<Intent>) -> io::Result<Claim> {
-        let mut index = self.index.lock().unwrap_or_else(|p| p.into_inner());
+        let mut index = self.lock();
         self.sweep(&mut index)?;
-        let path = self.directory.join(format!("{}.json", op.key));
+        let path = self.path(&op.key);
         match fs::read(&path) {
             Ok(bytes) => {
-                let saved: Receipt = serde_json::from_slice(&bytes)?;
+                let Ok(saved) = serde_json::from_slice::<Receipt>(&bytes) else {
+                    if !index.entries.contains_key(&op.key) {
+                        index.add(op.key.clone(), None, now().saturating_add(REFUSED_RETENTION));
+                    }
+                    return Ok(Claim::Unknown);
+                };
                 if saved.grant != op.grant {
                     return Ok(Claim::Missing);
                 }
@@ -202,17 +308,21 @@ impl Journal {
             Err(e) => return Err(e),
         }
         let (Some(intent), Some(digest)) = (intent, op.digest.clone()) else { return Ok(Claim::Missing) };
-        if index.count >= LIMIT {
+        if index.entries.len() >= LIMIT || index.devices.get(&op.grant).is_some_and(|n| *n >= DEVICE_LIMIT) {
             return Ok(Claim::Busy);
         }
         if intent.decision.as_ref().is_some_and(|id| index.decisions.contains_key(id)) {
             return Ok(Claim::Conflict);
         }
         let receipt = Receipt { created: now(), grant: op.grant.clone(), digest, intent, completed: None };
+        fs::create_dir_all(&self.directory)?;
         // Exclusive creation makes a second process fail closed, too.
         drop(fs::File::create_new(&path)?);
-        persist(&path, &receipt)?;
-        index.count += 1;
+        index.add(op.key.clone(), Some(op.grant.clone()), receipt.created.saturating_add(RETENTION));
+        if let Err(e) = persist(&path, &receipt) {
+            index.add(op.key.clone(), Some(op.grant.clone()), now().saturating_add(REFUSED_RETENTION));
+            return Err(e);
+        }
         index.running.insert(op.key.clone());
         if let Some(decision) = &receipt.intent.decision {
             index.decisions.insert(decision.clone(), receipt.created);
@@ -221,7 +331,7 @@ impl Journal {
     }
 
     fn finish(&self, key: &str, mut receipt: Receipt, outcome: Outcome) -> io::Result<()> {
-        let mut index = self.index.lock().unwrap_or_else(|p| p.into_inner());
+        let mut index = self.lock();
         index.running.remove(key);
         if (400..500).contains(&outcome.status)
             && let Some(decision) = &receipt.intent.decision
@@ -229,7 +339,26 @@ impl Journal {
             index.decisions.remove(decision);
         }
         receipt.completed = Some(outcome);
-        persist(&self.directory.join(format!("{key}.json")), &receipt)
+        let Some(entry) = index.entries.get_mut(key) else { return Ok(()) };
+        if refused(&receipt) {
+            entry.expires = entry.expires.min(now().saturating_add(REFUSED_RETENTION));
+        }
+        persist(&self.path(key), &receipt)
+    }
+}
+
+/// Records an unknown outcome when the dispatch panics or its task is dropped, so the receipt never stays pending.
+struct Dispatch {
+    access: Arc<Access>,
+    key: String,
+    receipt: Option<Receipt>,
+}
+
+impl Drop for Dispatch {
+    fn drop(&mut self) {
+        if let Some(receipt) = self.receipt.take() {
+            let _ = self.access.journal.finish(&self.key, receipt, Outcome { status: 500, fields: Map::new() });
+        }
     }
 }
 
@@ -267,7 +396,8 @@ impl Access {
         let server = self.lock().saved.server.clone();
         let op = Operation {
             key: hash(&format!("{server}\n{}\n{action}", lease.id)),
-            grant: hash(&lease.generation),
+            // The browser's key, not its current grant: a scope change keeps its receipts, and visible() checks them again.
+            grant: hash(&format!("{server}\n{}", lease.id)),
             digest: input.as_ref().map(|v| hash(&json!([path, v]).to_string())),
         };
         let (access, lease, router, path) = (self.clone(), lease.clone(), router.clone(), path.to_string());
@@ -312,6 +442,8 @@ impl Access {
                 return error(403);
             }
             match result {
+                Claim::Unknown if input.is_none() => MobileReply::new(200, json!({"state":"unknown"}).to_string()),
+                Claim::Unknown => error(503),
                 Claim::Missing => error(404),
                 Claim::Conflict => error(409),
                 Claim::Busy => error(429),
@@ -342,10 +474,12 @@ impl Access {
                     MobileReply::new(200, Value::Object(data).to_string())
                 }
                 Claim::New(receipt) => {
+                    let mut dispatch = Dispatch { access: access.clone(), key, receipt: Some(receipt) };
                     let Some(input) = input else { return error(400) };
                     let reply = router.request(&lease.id, "POST", &path, input).await;
                     let result = Outcome::from_reply(&reply);
-                    let writer = access.clone();
+                    let (writer, key, receipt) = (access.clone(), std::mem::take(&mut dispatch.key), dispatch.receipt.take());
+                    let Some(receipt) = receipt else { return error(503) };
                     if !matches!(tokio::task::spawn_blocking(move || writer.journal.finish(&key, receipt, result)).await, Ok(Ok(()))) {
                         return error(503);
                     }

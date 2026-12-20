@@ -1,33 +1,29 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import { Devices } from '../src/devices.ts'
 import { Passkeys } from '../src/passkeys.ts'
 import { digest, random, Refusal, type Session, Store } from '../src/store.ts'
+import { begin, computer as host } from './host.ts'
 import { authenticator, signingPair } from './passkey.ts'
 
 function fixture(t: TestContext) {
   const origin = 'https://studio.example.test'
   const db = new Store(':memory:')
   t.after(() => db.db.close())
-  const devices = new Devices(db, signingPair().privateKey)
+  const devices = new Devices(db, signingPair().privateKey, origin)
   const passkeys = new Passkeys(db, origin)
   async function register(recovery?: string) {
-    const flow = await passkeys.beginRegistration(recovery)
+    const flow = await passkeys.beginRegistration(recovery, digest('tester'))
     const result = await passkeys.register(flow.ticket, authenticator(origin).register(flow.options))
     return { ...result, session: db.authenticate(result.tokens.access) }
   }
   function computer() {
-    const machine = {
-      serverId: randomBytes(32).toString('hex'),
-      publicKey: randomBytes(32).toString('base64'),
-      name: 'Computer',
-      platform: 'darwin',
-    }
+    const key = host()
+    const { machine } = key
     const secret = digest(random())
     return {
       approve(session: Session) {
-        const { code, attempt } = devices.begin(machine, secret)
+        const { code, attempt } = begin(devices, key, secret)
         devices.confirm(session, code, devices.inspect(code).fingerprint)
         return {
           poll() {
@@ -98,12 +94,12 @@ test('an overlapping approval cannot reattach an unlinked computer without a new
   assert.equal(host.approve(session).poll().account, session.account)
 })
 
-test('cleanup retires overlapping approvals already present when the service upgrades', async (t) => {
+test('an unlink retires approvals the computer left pending, and cleanup keeps other computers’ codes', async (t) => {
   const { db, register, computer } = fixture(t)
   const { session } = await register()
   const host = computer()
   const stale = host.approve(session)
-  // A previous build could leave a pending row for an already linked computer.
+  // A pending row for an already linked computer, as a re-begin after a lost unlink leaves one.
   db.run(
     `INSERT INTO hosts(serverId,account,name,platform,publicKey,secretHash,lastSeen)
     SELECT serverId,account,name,platform,publicKey,secretHash,? FROM linking`,

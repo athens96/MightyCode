@@ -228,3 +228,44 @@ mod tests {
         }
     }
 }
+
+#[link(name = "SystemConfiguration", kind = "framework")]
+unsafe extern "C" {
+    fn SCDynamicStoreCopyComputerName(store: *const std::ffi::c_void, encoding: *mut u32) -> core_foundation::string::CFStringRef;
+}
+
+/// The Mac's name as System Settings › General › Sharing shows it (MC-502). A GUI app has no `HOSTNAME`, so this is what
+/// names this computer to the phone and the web account. Falls back to the network host name, `None` when both are empty.
+pub fn computer_name() -> Option<String> {
+    // SAFETY: a null store asks the system's own; the encoding out-pointer may be null. The result follows the Create rule.
+    let raw = unsafe { SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut()) };
+    let name = if raw.is_null() {
+        String::new()
+    } else {
+        // SAFETY: raw is a non-null CFString owned by us (Create rule).
+        unsafe { CFString::wrap_under_create_rule(raw) }.to_string()
+    };
+    let name = if name.trim().is_empty() { host_name() } else { name };
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn host_name() -> String {
+    let mut buffer = [0u8; 256];
+    // SAFETY: gethostname writes at most buffer.len() bytes into buffer.
+    if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 {
+        return String::new();
+    }
+    let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+    let name = String::from_utf8_lossy(&buffer[..end]);
+    name.strip_suffix(".local").unwrap_or(&name).to_string()
+}
+
+#[cfg(test)]
+mod computer_name_tests {
+    #[test]
+    fn this_mac_has_a_name() {
+        let name = super::computer_name().expect("a Mac always has a computer or host name");
+        assert!(!name.trim().is_empty() && !name.chars().any(char::is_control));
+    }
+}

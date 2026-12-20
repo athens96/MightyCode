@@ -1,19 +1,15 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { randomBytes, sign, verify } from 'node:crypto'
+import { sign, verify } from 'node:crypto'
 import { z } from 'zod'
 import { accountServer } from '../src/server.ts'
 import { accessLife, certificateLife, day, digest, random, Store } from '../src/store.ts'
+import { answer, computer } from './host.ts'
 import { authenticator, signingPair } from './passkey.ts'
 
 const origin = 'https://desk.example.test'
-const machine = {
-  serverId: 'a'.repeat(64),
-  publicKey: randomBytes(32).toString('base64'),
-  platform: 'darwin',
-  name: 'Test Mac',
-}
+const { machine, privateKey: machineKey } = computer('Test Mac')
 async function fixture(t: TestContext) {
   let seconds = 1_800_000_000
   const db = new Store(':memory:', () => seconds)
@@ -119,12 +115,14 @@ test('a linked computer and a proven device get a short signed certificate. Revo
   const { client, db, signing } = await fixture(t)
   const browser = client(),
     other = client(),
-    host = client(random())
+    bearer = random(),
+    host = client(bearer)
   await browser.register()
   await other.register()
+  const exchange = z.object({ nonce: z.string(), key: z.string() }).parse(await host.post('host/challenge'))
   const { code, attempt } = z
     .object({ code: z.string(), attempt: z.string() })
-    .parse(await host.post('host/begin', machine))
+    .parse(await host.post('host/begin', answer(origin, machine, machineKey, digest(bearer), exchange)))
   await client(random()).post('host/poll', { attempt }, 404)
   assert.deepEqual(await host.post('host/poll', { attempt }), { pending: true })
   const { fingerprint } = z.object({ fingerprint: z.string() }).parse(await browser.post('link/inspect', { code }))

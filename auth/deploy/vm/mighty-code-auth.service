@@ -1,0 +1,37 @@
+# /etc/systemd/system/mighty-code-auth.service (rendered by scripts/deploy-web.sh from auth/deploy/vm/app.conf)
+[Unit]
+Description=Mighty Code web account server (passkeys, sessions, device certificates)
+After=network.target
+
+[Service]
+User={{APP_USER}}
+Group={{APP_USER}}
+WorkingDirectory={{APP_DIR}}/auth
+Environment=WEB_ORIGIN=https://{{DOMAIN}}
+Environment=MC_SIGNING_KEY={{APP_DIR}}/data/signing.pem
+Environment=MC_DATABASE={{APP_DIR}}/data/account.sqlite
+Environment=PORT={{PORT}}
+Environment=HOST=127.0.0.1
+# nginx on this VM sets X-Real-IP; the server only listens on loopback.
+Environment=MC_TRUST_PROXY=1
+ExecStart={{APP_DIR}}/node/bin/node src/main.ts
+Restart=always
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+ReadWritePaths={{APP_DIR}}/data
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

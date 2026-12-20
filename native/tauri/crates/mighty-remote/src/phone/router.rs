@@ -10,7 +10,7 @@
 //! the desk; the panes are read again at the next [`Router::observe`] (the 250 ms tick and every long poll).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -134,6 +134,7 @@ const BOT_ROUTES: [&str; 3] = ["bots", "bot-reports", "bot-approvals"];
 
 mod web;
 pub use web::WebRouter;
+pub use web::flow::{FLOW_LIMIT, flow_model};
 
 struct Inner {
     web: Option<crate::web::Scope>,
@@ -143,6 +144,9 @@ struct Inner {
     observing: Mutex<()>,
     sync: Mutex<Notes>,
     moved: AtomicBool,
+    /// Counts the passes that found something moved. A browser's router reads the host router's count to skip its own pass
+    /// (`changed()` alone cannot tell: the phone's tick calls it every 250 ms).
+    moves: AtomicU64,
     notify: tokio::sync::Notify,
     submit_slots: Arc<Semaphore>,
     file_slots: Arc<Semaphore>,
@@ -459,6 +463,7 @@ impl Router {
                 uploads,
                 sync: Mutex::new(Notes::default()),
                 moved: AtomicBool::new(true),
+                moves: AtomicU64::new(0),
                 notify: tokio::sync::Notify::new(),
                 observing: Mutex::new(()),
                 submit_slots: Arc::new(Semaphore::new(2)),
@@ -686,6 +691,7 @@ impl Inner {
             }
             drop(notes);
             if any_moved {
+                self.moves.fetch_add(1, Ordering::SeqCst);
                 self.notify.notify_waiters();
             }
         }));
@@ -2416,19 +2422,21 @@ pub fn private_web_address(url: &str) -> bool {
 
 /// A desk's answer written as a reply object: `protocol` first, then its own members (an answer that is no object is `ok: true`).
 fn value_reply(status: u16, value: &Value) -> MobileReply {
-    reply(
-        status,
-        object(|o| match value {
-            Value::Object(map) => {
-                for (key, member) in map {
-                    if key != "protocol" {
-                        prop_value(o, key, Some(member));
-                    }
+    reply(status, value_body(value))
+}
+
+/// [`value_reply`]'s body, as long as it goes on the wire (non-ASCII as `\uXXXX`): what a reply that must fit one frame is measured by.
+fn value_body(value: &Value) -> String {
+    object(|o| match value {
+        Value::Object(map) => {
+            for (key, member) in map {
+                if key != "protocol" {
+                    prop_value(o, key, Some(member));
                 }
             }
-            _ => o.prop_bool("ok", true),
-        }),
-    )
+        }
+        _ => o.prop_bool("ok", true),
+    })
 }
 
 /// `PhoneWorkMap`: the model without each commit's file list (its count stays), with `protocol`.

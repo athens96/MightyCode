@@ -55,6 +55,7 @@
     "src",
     "test",
     "vite.config.mts",
-    "flowBuild.mts"
+    "flowBuild.mts",
+    "relay-address.mts"
   ]
 }

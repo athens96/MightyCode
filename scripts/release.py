@@ -1531,6 +1531,12 @@ FROZEN_STYLE_PATHS = ["styles", "native/tauri/crates/mighty-styles/bundled", "mo
 # What each path-gated package's checks read beside its own folder (mobile's tests read the contracts' fixtures, the push steps
 # in Rust and the app icon; the Cloudflare relay imports relay/src).
 MOBILE_PATHS = ("mobile/", "native/contracts/", "native/tauri/crates/mighty-remote/src/push/", "assets/icons/")
+# MC-498: what web.yml's path filters watch. The browser client builds from the desktop locales, labels, icons and app icon, the web
+# contract fixture and the phone's relay crypto; the account server only from its own folder.
+WEB_PATHS = ("web/", "locales/", "native/windows/web/src/i18n/", "native/windows/web/src/icons/", "native/windows/web/src/assets/",
+             "native/licenses/lucide-LICENSE", "native/contracts/fixtures/web-0.9.json", "mobile/src/api/", "scripts/install-web.mjs",
+             ".github/workflows/web.yml")
+AUTH_PATHS = ("auth/", "scripts/install-web.mjs", ".github/workflows/web.yml")
 PREFLIGHT_LOG_LINES = 30
 
 
@@ -1623,6 +1629,29 @@ def npm_check(folder, scripts):
     return install + [(["npm", "test"] if script == "test" else ["npm", "run", script], cwd) for script in scripts]
 
 
+def web_check(project, steps):
+    """web/ or auth/: `node scripts/install-web.mjs <project>` (npm ci of its lockfile in a scratch folder, as CI does) when its
+    node_modules is missing or stale, then each step in its folder. The tools run through node, so no .bin shim (or .cmd) is needed."""
+    cwd = os.path.join(ROOT, project)
+    install = [(["node", "scripts/install-web.mjs", project], ROOT)] if npm_stale(cwd) else []
+    return install + [(args, cwd) for args in steps]
+
+
+# The npm CI's `npm ci` runs: setup-node's Node 22 (mobile-relay-scripts.yml) bundles npm 10.9. npm 11 here accepts a lock file
+# npm 10 refuses (0.8.8: a Dependabot lock dropped a nested typescript entry and only CI's `npm ci` saw it, MC-493).
+CI_NPM = "10.9.9"
+
+
+def npm_lock_check(folder, log_dir):
+    """`npm ci --dry-run` with CI's npm on a copy of the folder's package.json and lock file: fails as CI's install would when
+    the two are out of sync for that npm. The copy keeps the folder's own node_modules untouched; nothing is installed."""
+    copy = os.path.join(log_dir, "npm-lock", folder.replace("/", "-"))
+    os.makedirs(copy, exist_ok=True)
+    for name in ("package.json", "package-lock.json"):
+        shutil.copyfile(os.path.join(ROOT, folder, name), os.path.join(copy, name))
+    return [(["npx", "-y", f"npm@{CI_NPM}", "ci", "--dry-run", "--ignore-scripts", "--no-audit", "--no-fund"], copy)]
+
+
 def preflight_checks(a, changed, log_dir):
     """The checks, cheap ones first. Each: name, the CI job it mirrors, and cmds [(args, cwd)] or fn, or skip (why it does not run)."""
     with open(os.path.join(ROOT, "scripts", "locale-touched-baseline"), encoding="utf-8") as f:
@@ -1646,6 +1675,9 @@ def preflight_checks(a, changed, log_dir):
         {"name": "페이지 타입 검사·단위 테스트", "ci": "native-tauri.yml tauri, native-windows.yml windows",
          "cmds": npm_check("native/windows/web", ["typecheck", "test"])},
         {"name": "Claude 모드 검사", "ci": "native-macos.yml macos-tests", "cmds": npm_check("mods/mighty-bridge/tests", ["check"])},
+        {"name": f"폰 앱 lock 파일 (CI의 npm {CI_NPM})", "ci": "mobile-relay-scripts.yml mobile", "paths": MOBILE_PATHS,
+         "hint": f"`npx npm@{CI_NPM} install --package-lock-only`로 mobile/package-lock.json을 다시 만드세요",
+         "cmds": lambda: npm_lock_check("mobile", log_dir)},
         {"name": "폰 앱 타입 검사·테스트", "ci": "mobile-relay-scripts.yml mobile", "paths": MOBILE_PATHS,
          "hint": "`.expo/types`의 /loops 경로 오류는 가짜입니다: mobile/.expo/types를 지우고 다시 돌리세요",
          "cmds": lambda: npm_check("mobile", ["typecheck", "test"])},
@@ -1655,6 +1687,16 @@ def preflight_checks(a, changed, log_dir):
          "cmds": lambda: npm_check("relay/cloudflare", ["typecheck", "test"])},
         {"name": "폰 업데이트 Worker", "ci": "mobile-relay-scripts.yml phone-updates", "paths": ("phone-updates/",),
          "cmds": lambda: npm_check("phone-updates", ["typecheck", "test"])},
+        {"name": "웹 클라이언트", "ci": "web.yml web", "paths": WEB_PATHS,
+         "hint": "Node 24.15 이상인 24.x 또는 Node 26 이상이 필요합니다 (web/README.md)",
+         "cmds": lambda: web_check("web", [["node", "node_modules/typescript/bin/tsc", "--noEmit"],
+                                           ["node", "node_modules/vite/bin/vite.js", "build"],
+                                           ["node", "node_modules/vitest/vitest.mjs", "run"]])
+         + [(["node", "web/qa/bundle.mjs"], ROOT)]},
+        {"name": "계정 서버", "ci": "web.yml auth", "paths": AUTH_PATHS, "hint": "Node 24.12 이상이 필요합니다 (.ts를 바로 실행)",
+         "cmds": lambda: web_check("auth", [["node", "node_modules/typescript/bin/tsc", "--noEmit"],
+                                            ["node", "--test", "test/*.test.ts"]])
+         + [([sys.executable, "-B", "-m", "unittest", "discover", "-s", "auth/deploy/oracle/tests"], ROOT)]},
         {"name": "Tauri 소스 가드", "ci": "native-tauri.yml guards", "cmds": lambda: guard_cmds(log_dir)},
     ]
     if not shutil.which("pwsh"):

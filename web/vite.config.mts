@@ -4,11 +4,13 @@ import { defineConfig } from 'vite'
 import { browserLabels } from '../native/windows/web/src/i18n/browser.ts'
 import { deskModules, deskScopeCss, flowAssets, flowCoverage } from './flowBuild.mts'
 import metadata from './package-lock.json' with { type: 'json' }
+import { relayAddress } from './relay-address.mts'
 const { version } = metadata
 
 const release = process.env.MIGHTY_WEB_BUILD
 if (release && !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(release)) throw new Error('Invalid release ID')
 const here = (file: string) => resolve(import.meta.dirname, file)
+relayAddress(process.env.VITE_MIGHTY_RELAY)
 
 // Keep the native and phone dictionaries out of the browser bundle.
 const labels = ['en', 'ko', 'ja', 'zh'].map((language) => {
