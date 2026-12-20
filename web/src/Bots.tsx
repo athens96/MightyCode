@@ -75,10 +75,6 @@ export function Bots({ screen }: { screen: Screen }) {
   )
 }
 
-function clock(value: string | null | undefined) {
-  return value?.replace('T', ' ').replace(/(\d\d:\d\d):\d\d(?:\.\d+)?([+-]\d\d:\d\d|Z)$/, '$1 $2') ?? '—'
-}
-
 type Command = 'sleep' | 'wake' | 'run' | 'enable' | 'disable'
 const verbs = { sleep: 'sleep', wake: 'wake', run: 'runNow', enable: 'enableJob', disable: 'disableJob' } as const
 
@@ -183,7 +179,7 @@ function BotPanel({
         {job && (
           <div>
             <small>{w('next')}</small>
-            <strong>{clock(job.next)}</strong>
+            <strong>{date(job.next ?? undefined)}</strong>
           </div>
         )}
         <div className="actions">
