@@ -43,6 +43,6 @@
     "src",
     "test",
     "vite.config.mts",
-    "relay-address.ts"
+    "relay-address.mts"
   ]
 }

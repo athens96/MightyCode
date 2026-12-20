@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { relayAddress } from '../relay-address'
+import { relayAddress } from '../relay-address.mts'
 import { relay } from '../src/protocol'
 
 test('the default relay stays the public one unless a build names another', () => {

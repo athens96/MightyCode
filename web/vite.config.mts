@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
 import { browserLabels } from '../native/windows/web/src/i18n/browser.ts'
 import metadata from './package-lock.json' with { type: 'json' }
-import { relayAddress } from './relay-address.ts'
+import { relayAddress } from './relay-address.mts'
 const { version } = metadata
 
 const release = process.env.MIGHTY_WEB_BUILD
