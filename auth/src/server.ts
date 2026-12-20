@@ -67,6 +67,20 @@ export class Attempts {
     this.entries.set(key, { count: 1, end: now + minute })
   }
 }
+const flag = z.enum(['0', '1']).optional()
+/**
+ * Where the server listens and whether it trusts the proxy's `X-Real-IP` as the client address:
+ * - `MC_TRUST_PROXY=1`: a reverse proxy on the same machine (nginx) sets `X-Real-IP`; the listen address does not change.
+ * - `HOST`: the listen address, `127.0.0.1` unless set. `PORT`: the port, 8080 unless set.
+ * - `MC_BEHIND_CADDY=1`: the Docker deployment behind Caddy. Trusts `X-Real-IP` and listens on `0.0.0.0` unless `HOST` is set.
+ * Without either flag `X-Real-IP` is ignored and the socket address is the client address.
+ */
+export function listening(env: Record<string, string | undefined>) {
+  const caddy = flag.parse(env.MC_BEHIND_CADDY) === '1'
+  const trustProxy = caddy || flag.parse(env.MC_TRUST_PROXY) === '1'
+  const port = z.coerce.number().int().min(0).max(65535).parse(env.PORT ?? 8080)
+  return { host: env.HOST || (caddy ? '0.0.0.0' : '127.0.0.1'), port, trustProxy }
+}
 const empty = z.strictObject({})
 const machine = z.strictObject({ serverId })
 const device = z.strictObject({ id })
@@ -86,11 +100,15 @@ export function accountServer({
   store,
   origin,
   key,
+  trustProxy = false,
   behindCaddy = false,
 }: {
   store: Store
   origin: string
   key: KeyObject
+  /** Take the client address from the proxy's `X-Real-IP` header. */
+  trustProxy?: boolean
+  /** The earlier name of `trustProxy`. */
   behindCaddy?: boolean
 }) {
   const url = new URL(origin)
@@ -120,7 +138,7 @@ export function accountServer({
       res.setHeader('Access-Control-Allow-Origin', origin)
       res.setHeader('Vary', 'Origin')
     }
-    const address = behindCaddy ? req.headers['x-real-ip'] : req.socket.remoteAddress
+    const address = trustProxy || behindCaddy ? req.headers['x-real-ip'] : req.socket.remoteAddress
     if (typeof address !== 'string') throw new Refusal(400)
     const now = store.now()
     const limited = loginRoutes.has(path)
