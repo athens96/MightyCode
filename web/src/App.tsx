@@ -75,6 +75,7 @@ export function App() {
     },
     [proofs],
   )
+  // A slow request or approval keeps the link so Retry can use it. Only a refusal ends it.
   useEffect(
     () =>
       desk.subscribe(() => {
@@ -82,7 +83,7 @@ export function App() {
         if (
           view.kind === 'error' &&
           proofs.has(view.host.serverId) &&
-          ['invalid', 'denied', 'revoked', 'keyChanged', 'timeout'].includes(view.problem)
+          ['invalid', 'denied', 'revoked', 'keyChanged'].includes(view.problem)
         )
           forget(view.host.serverId)
       }),
