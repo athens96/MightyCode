@@ -75,6 +75,10 @@ button:disabled {
   cursor: default;
   opacity: 0.52;
 }
+textarea:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
 button:focus-visible,
 :focus-visible {
   outline: 3px solid var(--accent);
@@ -355,6 +359,39 @@ nav button {
   nav button {
     padding: 0.32rem;
     font-size: 0.8rem;
+  }
+  /* Leave the transcript room at 360x740 while a receipt and a request bar are shown. */
+  .receipts {
+    padding: 0.6rem 0.75rem;
+    max-height: 24vh;
+  }
+  .receipts > .row {
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+  .receipts [role='status'] {
+    flex: 1;
+    min-width: 0;
+  }
+  .receipts .actions {
+    flex-wrap: nowrap;
+  }
+  .receipts [role='status'] :is(strong, small) {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .transcript {
+    min-height: 4rem;
+  }
+  .strip .grow > small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer textarea {
+    min-height: 3.4rem;
   }
 }
 
