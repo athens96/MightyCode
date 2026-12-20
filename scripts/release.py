@@ -1531,6 +1531,12 @@ FROZEN_STYLE_PATHS = ["styles", "native/tauri/crates/mighty-styles/bundled", "mo
 # What each path-gated package's checks read beside its own folder (mobile's tests read the contracts' fixtures, the push steps
 # in Rust and the app icon; the Cloudflare relay imports relay/src).
 MOBILE_PATHS = ("mobile/", "native/contracts/", "native/tauri/crates/mighty-remote/src/push/", "assets/icons/")
+# MC-498: what web.yml's path filters watch. The browser client builds from the desktop locales, labels, icons and app icon, the web
+# contract fixture and the phone's relay crypto; the account server only from its own folder.
+WEB_PATHS = ("web/", "locales/", "native/windows/web/src/i18n/", "native/windows/web/src/icons/", "native/windows/web/src/assets/",
+             "native/licenses/lucide-LICENSE", "native/contracts/fixtures/web-0.9.json", "mobile/src/api/", "scripts/install-web.mjs",
+             ".github/workflows/web.yml")
+AUTH_PATHS = ("auth/", "scripts/install-web.mjs", ".github/workflows/web.yml")
 PREFLIGHT_LOG_LINES = 30
 
 
@@ -1623,6 +1629,14 @@ def npm_check(folder, scripts):
     return install + [(["npm", "test"] if script == "test" else ["npm", "run", script], cwd) for script in scripts]
 
 
+def web_check(project, steps):
+    """web/ or auth/: `node scripts/install-web.mjs <project>` (npm ci of its lockfile in a scratch folder, as CI does) when its
+    node_modules is missing or stale, then each step in its folder. The tools run through node, so no .bin shim (or .cmd) is needed."""
+    cwd = os.path.join(ROOT, project)
+    install = [(["node", "scripts/install-web.mjs", project], ROOT)] if npm_stale(cwd) else []
+    return install + [(args, cwd) for args in steps]
+
+
 def preflight_checks(a, changed, log_dir):
     """The checks, cheap ones first. Each: name, the CI job it mirrors, and cmds [(args, cwd)] or fn, or skip (why it does not run)."""
     with open(os.path.join(ROOT, "scripts", "locale-touched-baseline"), encoding="utf-8") as f:
@@ -1655,6 +1669,16 @@ def preflight_checks(a, changed, log_dir):
          "cmds": lambda: npm_check("relay/cloudflare", ["typecheck", "test"])},
         {"name": "폰 업데이트 Worker", "ci": "mobile-relay-scripts.yml phone-updates", "paths": ("phone-updates/",),
          "cmds": lambda: npm_check("phone-updates", ["typecheck", "test"])},
+        {"name": "웹 클라이언트", "ci": "web.yml web", "paths": WEB_PATHS,
+         "hint": "Node 24.15 이상인 24.x 또는 Node 26 이상이 필요합니다 (web/README.md)",
+         "cmds": lambda: web_check("web", [["node", "node_modules/typescript/bin/tsc", "--noEmit"],
+                                           ["node", "node_modules/vite/bin/vite.js", "build"],
+                                           ["node", "node_modules/vitest/vitest.mjs", "run"]])
+         + [(["node", "web/qa/bundle.mjs"], ROOT)]},
+        {"name": "계정 서버", "ci": "web.yml auth", "paths": AUTH_PATHS, "hint": "Node 24.12 이상이 필요합니다 (.ts를 바로 실행)",
+         "cmds": lambda: web_check("auth", [["node", "node_modules/typescript/bin/tsc", "--noEmit"],
+                                            ["node", "--test", "test/*.test.ts"]])
+         + [([sys.executable, "-B", "-m", "unittest", "discover", "-s", "auth/deploy/oracle/tests"], ROOT)]},
         {"name": "Tauri 소스 가드", "ci": "native-tauri.yml guards", "cmds": lambda: guard_cmds(log_dir)},
     ]
     if not shutil.which("pwsh"):
