@@ -1,4 +1,15 @@
-import { createPublicKey, randomBytes, sign, verify, type KeyObject } from 'node:crypto'
+import {
+  createHmac,
+  createPublicKey,
+  diffieHellman,
+  generateKeyPairSync,
+  hkdfSync,
+  randomBytes,
+  sign,
+  timingSafeEqual,
+  verify,
+  type KeyObject,
+} from 'node:crypto'
 import { z } from 'zod'
 import { certificateLife, digest, id, label, minute, random, Refusal, serverId, type Session, Store } from './store.ts'
 
@@ -7,7 +18,30 @@ export const host = z.strictObject({
   publicKey: z.string().regex(/^[A-Za-z0-9+/]{43}=$/),
   name: label,
   platform: z.enum(['win32', 'darwin']),
+  nonce: z.string().regex(/^[0-9]{10}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/),
+  proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 })
+const challengeLife = 2 * minute
+const x25519Spki = Buffer.from('302a300506032b656e032100', 'hex')
+export function x25519Key(raw: Buffer) {
+  if (raw.length !== 32) throw new Refusal(403)
+  return createPublicKey({ key: Buffer.concat([x25519Spki, raw]), format: 'der', type: 'spki' })
+}
+/**
+ * What a host sends to show it holds the X25519 key it lists (MC-469): HKDF-SHA256 over the shared secret of its key
+ * and the challenge key, bound to the service, the computer, its bearer and the nonce. See docs/web-client.md.
+ */
+export function hostProof(
+  shared: Buffer,
+  origin: string,
+  machine: string,
+  publicKey: string,
+  secretHash: string,
+  nonce: string,
+) {
+  const info = ['mighty-account-host-proof-v1', origin, machine, publicKey, secretHash, nonce].join('\n')
+  return Buffer.from(hkdfSync('sha256', shared, Buffer.alloc(0), info, 32)).toString('base64url')
+}
 export const linkCode = z.string().regex(/^[0-9A-F]{12}$/)
 export const browser = z.strictObject({
   name: label,
@@ -29,30 +63,78 @@ export class Devices {
   readonly store: Store
   private signingKey: KeyObject
   readonly issuer: string
-  constructor(store: Store, key: KeyObject) {
+  readonly origin: string
+  // Challenges are stateless: a key pair and a nonce key that live as long as the process.
+  private exchange = generateKeyPairSync('x25519')
+  private nonceKey = randomBytes(32)
+  readonly exchangeKey: string
+  constructor(store: Store, key: KeyObject, origin: string) {
     this.store = store
     this.signingKey = key
     this.issuer = publicPoint(key)
+    this.origin = origin
+    const x = this.exchange.publicKey.export({ format: 'jwk' }).x
+    if (!x) throw new Error('An X25519 key is required')
+    this.exchangeKey = x
   }
-  // A host proves possession of a separate secret derived locally. Its relay token is never used here.
+  private nonceMac(nonce: string, secretHash: string) {
+    return createHmac('sha256', this.nonceKey).update(nonce + '.' + secretHash).digest('base64url')
+  }
+  // A nonce is good for two minutes and only with the bearer that asked for it.
+  challenge(secretHash: string) {
+    const nonce = `${this.store.now() + challengeLife}.${random(16)}`
+    return { nonce: nonce + '.' + this.nonceMac(nonce, secretHash), key: this.exchangeKey }
+  }
+  /*
+   * The serverId is the hash of the relay token, which never leaves the computer for this service, so it cannot be
+   * proven here. The host proves instead that it holds the X25519 key it lists, and a serverId is no longer reserved
+   * by whoever links it first: each account keeps its own entry, and only the entry whose account the computer itself
+   * pinned is ever honoured by the computer (MC-469).
+   */
+  private prove(machine: z.infer<typeof host>, secretHash: string) {
+    const [expires = '', rand = '', mac = ''] = machine.nonce.split('.')
+    const now = this.store.now()
+    const left = Number(expires) - now
+    const expected = Buffer.from(this.nonceMac(expires + '.' + rand, secretHash))
+    if (left <= 0 || left > challengeLife || !timingSafeEqual(expected, Buffer.from(mac))) throw new Refusal(403)
+    let shared: Buffer
+    try {
+      shared = diffieHellman({
+        privateKey: this.exchange.privateKey,
+        publicKey: x25519Key(Buffer.from(machine.publicKey, 'base64')),
+      })
+    } catch {
+      throw new Refusal(403)
+    }
+    if (shared.every((byte) => byte === 0)) throw new Refusal(403)
+    const proof = hostProof(shared, this.origin, machine.serverId, machine.publicKey, secretHash, machine.nonce)
+    if (!timingSafeEqual(Buffer.from(proof), Buffer.from(machine.proof))) throw new Refusal(403)
+  }
+  // A host proves possession of a separate secret derived locally and of its X25519 key.
+  // Its relay token is never used here.
   begin(body: unknown, secretHash: string) {
+    // 0.8.6-0.8.8 hosts send no proof. They need a newer app.
+    if (body && typeof body === 'object' && !('proof' in body)) throw new Refusal(426)
     const machine = host.parse(body)
+    this.prove(machine, secretHash)
     const db = this.store
-    const current = db.one('SELECT 1 FROM hosts WHERE serverId=?', machine.serverId)
-    if (current) throw new Refusal(409)
     const code = randomBytes(6).toString('hex').toUpperCase(),
       attempt = random()
-    db.run(
-      'INSERT INTO linking VALUES(?,?,?,?,?,?,?,?,NULL)',
-      digest(code),
-      attempt,
-      machine.serverId,
-      machine.name,
-      machine.platform,
-      machine.publicKey,
-      secretHash,
-      db.now() + 5 * minute,
-    )
+    db.transaction(() => {
+      // The newest code of a computer replaces its earlier ones.
+      db.run('DELETE FROM linking WHERE serverId=? AND secretHash=?', machine.serverId, secretHash)
+      db.run(
+        'INSERT INTO linking VALUES(?,?,?,?,?,?,?,?,NULL)',
+        digest(code),
+        attempt,
+        machine.serverId,
+        machine.name,
+        machine.platform,
+        machine.publicKey,
+        secretHash,
+        db.now() + 5 * minute,
+      )
+    })
     return { code, attempt, issuer: this.issuer }
   }
   inspect(code: string) {
@@ -92,19 +174,28 @@ export class Devices {
       )
       if (!row) throw new Refusal(404)
       if (!row.account) return { pending: true }
-      if (
-        !db.run(
-          `INSERT OR IGNORE INTO hosts(serverId,account,name,platform,publicKey,secretHash,lastSeen)
+      const machine = serverId.parse(row.serverId),
+        account = id.parse(row.account)
+      // The same computer (its secret) replaces a link it lost track of, say an unlink whose reply never came,
+      // and an account keeps one entry per computer.
+      for (const old of db.all(
+        'SELECT account FROM hosts WHERE serverId=? AND secretHash=? AND account<>?',
+        machine,
+        secretHash,
+        account,
+      ))
+        db.log(id.parse(old.account), 'unlink')
+      db.run('DELETE FROM hosts WHERE serverId=? AND (secretHash=? OR account=?)', machine, secretHash, account)
+      db.run(
+        `INSERT INTO hosts(serverId,account,name,platform,publicKey,secretHash,lastSeen)
         SELECT serverId,account,name,platform,publicKey,secretHash,? FROM linking WHERE attempt=?`,
-          db.now() * 1000,
-          attempt,
-        )
+        db.now() * 1000,
+        attempt,
       )
-        throw new Refusal(409)
-      // Only one link can win. Retire overlapping codes so they cannot survive an unlink.
-      db.run('DELETE FROM linking WHERE serverId=?', serverId.parse(row.serverId))
+      // Retire this computer's other codes so they cannot survive an unlink.
+      db.run('DELETE FROM linking WHERE serverId=? AND secretHash=?', machine, secretHash)
       // Relinking must not leave a window in which a revoked certificate can ask for approval.
-      return { pending: false, ...this.trust(id.parse(row.account)) }
+      return { pending: false, ...this.trust(account) }
     })
   }
   sync(machine: string, secretHash: string, unlink: boolean) {
@@ -113,11 +204,12 @@ export class Devices {
     if (!row) throw new Refusal()
     const account = id.parse(row.account)
     if (unlink) {
-      db.run('DELETE FROM hosts WHERE serverId=?', machine)
+      db.run('DELETE FROM hosts WHERE serverId=? AND secretHash=?', machine, secretHash)
+      db.run('DELETE FROM linking WHERE serverId=? AND secretHash=?', machine, secretHash)
       db.log(account, 'unlink')
       return { ok: true }
     }
-    db.run('UPDATE hosts SET lastSeen=? WHERE serverId=?', db.now() * 1000, machine)
+    db.run('UPDATE hosts SET lastSeen=? WHERE serverId=? AND secretHash=?', db.now() * 1000, machine, secretHash)
     return this.trust(account)
   }
   private trust(account: string) {

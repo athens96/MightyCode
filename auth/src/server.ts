@@ -70,9 +70,11 @@ export class Attempts {
 const flag = z.enum(['0', '1']).optional()
 /**
  * Where the server listens and whether it trusts the proxy's `X-Real-IP` as the client address:
- * - `MC_TRUST_PROXY=1`: a reverse proxy on the same machine (nginx) sets `X-Real-IP`; the listen address does not change.
+ * - `MC_TRUST_PROXY=1`: a reverse proxy on the same machine (nginx) sets `X-Real-IP`.
+ *   The listen address does not change.
  * - `HOST`: the listen address, `127.0.0.1` unless set. `PORT`: the port, 8080 unless set.
- * - `MC_BEHIND_CADDY=1`: the Docker deployment behind Caddy. Trusts `X-Real-IP` and listens on `0.0.0.0` unless `HOST` is set.
+ * - `MC_BEHIND_CADDY=1`: the Docker deployment behind Caddy. Trusts `X-Real-IP` and listens on `0.0.0.0`
+ *   unless `HOST` is set.
  * Without either flag `X-Real-IP` is ignored and the socket address is the client address.
  */
 export function listening(env: Record<string, string | undefined>) {
@@ -93,6 +95,7 @@ const loginRoutes = new Set([
   'recover/options',
   'link/inspect',
   'link/confirm',
+  // host/challenge stores nothing, so it counts with the other routes.
   'host/begin',
 ])
 
@@ -115,7 +118,7 @@ export function accountServer({
   if (url.protocol !== 'https:' || url.origin !== origin || url.hostname.split('.').length < 2)
     throw new Error('Set a dedicated HTTPS origin')
   const passkeys = new Passkeys(store, origin)
-  const devices = new Devices(store, key)
+  const devices = new Devices(store, key, origin)
   const limiter = new Attempts()
   let pruned = 0
   async function dispatch(req: IncomingMessage, res: ServerResponse) {
@@ -152,6 +155,10 @@ export function accountServer({
       const match = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')
       if (!match?.[1]) throw new Refusal()
       const secretHash = digest(match[1])
+      if (path === 'host/challenge') {
+        empty.parse(input)
+        return devices.challenge(secretHash)
+      }
       if (path === 'host/begin') return devices.begin(input, secretHash)
       if (path === 'host/poll') return devices.poll(z.strictObject({ attempt: id }).parse(input).attempt, secretHash)
       if (path === 'host/sync' || path === 'host/unlink')
