@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { z } from 'zod'
 import { Icon, type IconName } from '../../native/windows/web/src/icons/Icon'
 import { t, w, type Word } from './i18n'
@@ -99,32 +99,55 @@ export function useTask() {
 // rejected or dismissed (the text stays). Resending would get a new action ID that no lookup can match.
 export function useDraft({ desk, view }: Pick<Screen, 'desk' | 'view'>, path: string) {
   const key = view.host.serverId + ' ' + path
-  const [draft, show] = useState<Draft>(() => desk.drafts.get(key) ?? { text: '' })
-  const latest = useRef(draft)
+  // The desk holds the draft, so a form opened again sees what the form it replaced did after it closed.
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      desk.draftWatchers.add(notify)
+      return () => {
+        desk.draftWatchers.delete(notify)
+      }
+    },
+    [desk],
+  )
+  const current = () => desk.drafts.get(key) ?? noDraft
+  const draft = useSyncExternalStore(subscribe, current)
   function save(next: Draft) {
-    latest.current = next
-    if (next.text || next.actionId) desk.drafts.set(key, next)
+    if (next.text || next.actionId || next.sending) desk.drafts.set(key, next)
     else desk.drafts.delete(key)
-    show(next)
+    for (const notify of desk.draftWatchers) notify()
   }
   const result = draft.actionId ? view.receipts.find((item) => item.actionId === draft.actionId) : undefined
-  const waiting = result?.state === 'unknown' || result?.state === 'pending'
-  const settled = draft.actionId && !waiting ? (result?.state ?? 'dismissed') : undefined
+  const checking = result?.state === 'unknown' || result?.state === 'pending'
+  const settled = draft.actionId && !checking ? (result?.state ?? 'dismissed') : undefined
   useEffect(() => {
-    if (settled) save({ text: settled === 'accepted' ? '' : latest.current.text })
+    if (settled) save({ text: settled === 'accepted' ? '' : current().text, ...(current().sending ? { sending: true } : {}) })
   }, [settled])
   return {
     text: draft.text,
-    waiting,
-    edit: (text: string) => save({ ...latest.current, text }),
-    // Call with a command's error. A lost reply holds the form even if it closed in the meantime.
-    hold(error: unknown) {
-      if (error instanceof Failure && error.reason === 'unknown' && error.actionId)
-        save({ ...latest.current, actionId: error.actionId })
+    // A request still on its way or a lost reply being checked: the form sends nothing.
+    waiting: checking || draft.sending === true,
+    edit: (text: string) => save({ ...current(), text }),
+    // Sends once: false when this form, or the one it replaced, has a request on its way or a reply being checked.
+    async send<T>(work: () => Promise<T>): Promise<T | undefined> {
+      const now = current()
+      if (now.sending || now.actionId) return undefined
+      save({ ...now, sending: true })
+      try {
+        return await work()
+      } catch (error) {
+        // A lost reply holds the form even if it closed in the meantime.
+        if (error instanceof Failure && error.reason === 'unknown' && error.actionId) save({ ...current(), actionId: error.actionId })
+        throw error
+      } finally {
+        const { sending: _, ...rest } = current()
+        save(rest)
+      }
     },
-    notice: waiting && <small role="status">{w('sendLocked')}</small>,
+    notice: checking && <small role="status">{w('sendLocked')}</small>,
   }
 }
+
+const noDraft: Draft = { text: '' }
 
 export function Loading({ error, retry }: { error?: Problem; retry?: () => void }) {
   return (

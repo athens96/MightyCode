@@ -11,6 +11,7 @@ import type { MightyPane } from '../../native/windows/web/src/mighty/types'
 import type { AppSnapshot, GraphBlockSize, RunSession } from '../../native/windows/web/src/store/models'
 import { Store } from '../../native/windows/web/src/store/store'
 import type { Flow } from './flowData'
+import { literal } from './ui'
 
 /** The desktop's word lookup (i18n/locale.ts translator) over one catalogue: an unknown key reads as itself. */
 export function translate(catalogue: Readonly<Record<string, string>>): Translate {
@@ -41,7 +42,36 @@ interface Local {
   resultSize?: GraphBlockSize | null
   planSize?: GraphBlockSize | null
   logCollapsed?: boolean
+  /** The run whose result files are open; null when closed. */
+  resultFiles?: string | null
   flipped: Set<string>
+}
+
+/**
+ * The reply with every bidi control character written out (`\u202E`), the way the conversation shows them (ui.tsx `literal`), so a
+ * file name or a message cannot be disguised in the diagram. Keys too, so an id stays the same id. An untouched part is kept as it was.
+ */
+export function visible<T>(value: T): T {
+  if (typeof value === 'string') return literal(value) as T
+  if (Array.isArray(value)) {
+    let copy: unknown[] | undefined
+    value.forEach((item, index) => {
+      const shown = visible(item)
+      if (shown !== item) (copy ??= [...value])[index] = shown
+    })
+    return (copy ?? value) as T
+  }
+  if (value === null || typeof value !== 'object') return value
+  let copy: Record<string, unknown> | undefined
+  for (const [key, item] of Object.entries(value)) {
+    const shownKey = literal(key)
+    const shown = visible(item)
+    if (shownKey === key && shown === item) continue
+    copy ??= { ...(value as Record<string, unknown>) }
+    if (shownKey !== key) delete copy[key]
+    copy[shownKey] = shown
+  }
+  return (copy ?? value) as T
 }
 
 type Args = Record<string, unknown>
@@ -56,6 +86,7 @@ export const localCalls = [
   'mightySetPresentation',
   'mightyLogCollapsed',
   'mightyTimelineFlip',
+  'mightyResultFiles',
   'openUrl',
 ] as const
 
@@ -67,6 +98,8 @@ export class FlowHost {
   readonly bridge: Bridge
   readonly services: AppServices
   private reply: Flow | undefined
+  /** The reply as it came, before `visible`. */
+  private shown: Flow | undefined
   private readonly local: Local = { flipped: new Set() }
 
   constructor(
@@ -129,6 +162,17 @@ export class FlowHost {
           this.draw()
         }
         return null
+      case 'mightyResultFiles': {
+        // As the host's result_files: a run whose result names files opens, or closes when it is the one open; no run closes.
+        const inputs = this.reply?.mighty.inputs
+        const open = this.local.resultFiles !== undefined ? this.local.resultFiles : (inputs?.resultFilesRunID ?? null)
+        const next =
+          typeof args.runId !== 'string' ? null : (inputs?.files?.[args.runId]?.length ?? 0) > 0 ? (open === args.runId ? null : args.runId) : open
+        if (next === open) return null
+        this.local.resultFiles = next
+        this.draw()
+        return null
+      }
       default:
         return null
     }
@@ -136,8 +180,9 @@ export class FlowHost {
 
   /** A reply from the computer: the pane and its model, with what this tab changed drawn over them. */
   show(reply: Flow): void {
-    if (reply === this.reply) return
-    this.reply = reply
+    if (reply === this.shown) return
+    this.shown = reply
+    this.reply = visible(reply)
     this.draw()
   }
 
@@ -159,10 +204,12 @@ export class FlowHost {
     }
     const model = reply.mighty
     const log = model.inputs?.log
-    const inputs =
-      model.inputs && log && local.logCollapsed !== undefined
-        ? { ...model.inputs, log: { ...log, collapsed: local.logCollapsed } }
-        : model.inputs
+    let inputs = model.inputs
+    if (inputs && log && local.logCollapsed !== undefined) inputs = { ...inputs, log: { ...log, collapsed: local.logCollapsed } }
+    if (inputs && local.resultFiles !== undefined) {
+      const { resultFilesRunID: _, ...rest } = inputs
+      inputs = local.resultFiles !== null ? { ...rest, resultFilesRunID: local.resultFiles } : rest
+    }
     const timeline =
       model.timeline && local.flipped.size > 0
         ? model.timeline.map((group) => (local.flipped.has(group.runId) ? { ...group, open: !group.open } : group))

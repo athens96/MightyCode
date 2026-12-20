@@ -21,6 +21,8 @@ const stand = (file: string) => here('src/flowStubs/' + file)
 const swaps = new Map([
   [resolve(deskSource, 'conversation/shikiCore.ts'), stand('shikiCore.ts')],
   [resolve(deskSource, 'mighty/RunChanges.tsx'), stand('RunChanges.tsx')],
+  // A dialog's size stays in this tab; the desktop keeps it in localStorage.
+  [resolve(deskSource, 'dialogs/panelSize.ts'), stand('panelSize.ts')],
 ])
 const bareSwaps = new Map([['@pierre/diffs/react', stand('PatchDiff.tsx')]])
 
@@ -58,7 +60,7 @@ export function deskModules(): Plugin {
 const importPattern =
   /(?:^|[;\n])\s*(?:import|export)\s+(type\s)?(?:[^'";]*?\sfrom\s*)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g
 
-/** Every source file the flow view's entries reach through value imports, desktop and web alike (swapped modules left out). */
+/** Every source file the flow view's entries reach through value imports, desktop and web alike (a swapped module is read through its stand-in). */
 export function flowSources(entries: readonly string[]): string[] {
   const seen = new Set<string>()
   const visit = (file: string) => {
@@ -74,7 +76,8 @@ export function flowSources(entries: readonly string[]): string[] {
         const alias = Object.entries(deskAliases).find(([name]) => spec.startsWith(name + '/'))
         if (alias) target = resolveFile(alias[1] + spec.slice(alias[0].length))
       }
-      if (target && !swaps.has(target)) visit(target)
+      // A swapped module's stand-in is read instead, with the desktop modules it brings back.
+      if (target) visit(swaps.get(target) ?? target)
     }
   }
   entries.forEach(visit)
@@ -136,6 +139,11 @@ export function flowCatalogues(keys: readonly string[]): Record<Language, Catalo
 
 /** Where the desktop's style rules apply: the flow's box, and the dialogs the desktop components put straight into <body>. */
 export const deskScope = ':is(.desk-flow, body > :not(#root))'
+/**
+ * A dialog's own box is a child of <body> after #root (a portal), not inside one, so each rule also applies to the element it
+ * names when that element is such a child: `.dialog-backdrop` must reach the backdrop itself for its `position: fixed`.
+ */
+const portal = '#root ~ '
 
 interface CssRule {
   selector: string
@@ -156,10 +164,11 @@ export function scopeSelector(selector: string): string {
       const page = /^:root((?:\[[^\]]+\])+)/.exec(trimmed)
       if (page) {
         const rest = trimmed.slice(page[0].length).trim()
-        return ':root' + page[1] + ' ' + (rest ? deskScope + ' ' + rest : deskScope)
+        const state = ':root' + page[1] + ' '
+        return rest ? state + deskScope + ' ' + rest + ', ' + state + portal + rest : state + deskScope
       }
       if (/^(?::root|html|body|#root)$/.test(trimmed)) return deskScope
-      return deskScope + ' ' + trimmed
+      return deskScope + ' ' + trimmed + ', ' + portal + trimmed
     })
     .join(', ')
 }

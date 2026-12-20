@@ -6,7 +6,8 @@ import userEvent from '@testing-library/user-event'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import FlowView from '../src/Flow'
 import { flow, type Flow } from '../src/flowData'
-import { FlowHost, localCalls, translate } from '../src/flowHost'
+import { FlowHost, localCalls, translate, visible } from '../src/flowHost'
+import { loadSize, saveSize } from '../src/flowStubs/panelSize'
 import { t, w } from '../src/i18n'
 import { flowReply, titles } from './flowFixture'
 import { roomForDiagram } from './flowSetup'
@@ -95,7 +96,7 @@ test('the shim answers every call in the page, never throws, and only the look c
   const open = vi.spyOn(window, 'open').mockImplementation(() => null)
   const acting = [
     'openInEditor', 'paneFork', 'runChanges', 'runChangesRuns', 'runChangesHunks', 'runChangesHunk', 'runChangesRevert',
-    'mightyCheckpointDiff', 'mightyImages', 'verifyState', 'mightyOpenDashboard', 'mightyResultFiles', 'mightyLoadOlder',
+    'mightyCheckpointDiff', 'mightyImages', 'verifyState', 'mightyOpenDashboard', 'mightyLoadOlder',
     'activityOutput', 'answerPreview', 'imageBase', 'shellBlockRun', 'log', 'resyncSnapshot', 'somethingNew',
   ]
   for (const method of acting) {
@@ -228,4 +229,37 @@ test('loading older requests stays a no-op in the browser', async () => {
   const before = host.store.getState()
   await expect(host.bridge.call('mightyLoadOlder', { paneId: 'pane-1' })).resolves.toBeNull()
   expect(host.store.getState()).toBe(before)
+})
+
+test('the result files of a run open and close in this tab, as the host would', async () => {
+  const host = new FlowHost('pane-1', translate({}))
+  host.show(parsed())
+  const open = () => host.store.getState().mighty['pane-1']?.inputs?.resultFilesRunID
+  expect(open()).toBeUndefined()
+  await host.bridge.call('mightyResultFiles', { paneId: 'pane-1', runId: 'run-1' })
+  expect(open()).toBe('run-1')
+  // A new reply keeps it open; a run with no files changes nothing.
+  host.show(parsed())
+  await host.bridge.call('mightyResultFiles', { paneId: 'pane-1', runId: 'run-none' })
+  expect(open()).toBe('run-1')
+  await host.bridge.call('mightyResultFiles', { paneId: 'pane-1', runId: 'run-1' })
+  expect(open()).toBeUndefined()
+  await host.bridge.call('mightyResultFiles', { paneId: 'pane-1', runId: 'run-1' })
+  await host.bridge.call('mightyResultFiles', { paneId: 'pane-1' })
+  expect(open()).toBeUndefined()
+})
+
+test('bidi controls are written out in every text and key of a reply, and an untouched reply is kept as it is', () => {
+  const plain = { a: ['x', { b: 'y' }] }
+  expect(visible(plain)).toBe(plain)
+  const shown = visible({ ['id\u202e']: { title: 'report\u202etxt.exe', list: ['ok', '\u2066x'] } })
+  expect(shown).toEqual({ 'id\\u202E': { title: 'report\\u202Etxt.exe', list: ['ok', '\\u2066x'] } })
+})
+
+test("a dialog's size is kept in this tab only, never in the browser's storage", () => {
+  const before = localStorage.length
+  expect(loadSize('turnAudit')).toBeNull()
+  saveSize('turnAudit', { width: 640.4, height: 480.6 })
+  expect(loadSize('turnAudit')).toEqual({ width: 640, height: 481 })
+  expect(localStorage.length).toBe(before)
 })

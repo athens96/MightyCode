@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { flow } from './flowData'
 import { date, language, t, w } from './i18n'
@@ -9,6 +9,23 @@ import { Back, Loading, Status, Text, literal, bytes, useDraft, useRead, useTask
 // The desktop's Mighty view, loaded the first time a flow is shown.
 const FlowView = lazy(() => import('./Flow'))
 
+/**
+ * The flow's code comes in its own file. When that file cannot be fetched (an update replaced it, or the network dropped) or the
+ * view fails, the conversation is shown instead and the page, the composer and its draft stay.
+ */
+class FlowBoundary extends Component<{ failed: () => void; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  override componentDidCatch() {
+    this.props.failed()
+  }
+  override render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
+
 type Props = { screen: Screen; session: Session; source: string; back: () => void }
 export function Conversation({ screen, session, source, back }: Props) {
   const path = '/m1/sessions/' + pathId(session.id)
@@ -18,7 +35,8 @@ export function Conversation({ screen, session, source, back }: Props) {
   // A computer that sends the flow shows it first; a pane it has none for (not an agent's) keeps the conversation.
   const [mode, setMode] = useState<'flow' | 'chat'>('flow')
   const [noFlow, setNoFlow] = useState<string>()
-  const offered = view.info.capabilities.includes('flow') && noFlow !== session.id
+  const [broken, setBroken] = useState(false)
+  const offered = view.info.capabilities.includes('flow') && noFlow !== session.id && !broken
   const flowRead = useRead(screen, offered && mode === 'flow' ? path + '/mighty' : undefined, session.revision, flow)
   const gone = flowRead.error === 'gone'
   useEffect(() => {
@@ -56,16 +74,21 @@ export function Conversation({ screen, session, source, back }: Props) {
               {reply.trimmed > 0 && (
                 <small className="trimmed">{t('flowTrimmed', { count: String(reply.trimmed) })}</small>
               )}
-              <Suspense fallback={<Loading />}>
-                <FlowView paneId={session.id} reply={reply} language={language} key={session.id + '/' + view.epoch} />
-              </Suspense>
+              <FlowBoundary failed={() => setBroken(true)}>
+                <Suspense fallback={<Loading />}>
+                  <FlowView paneId={session.id} reply={reply} language={language} key={session.id + '/' + view.epoch} />
+                </Suspense>
+              </FlowBoundary>
             </>
           ) : (
             <Loading error={flowRead.error ?? (flowRead.data ? 'protocol' : undefined)} retry={flowRead.retry} />
           )}
         </>
       ) : data ? (
-        <Transcript screen={screen} path={path} data={data} key={view.refresh} />
+        <>
+          {broken && <small role="status">{w('flowUnavailable')}</small>}
+          <Transcript screen={screen} path={path} data={data} key={view.refresh} />
+        </>
       ) : (
         <Loading error={read.error ?? (read.data ? 'protocol' : undefined)} retry={read.retry} />
       )}
@@ -268,13 +291,8 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
         e.preventDefault()
         if (!text.trim() || large || confirm || draft.waiting) return
         void task.run(async () => {
-          let reply: unknown
-          try {
-            reply = await desk.command(view, path + '/submit', { text })
-          } catch (error) {
-            draft.hold(error)
-            throw error
-          }
+          const reply = await draft.send(() => desk.command(view, path + '/submit', { text }))
+          if (reply === undefined) return
           const result = submitted.parse(reply)
           draft.edit('')
           return result.accepted === 'queued' ? 'taskQueued' : 'taskAccepted'

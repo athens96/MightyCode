@@ -7004,5 +7004,6 @@
   "web.client.flowView": "Flow",
   "web.client.chatView": "Conversation",
   "web.client.viewSwitch": "View",
-  "web.client.flowTrimmed": "{count} older requests are not shown."
+  "web.client.flowTrimmed": "{count} older requests are not shown.",
+  "web.client.flowUnavailable": "The flow view could not be loaded, so the conversation is shown. Reload the page to try again."
 }

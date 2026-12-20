@@ -7004,5 +7004,6 @@
   "web.client.flowView": "流程",
   "web.client.chatView": "对话",
   "web.client.viewSwitch": "视图",
-  "web.client.flowTrimmed": "未显示 {count} 个较早的请求。"
+  "web.client.flowTrimmed": "未显示 {count} 个较早的请求。",
+  "web.client.flowUnavailable": "无法加载流程视图，已改为显示对话。重新加载页面即可重试。"
 }

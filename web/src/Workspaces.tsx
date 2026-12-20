@@ -27,13 +27,8 @@ function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Wor
           event.preventDefault()
           if (!allowed || !choice || !agents.includes(choice) || draft.waiting) return
           void task.run(async () => {
-            let reply: unknown
-            try {
-              reply = await desk.command(view, path, { kind: 'claude', provider: choice })
-            } catch (error) {
-              draft.hold(error)
-              throw error
-            }
+            const reply = await draft.send(() => desk.command(view, path, { kind: 'claude', provider: choice }))
+            if (reply === undefined) return
             const { sessionId } = created.parse(reply)
             await desk.refresh(false)
             if (task.live()) go({ section: 'workspaces', sessionId })

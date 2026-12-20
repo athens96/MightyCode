@@ -7004,5 +7004,6 @@
   "web.client.flowView": "흐름",
   "web.client.chatView": "대화",
   "web.client.viewSwitch": "보기",
-  "web.client.flowTrimmed": "이전 요청 {count}개는 표시하지 않습니다."
+  "web.client.flowTrimmed": "이전 요청 {count}개는 표시하지 않습니다.",
+  "web.client.flowUnavailable": "흐름 보기를 불러오지 못해 대화로 보여 줍니다. 페이지를 새로 고치면 다시 시도합니다."
 }

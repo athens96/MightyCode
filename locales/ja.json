@@ -7004,5 +7004,6 @@
   "web.client.flowView": "フロー",
   "web.client.chatView": "会話",
   "web.client.viewSwitch": "表示",
-  "web.client.flowTrimmed": "以前のリクエスト {count} 件は表示していません。"
+  "web.client.flowTrimmed": "以前のリクエスト {count} 件は表示していません。",
+  "web.client.flowUnavailable": "フロー表示を読み込めなかったため、会話を表示しています。ページを再読み込みすると再試行します。"
 }

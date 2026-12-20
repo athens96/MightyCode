@@ -25,7 +25,8 @@ export type Connected = {
   refresh: number
   receipts: Result[]
 }
-export type Draft = { text: string; actionId?: string }
+// `sending`: a request from this form is on its way, perhaps from a form the user has since left.
+export type Draft = { text: string; actionId?: string; sending?: boolean }
 export type View =
   | { kind: 'start' }
   | { kind: 'loading' | 'pending'; host: Computer }
@@ -47,12 +48,15 @@ export class Desk {
   // Unsent text, the request a form waits for and the open screen outlive a disconnect, per computer.
   // Memory only: they end with the tab or the account.
   readonly drafts = new Map<string, Draft>()
+  // Every form on screen for a draft redraws when it changes, even when a form the user left changed it.
+  readonly draftWatchers = new Set<() => void>()
   readonly routes = new Map<string, Route>()
   // Which left columns are folded, for every computer in this tab (MC-504). Not in web storage.
   readonly folded = { menu: false, list: false }
   constructor(private connect: Connect) {}
   forget = () => {
     this.drafts.clear()
+    for (const notify of this.draftWatchers) notify()
     this.routes.clear()
   }
 

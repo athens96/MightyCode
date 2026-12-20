@@ -186,6 +186,7 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     chatView: t('web.client.chatView'),
     viewSwitch: t('web.client.viewSwitch'),
     flowTrimmed: t('web.client.flowTrimmed'),
+    flowUnavailable: t('web.client.flowUnavailable'),
   };
 }
 
