@@ -15,12 +15,12 @@ Everything happens in {{ui:menu.settings}} → the {{ui:settings.remote.navTitle
 
 ## Use your computer from a browser {#web}
 
-Install Mighty Code 0.9.0 or later on the Mac or Windows PC that will run the work. Web access supports Claude and Codex on Mac and Claude on Windows. Sign in to the agent on that computer first.
+The web service is at [https://mightycode.duckdns.org](https://mightycode.duckdns.org). Install Mighty Code 0.8.9 or later on the Mac or Windows PC that will run the work. Web access supports Claude and Codex on Mac and Claude on Windows. Sign in to the agent on that computer first.
 
 1. In the app, open {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}}. Turn on {{ui:settings.web.toggle}}.
 2. Under {{ui:settings.web.new}}, choose the workspaces and independent bots to share. The default is {{ui:settings.web.read}}. Add {{ui:settings.web.execute}} or {{ui:settings.web.respond}} only if needed.
-3. Check the HTTPS address supplied by the service operator. Enter it in {{ui:settings.web.origin}} and select {{ui:settings.web.account}}.
-4. Open the same address in your browser. Sign in with a passkey. When you create an account, keep the recovery code in a safe place.
+3. Check that {{ui:settings.web.origin}} shows `https://mightycode.duckdns.org`, then select {{ui:settings.web.account}}. This links the computer to your account at that address. If the field is empty or shows another address, enter this address again.
+4. Open [https://mightycode.duckdns.org](https://mightycode.duckdns.org) in your browser. Sign in with a passkey. When you create an account, keep the recovery code in a safe place.
 5. Enter the 12 characters from the app in the browser within five minutes. Confirm only if the computer name and public key fingerprint match the app.
 6. Choose the computer in the browser. Check the browser name and shared items in the app. Approve within 60 seconds. Repeat this approval once for each new browser.
 

@@ -211,6 +211,26 @@ async fn a_writer_outside_the_group_loses_its_pipe_after_the_exit() {
     remove(&directory);
 }
 
+/// MC-494: a runtime too busy to look at a child's output until the second after its exit has passed still gets that output. The
+/// last look read the pipe through tokio's `try_read`, which answers WouldBlock while the reactor has not yet seen the pipe readable:
+/// a git whose runtime was held up past the drain (a loaded test machine) read as exit 0 with nothing printed.
+#[tokio::test(flavor = "current_thread")]
+async fn output_read_first_after_the_drain_still_arrives() {
+    let host = MacProcessHost::new();
+    let directory = temp("late-reader");
+    for round in 0..3 {
+        let mut child = host.spawn(SpawnRequest::new("/bin/echo", [format!("answer {round}")], &directory)).await.unwrap();
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        // The runtime's one thread is held (not awaited, so its reactor never runs) until the drain after the exit is over.
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert_eq!(String::from_utf8_lossy(&read_all(stdout).await), format!("answer {round}\n"));
+        assert!(read_all(stderr).await.is_empty());
+        assert_eq!(child.wait().await.unwrap(), 0);
+        child.close().await.unwrap();
+    }
+    remove(&directory);
+}
+
 /// Swift `SetupPlanTests.swift:141 "controlCDuringTheWaitEndsOnlyTheWait"`, its process half: the child leads its own group as a
 /// terminal's foreground job does, so a Control-C (SIGINT to the group) reaches the script and its `sleep` alike; the script's trap
 /// ends only the wait, and it goes on to its next step and its end marker. (Swift renders the script with `SetupScript`; the Rust

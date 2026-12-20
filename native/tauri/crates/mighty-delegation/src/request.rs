@@ -124,6 +124,9 @@ pub enum DelegationReasonCode {
     AgentUnknown,
     /// The agent delegate named is not installed or not signed in on this PC, as the app last learnt it.
     AgentUnavailable,
+    /// MC-494: git did not answer in time while the caller's folder was checked; the folder may well be a repository (not_git is for
+    /// one that is not).
+    GitTimedOut,
 }
 
 delegation_names!(serde DelegationReasonCode {
@@ -155,6 +158,7 @@ delegation_names!(serde DelegationReasonCode {
     MergeHumanOnly => "merge_human_only",
     AgentUnknown => "agent_unknown",
     AgentUnavailable => "agent_unavailable",
+    GitTimedOut => "git_timed_out",
 });
 
 /// `DelegationCaller`: the pane a delegation call came from, as its run's pane token resolved it (M/AgentPaneMCPBinding.swift:20-41).
@@ -368,10 +372,10 @@ mod tests {
     use super::*;
     use crate::model::MergeKind;
 
-    /// Every reason code by its snake_case name, both ways, and nothing else (C#'s 28).
+    /// Every reason code by its snake_case name, both ways, and nothing else (C#'s 28 and MC-494's git_timed_out).
     #[test]
     fn the_reason_codes_go_by_their_snake_case_names() {
-        assert_eq!(DelegationReasonCode::ALL.len(), 28);
+        assert_eq!(DelegationReasonCode::ALL.len(), 29);
         for code in DelegationReasonCode::ALL {
             assert_eq!(DelegationReasonCode::parse(code.name()), Some(*code));
             assert!(code.name().bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{}", code.name());

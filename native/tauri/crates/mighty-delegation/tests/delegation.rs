@@ -206,7 +206,8 @@ fn reason_codes_records_on_the_wire_and_the_request_key() {
             "human_started",
             "merge_human_only",
             "agent_unknown",
-            "agent_unavailable"
+            "agent_unavailable",
+            "git_timed_out"
         ],
         "the reason codes are the ontology list in order"
     );

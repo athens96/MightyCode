@@ -15,12 +15,12 @@ Mac이나 Windows 컴퓨터 두 대의 Mighty Code를 이으면, 한쪽에서 �
 
 ## 웹에서 내 컴퓨터 사용하기 {#web}
 
-작업을 실행할 Mac이나 Windows PC에 Mighty Code 0.9.0 이상이 필요합니다. Mac에서는 Claude와 Codex, Windows에서는 Claude를 쓸 수 있습니다. 먼저 컴퓨터에서 사용할 에이전트에 로그인하세요.
+웹 서비스 주소는 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)입니다. 작업을 실행할 Mac이나 Windows PC에 Mighty Code 0.8.9 이상이 필요합니다. Mac에서는 Claude와 Codex, Windows에서는 Claude를 쓸 수 있습니다. 먼저 컴퓨터에서 사용할 에이전트에 로그인하세요.
 
 1. 앱에서 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}} 탭을 열고 {{ui:settings.web.toggle}} 스위치를 켭니다.
 2. {{ui:settings.web.new}} 아래에서 공개할 워크스페이스와 독립 봇을 고릅니다. 처음에는 {{ui:settings.web.read}} 권한만 있습니다. 필요한 경우에만 {{ui:settings.web.execute}} 또는 {{ui:settings.web.respond}} 권한을 추가하세요.
-3. 서비스 운영자가 알려 준 HTTPS 주소를 확인합니다. 앱의 {{ui:settings.web.origin}} 칸에 같은 주소를 넣고 {{ui:settings.web.account}} 단추를 누릅니다.
-4. 브라우저에서 같은 주소를 직접 열고 패스키로 로그인합니다. 처음 계정을 만들 때는 복구 코드를 안전한 곳에 따로 보관하세요.
+3. 앱의 {{ui:settings.web.origin}} 칸의 주소가 `https://mightycode.duckdns.org`인지 확인하고 {{ui:settings.web.account}} 단추를 누릅니다. 이 컴퓨터를 그 주소의 계정에 연결하는 단계입니다. 칸이 비어 있거나 다른 주소가 있으면 이 주소를 다시 입력하세요.
+4. 브라우저에서 [https://mightycode.duckdns.org](https://mightycode.duckdns.org) 주소를 직접 열고 패스키로 로그인합니다. 처음 계정을 만들 때는 복구 코드를 안전한 곳에 따로 보관하세요.
 5. 앱의 12자리 코드를 5분 안에 웹에 입력합니다. 컴퓨터 이름과 공개키 지문이 앱과 일치할 때만 연결을 확인하세요.
 6. 웹에서 컴퓨터를 선택합니다. 앱에 표시된 브라우저 이름과 공유 범위를 확인한 뒤 60초 안에 승인합니다. 새 브라우저마다 한 번씩 승인합니다.
 

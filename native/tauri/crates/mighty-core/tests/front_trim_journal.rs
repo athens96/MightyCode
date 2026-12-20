@@ -11,7 +11,7 @@ use std::sync::Arc;
 use common::temp_dir;
 use mighty_core::json::Wire;
 use mighty_core::locale::Locale;
-use mighty_core::model::{AgentRunTiming, AppSnapshot, LogEntry, RunSession, Workspace};
+use mighty_core::model::{AgentRunTiming, AppSnapshot, LogEntry, RunSession, SessionUsage, Workspace};
 use mighty_core::normalize::MAXIMUM_ENTRIES;
 use mighty_core::store::{self, BodyJournalOp, Store};
 use mighty_core::time::DateTimeOffset;
@@ -220,7 +220,7 @@ fn the_bytes_written_for_many_blocks_at_the_cap_are_about_the_blocks_themselves(
         "{appends} blocks at the cap: {written} bytes written ({rewrites} whole-file compactions, {index_writes} index writes); \
          before MC-449 at least {before_fix} bytes ({appends} whole-file writes of {body_size} bytes)"
     );
-    // The journal is compacted when it reaches its cap (128 lines or 512 KB), not at every block.
+    // The journal is compacted when it reaches its cap (128 lines or 1.5 MiB), not at every block.
     assert!(rewrites <= appends / 60, "{rewrites}");
     assert!(written * 20 < before_fix, "{written} vs {before_fix}");
     // Within the deferral, the index is written for its running pane's revision and time once, not at every save.
@@ -232,6 +232,30 @@ fn the_bytes_written_for_many_blocks_at_the_cap_are_about_the_blocks_themselves(
     assert_eq!(last.as_deref(), Some(format!("e{:05}", MAXIMUM_ENTRIES + appends - 1).as_str()));
     assert_eq!(reloaded.body_revision(PANE), store.body_revision(PANE));
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn usage(tokens: i64) -> SessionUsage {
+    SessionUsage {
+        provider: "claude".into(),
+        source: "claude-cli".into(),
+        token_scope: "session".into(),
+        model: None,
+        selected_model: None,
+        provider_session_id: None,
+        input_tokens: Some(tokens),
+        output_tokens: Some(tokens / 4),
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        reasoning_tokens: None,
+        total_tokens: None,
+        context_used_tokens: Some(tokens),
+        context_window_tokens: Some(200_000),
+        cost_usd: None,
+        cost_scope: None,
+        rate_limits: None,
+        rate_limits_updated_at: None,
+        updated_at: format!("2026-12-19T10:00:{:02}Z", tokens % 60),
+    }
 }
 
 #[test]
@@ -246,6 +270,15 @@ fn an_index_change_beyond_the_running_ticks_is_written_at_once() {
     let next = add_block(&store, MAXIMUM_ENTRIES + 1);
     store.save(&next).unwrap();
     assert_eq!(fs::read(&state).unwrap(), index);
+    // MC-491: so does its usage, new at each response of the run.
+    for (n, tokens) in [(0, 1_000), (1, 2_500)] {
+        let mut counted = store.snapshot.clone();
+        let p = RunSession { session_usage: Some(usage(tokens)), ..RunSession::clone(counted.session(PANE).unwrap()) };
+        counted.sessions = Some(vec![Arc::new(p)]);
+        store.save(&counted).unwrap();
+        assert_eq!(store.snapshot.session(PANE).unwrap().session_usage.as_ref().and_then(|u| u.input_tokens), Some(tokens), "{n}");
+        assert!(fs::read(&state).unwrap() == index, "the usage of save {n} waits too");
+    }
     // A new title is written at once, with the newest revision.
     let mut renamed = add_block(&store, MAXIMUM_ENTRIES + 2);
     let p = RunSession { title: Some("Renamed".into()), ..RunSession::clone(renamed.session(PANE).unwrap()) };
