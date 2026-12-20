@@ -1,9 +1,13 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
-import { date, w } from './i18n'
+import { flow } from './flowData'
+import { date, language, t, w } from './i18n'
 import { Failure, label, pathId, type Session } from './protocol'
 import { detail, page, stopped, submitted, type Detail, type Page } from './sessions'
 import { Back, Loading, Status, Text, literal, bytes, useRead, useTask, type Screen } from './ui'
+
+// The desktop's Mighty view, loaded the first time a flow is shown.
+const FlowView = lazy(() => import('./Flow'))
 
 type Props = { screen: Screen; session: Session; source: string; back: () => void }
 export function Conversation({ screen, session, source, back }: Props) {
@@ -11,6 +15,17 @@ export function Conversation({ screen, session, source, back }: Props) {
   const read = useRead(screen, path, session.revision, detail)
   const data = read.data?.session.id === session.id ? read.data : undefined
   const { view } = screen
+  // A computer that sends the flow shows it first; a pane it has none for (not an agent's) keeps the conversation.
+  const [mode, setMode] = useState<'flow' | 'chat'>('flow')
+  const [noFlow, setNoFlow] = useState<string>()
+  const offered = view.info.capabilities.includes('flow') && noFlow !== session.id
+  const flowRead = useRead(screen, offered && mode === 'flow' ? path + '/mighty' : undefined, session.revision, flow)
+  const gone = flowRead.error === 'gone'
+  useEffect(() => {
+    if (gone) setNoFlow(session.id)
+  }, [gone, session.id])
+  const shown = offered && !gone ? mode : 'chat'
+  const reply = flowRead.data?.session.id === session.id ? flowRead.data : undefined
   return (
     <article className="conversation">
       <header className="row strip">
@@ -21,15 +36,71 @@ export function Conversation({ screen, session, source, back }: Props) {
           </small>
           <h2>{session.title || session.provider}</h2>
         </div>
+        {offered && !gone && (
+          <div className="segmented" role="group" aria-label={w('viewSwitch')}>
+            {(['flow', 'chat'] as const).map((choice) => (
+              <button key={choice} type="button" aria-pressed={shown === choice} onClick={() => setMode(choice)}>
+                <Icon name={choice === 'flow' ? 'share-2' : 'message-square'} size={14} />
+                {w(choice === 'flow' ? 'flowView' : 'chatView')}
+              </button>
+            ))}
+          </div>
+        )}
         <Status session={session} />
       </header>
-      {data ? (
+      {shown === 'flow' ? (
+        <>
+          {data && <Notices screen={screen} data={data} />}
+          {reply ? (
+            <>
+              {reply.trimmed > 0 && (
+                <small className="trimmed">{t('flowTrimmed', { count: String(reply.trimmed) })}</small>
+              )}
+              <Suspense fallback={<Loading />}>
+                <FlowView paneId={session.id} reply={reply} language={language} key={session.id + '/' + view.epoch} />
+              </Suspense>
+            </>
+          ) : (
+            <Loading error={flowRead.error ?? (flowRead.data ? 'protocol' : undefined)} retry={flowRead.retry} />
+          )}
+        </>
+      ) : data ? (
         <Transcript screen={screen} path={path} data={data} key={view.refresh} />
       ) : (
         <Loading error={read.error ?? (read.data ? 'protocol' : undefined)} retry={read.retry} />
       )}
       <Composer screen={screen} session={data?.session} path={path} />
     </article>
+  )
+}
+
+/** What waits on the pane above either view: a request to answer, and a pane only the computer can show. */
+function Notices({ screen: { go }, data }: { screen: Screen; data: Detail }) {
+  return (
+    <>
+      {data.hostOnly && (
+        <p className="row attention">
+          <Icon name="monitor" />
+          {w('hostOnly')}
+        </p>
+      )}
+      {data.permissions.length > 0 && (
+        <div className="attention row spread">
+          <div className="grow">
+            <strong>
+              {w('asking')} · {data.permissions.length}
+            </strong>
+            <small>{data.permissions[0]?.title}</small>
+          </div>
+          <button
+            onClick={() => go({ section: 'inbox', sessionId: data.session.id, requestId: data.permissions[0]?.id })}
+          >
+            {w('viewRequest')}
+            <Icon name="chevron-right" />
+          </button>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -60,7 +131,7 @@ const Turns = memo(function Turns({ entries, provider }: { entries: Page['entrie
 })
 
 function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path: string }) {
-  const { view, desk, go } = screen
+  const { view, desk } = screen
   const [history, show] = useState(() => timeline(data.entries, data.hasOlder))
   const { entries, hasMore } = history
   const before = hasMore ? entries[0]?.id : undefined
@@ -100,28 +171,7 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
   }
   return (
     <>
-      {data.hostOnly && (
-        <p className="row attention">
-          <Icon name="monitor" />
-          {w('hostOnly')}
-        </p>
-      )}
-      {data.permissions.length > 0 && (
-        <div className="attention row spread">
-          <div className="grow">
-            <strong>
-              {w('asking')} · {data.permissions.length}
-            </strong>
-            <small>{data.permissions[0]?.title}</small>
-          </div>
-          <button
-            onClick={() => go({ section: 'inbox', sessionId: data.session.id, requestId: data.permissions[0]?.id })}
-          >
-            {w('viewRequest')}
-            <Icon name="chevron-right" />
-          </button>
-        </div>
-      )}
+      <Notices screen={screen} data={data} />
       <div
         ref={scroll}
         className="transcript"

@@ -7,7 +7,7 @@ import { hosts } from './hosts.mjs'
 import { browserLabels } from '../../native/windows/web/src/i18n/browser.ts'
 import korean from '../../locales/ko.json' with { type: 'json' }
 
-const { window, document, preload, load } = productionPage('ko-KR')
+const { window, document, preloads, load } = productionPage('ko-KR')
 const { default: events } = await import('@testing-library/user-event')
 const user = events.setup({ document, delay: null })
 const auth = await startAccounts()
@@ -44,7 +44,7 @@ try {
   const accounts = globalThis.fetch
   let leaked = false
   globalThis.fetch = (path, args) => {
-    if (path === preload) return Promise.resolve(new Response(null, { status: 200 }))
+    if (preloads.includes(path)) return Promise.resolve(new Response(null, { status: 200 }))
     if (args.body?.includes(work) || args.body?.includes(draft)) leaked = true
     return accounts(path, args)
   }

@@ -14,7 +14,7 @@ if (!language) {
   assert.ok(locales.includes(language))
   const catalogue = new URL('../../locales/' + language.split('-')[0] + '.json', import.meta.url)
   const words = browserLabels(JSON.parse(readFileSync(catalogue, 'utf8')))
-  const { window, document, preload, load } = productionPage(language)
+  const { window, document, preloads, load } = productionPage(language)
   const attempts = []
   let opened = 0
   Object.assign(globalThis, {
@@ -25,7 +25,7 @@ if (!language) {
       }
     },
     async fetch(path, args) {
-      if (path === preload) return new Response(null, { status: 200 })
+      if (preloads.includes(path)) return new Response(null, { status: 200 })
       attempts.push([path, args.method, args.credentials])
       return new Response(null, { status: 503 })
     },

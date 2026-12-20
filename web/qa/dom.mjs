@@ -17,7 +17,7 @@ export function productionPage(language) {
   assert.equal(scripts.length, 1)
   const entry = scripts[0].getAttribute('src')
   assert.match(entry, /^\/assets\/index-[\w-]+\.js$/)
-  const preload = document.querySelector('link[rel=modulepreload]')?.href
+  const preloads = Array.from(document.querySelectorAll('link[rel=modulepreload]'), (link) => link.href)
   Object.defineProperty(window.navigator, 'language', { value: language })
   Object.defineProperty(window.navigator, 'locks', { value: { request: (_name, task) => task() } })
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: window.navigator })
@@ -33,5 +33,5 @@ export function productionPage(language) {
     localStorage: window.localStorage,
     sessionStorage: window.sessionStorage,
   })
-  return { window, document, preload, load: () => import(pathToFileURL(resolve(output, entry.slice(1))).href) }
+  return { window, document, preloads, load: () => import(pathToFileURL(resolve(output, entry.slice(1))).href) }
 }
