@@ -1956,6 +1956,16 @@ impl PhoneDesk for Desk {
         let host = self.host().ok()?;
         Some(crate::phone_bots::web::read(&host, &Desk::snapshot_of(&host), scope))
     }
+    fn web_flow(&self) -> bool {
+        true
+    }
+    fn web_mighty(&self, id: &str, skip: usize) -> Option<Value> {
+        let host = self.host().ok()?;
+        if host.closing() {
+            return None;
+        }
+        crate::mighty::web_flow(&host, id, skip)
+    }
     fn web_bot_action(
         &self,
         scope: mighty_remote::web::Scope,

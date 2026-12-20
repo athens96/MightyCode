@@ -863,6 +863,15 @@ pub fn watch(host: &Host, pane: &str, links: Vec<Link>, lists: HashSet<String>, 
     lock(&entry.monitor).dashboard(links, host.locale)
 }
 
+/// MC-503: what the pane's dashboard last read, for the browser's copy of the diagram: no read starts or stops for it.
+pub fn peek(host: &Host, pane: &str, links: Vec<Link>) -> Dashboard {
+    let guard = lock(&STATE);
+    match guard.as_ref().and_then(|s| s.panes.get(pane)) {
+        Some(entry) => lock(&entry.monitor).dashboard(links, host.locale),
+        None => Dashboard::new(links, host.locale),
+    }
+}
+
 /// `WebMightyShown(false)`: the page no longer shows the pane's Mighty view — no more reads, and the one on its way stops.
 pub fn hidden(pane: &str) {
     if let Some(pane) = lock(&STATE).as_mut().and_then(|s| s.panes.get_mut(pane)) {

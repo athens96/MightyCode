@@ -122,12 +122,27 @@ pub fn older(host: &Host, view: &View, pane: &Arc<RunSession>) -> (Arc<Vec<Might
         let before = previous.as_ref().map_or(&[][..], |p| p.graph_runs());
         entry.state.follow(before, retained, pane.resume_id.as_deref(), pane.provider());
     }
+    shown(host, &entry.state, pane)
+}
+
+/// MC-503: what [`older`] gives the projection, read only for the browser's copy of the diagram: nothing followed or let go (the
+/// desktop page's own projection does that), and the block's words as they stand.
+pub fn peek(host: &Host, pane: &RunSession) -> (Arc<Vec<MightyGraphRun>>, Option<WebMightyHistory>) {
+    let history = of(host);
+    let panes = lock(&history.panes);
+    let fresh = SessionHistoryState::new();
+    shown(host, panes.get(pane.id()).map_or(&fresh, |entry| &entry.state), pane)
+}
+
+/// The loaded runs of `state` that attach above the pane's retained ones, and the history block's words while it shows.
+fn shown(host: &Host, state: &SessionHistoryState, pane: &RunSession) -> (Arc<Vec<MightyGraphRun>>, Option<WebMightyHistory>) {
+    let retained = pane.graph_runs();
     let first = retained.first().map(|r| r.id());
-    let connects = entry.state.connects(first, pane.resume_id.as_deref());
-    let runs = if connects { entry.state.runs.clone() } else { Arc::default() };
+    let connects = state.connects(first, pane.resume_id.as_deref());
+    let runs = if connects { state.runs.clone() } else { Arc::default() };
     let block = shows_history_block(pane.provider(), retained, pane.resume_id.as_deref()).then(|| {
         let fresh = SessionHistoryState::new();
-        let state = if connects { &entry.state } else { &fresh };
+        let state = if connects { state } else { &fresh };
         WebMightyHistory {
             text: state.block_text(runs.len(), &host.locale),
             acts: state.block_acts(),

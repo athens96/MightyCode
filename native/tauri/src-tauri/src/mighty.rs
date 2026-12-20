@@ -133,9 +133,54 @@ fn run_root_of(view: &View, pane: &RunSession) -> Option<String> {
     run.remote.is_none().then(|| run.path().to_string())
 }
 
+/// Who a projection is for. The desktop page's push follows the session record's older requests, starts the Ouroboros reads and asks
+/// for the custom agents; the browser's copy of the diagram (MC-503) only reads what those last gave the page, never moves the page's
+/// state, leaves out `skip` more of the oldest runs than the page's window does and never draws the desktop's draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Page,
+    Web { skip: usize },
+}
+
+/// A projection and what it drew: the pane as projected (its window; for the browser, without its draft) and how many runs the
+/// browser's copy left out beyond the page's window.
+struct Projected {
+    model: MightyProjection,
+    pane: Arc<RunSession>,
+    trimmed: usize,
+}
+
 /// `WebMightyModel(session)`: the pane's projection with what this host has of its sources.
 fn projection(host: &Arc<Host>, view: &mut View, pane: &Arc<RunSession>) -> Option<MightyProjection> {
     let id = pane.id().to_string();
+    // The pane view's state is lent to the projection, which reads the rest of the view, and put back.
+    let mut state = std::mem::take(&mut view.panes.get_mut(&id)?.mighty);
+    let projected = project_for(host, view, pane, &mut state, Reader::Page);
+    if let Some(ui) = view.panes.get_mut(&id) {
+        ui.mighty = state;
+    }
+    Some(projected.model)
+}
+
+/// MC-503: an agent pane's diagram for the browser, `{session, mighty, trimmed}` (mighty-remote's `flow_model`), projected from a copy
+/// of the desktop's view state (a pane the desktop never showed: a fresh one), so the browser sees the blocks the desktop opened and
+/// the desktop's state never moves. None: no such agent pane.
+pub fn web_flow(host: &Arc<Host>, id: &str, skip: usize) -> Option<Value> {
+    // A pane whose body is still on disk is read first, as the phone's routes read it.
+    crate::bodies::ensure(host, &[id]);
+    let projected = {
+        let view = host.view();
+        let pane = view.snapshot.session(id).filter(|p| p.kind() == "claude").cloned()?;
+        let mut state = view.panes.get(id).map(|ui| ui.mighty.clone()).unwrap_or_default();
+        project_for(host, &view, &pane, &mut state, Reader::Web { skip })
+    };
+    Some(mighty_remote::phone::router::flow_model(&projected.pane, &projected.model, projected.trimmed))
+}
+
+/// The projection of `pane` over `state` for `reader`, with the view locked by the caller.
+fn project_for(host: &Arc<Host>, view: &View, pane: &Arc<RunSession>, state: &mut MightyPane, reader: Reader) -> Projected {
+    let id = pane.id().to_string();
+    let web = reader != Reader::Page;
     let root = root_of(view, pane);
     let requests = panes::requests(host, &id);
     let styled_cards = crate::styles::card_flags(pane).0;
@@ -147,17 +192,29 @@ fn projection(host: &Arc<Host>, view: &mut View, pane: &Arc<RunSession>) -> Opti
     let tails = crate::tails::output_for(&id);
     let locator = locate;
     // The session record's older requests and the history block's words (history.rs, C# `GraphHistoryRuns`).
-    let start = view.bridge.graph_start(pane);
+    let page_start = view.bridge.graph_start(pane);
+    let start = match reader {
+        Reader::Page => page_start,
+        Reader::Web { skip } => web_start(page_start, skip, pane.graph_runs().len()),
+    };
     let window;
     // The requests the window leaves out still count: the first one shown keeps its number in the whole pane.
     let earlier_requests = pane.graph_runs()[..start].iter().filter(|r| !r.is_notice()).count();
-    let (pane, older, history) = if start > 0 {
-        window = Arc::new(pane.with_windows(0, start));
-        (
-            &window,
-            Arc::default(),
-            Some(mighty_graph::view::WebMightyHistory { text: host.locale.get("graph.history.load"), acts: true, phase: "window".into() }),
-        )
+    let (pane, older, history) = if start > 0 || web {
+        let mut shown = pane.with_windows(0, start);
+        if web {
+            shown.draft = None;
+        }
+        window = Arc::new(shown);
+        if start > 0 {
+            // The browser cannot load the older requests: its history block only says they are there.
+            let history =
+                mighty_graph::view::WebMightyHistory { text: host.locale.get("graph.history.load"), acts: !web, phase: "window".into() };
+            (&window, Arc::default(), Some(history))
+        } else {
+            let (older, history) = crate::history::peek(host, pane);
+            (&window, older, history)
+        }
     } else {
         let (older, history) = crate::history::older(host, view, pane);
         (pane, older, history)
@@ -166,24 +223,23 @@ fn projection(host: &Arc<Host>, view: &mut View, pane: &Arc<RunSession>) -> Opti
     let shown = mighty_graph::support::shown_runs(&runs, &host.locale);
     let run_root = run_root_of(view, pane);
     let alive = |pane: &str| view.snapshot.session(pane).is_some();
-    let definitions = definitions_for(&PAGE_DEFINITIONS, host, &id, &shown, run_root.as_deref(), alive, |host, pane| {
-        host.view().mighty.dirty(pane);
-    });
+    let definitions = if web {
+        PAGE_DEFINITIONS.peek(&id)
+    } else {
+        definitions_for(&PAGE_DEFINITIONS, host, &id, &shown, run_root.as_deref(), alive, |host, pane| {
+            host.view().mighty.dirty(pane);
+        })
+    };
     // `OuroborosExecutionLinks.Extract(retained)`: read only in the diagram presentation, the AC lists of the opened blocks (ouroboros.rs).
     let links = ouroboros_execution::extract(pane.graph_runs());
     let executions: Vec<(String, String)> = links.iter().map(|l| (l.run_id.clone(), l.key())).collect();
-    let lists: HashSet<String> = match view.panes.get(&id) {
-        Some(ui) => links
-            .iter()
-            .filter(|l| {
-                ui.mighty.expanded.contains(&mighty_core::graph::node_id(&l.run_id, &format!("{}{}", layout::EXECUTION_SUFFIX, l.key())))
-            })
-            .map(|l| l.key())
-            .collect(),
-        None => HashSet::new(),
-    };
+    let lists: HashSet<String> = links
+        .iter()
+        .filter(|l| state.expanded.contains(&mighty_core::graph::node_id(&l.run_id, &format!("{}{}", layout::EXECUTION_SUFFIX, l.key()))))
+        .map(|l| l.key())
+        .collect();
     let diagram = mighty_graph::timeline::mode(pane) == "diagram";
-    let dashboard = crate::ouroboros::watch(host, &id, links, lists, diagram);
+    let dashboard = if web { crate::ouroboros::peek(host, &id, links) } else { crate::ouroboros::watch(host, &id, links, lists, diagram) };
     // The pane's guided style (styles.rs, W9-D: C# `activeStyle`, `GuidedPhase`, `EffectivePhase`, `RequestPrefix`).
     let styled = crate::styles::source(host, pane);
     let prefix = |input: &str| styled.as_ref().and_then(|s| s.request_prefix(input));
@@ -208,8 +264,13 @@ fn projection(host: &Arc<Host>, view: &mut View, pane: &Arc<RunSession>) -> Opti
         zone: None,
         earlier_requests,
     };
-    let ui = view.panes.get_mut(&id)?;
-    Some(project(pane, &mut ui.mighty, &sources, &host.locale))
+    let model = project(pane, state, &sources, &host.locale);
+    Projected { model, pane: pane.clone(), trimmed: start - page_start }
+}
+
+/// The first of `runs` runs the browser's copy draws: `skip` past the page's window, never before it, and the newest run always.
+fn web_start(page_start: usize, skip: usize, runs: usize) -> usize {
+    page_start.max(page_start.saturating_add(skip).min(runs.saturating_sub(1)))
 }
 
 /// One 120 ms tick of the Mighty pushes (C# `FlushWebMighty`).
@@ -420,4 +481,18 @@ pub fn register(methods: &mut Registry) {
         }
         Ok(Value::Null)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::web_start;
+
+    #[test]
+    fn the_browsers_window_starts_past_the_pages_and_keeps_the_newest_run() {
+        assert_eq!(web_start(0, 0, 5), 0, "the page's window as it is");
+        assert_eq!(web_start(2, 0, 40), 2, "never more than the page draws");
+        assert_eq!(web_start(2, 3, 40), 5);
+        assert_eq!(web_start(2, 100, 40), 39, "the newest run stays");
+        assert_eq!(web_start(0, 4, 0), 0, "a pane without runs");
+    }
 }
