@@ -7,11 +7,23 @@ use crate::web::{Intent, Scope, Target};
 mod loops;
 pub(super) use loops::loop_list;
 
+/// While the host signals nothing, a browser's state is still read this often: a bot, loop or approval can change without a run event.
+const QUIET_PASS: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct Watch {
+    seen: u64,
+    at: Option<std::time::Instant>,
+}
+
 #[derive(Clone)]
 pub struct WebRouter {
     router: Router,
+    // The host's own router, whose count of moves tells when a pass can find something.
+    source: Arc<Inner>,
     scope: Scope,
     draft: Arc<Mutex<Option<loops::Draft>>>,
+    watch: Arc<Mutex<Watch>>,
 }
 
 fn denied() -> MobileError {
@@ -43,7 +55,13 @@ impl WebRouter {
     pub fn new(source: &Router, scope: Scope) -> Self {
         let inner = &source.inner;
         let options = RouterOptions::new(inner.options.uploads.clone(), inner.options.platform);
-        Self { router: Router::build(inner.desk.clone(), options, Some(scope.clone())), scope, draft: Default::default() }
+        Self {
+            router: Router::build(inner.desk.clone(), options, Some(scope.clone())),
+            source: inner.clone(),
+            scope,
+            draft: Default::default(),
+            watch: Default::default(),
+        }
     }
 
     fn agents(&self) -> Vec<String> {
@@ -117,12 +135,23 @@ impl WebRouter {
         Ok(intent)
     }
 
-    /// A scoped state revision, never another device's session id or revision.
+    /// A scoped state revision, never another device's session id or revision. A full pass (every pane's summary, the bots and
+    /// the loops) runs when the host's router saw something move, after this connection's own action, or every [`QUIET_PASS`].
     pub fn observe(&self) -> Option<i64> {
         if !self.scope.read {
             return None;
         }
-        self.router.changed();
+        // The host's own pass is cheap unless its change hook marked something since the last one (its tick may have run it).
+        let _ = self.source.observe();
+        let epoch = self.source.moves.load(Ordering::SeqCst);
+        {
+            let mut watch = self.watch.lock().unwrap_or_else(|p| p.into_inner());
+            if watch.seen != epoch || watch.at.is_none_or(|at| at.elapsed() >= QUIET_PASS) {
+                watch.seen = epoch;
+                watch.at = Some(std::time::Instant::now());
+                self.router.changed();
+            }
+        }
         self.router.observe();
         self.router.take_notifications().into_iter().find(|(s, _)| s == "state").map(|(_, v)| v)
     }
