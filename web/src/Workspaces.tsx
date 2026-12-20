@@ -4,7 +4,7 @@ import { Conversation } from './Conversation'
 import { date, w, t } from './i18n'
 import { label, pathId, type State } from './protocol'
 import { created } from './sessions'
-import { Back, Empty, Status, useDraft, useTask, type Screen } from './ui'
+import { Back, Empty, Listing, Status, useDraft, useTask, type Screen } from './ui'
 
 type Workspace = State['workspaces'][number]
 function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Workspace; back: () => void }) {
@@ -137,7 +137,7 @@ export function Workspaces({ screen }: { screen: Screen }) {
     )
   return (
     <div className={'split' + (active ? ' active' : '')}>
-      <aside className="listing stack">
+      <Listing>
         <h2>{t('sidebar.workspacesHeader')}</h2>
         <input
           ref={searchBox}
@@ -189,7 +189,7 @@ export function Workspaces({ screen }: { screen: Screen }) {
           </section>
         ))}
         {!view.info.access.execute && <small>{w('lockedHelp')}</small>}
-      </aside>
+      </Listing>
       <div
         className="detail"
         ref={detail}

@@ -4,7 +4,7 @@ import { original, result, useBots, type Bot, type BotApproval, type Bots as Bot
 import { Conversation } from './Conversation'
 import { date, t, w, type Word } from './i18n'
 import { Failure, label, pathId } from './protocol'
-import { Back, Empty, Loading, Text, literal, useRead, useTask, type Screen } from './ui'
+import { Back, Empty, Listing, Loading, Text, literal, useRead, useTask, type Screen } from './ui'
 
 const states = { needsYou: 'waiting', working: 'running', asleep: 'asleep', idle: 'idle' } as const
 const outcomes = { failed: 'error', report: 'report', needs: 'needs', ok: 'reportOk' } as const
@@ -27,7 +27,7 @@ export function Bots({ screen }: { screen: Screen }) {
     )
   return (
     <div className={'split' + (id ? ' active' : '')}>
-      <aside className="listing stack">
+      <Listing>
         <h2>{t('phone.tabs.bots')}</h2>
         {paused && <small>{w('pausedBots')}</small>}
         {(['workspace', 'independent'] as const).map((kind) => {
@@ -53,7 +53,7 @@ export function Bots({ screen }: { screen: Screen }) {
             </section>
           )
         })}
-      </aside>
+      </Listing>
       <div className="detail">
         {!selected ? (
           <Empty icon="bot" title={w(id ? 'gone' : 'selectBot')}>

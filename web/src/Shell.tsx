@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import logo from '../../native/windows/web/src/assets/app-icon.png'
 import { date, t, w } from './i18n'
 import { label, type Computer } from './protocol'
-import type { Route, Screen } from './ui'
+import { ListFold, type Route, type Screen } from './ui'
 import type { Connected, Desk } from './desk'
 
 declare const __WEB_BUILD__: string
@@ -161,37 +161,67 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
     [desk, serverId],
   )
   const { section } = route
+  // The menu and the list fold apart from each other; a folded menu keeps its icons (MC-504).
+  const [menu, toggleMenu] = useFold(desk, 'menu')
+  const [list, toggleList] = useFold(desk, 'list')
+  const fold = useMemo(() => ({ folded: list, toggle: toggleList }), [list, toggleList])
+  const menuName = w(menu ? 'expandMenu' : 'collapseMenu')
   return (
-    <main className="frame">
+    <main className={'frame' + (menu ? ' menu-folded' : '') + (list ? ' list-folded' : '')}>
       <nav aria-label={w('nav')}>
+        <button
+          className="plain iconBtn fold"
+          aria-expanded={!menu}
+          aria-label={menuName}
+          title={menuName}
+          onClick={toggleMenu}
+        >
+          <Icon name="panel-left" size={18} />
+        </button>
         {Object.entries(sections).map(([key, item]) => (
           <button
             key={key}
             aria-current={key === section ? 'page' : undefined}
+            aria-label={menu ? item.title : undefined}
+            title={menu ? item.title : undefined}
             className="plain"
             onClick={() => {
               if (key === 'workspaces' || key === 'bots' || key === 'loops' || key === 'inbox') go({ section: key })
             }}
           >
             <Icon name={item.icon} size={18} />
-            {item.title}
+            <span className="label">{item.title}</span>
           </button>
         ))}
         <div className="spacer" />
         {!view.info.access.execute && !view.info.access.respond && <small>{w('viewOnly')}</small>}
-        <button className="plain" onClick={() => void desk.refresh()} aria-label={w('refresh')}>
+        <button
+          className="plain"
+          onClick={() => void desk.refresh()}
+          aria-label={w('refresh')}
+          title={menu ? w('refresh') : undefined}
+        >
           <Icon name="rotate-ccw" />
-          {w('refresh')}
+          <span className="label">{w('refresh')}</span>
         </button>
       </nav>
       <div className="page">
         <ReceiptList view={view} desk={desk} go={go} />
         <section key={section} className="screen">
-          {content({ view, desk, route, go })}
+          <ListFold.Provider value={fold}>{content({ view, desk, route, go })}</ListFold.Provider>
         </section>
       </div>
     </main>
   )
+}
+
+function useFold(desk: Desk, column: keyof Desk['folded']) {
+  const [folded, show] = useState(() => desk.folded[column])
+  const toggle = useCallback(() => {
+    desk.folded[column] = !desk.folded[column]
+    show(desk.folded[column])
+  }, [desk, column])
+  return [folded, toggle] as const
 }
 
 function ReceiptList({ desk, view, go }: Pick<Screen, 'view' | 'desk' | 'go'>) {

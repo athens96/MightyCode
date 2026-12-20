@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { z } from 'zod'
 import { Icon, type IconName } from '../../native/windows/web/src/icons/Icon'
 import { t, w, type Word } from './i18n'
@@ -11,6 +11,21 @@ export type Route =
   | { section: 'loops'; id?: string; create?: boolean }
   | { section: 'inbox'; sessionId?: string; requestId?: string; approvalId?: string; reportId?: string }
 export type Screen = { view: Connected; desk: Desk; route: Route; go: (route: Route) => void }
+
+// The list column of every section folds to a strip with one button, apart from the menu (MC-504).
+export const ListFold = createContext({ folded: false, toggle() {} })
+export function Listing({ children }: { children: ReactNode }) {
+  const { folded, toggle } = useContext(ListFold)
+  const name = w(folded ? 'expandList' : 'collapseList')
+  return (
+    <aside className="listing stack">
+      <button className="plain iconBtn fold" aria-expanded={!folded} aria-label={name} title={name} onClick={toggle}>
+        <Icon name="panel-left" size={18} />
+      </button>
+      {children}
+    </aside>
+  )
+}
 
 type Loaded<T> = { key: string; version: string; data?: T; error?: Problem }
 // Reads are scoped to the selected computer, the requested resource, and its revision.

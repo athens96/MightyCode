@@ -6,7 +6,7 @@ import { date, t, w } from './i18n'
 import { loopReason, loopStatus, useLoops, type Loop } from './loopData'
 import { pathId, type Session } from './protocol'
 import { detail } from './sessions'
-import { Back, Empty, Loading, Status, Text, useRead, type Route, type Screen } from './ui'
+import { Back, Empty, Listing, Loading, Status, Text, useRead, type Route, type Screen } from './ui'
 
 type Result = { key: string; at: string; title: string; source: string; summary?: string; route: Route }
 const pending = (s: Session) => s.pendingPermissions + s.pendingQuestions + Number(s.hostOnly ?? false)
@@ -73,7 +73,7 @@ export function Inbox({ screen }: { screen: Screen }) {
   const count = waiting.reduce((n, s) => n + pending(s), approvals.length)
   return (
     <div className={'split' + (active ? ' active' : '')}>
-      <aside className="stack listing">
+      <Listing>
         <h2>
           {w('inboxPending')} · {count}
         </h2>
@@ -129,7 +129,7 @@ export function Inbox({ screen }: { screen: Screen }) {
           </button>
         ))}
         {!results.length && <small>{w('noResults')}</small>}
-      </aside>
+      </Listing>
       <div className="detail">
         {!active ? (
           <Empty icon="bell" title={w('inboxPick')}>

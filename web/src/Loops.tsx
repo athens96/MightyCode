@@ -3,7 +3,7 @@ import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { date, language, t, w } from './i18n'
 import { draft, loop, loopReason, loopStatus, rounds, useLoops, type Draft, type Loop, type Round } from './loopData'
 import { Failure, label, pathId } from './protocol'
-import { Back, bytes, Empty, Loading, Text, literal, useTask, useRead, type Screen } from './ui'
+import { Back, bytes, Empty, Listing, Loading, Text, literal, useTask, useRead, type Screen } from './ui'
 
 export function Loops({ screen }: { screen: Screen }) {
   const read = useLoops(screen)
@@ -27,7 +27,7 @@ export function Loops({ screen }: { screen: Screen }) {
   const back = () => go({ section: 'loops' })
   return (
     <div className={'split' + (id || create ? ' active' : '')}>
-      <aside className="listing stack">
+      <Listing>
         <div className="row spread">
           <h2>{t('loop.ui.tab')}</h2>
           <button disabled={!!locked} onClick={() => go({ section: 'loops', create: true })}>
@@ -53,7 +53,7 @@ export function Loops({ screen }: { screen: Screen }) {
           </button>
         ))}
         {!rows.length && <small>{t('loop.ui.remote.empty')}</small>}
-      </aside>
+      </Listing>
       <div className="detail">
         {create && !locked ? (
           <Create screen={screen} back={back} />

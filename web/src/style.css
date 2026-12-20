@@ -462,6 +462,69 @@ details[open] > summary {
 .listing > * {
   min-width: 0;
 }
+/* MC-504: the menu and the list fold apart from each other, on wide screens only. */
+.fold {
+  color: var(--muted);
+}
+nav > .fold {
+  align-self: flex-end;
+}
+.listing {
+  position: relative;
+}
+.listing > .fold {
+  position: absolute;
+  top: 1rem;
+  right: 0.6rem;
+}
+.listing > .fold + * {
+  margin-right: 2.6rem;
+}
+@media (min-width: 841px) {
+  .frame.menu-folded {
+    grid-template-columns: 3.9rem minmax(0, 1fr);
+  }
+  .menu-folded nav {
+    padding-inline: 0.45rem;
+  }
+  .menu-folded nav button {
+    justify-content: center;
+  }
+  .menu-folded nav > .fold {
+    align-self: stretch;
+  }
+  .menu-folded nav .label,
+  .menu-folded nav small {
+    display: none;
+  }
+}
+@media (min-width: 1001px) {
+  .list-folded .split {
+    grid-template-columns: 3.1rem minmax(0, 1fr);
+  }
+  .list-folded .listing {
+    padding: 1rem 0.3rem;
+  }
+  .list-folded .listing > .fold {
+    position: static;
+  }
+  .list-folded .listing > :not(.fold) {
+    display: none;
+  }
+}
+@media (max-width: 1000px) {
+  .listing > .fold {
+    display: none;
+  }
+  .listing > .fold + * {
+    margin-right: 0;
+  }
+}
+@media (max-width: 840px) {
+  nav > .fold {
+    display: none;
+  }
+}
 .listing h2 {
   padding-inline: 0.35rem;
 }

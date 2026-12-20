@@ -48,6 +48,8 @@ export class Desk {
   // Memory only: they end with the tab or the account.
   readonly drafts = new Map<string, Draft>()
   readonly routes = new Map<string, Route>()
+  // Which left columns are folded, for every computer in this tab (MC-504). Not in web storage.
+  readonly folded = { menu: false, list: false }
   constructor(private connect: Connect) {}
   forget = () => {
     this.drafts.clear()
