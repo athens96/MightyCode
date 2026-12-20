@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { KeyObject } from 'node:crypto'
+import { isIPv4, isIPv6 } from 'node:net'
 import { z } from 'zod'
 import { Devices, linkCode } from './devices.ts'
 import { Passkeys } from './passkeys.ts'
@@ -67,7 +68,38 @@ export class Attempts {
     this.entries.set(key, { count: 1, end: now + minute })
   }
 }
+/**
+ * The client a rate limit or a pending-flow cap counts. One IPv6 client usually holds a whole /64, so it counts by its
+ * /64 prefix; an IPv4 address (also when IPv4-mapped) counts by itself. Anything else is kept as it is.
+ */
+export function clientKey(address: string) {
+  const bare = address.split('%')[0] ?? ''
+  if (isIPv4(bare)) return bare
+  if (!isIPv6(bare)) return address
+  let text = bare.toLowerCase()
+  const dotted = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text)
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(1).map(Number) as [number, number, number, number]
+    text = text.slice(0, dotted.index) + ((a << 8) | b).toString(16) + ':' + ((c << 8) | d).toString(16)
+  }
+  const [head = '', tail] = text.split('::')
+  const front = head ? head.split(':') : []
+  const back = tail ? tail.split(':') : []
+  const groups =
+    tail === undefined ? front : [...front, ...Array<string>(8 - front.length - back.length).fill('0'), ...back]
+  const words = groups.map((group) => parseInt(group, 16))
+  const word = (i: number) => words[i] ?? 0
+  if (words.slice(0, 5).every((w) => w === 0) && word(5) === 0xffff)
+    return [word(6) >> 8, word(6) & 255, word(7) >> 8, word(7) & 255].join('.')
+  return words
+    .slice(0, 4)
+    .map((w) => w.toString(16))
+    .join(':') + '::/64'
+}
+
 const flag = z.enum(['0', '1']).optional()
+const given = (value: string | undefined) => (value === '' ? undefined : value)
+const loopback = new Set(['127.0.0.1', '::1', 'localhost'])
 /**
  * Where the server listens and whether it trusts the proxy's `X-Real-IP` as the client address:
  * - `MC_TRUST_PROXY=1`: a reverse proxy on the same machine (nginx) sets `X-Real-IP`.
@@ -78,10 +110,16 @@ const flag = z.enum(['0', '1']).optional()
  * Without either flag `X-Real-IP` is ignored and the socket address is the client address.
  */
 export function listening(env: Record<string, string | undefined>) {
-  const caddy = flag.parse(env.MC_BEHIND_CADDY) === '1'
-  const trustProxy = caddy || flag.parse(env.MC_TRUST_PROXY) === '1'
-  const port = z.coerce.number().int().min(0).max(65535).parse(env.PORT ?? 8080)
-  return { host: env.HOST || (caddy ? '0.0.0.0' : '127.0.0.1'), port, trustProxy }
+  const caddy = flag.parse(given(env.MC_BEHIND_CADDY)) === '1'
+  const trustProxy = caddy || flag.parse(given(env.MC_TRUST_PROXY)) === '1'
+  const text = env.PORT ?? '8080'
+  const port = Number(text)
+  if (!/^[0-9]{1,5}$/.test(text) || port < 1 || port > 65535) throw new Error('PORT must be a number from 1 to 65535')
+  const host = given(env.HOST) ?? (caddy ? '0.0.0.0' : '127.0.0.1')
+  // Anyone who can reach a socket that trusts X-Real-IP could pick their own address.
+  if (trustProxy && !caddy && !loopback.has(host))
+    throw new Error('MC_TRUST_PROXY=1 needs HOST=127.0.0.1, ::1 or localhost behind a proxy on the same machine')
+  return { host, port, trustProxy }
 }
 const empty = z.strictObject({})
 const machine = z.strictObject({ serverId })
@@ -145,7 +183,8 @@ export function accountServer({
     if (typeof address !== 'string') throw new Refusal(400)
     const now = store.now()
     const limited = loginRoutes.has(path)
-    limiter.take(digest(address) + (limited ? 'login' : 'other'), limited ? 20 : 240, now)
+    const client = digest(clientKey(address))
+    limiter.take(client + (limited ? 'login' : 'other'), limited ? 20 : 240, now)
     if (pruned + minute < now) {
       store.prune()
       pruned = now
@@ -179,8 +218,8 @@ export function accountServer({
         if (!code) empty.parse(input)
         const { ticket, options } =
           path === 'login/options'
-            ? await passkeys.beginLogin(digest(address))
-            : await passkeys.beginRegistration(code, digest(address))
+            ? await passkeys.beginLogin(client)
+            : await passkeys.beginRegistration(code, client)
         res.setHeader('Set-Cookie', cookie('flow', ticket, 5 * minute))
         return options
       }

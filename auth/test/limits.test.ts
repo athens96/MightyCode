@@ -7,7 +7,7 @@ import { authenticator } from './passkey.ts'
 
 const origin = 'https://studio.example.test'
 
-test('a few addresses opening login flows lock out neither a new address nor a flow in progress (MC-500)', async (t) => {
+test('a few addresses opening login flows block neither a new address nor a flow in progress (MC-500)', async (t) => {
   const db = new Store(':memory:')
   t.after(() => db.db.close())
   const passkeys = new Passkeys(db, origin)

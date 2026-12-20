@@ -49,7 +49,7 @@ export const browser = z.strictObject({
   signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
 })
 const hostColumns = 'serverId, name, platform, publicKey'
-function withFingerprint(row: Record<string, unknown>) {
+function withFingerprint<T extends Record<string, unknown>>(row: T) {
   return { ...row, fingerprint: digest(Buffer.from(z.string().parse(row.publicKey), 'base64')) }
 }
 function publicPoint(privateKey: KeyObject) {
@@ -146,11 +146,18 @@ export class Devices {
     if (!row) throw new Refusal(404)
     return withFingerprint(row)
   }
+  private refuseOtherKey(account: string, machine: string, publicKey: string) {
+    const current = this.store.one('SELECT publicKey FROM hosts WHERE account=? AND serverId=?', account, machine)
+    if (current && current.publicKey !== publicKey) throw new Refusal(409)
+  }
   confirm(session: Session, code: string, expected: string) {
     const db = this.store
     db.transaction(() => {
       const hash = digest(code)
-      if (this.inspect(code).fingerprint !== expected) throw new Refusal(409)
+      const pending = this.inspect(code)
+      if (pending.fingerprint !== expected) throw new Refusal(409)
+      // A code for a computer this account already has, under another key, is someone else's (MC-469).
+      this.refuseOtherKey(session.account, z.string().parse(pending.serverId), z.string().parse(pending.publicKey))
       if (
         !db.run(
           `UPDATE linking SET account=? WHERE codeHash=? AND expires>? AND account IS NULL`,
@@ -167,7 +174,7 @@ export class Devices {
     const db = this.store
     return db.transaction(() => {
       const row = db.one(
-        'SELECT account,serverId FROM linking WHERE attempt=? AND secretHash=? AND expires>?',
+        'SELECT account,serverId,publicKey FROM linking WHERE attempt=? AND secretHash=? AND expires>?',
         attempt,
         secretHash,
         db.now(),
@@ -176,6 +183,8 @@ export class Devices {
       if (!row.account) return { pending: true }
       const machine = serverId.parse(row.serverId),
         account = id.parse(row.account)
+      // The account may have linked the real computer since the code was confirmed.
+      this.refuseOtherKey(account, machine, z.string().parse(row.publicKey))
       // The same computer (its secret) replaces a link it lost track of, say an unlink whose reply never came,
       // and an account keeps one entry per computer.
       for (const old of db.all(

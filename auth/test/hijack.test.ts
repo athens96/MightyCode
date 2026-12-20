@@ -149,3 +149,27 @@ test('a database from before 0.8.9 keeps its computers and takes one entry per a
     db.db.close()
   }
 })
+
+test('a code made with the owner’s serverId and another key cannot replace the owner’s computer (MC-469)', (t) => {
+  const { devices, account } = fixture(t)
+  const owner = account()
+  const real = computer()
+  const secret = digest(random())
+  const linked = begin(devices, real, secret)
+  devices.confirm(owner, linked.code, devices.inspect(linked.code).fingerprint)
+  devices.poll(linked.attempt, secret)
+  // The attacker sends the owner a code for the owner's serverId under the attacker's key.
+  const other = computer()
+  const phishing = { ...other, machine: { ...other.machine, serverId: real.machine.serverId } }
+  const attackerSecret = digest(random())
+  const bait = begin(devices, phishing, attackerSecret)
+  assert.throws(() => devices.confirm(owner, bait.code, devices.inspect(bait.code).fingerprint), { status: 409 })
+  assert.deepEqual(devices.poll(bait.attempt, attackerSecret), { pending: true })
+  assert.deepEqual(keys(devices.profile(owner).computers), [real.machine.publicKey])
+  assert.equal(accountOf(devices.sync(real.machine.serverId, secret, false)), owner.account)
+  // The same computer with the same key still links again into the same account.
+  const again = begin(devices, real, secret)
+  devices.confirm(owner, again.code, devices.inspect(again.code).fingerprint)
+  assert.equal(accountOf(devices.poll(again.attempt, secret)), owner.account)
+  assert.deepEqual(keys(devices.profile(owner).computers), [real.machine.publicKey])
+})
