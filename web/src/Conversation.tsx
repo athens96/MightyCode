@@ -109,10 +109,19 @@ function Settings({ screen, path, settings, session }: { screen: Screen; path: s
   const running = session.status === 'running'
   // A pane in full access stays the desktop's to change, whatever an older host says about `editable`.
   const fullAccess = settings.permissionMode === 'fullAccess'
+  // A 409 means the pane started working (or changed on the desktop) before this view caught up: say so, not "gone".
+  const [busyPane, setBusyPane] = useState(false)
   const locked = task.busy || running || fullAccess || !settings.editable
   const change = (input: { model: string } | { permissionMode: string }) =>
     void task.run(async () => {
-      await desk.command(view, path + '/settings', input)
+      setBusyPane(false)
+      try {
+        await desk.command(view, path + '/settings', input)
+      } catch (error) {
+        if (!(error instanceof Failure && error.status === 409)) throw error
+        setBusyPane(true)
+        return
+      }
       return 'settingsChanged'
     })
   const choices = (list: PaneSettings['options']['models'], current: string) => (
@@ -147,7 +156,9 @@ function Settings({ screen, path, settings, session }: { screen: Screen; path: s
           {choices(settings.options.permissionModes, settings.permissionMode)}
         </select>
       </label>
-      {!fullAccess && (running || !settings.editable) && <small>{w('settingsWhileRunning')}</small>}
+      {!fullAccess && (running || !settings.editable || busyPane) && (
+        <small role={busyPane ? 'alert' : undefined}>{w('settingsWhileRunning')}</small>
+      )}
       {task.notice}
     </section>
   )

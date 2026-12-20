@@ -3,6 +3,7 @@ import { afterEach, expect, test } from 'vitest'
 import { cleanup, screen, within } from '@testing-library/react'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { w } from '../src/i18n'
+import { Failure } from '../src/protocol'
 import { openDesk } from './render'
 
 afterEach(cleanup)
@@ -93,4 +94,22 @@ test('an idle pane in full access keeps its pickers shut even when the host mark
   expect(permission.selectedOptions[0]?.textContent).toBe(w('fullAccessDesktop'))
   expect(within(group).queryByText(w('settingsWhileRunning'))).toBeNull()
   expect(posts).toEqual([])
+})
+
+test('a pane that started working before the view caught up says to wait, not that it is gone', async () => {
+  const posts: { path: string; body: unknown }[] = []
+  const refusing = (h: unknown, method: string, path: string, body: unknown) => {
+    if (method === 'POST') {
+      posts.push({ path, body })
+      throw new Failure('gone', 409)
+    }
+    return host(posts)(h, method, path, body)
+  }
+  const { user } = await openDesk(refusing, grant)
+  await user.click(screen.getByText(session.title))
+  const group = await screen.findByRole('region', { name: w('paneSettings') })
+  await user.selectOptions(within(group).getByLabelText(w('model')), 'gpt-5-mini')
+  expect(await within(group).findByRole('alert')).toHaveProperty('textContent', w('settingsWhileRunning'))
+  expect(within(group).queryByText(w('gone'))).toBeNull()
+  expect(posts).toHaveLength(1)
 })
