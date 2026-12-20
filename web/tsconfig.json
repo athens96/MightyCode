@@ -42,6 +42,7 @@
   "include": [
     "src",
     "test",
-    "vite.config.mts"
+    "vite.config.mts",
+    "relay-address.ts"
   ]
 }
