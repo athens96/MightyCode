@@ -6907,6 +6907,7 @@
   "web.client.checking": "Checking whether the computer received this request…",
   "web.client.dismiss": "Dismiss",
   "web.client.checkAgain": "Check receipt",
+  "web.client.sendLocked": "Send is paused until the computer confirms whether it received your last request.",
   "web.client.windows": "Windows",
   "web.client.newWindow": "New window",
   "web.client.chooseWindow": "Select a window or open a new one",

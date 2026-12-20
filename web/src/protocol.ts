@@ -84,6 +84,8 @@ export class Failure extends Error {
   constructor(
     readonly reason: Problem,
     readonly status?: number,
+    // Set when a command's reply is lost: the receipt to look up before anything is sent again.
+    readonly actionId?: string,
   ) {
     super(reason)
   }

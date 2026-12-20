@@ -79,6 +79,7 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     checking: t('web.client.checking'),
     dismiss: t('web.client.dismiss'),
     checkAgain: t('web.client.checkAgain'),
+    sendLocked: t('web.client.sendLocked'),
     workspace: t('loop.ui.create.workspace'),
     windows: t('web.client.windows'),
     newWindow: t('web.client.newWindow'),

@@ -6907,6 +6907,7 @@
   "web.client.checking": "コンピューターの受付状況を確認中です。",
   "web.client.dismiss": "閉じる",
   "web.client.checkAgain": "受付状況を再確認",
+  "web.client.sendLocked": "直前のリクエストをコンピューターが受け取ったか確認できるまで、送信を止めています。",
   "web.client.windows": "実行ウィンドウ",
   "web.client.newWindow": "新規ウィンドウ",
   "web.client.chooseWindow": "ウィンドウを選択するか作成してください",

@@ -65,6 +65,7 @@ export function App() {
   )
   const { account, panel, recovery } = useAccount(desk, () => {
     proofs.clear()
+    desk.forget()
     setHosts([])
   })
   current.current = account

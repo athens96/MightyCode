@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import logo from '../../native/windows/web/src/assets/app-icon.png'
 import { date, t, w } from './i18n'
@@ -150,7 +150,16 @@ export function Shell({ desk, computers, start, content }: Props) {
 }
 
 function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'> & { view: Connected }) {
-  const [route, go] = useState<Route>({ section: 'workspaces' })
+  // A reconnect to the same computer returns to the screen it left, where useDraft keeps the text.
+  const serverId = view.host.serverId
+  const [route, show] = useState<Route>(() => desk.routes.get(serverId) ?? { section: 'workspaces' })
+  const go = useCallback(
+    (next: Route) => {
+      desk.routes.set(serverId, next)
+      show(next)
+    },
+    [desk, serverId],
+  )
   const { section } = route
   return (
     <main className="frame">

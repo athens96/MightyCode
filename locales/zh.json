@@ -6907,6 +6907,7 @@
   "web.client.checking": "正在检查电脑是否已接收请求。",
   "web.client.dismiss": "关闭",
   "web.client.checkAgain": "再次查询",
+  "web.client.sendLocked": "正在确认电脑是否收到上一个请求，确认前暂停发送。",
   "web.client.windows": "运行窗口",
   "web.client.newWindow": "新建窗口",
   "web.client.chooseWindow": "选择窗口或新建窗口",

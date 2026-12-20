@@ -14,6 +14,7 @@ import {
   type State,
 } from './protocol'
 import { receipt, Receipts, type Result } from './receipts'
+import type { Route } from './ui'
 
 export type Connected = {
   kind: 'online'
@@ -24,6 +25,7 @@ export type Connected = {
   refresh: number
   receipts: Result[]
 }
+export type Draft = { text: string; actionId?: string }
 export type View =
   | { kind: 'start' }
   | { kind: 'loading' | 'pending'; host: Computer }
@@ -42,7 +44,15 @@ export class Desk {
   private queued: 'full' | 'changes' | undefined
   private checking?: Promise<void>
   private early?: Notice
+  // Unsent text, the request a form waits for and the open screen outlive a disconnect, per computer.
+  // Memory only: they end with the tab or the account.
+  readonly drafts = new Map<string, Draft>()
+  readonly routes = new Map<string, Route>()
   constructor(private connect: Connect) {}
+  forget = () => {
+    this.drafts.clear()
+    this.routes.clear()
+  }
 
   snapshot = () => this.view
   subscribe = (listener: () => void) => {
@@ -228,9 +238,9 @@ export class Desk {
         this.show({ ...active, receipts: [...active.receipts, { actionId, state: 'unknown' }] })
         void this.reconcile()
       }
-      throw new Failure('unknown')
+      throw new Failure('unknown', undefined, actionId)
     }
-    if (!this.active(view.epoch)) throw new Failure('unknown')
+    if (!this.active(view.epoch)) throw new Failure('unknown', undefined, actionId)
     this.receipts.forget(key, actionId)
     void this.refresh(false)
     return value
