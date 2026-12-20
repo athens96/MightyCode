@@ -46,10 +46,20 @@ async function pair() {
   })
 }
 
-test('a slow request keeps the one-time link, so Retry reconnects instead of reporting a revoked link', async () => {
-  vi.mocked(openTunnel).mockRejectedValueOnce(new Failure('timeout')).mockResolvedValueOnce(pipe)
+const slow: Pipe = {
+  ...pipe,
+  async request() {
+    throw new Failure('slow')
+  },
+}
+test.each([
+  ['a slow request', 'slow', () => vi.mocked(openTunnel).mockResolvedValueOnce(slow)],
+  ['an approval that timed out', 'timeout', () => vi.mocked(openTunnel).mockRejectedValueOnce(new Failure('timeout'))],
+] as const)('%s keeps the one-time link, so Retry reconnects instead of reporting it revoked', async (_, problem, fail) => {
+  fail()
+  vi.mocked(openTunnel).mockResolvedValueOnce(pipe)
   await pair()
-  expect(screen.getByText(w('timeout'))).toBeTruthy()
+  expect(screen.getByText(w(problem))).toBeTruthy()
   await act(async () => {
     fireEvent.click(screen.getByText(t('automation.history.retry')))
   })

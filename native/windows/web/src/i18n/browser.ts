@@ -28,6 +28,7 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     revoked: t('web.client.revoked'),
     denied: t('web.client.denied'),
     timeout: t('web.client.timeout'),
+    slow: t('web.client.slow'),
     keyChanged: t('web.client.keyChanged'),
     invalid: t('web.client.invalid'),
     protocol: t('web.client.protocol'),

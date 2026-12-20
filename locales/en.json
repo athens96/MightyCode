@@ -6857,6 +6857,7 @@
   "web.client.revoked": "Access expired or was revoked. Check this browser in the app’s Web settings.",
   "web.client.denied": "The computer declined this connection.",
   "web.client.timeout": "Approval expired. Request a new connection in the app.",
+  "web.client.slow": "The computer is taking too long to answer. Try again.",
   "web.client.keyChanged": "The computer key changed. Check it on the computer before linking again.",
   "web.client.invalid": "Invalid or expired connection details.",
   "web.client.protocol": "Could not verify this connection.",

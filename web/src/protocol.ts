@@ -66,6 +66,7 @@ export type Problem =
   | 'invalid'
   | 'unsupported'
   | 'timeout'
+  | 'slow'
   | 'keyChanged'
   | 'offline'
   | 'revoked'

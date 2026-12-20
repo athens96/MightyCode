@@ -2,7 +2,7 @@ import { once } from 'node:events'
 import { createHash, hkdfSync } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { x25519 } from '@noble/curves/ed25519'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { deriveForwardSecretSessionKey, RelayCipher } from '../../mobile/src/api/relay/crypto'
 import { relay } from '../src/protocol'
 import { openTunnel, parseInvitation } from '../src/relay'
@@ -118,7 +118,8 @@ async function local(mode: 'ok' | 'unsupported' | 'keyChanged' | 'denied') {
               expires: Math.floor(Date.now() / 1000) + 300,
             }),
           )
-        } else socket.send(host.sealJson({ id: value.id, status: 200, body: { received: value.body } }))
+        } else if (value.path !== '/silent')
+          socket.send(host.sealJson({ id: value.id, status: 200, body: { received: value.body } }))
       }
     })
   })
@@ -156,6 +157,20 @@ test('only ciphertext crosses the relay, reconnect presents a web token', async 
   expect(kinds).toEqual(['web.pair', 'web.token'])
   for (const sensitive of [token, invitation.code, body.text, '/m1/sessions', 'Web test'])
     expect(wire.join('')).not.toContain(sensitive)
+})
+test('a request without a reply reports a slow computer, not an expired approval', async () => {
+  const { connect } = await local('ok')
+  const pipe = await connect()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const silent = pipe.request('GET', '/silent')
+    const result = expect(silent).rejects.toMatchObject({ reason: 'slow' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await result
+  } finally {
+    vi.useRealTimers()
+    pipe.close()
+  }
 })
 test.each(['keyChanged', 'unsupported', 'denied'] as const)('stops on %s without a role fallback', async (mode) => {
   const { connect, kinds } = await local(mode)

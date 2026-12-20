@@ -6857,6 +6857,7 @@
   "web.client.revoked": "アクセスの期限が切れたか解除されました。アプリのウェブ設定で確認してください。",
   "web.client.denied": "接続が拒否されました。",
   "web.client.timeout": "承認の期限が切れました。接続し直してください。",
+  "web.client.slow": "コンピューターの応答に時間がかかっています。もう一度お試しください。",
   "web.client.keyChanged": "鍵が変わりました。コンピューターで確認後に接続し直してください。",
   "web.client.invalid": "接続情報が無効か期限切れです。",
   "web.client.protocol": "接続を確認できません。",

@@ -136,7 +136,7 @@ export function Shell({ desk, computers, start, content }: Props) {
           )}
           {view.kind === 'error' && view.unconfirmed && <p role="alert">{w('unknown')}</p>}
           <div className="actions">
-            {view.kind === 'error' && ['offline', 'busy', 'timeout', 'authOffline'].includes(view.problem) && (
+            {view.kind === 'error' && ['offline', 'busy', 'timeout', 'slow', 'authOffline'].includes(view.problem) && (
               <button className="primary" onClick={() => void desk.select(view.host)}>
                 {t('automation.history.retry')}
               </button>
