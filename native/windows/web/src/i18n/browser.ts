@@ -187,6 +187,16 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     viewSwitch: t('web.client.viewSwitch'),
     flowTrimmed: t('web.client.flowTrimmed'),
     flowUnavailable: t('web.client.flowUnavailable'),
+    paneSettings: t('web.client.paneSettings'),
+    model: t('web.client.model'),
+    permission: t('web.client.permission'),
+    settingsChanged: t('web.client.settingsChanged'),
+    settingsWhileRunning: t('web.client.settingsWhileRunning'),
+    fullAccessDesktop: t('web.client.fullAccessDesktop'),
+    theme: t('web.client.theme'),
+    themeSystem: t('web.client.themeSystem'),
+    themeLight: t('web.client.themeLight'),
+    themeDark: t('web.client.themeDark'),
   };
 }
 

@@ -31,6 +31,8 @@ For one tab only, select {{ui:settings.web.copy}} in the app. Paste the details 
 - Check the computer name and operating system at the top before sending a request. The selected computer runs the task. Closing the tab leaves accepted work running. Questions and approvals wait for a reply.
 - If the computer sleeps or the app quits, you cannot send a request. Wake the computer, open the app, and reconnect to the same computer. If a receipt is missing, check the run history before sending again.
 - In the app, change what a browser can access or select {{ui:settings.web.revoke}} for that browser. Turn off {{ui:settings.web.toggle}} to revoke all browsers. Stop running tasks separately in the app.
+- To change a pane's model and permission from the web, turn on both {{ui:settings.web.execute}} and {{ui:settings.web.paneSettings}} for that browser in the app. Both are off by default. You can't change them while the pane is working, and a change applies from the next request. Full access can't be chosen from the web.
+- The theme button in the web's left menu cycles through System, Light and Dark. The choice stays in that browser only.
 - To remove the computer from your account, select {{ui:settings.web.unlink}} in the app. If you lose a device, sign in on another device and revoke the lost one. Without access to the account server, a computer can accept an existing certificate for up to 12 hours after issue. Turn off web access on the computer for immediate effect.
 
 ### Account data {#web-data}

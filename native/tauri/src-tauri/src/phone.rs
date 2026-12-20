@@ -1223,7 +1223,8 @@ fn stop_queue(host: &Arc<Host>, id: &str) {
 }
 
 /// `MobileSettings(body)`: the pane's model, permission mode and effort as the phone picked them, checked against what the composer
-/// offers; the view is the Mighty view; the style one the pane may pick (styles.rs: 400 unknown, 409 "Style changed.").
+/// offers; the view is the Mighty view (a browser's `"keep"` leaves it, MC-506); the style one the pane may pick (styles.rs: 400
+/// unknown, 409 "Style changed.").
 async fn settings(host: &Host, id: &str, body: &serde_json::Map<String, Value>) -> Result<(), MobileError> {
     let l = host.locale;
     if busy(host, id) {
@@ -1239,6 +1240,7 @@ async fn settings(host: &Host, id: &str, body: &serde_json::Map<String, Value>) 
         mighty_composer::menus::picker_options(&pane, &picker_catalog(host, pane.provider()), &l).into_iter().map(|m| m.value).collect();
     let efforts = |model: &str| mighty_run::providers::efforts(pane.provider(), model, &catalog, Some(&registered));
     let (model, mode, effort) = settings_choice(body, pane.model(), &current, &models, &caps.permission_modes, &efforts, &l)?;
+    let keep_view = body.get("agentViewMode").and_then(Value::as_str) == Some("keep");
     let (style, hash, changes) =
         crate::styles::phone_choice(host, &snapshot, &pane, body).await.map_err(|(status, message)| request(status, message))?;
     let mut view = host.view();
@@ -1261,7 +1263,7 @@ async fn settings(host: &Host, id: &str, body: &serde_json::Map<String, Value>) 
                 effort: effort.clone(),
                 ..prior
             }),
-            agent_view_mode: Some("mighty".into()),
+            agent_view_mode: if keep_view { p.agent_view_mode.clone() } else { Some("mighty".into()) },
             mighty_style: if changes { style.clone() } else { p.mighty_style.clone() },
             mighty_style_hash: if changes { hash.clone() } else { p.mighty_style_hash.clone() },
             mighty_style_since: if !changes || p.mighty_style == style { p.mighty_style_since.clone() } else { None },
@@ -1301,11 +1303,17 @@ fn settings_choice(
     let text = |k: &str| body.get(k).and_then(Value::as_str);
     let model = text("model").unwrap_or(model_now).to_string();
     let mode = text("permissionMode").unwrap_or(&settings_now.permission_mode).to_string();
-    let effort = text("effort").unwrap_or(&settings_now.effort).to_string();
+    // MC-506: a new model that does not take the pane's effort falls back to the default one, unless the request names an effort.
+    let effort = match text("effort") {
+        Some(effort) => effort,
+        None if settings_now.effort == "default" || efforts(&model).contains(&settings_now.effort) => &settings_now.effort,
+        None => "default",
+    }
+    .to_string();
     if !models.contains(&model) || !modes.contains(&mode) || (effort != "default" && !efforts(&model).contains(&effort)) {
         return Err(request(400, "Unsupported model, permission, or effort."));
     }
-    if !matches!(text("agentViewMode"), None | Some("plain" | "mighty")) {
+    if !matches!(text("agentViewMode"), None | Some("plain" | "mighty" | "keep")) {
         return Err(request(400, "Unsupported view."));
     }
     let _ = l;
@@ -2164,6 +2172,12 @@ mod tests {
         );
         assert_eq!(refused(json!({"agentViewMode": "graph"})), (400, "Unsupported view.".into()));
         assert!(check(json!({"agentViewMode": "plain", "styleId": "cli"})).is_ok(), "an older phone's plain view and the CLI are heard");
+        assert!(check(json!({"agentViewMode": "keep", "model": "opus"})).is_ok(), "a browser keeps the pane's view (MC-506)");
+        // MC-506: a model change alone drops an effort the new model does not take, and keeps one it does.
+        let high = RunSettings { effort: "high".into(), ..RunSettings::default() };
+        let from_opus = |body: Value| settings_choice(body.as_object().unwrap(), "opus", &high, &models, &modes, &efforts, &l).unwrap();
+        assert_eq!(from_opus(json!({"model": "default"})).2, "default");
+        assert_eq!(from_opus(json!({"permissionMode": "acceptEdits"})).2, "high");
     }
 
     /// The phone's 보낼 대상: a target the pane offers, or null for Claude.

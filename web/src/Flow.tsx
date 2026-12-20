@@ -10,7 +10,7 @@ import '../../native/windows/web/src/mighty/mighty.css'
 import '../../native/windows/web/src/pending/pending.css'
 import '../../native/windows/web/src/dialogs/dialog.css'
 import './flow.css'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState } from 'react'
 import { ServicesContext, useStoreSelector } from '../../native/windows/web/src/app/context'
 import { ErrorBoundary } from '../../native/windows/web/src/app/ErrorBoundary'
 import { MightyView, useShownSession } from '../../native/windows/web/src/mighty/MightyView'
@@ -35,15 +35,6 @@ async function lookup(language: string): Promise<Translate> {
   return made
 }
 
-// The desktop's sheets pick their colours by <html data-theme>; the web follows the system's choice.
-const dark = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : undefined
-const scheme = () => (dark?.matches ? 'dark' : 'light')
-if (typeof document !== 'undefined') document.documentElement.dataset.theme = scheme()
-function subscribe(change: () => void) {
-  dark?.addEventListener('change', change)
-  return () => dark?.removeEventListener('change', change)
-}
-
 type Props = { paneId: string; reply: Flow; language: string }
 export default function FlowView(props: Props) {
   const [t, setT] = useState(() => lookups.get(props.language))
@@ -65,10 +56,6 @@ function Host({ paneId, reply, t }: Props & { t: Translate }) {
     made.show(reply)
     return made
   })
-  const theme = useSyncExternalStore(subscribe, scheme, scheme)
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-  }, [theme])
   useEffect(() => host.show(reply), [host, reply])
   return (
     <ServicesContext.Provider value={host.services}>

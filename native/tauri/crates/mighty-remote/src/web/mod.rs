@@ -36,6 +36,10 @@ pub struct Scope {
     pub read: bool,
     pub execute: bool,
     pub respond: bool,
+    /// MC-506: the browser may change a pane's model and permission mode (never to full access), with `execute` as well. Off unless
+    /// the desktop allows it; left out of the file while off, so an older app still reads it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settings: bool,
 }
 
 impl Scope {

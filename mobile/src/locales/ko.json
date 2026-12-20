@@ -6822,6 +6822,7 @@
   "settings.web.read": "공유한 작업과 대화 조회",
   "settings.web.execute": "작업 실행과 중지",
   "settings.web.respond": "질문과 승인에 응답",
+  "settings.web.paneSettings": "창의 모델과 권한 바꾸기 (실행 허락 필요, 전체 접근 제외)",
   "settings.web.copy": "일회용 웹 연결 정보 복사",
   "settings.web.copyNote": "5분 안에 웹에 붙여 넣고 연결 요청이 오면 60초 안에 여기서 승인하세요.",
   "settings.web.unavailable": "웹 연결에는 기본 릴레이와 로컬 저장소가 필요합니다.",
@@ -7005,5 +7006,15 @@
   "web.client.chatView": "대화",
   "web.client.viewSwitch": "보기",
   "web.client.flowTrimmed": "이전 요청 {count}개는 표시하지 않습니다.",
-  "web.client.flowUnavailable": "흐름 보기를 불러오지 못해 대화로 보여 줍니다. 페이지를 새로 고치면 다시 시도합니다."
+  "web.client.flowUnavailable": "흐름 보기를 불러오지 못해 대화로 보여 줍니다. 페이지를 새로 고치면 다시 시도합니다.",
+  "web.client.paneSettings": "창의 모델과 권한",
+  "web.client.model": "모델",
+  "web.client.permission": "권한",
+  "web.client.settingsChanged": "바꿨습니다. 다음 요청부터 적용됩니다.",
+  "web.client.settingsWhileRunning": "창을 멈추거나 일이 끝난 뒤에 바꿀 수 있습니다.",
+  "web.client.fullAccessDesktop": "전체 접근 (컴퓨터에서만 바꿀 수 있음)",
+  "web.client.theme": "테마",
+  "web.client.themeSystem": "시스템",
+  "web.client.themeLight": "라이트",
+  "web.client.themeDark": "다크"
 }

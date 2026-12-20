@@ -9,7 +9,8 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 - 검증 대상은 macOS Safari·Chrome과 Windows Edge·Chrome의 배포 시점 최신 안정판이다. 360px부터 한 열로 전환한다. WebCrypto, IndexedDB의 CryptoKey 저장, WebAuthn을 요구한다. 호스트는 두 OS에 같은 Rust 구현을 쓴다. 데스크톱의 원격 실행 기준에 따라 Mac에서는 Claude와 Codex, Windows에서는 Claude를 허용한다. 설치 상태를 확인해 새 창과 루프에서 고를 수 있는 에이전트를 정한다. 전체 권한이 필요한 에이전트의 기존 창과 봇도 제외한다.
 - 계정 서버는 `auth/`의 Node TypeScript + SQLite다. 웹과 `/api`를 **하나의 HTTPS 출처**에 둔다. 공개 서비스는 `https://mightycode.duckdns.org`이며 [VM 배포 도구](../auth/deploy/vm)로 nginx 뒤에 둔다. 운영자가 장기 소유한 전용 호스트명을 배포 때 고정하고 이 호스트명 자체가 패스키 RP ID다. 다른 서비스 하위 도메인과 쿠키를 공유하지 않는다. 출시 도메인이 지정되지 않은 빌드에서 알 수 없는 서버에 자동으로 계정을 연결하지 않는다.
 - 로그인은 패스키와 일회용 복구 코드다. Secure·HttpOnly·SameSite=Strict 쿠키로 접근 15분, 회전 갱신 30일, 재사용 시 해당 세션 계열 전체를 폐기한다. 기기 인증서는 최대 12시간 유효하다. 컴퓨터는 계정 연결을 마칠 때 폐기된 기기와 세션 목록을 받고 이후 1분마다 다시 확인한다. 브라우저에는 추출 불가 P-256 서명 키를 두고 계정 ID와 기기를 묶는다. 새 키는 **컴퓨터마다 최초 한 번 앱에서 승인**한다. 계정만으로 자동 승인하지 않는다.
-- 호스트 설정의 웹은 기본 꺼짐이다. 공개한 로컬 워크스페이스와 독립 봇, 조회·실행·응답을 브라우저별로 저장한다. 기본은 빈 범위와 조회만이다. 새 폴더·봇·예약 정의 편집, 미러, 터미널, 전체 권한 창, 임의 파일·명령, 병합과 앱 설정은 제외한다.
+- 호스트 설정의 웹은 기본 꺼짐이다. 공개한 로컬 워크스페이스와 독립 봇, 조회·실행·응답을 브라우저별로 저장한다. 기본은 빈 범위와 조회만이다. 새 폴더·봇·예약 정의 편집, 미러, 터미널, 전체 권한 창, 임의 파일·명령, 병합과 앱 설정은 제외한다. 창의 모델·권한 바꾸기는 따로 허락하는 항목이며 기본 꺼짐이고 실행 허락도 있어야 한다. 전체 접근으로는 바꿀 수 없다 (MC-506).
+- 웹의 테마는 시스템·라이트·다크 중에서 고른다. 선택은 그 브라우저의 IndexedDB에만 남고 localStorage·sessionStorage는 쓰지 않는다 (MC-506).
 
 ## 연결
 
@@ -32,6 +33,7 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 | 대화 | GET sessions/{id}, sessions/{id}/entries?before=…&limit=50 | 조회 · 1~100건 | `{entries:[],hasMore:false}` | 404 사라짐, 413 크기 |
 | 흐름 | GET sessions/{id}/mighty | 조회 · info에 `flow`가 있을 때, 에이전트 창만. 데스크톱 다이어그램과 같은 모델(창 필드·graphRuns·MightyPane)을 900,000바이트 안으로 줄여 보냄(오래된 요청부터, `trimmed`에 개수). 초안·로그·작업 폴더는 보내지 않음. 브라우저는 읽기만 하고 크기·접기는 탭 안에만 남김 (MC-503) | `{revision:3, session:{graphRuns:[]}, mighty:{blocks:{},inputs:null,older:[],timeline:null}, trimmed:0}` | 404 비공개·에이전트 아님 |
 | 대화 | POST sessions/{id}/submit, stop | 실행 · text 또는 빈 객체 | `{accepted:"queued"}`, `{stopped:true}` | 409 대기열·상태 |
+| 창 설정 | POST sessions/{id}/settings | 실행 + 모델·권한 허락(info의 `access.settings`) · model 또는 permissionMode 문자열만. 상세 응답의 `settings`에 현재 값과 고를 수 있는 목록이 있고 fullAccess는 목록에서 빠짐. 앱 창의 보기 방식은 그대로 둠 (MC-506) | `{ok:true}` | 403 허락 없음·fullAccess, 400 옵션 밖 값, 409 실행 중 |
 | 봇 | GET bots | 조회 | `{bots:[],reports:[],approvals:[]}` | 404 미지원 |
 | 봇 | POST bots/{handle}/run, sleep, wake, enable, disable | 실행 · run은 예약명과 대상 키, enable·disable은 예약 키, 나머지는 빈 객체. 대화는 해당 창 submit | `{ok:true}` | 404 대상, 409 예약 |
 | 봇 보고 | GET sessions/{id}/runs/{runId} | 조회 · 공개된 창의 실행 ID만 | `{id,sessionId,input,status,result}` | 404 이력 없음 |

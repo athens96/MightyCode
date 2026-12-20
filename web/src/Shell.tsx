@@ -3,6 +3,7 @@ import { Icon } from '../../native/windows/web/src/icons/Icon'
 import logo from '../../native/windows/web/src/assets/app-icon.png'
 import { date, t, w } from './i18n'
 import { label, type Computer } from './protocol'
+import { choose, subscribe, theme, themes, type Theme } from './theme'
 import { ListFold, type Route, type Screen } from './ui'
 import type { Connected, Desk } from './desk'
 
@@ -195,6 +196,7 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
         ))}
         <div className="spacer" />
         {!view.info.access.execute && !view.info.access.respond && <small>{w('viewOnly')}</small>}
+        <ThemeButton />
         <button
           className="plain"
           onClick={() => void desk.refresh()}
@@ -212,6 +214,27 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
         </section>
       </div>
     </main>
+  )
+}
+
+const themeIcon = { system: 'monitor', light: 'sun', dark: 'moon' } as const
+const themeWord = { system: 'themeSystem', light: 'themeLight', dark: 'themeDark' } as const
+
+/** MC-506: the page's colours, in turn the system's, light and dark. */
+function ThemeButton() {
+  const current = useSyncExternalStore(subscribe, theme, theme)
+  const next: Theme = themes[(themes.indexOf(current) + 1) % themes.length]!
+  const name = w('theme') + ': ' + w(themeWord[current])
+  return (
+    <button
+      className="plain"
+      onClick={() => choose(next)}
+      aria-label={name}
+      title={name + ' → ' + w(themeWord[next])}
+    >
+      <Icon name={themeIcon[current]} />
+      <span className="label">{w(themeWord[current])}</span>
+    </button>
   )
 }
 

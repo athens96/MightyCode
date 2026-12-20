@@ -38,6 +38,8 @@ enum Choice {
     Read,
     Execute,
     Respond,
+    /// MC-506: the browser may change a pane's model and permission mode.
+    Settings,
     Workspace(String),
     Bot(String),
 }
@@ -48,6 +50,7 @@ impl Choice {
             Self::Read => scope.read,
             Self::Execute => scope.execute,
             Self::Respond => scope.respond,
+            Self::Settings => scope.settings,
             Self::Workspace(id) => scope.workspaces.contains(id),
             Self::Bot(id) => scope.bots.contains(id),
         }
@@ -63,6 +66,7 @@ impl Choice {
             Self::Read => scope.read = on,
             Self::Execute => scope.execute = on,
             Self::Respond => scope.respond = on,
+            Self::Settings => scope.settings = on,
             Self::Workspace(id) => set(&mut scope.workspaces, id),
             Self::Bot(id) => set(&mut scope.bots, id),
         }
@@ -74,6 +78,7 @@ fn choices(host: &Host, snapshot: &AppSnapshot) -> Vec<(Choice, String)> {
         (Choice::Read, host.locale.get("settings.web.read")),
         (Choice::Execute, host.locale.get("settings.web.execute")),
         (Choice::Respond, host.locale.get("settings.web.respond")),
+        (Choice::Settings, host.locale.get("settings.web.paneSettings")),
     ];
     for workspace in snapshot.workspaces().iter().filter(|w| w.is_local() && !w.is_bot_home()) {
         choices.push((Choice::Workspace(workspace.id().into()), format!("{} · {}", workspace.name(), workspace.path())));

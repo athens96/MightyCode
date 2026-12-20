@@ -6822,6 +6822,7 @@
   "settings.web.read": "查看共享的任务与对话",
   "settings.web.execute": "运行和停止任务",
   "settings.web.respond": "回答问题和审批",
+  "settings.web.paneSettings": "更改窗格的模型和权限（需要运行权限，不含完全访问）",
   "settings.web.copy": "复制一次性网页连接信息",
   "settings.web.copyNote": "请在 5 分钟内粘贴到网页，并在收到请求后 60 秒内在此批准。",
   "settings.web.unavailable": "网页连接需要默认中继和本地存储。",
@@ -7005,5 +7006,15 @@
   "web.client.chatView": "对话",
   "web.client.viewSwitch": "视图",
   "web.client.flowTrimmed": "未显示 {count} 个较早的请求。",
-  "web.client.flowUnavailable": "无法加载流程视图，已改为显示对话。重新加载页面即可重试。"
+  "web.client.flowUnavailable": "无法加载流程视图，已改为显示对话。重新加载页面即可重试。",
+  "web.client.paneSettings": "窗格的模型和权限",
+  "web.client.model": "模型",
+  "web.client.permission": "权限",
+  "web.client.settingsChanged": "已更改，下一个请求起生效。",
+  "web.client.settingsWhileRunning": "停止窗格或等任务完成后才能更改。",
+  "web.client.fullAccessDesktop": "完全访问（只能在电脑上更改）",
+  "web.client.theme": "主题",
+  "web.client.themeSystem": "系统",
+  "web.client.themeLight": "浅色",
+  "web.client.themeDark": "深色"
 }

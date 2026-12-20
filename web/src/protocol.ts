@@ -34,7 +34,13 @@ export const info = z.object({
   web: z.literal(1),
   capabilities: z.array(z.string()),
   agents: z.array(z.string()),
-  access: z.object({ read: z.literal(true), execute: z.boolean(), respond: z.boolean() }),
+  // MC-506: `settings` is sent only by a computer that lets this browser change a pane's model and permission mode.
+  access: z.object({
+    read: z.literal(true),
+    execute: z.boolean(),
+    respond: z.boolean(),
+    settings: z.boolean().default(false),
+  }),
 })
 export type Info = z.infer<typeof info>
 const workspace = z.object({ id: z.string(), name: z.string() }) satisfies z.ZodType<

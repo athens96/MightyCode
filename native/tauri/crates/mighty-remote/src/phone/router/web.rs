@@ -99,6 +99,9 @@ impl WebRouter {
         let target = match route.as_slice() {
             ["m1", "workspaces", id, "sessions"] => Target::Workspace((*id).into()),
             ["m1", "sessions", id, "submit" | "stop"] => Target::Pane((*id).into()),
+            // MC-506: only a browser the desktop let run work and change a pane's model and permission mode.
+            ["m1", "sessions", id, "settings"] if self.scope.settings => Target::Pane((*id).into()),
+            ["m1", "sessions", _, "settings"] => return Err(403),
             ["m1", "sessions", id, "permission" | "answers" | "plan"] => {
                 let request = required(input, "requestId").map_err(|_| 400u16)?;
                 let run = required(input, "runId").map_err(|_| 400u16)?;
@@ -167,7 +170,7 @@ impl WebRouter {
         }
     }
 
-    async fn dispatch(&self, device: &str, method: &str, path: &str, input: Map<String, Value>) -> Routed {
+    async fn dispatch(&self, device: &str, method: &str, path: &str, mut input: Map<String, Value>) -> Routed {
         if !self.scope.read {
             return Err(denied());
         }
@@ -209,7 +212,7 @@ impl WebRouter {
                         "protocol":1, "web":1, "hostId":desk.host_id(), "hostName":desk.host_name(),
                         "platform":inner.options.platform, "appVersion":desk.app_version(),
                         "capabilities":capabilities, "agents":self.agents(),
-                        "access":{"read":true, "execute":self.scope.execute, "respond":self.scope.respond}
+                        "access":{"read":true, "execute":self.scope.execute, "respond":self.scope.respond, "settings":self.scope.settings}
                     }),
                 ));
             }
@@ -257,6 +260,8 @@ impl WebRouter {
                 match *operation {
                     "submit" => check_fields(&input, &["text"])?,
                     "stop" => check_fields(&input, &[])?,
+                    "settings" if self.scope.settings => input = settings_body(input)?,
+                    "settings" => return Err(denied()),
                     "permission" | "answers" | "plan" => self.check_response(id, operation, &input)?,
                     _ => return Err(not_found()),
                 }
@@ -305,7 +310,7 @@ impl WebRouter {
         let reply = inner.route(device, method, path, body.as_deref()).await?;
         if method == "GET" && route[1] == "sessions" && reply.status == 200 {
             let mut data: Value = serde_json::from_str(&reply.body).map_err(|_| MobileError::Changed)?;
-            project_detail(&mut data);
+            project_detail(&mut data, self.scope.settings);
             return Ok(value_reply(200, &data));
         }
         Ok(reply)
@@ -346,14 +351,40 @@ impl WebRouter {
     }
 }
 
-fn project_detail(data: &mut Value) {
+/// MC-506: a browser's settings write is the phone's, held to the model and the permission mode and never full access (a full-access
+/// pane is not a browser's to see). The desktop pane keeps its view (`"keep"`): the phone's write turns it to the Mighty view.
+fn settings_body(mut input: Map<String, Value>) -> Result<Map<String, Value>, MobileError> {
+    check_fields(&input, &["model", "permissionMode"])?;
+    if input.is_empty() || input.values().any(|v| !v.is_string()) {
+        return Err(MobileError::Invalid);
+    }
+    if text(&input, "permissionMode") == Some(FULL_ACCESS) {
+        return Err(denied());
+    }
+    input.insert("agentViewMode".into(), json!("keep"));
+    Ok(input)
+}
+
+const FULL_ACCESS: &str = "fullAccess";
+
+fn project_detail(data: &mut Value, settings: bool) {
     let Some(fields) = data.as_object_mut() else { return };
     fields.retain(|k, _| {
         matches!(
             k.as_str(),
             "protocol" | "revision" | "session" | "entries" | "hasOlder" | "hasMore" | "permissions" | "queued" | "changes" | "hostOnly"
-        )
+        ) || (settings && k == "settings")
     });
+    // MC-506: the model and the permission mode, and every mode but full access.
+    if let Some(value) = fields.get_mut("settings").and_then(Value::as_object_mut) {
+        value.retain(|k, _| matches!(k.as_str(), "editable" | "model" | "permissionMode" | "options"));
+        if let Some(options) = value.get_mut("options").and_then(Value::as_object_mut) {
+            options.retain(|k, _| matches!(k.as_str(), "models" | "permissionModes"));
+            if let Some(modes) = options.get_mut("permissionModes").and_then(Value::as_array_mut) {
+                modes.retain(|mode| mode["id"] != FULL_ACCESS);
+            }
+        }
+    }
     for entry in fields.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(value) = entry.as_object_mut() {
             value.retain(|k, _| matches!(k.as_str(), "id" | "kind" | "text" | "timestamp"));

@@ -6822,6 +6822,7 @@
   "settings.web.read": "共有した作業と会話を表示",
   "settings.web.execute": "作業を実行・停止",
   "settings.web.respond": "質問と承認に回答",
+  "settings.web.paneSettings": "ペインのモデルと権限を変更（実行の許可が必要、フルアクセスは除く）",
   "settings.web.copy": "ワンタイム接続情報をコピー",
   "settings.web.copyNote": "5 分以内にウェブに貼り付け、60 秒以内にここで許可してください。",
   "settings.web.unavailable": "ウェブ接続には既定のリレーとローカルストレージが必要です。",
@@ -7005,5 +7006,15 @@
   "web.client.chatView": "会話",
   "web.client.viewSwitch": "表示",
   "web.client.flowTrimmed": "以前のリクエスト {count} 件は表示していません。",
-  "web.client.flowUnavailable": "フロー表示を読み込めなかったため、会話を表示しています。ページを再読み込みすると再試行します。"
+  "web.client.flowUnavailable": "フロー表示を読み込めなかったため、会話を表示しています。ページを再読み込みすると再試行します。",
+  "web.client.paneSettings": "ペインのモデルと権限",
+  "web.client.model": "モデル",
+  "web.client.permission": "権限",
+  "web.client.settingsChanged": "変更しました。次のリクエストから使われます。",
+  "web.client.settingsWhileRunning": "ペインを停止するか、作業が終わってから変更できます。",
+  "web.client.fullAccessDesktop": "フルアクセス（コンピューターでのみ変更可）",
+  "web.client.theme": "テーマ",
+  "web.client.themeSystem": "システム",
+  "web.client.themeLight": "ライト",
+  "web.client.themeDark": "ダーク"
 }

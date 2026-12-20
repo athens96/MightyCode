@@ -21,6 +21,13 @@
   background: var(--bg);
   overflow-wrap: anywhere;
 }
+/* MC-506: the theme chosen in the menu (theme.ts); light-dark() follows color-scheme. */
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
 body,
 h1,
 h2,
@@ -833,6 +840,27 @@ legend {
   background: var(--surface);
   color: var(--ink);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+/* MC-506: the pane's model and permission mode, above the composer. */
+.pane-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  padding-block: 0.5rem;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+.pane-settings label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: auto;
+}
+.pane-settings label > select {
+  margin-top: 0;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.9rem;
 }
 .trimmed {
   padding: 0.35rem clamp(1rem, 2.5vw, 2rem);

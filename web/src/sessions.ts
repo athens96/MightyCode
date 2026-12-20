@@ -25,6 +25,15 @@ export const permission = z.object({
     .optional(),
 }) satisfies z.ZodType<Pick<MobilePermission, 'id' | 'runId' | 'canAllow' | 'summary'>>
 export type Permission = z.infer<typeof permission>
+const option = z.object({ id: z.string(), label: z.string() })
+// MC-506: what the pane runs with, for a browser the computer lets change it (full access is never offered).
+export const paneSettings = z.object({
+  editable: z.boolean(),
+  model: z.string(),
+  permissionMode: z.string(),
+  options: z.object({ models: option.array(), permissionModes: option.array() }),
+})
+export type PaneSettings = z.infer<typeof paneSettings>
 export const detail = z.object({
   protocol: z.literal(1),
   revision: z.number(),
@@ -35,6 +44,7 @@ export const detail = z.object({
   queued: z.array(z.object({ id: z.string(), text: z.string() })),
   hostOnly: z.boolean().default(false),
   changes: z.string().array().default([]),
+  settings: paneSettings.optional(),
 }) satisfies z.ZodType<Pick<MobileSessionDetail, 'revision' | 'queued'>>
 export const page = z.object({ entries: entry.array(), hasMore: z.boolean() })
 export type Detail = z.infer<typeof detail>

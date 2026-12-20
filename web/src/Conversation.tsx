@@ -3,7 +3,7 @@ import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { flow } from './flowData'
 import { date, language, t, w } from './i18n'
 import { Failure, label, pathId, type Session } from './protocol'
-import { detail, page, stopped, submitted, type Detail, type Page } from './sessions'
+import { detail, page, stopped, submitted, type Detail, type PaneSettings, type Page } from './sessions'
 import { Back, Loading, Status, Text, literal, bytes, useDraft, useRead, useTask, type Screen } from './ui'
 
 // The desktop's Mighty view, loaded the first time a flow is shown.
@@ -92,8 +92,62 @@ export function Conversation({ screen, session, source, back }: Props) {
       ) : (
         <Loading error={read.error ?? (read.data ? 'protocol' : undefined)} retry={read.retry} />
       )}
+      {data?.settings && <Settings screen={screen} path={path} settings={data.settings} session={data.session} />}
       <Composer screen={screen} session={data?.session} path={path} />
     </article>
+  )
+}
+
+/**
+ * MC-506: the pane's model and permission mode, for a browser the computer lets change them. The computer sends every mode but full
+ * access; a pane already in full access shows it, and only the desktop can change it from there.
+ */
+function Settings({ screen, path, settings, session }: { screen: Screen; path: string; settings: PaneSettings; session: Session }) {
+  const task = useTask()
+  const { view, desk } = screen
+  if (!view.info.access.settings || !view.info.access.execute) return null
+  const running = session.status === 'running'
+  const locked = task.busy || running || !settings.editable
+  const change = (input: { model: string } | { permissionMode: string }) =>
+    void task.run(async () => {
+      await desk.command(view, path + '/settings', input)
+      return 'settingsChanged'
+    })
+  const choices = (list: PaneSettings['options']['models'], current: string) => (
+    <>
+      {!list.some((option) => option.id === current) && (
+        <option value={current} disabled>
+          {current === 'fullAccess' ? w('fullAccessDesktop') : current}
+        </option>
+      )}
+      {list.map((option) => (
+        <option key={option.id} value={option.id}>
+          {option.label}
+        </option>
+      ))}
+    </>
+  )
+  return (
+    <section className="pane-settings strip" aria-label={w('paneSettings')}>
+      <label>
+        <small>{w('model')}</small>
+        <select value={settings.model} disabled={locked} onChange={(e) => change({ model: e.target.value })}>
+          {choices(settings.options.models, settings.model)}
+        </select>
+      </label>
+      <label>
+        <small>{w('permission')}</small>
+        <select
+          value={settings.permissionMode}
+          disabled={locked}
+          onChange={(e) => change({ permissionMode: e.target.value })}
+        >
+          {choices(settings.options.permissionModes, settings.permissionMode)}
+        </select>
+      </label>
+      {(running || !settings.editable) && <small>{w('settingsWhileRunning')}</small>}
+      {task.notice}
+    </section>
   )
 }
 

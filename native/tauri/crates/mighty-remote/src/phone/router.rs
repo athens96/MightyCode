@@ -1035,6 +1035,10 @@ impl Inner {
                 .take(100)
                 .collect();
             out.strings(&paths);
+            // MC-506: the pane's settings for a browser the desktop lets change them (the web router trims them).
+            if self.web.as_ref().is_some_and(|scope| scope.settings) {
+                prop_value(&mut out, "settings", detail.settings.as_ref());
+            }
             out.end_object();
             return out.finish();
         }

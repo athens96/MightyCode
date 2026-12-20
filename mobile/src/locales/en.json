@@ -6822,6 +6822,7 @@
   "settings.web.read": "View shared tasks and conversations",
   "settings.web.execute": "Run and stop tasks",
   "settings.web.respond": "Answer questions and approvals",
+  "settings.web.paneSettings": "Change a pane's model and permission (also needs Run and stop tasks; never full access)",
   "settings.web.copy": "Copy one-time web connection",
   "settings.web.copyNote": "Paste into the web client within 5 minutes. Approve the browser here within 60 seconds.",
   "settings.web.unavailable": "Web connections require the default relay and local storage.",
@@ -7005,5 +7006,15 @@
   "web.client.chatView": "Conversation",
   "web.client.viewSwitch": "View",
   "web.client.flowTrimmed": "{count} older requests are not shown.",
-  "web.client.flowUnavailable": "The flow view could not be loaded, so the conversation is shown. Reload the page to try again."
+  "web.client.flowUnavailable": "The flow view could not be loaded, so the conversation is shown. Reload the page to try again.",
+  "web.client.paneSettings": "Pane model and permission",
+  "web.client.model": "Model",
+  "web.client.permission": "Permission",
+  "web.client.settingsChanged": "Changed. The next request runs with it.",
+  "web.client.settingsWhileRunning": "Stop the pane or wait until it finishes to change these.",
+  "web.client.fullAccessDesktop": "Full access (change it on the computer)",
+  "web.client.theme": "Theme",
+  "web.client.themeSystem": "System",
+  "web.client.themeLight": "Light",
+  "web.client.themeDark": "Dark"
 }
