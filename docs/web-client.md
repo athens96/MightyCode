@@ -27,9 +27,10 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 
 | 화면 | 메서드와 경로 | 권한과 입력 | 응답 예시 | 실패 |
 |---|---|---|---|---|
-| 컴퓨터 | GET info, state | 조회 | `{web:1, capabilities:["bots","loops","loopControl"], agents:["codex"]}`, `{revision:2, workspaces:[], sessions:[]}` | 403 해제, 426 미지원 |
+| 컴퓨터 | GET info, state | 조회 | `{web:1, capabilities:["bots","loops","loopControl","flow"], agents:["codex"]}`, `{revision:2, workspaces:[], sessions:[]}` | 403 해제, 426 미지원 |
 | 새 창 | POST workspaces/{id}/sessions | 실행 · kind=claude, provider | `{sessionId:"s"}` | 400 에이전트, 404 비공개 |
 | 대화 | GET sessions/{id}, sessions/{id}/entries?before=…&limit=50 | 조회 · 1~100건 | `{entries:[],hasMore:false}` | 404 사라짐, 413 크기 |
+| 흐름 | GET sessions/{id}/mighty | 조회 · info에 `flow`가 있을 때, 에이전트 창만. 데스크톱 다이어그램과 같은 모델(창 필드·graphRuns·MightyPane)을 900,000바이트 안으로 줄여 보냄(오래된 요청부터, `trimmed`에 개수). 초안·로그·작업 폴더는 보내지 않음. 브라우저는 읽기만 하고 크기·접기는 탭 안에만 남김 (MC-503) | `{revision:3, session:{graphRuns:[]}, mighty:{blocks:{},inputs:null,older:[],timeline:null}, trimmed:0}` | 404 비공개·에이전트 아님 |
 | 대화 | POST sessions/{id}/submit, stop | 실행 · text 또는 빈 객체 | `{accepted:"queued"}`, `{stopped:true}` | 409 대기열·상태 |
 | 봇 | GET bots | 조회 | `{bots:[],reports:[],approvals:[]}` | 404 미지원 |
 | 봇 | POST bots/{handle}/run, sleep, wake, enable, disable | 실행 · run은 예약명과 대상 키, enable·disable은 예약 키, 나머지는 빈 객체. 대화는 해당 창 submit | `{ok:true}` | 404 대상, 409 예약 |
