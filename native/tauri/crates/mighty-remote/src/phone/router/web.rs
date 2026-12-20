@@ -100,7 +100,7 @@ impl WebRouter {
             ["m1", "workspaces", id, "sessions"] => Target::Workspace((*id).into()),
             ["m1", "sessions", id, "submit" | "stop"] => Target::Pane((*id).into()),
             // MC-506: only a browser the desktop let run work and change a pane's model and permission mode.
-            ["m1", "sessions", id, "settings"] if self.scope.settings => Target::Pane((*id).into()),
+            ["m1", "sessions", id, "settings"] if self.scope.changes_settings() => Target::Pane((*id).into()),
             ["m1", "sessions", _, "settings"] => return Err(403),
             ["m1", "sessions", id, "permission" | "answers" | "plan"] => {
                 let request = required(input, "requestId").map_err(|_| 400u16)?;
@@ -212,7 +212,7 @@ impl WebRouter {
                         "protocol":1, "web":1, "hostId":desk.host_id(), "hostName":desk.host_name(),
                         "platform":inner.options.platform, "appVersion":desk.app_version(),
                         "capabilities":capabilities, "agents":self.agents(),
-                        "access":{"read":true, "execute":self.scope.execute, "respond":self.scope.respond, "settings":self.scope.settings}
+                        "access":{"read":true, "execute":self.scope.execute, "respond":self.scope.respond, "settings":self.scope.changes_settings()}
                     }),
                 ));
             }
@@ -260,7 +260,8 @@ impl WebRouter {
                 match *operation {
                     "submit" => check_fields(&input, &["text"])?,
                     "stop" => check_fields(&input, &[])?,
-                    "settings" if self.scope.settings => input = settings_body(input)?,
+                    // A bot's permission is its definition's, which the web leaves to the desktop.
+                    "settings" if self.scope.changes_settings() && session(id)?.bot.is_none() => input = settings_body(input)?,
                     "settings" => return Err(denied()),
                     "permission" | "answers" | "plan" => self.check_response(id, operation, &input)?,
                     _ => return Err(not_found()),
@@ -310,7 +311,9 @@ impl WebRouter {
         let reply = inner.route(device, method, path, body.as_deref()).await?;
         if method == "GET" && route[1] == "sessions" && reply.status == 200 {
             let mut data: Value = serde_json::from_str(&reply.body).map_err(|_| MobileError::Changed)?;
-            project_detail(&mut data, self.scope.settings);
+            let settings =
+                self.scope.changes_settings() && route.get(2).and_then(|id| snapshot.session(id)).is_some_and(|pane| pane.bot.is_none());
+            project_detail(&mut data, settings);
             return Ok(value_reply(200, &data));
         }
         Ok(reply)

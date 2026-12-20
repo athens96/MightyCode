@@ -12,8 +12,8 @@ use super::*;
 pub const FLOW_LIMIT: usize = 900_000;
 
 /// The page's `RunSession` fields (models.ts) the diagram reads. The rest of the record (resume id, folders, links to other panes,
-/// the transcript) stays on the host; `draft` and `logs` go empty.
-const SESSION_FIELDS: [&str; 18] = [
+/// the transcript, the settings: MC-506 grants those apart) stays on the host; `draft` and `logs` go empty.
+const SESSION_FIELDS: [&str; 17] = [
     "id",
     "workspaceId",
     "title",
@@ -22,7 +22,6 @@ const SESSION_FIELDS: [&str; 18] = [
     "model",
     "provider",
     "createdAt",
-    "settings",
     "graphRuns",
     "graphViewMode",
     "graphResultSize",

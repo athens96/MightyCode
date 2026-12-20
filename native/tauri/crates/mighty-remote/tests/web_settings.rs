@@ -1,5 +1,6 @@
 //! MC-506: a browser changes a pane's model and permission mode only when the desktop allowed it, never to full access.
 mod support;
+use mighty_core::model::PaneBot;
 use mighty_remote::{
     phone::{
         desk::{ActionAnswer, MobilePaneExtras},
@@ -119,6 +120,30 @@ async fn a_pane_in_full_access_is_shown_to_the_browser_as_locked() {
 async fn the_grant_needs_execute_too() {
     let world = world();
     let web = WebRouter::new(&world.router, Scope { workspaces: vec!["w".into()], settings: true, ..Scope::read_only() });
+    assert_eq!(get(&web, "/m1/info").await["access"]["settings"], false, "a browser that cannot run work is not offered the pickers");
+    assert!(get(&web, "/m1/sessions/p").await.get("settings").is_none(), "nor shown the pane's settings");
     assert_eq!(web.request("browser", "POST", "/m1/sessions/p/settings", body(json!({"model":"opus"}))).await.status, 403);
     assert!(world.desk.actions().is_empty());
+}
+
+#[tokio::test]
+async fn a_bots_permission_stays_the_desktops() {
+    let world = world();
+    world.desk.update(|s| {
+        let mut home = support::desk::workspace("home", world.temp.path());
+        home.bot_home = Some(true);
+        s.workspaces_mut().push(home);
+    });
+    let mut bot = pane("b", "home");
+    bot.bot = Some(PaneBot { handle: "b".into(), ..Default::default() });
+    world.desk.set_sessions(vec![pane("p", "w"), bot]);
+    let web = WebRouter::new(
+        &world.router,
+        Scope { workspaces: vec!["w".into()], bots: vec!["b".into()], execute: true, settings: true, ..Scope::read_only() },
+    );
+    assert!(get(&web, "/m1/sessions/b").await.get("settings").is_none());
+    let reply = web.request("browser", "POST", "/m1/sessions/b/settings", body(json!({"permissionMode":"manual"}))).await;
+    assert_eq!(reply.status, 403);
+    assert!(world.desk.actions().is_empty());
+    assert!(get(&web, "/m1/sessions/p").await.get("settings").is_some(), "an agent pane still has its pickers");
 }

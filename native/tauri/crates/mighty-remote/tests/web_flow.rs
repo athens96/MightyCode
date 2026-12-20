@@ -100,7 +100,7 @@ async fn the_browser_draws_the_pane_the_desktop_draws() {
     assert_eq!((session["draft"].clone(), session["logs"].clone()), (json!(""), json!([])));
     assert_eq!(session["graphRuns"].as_array().map(Vec::len), Some(2));
     assert_eq!(session["graphRuns"][0]["agents"][0]["id"], "explore");
-    for key in ["resumeId", "workingFolder", "askTarget", "paneWorktree", "linkedTask"] {
+    for key in ["resumeId", "workingFolder", "askTarget", "paneWorktree", "linkedTask", "settings"] {
         assert!(session.get(key).is_none(), "{key}");
     }
     assert!(!flow.to_string().contains("private-"), "nothing private: {flow}");

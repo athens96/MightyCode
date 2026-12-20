@@ -9,12 +9,6 @@
     "status": "running",
     "model": "default",
     "provider": "claude",
-    "settings": {
-      "effort": "default",
-      "permissionMode": "manual",
-      "maxTurns": null,
-      "maxBudgetUsd": null
-    },
     "createdAt": "2026-12-01T09:00:00.0000000+00:00",
     "graphRuns": [
       {

@@ -47,6 +47,11 @@ impl Scope {
         Self { read: true, ..Self::default() }
     }
 
+    /// MC-506: the settings grant counts only with `execute`.
+    pub fn changes_settings(&self) -> bool {
+        self.settings && self.execute
+    }
+
     pub fn allows_workspace(&self, workspace: &Workspace) -> bool {
         self.read && workspace.is_local() && !workspace.is_bot_home() && self.workspaces.iter().any(|id| id == workspace.id())
     }
