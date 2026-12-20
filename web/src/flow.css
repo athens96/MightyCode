@@ -1,0 +1,15 @@
+/* The flow's box in the conversation: it fills the room between the header and the composer, and nothing in it widens the page. */
+.desk-flow.desk-flow {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  line-height: normal;
+  overflow-wrap: normal;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-align: start;
+}

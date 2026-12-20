@@ -1,0 +1,6 @@
+// The flow view's build-time modules (flowBuild.mts): the design tokens as a style sheet, and one language's words.
+declare module 'virtual:desk-tokens.css'
+declare module 'virtual:flow-labels/*' {
+  const words: Readonly<Record<string, string>>
+  export default words
+}

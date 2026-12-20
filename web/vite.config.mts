@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
 import { browserLabels } from '../native/windows/web/src/i18n/browser.ts'
+import { deskModules, deskScopeCss, flowAssets, flowCoverage } from './flowBuild.mts'
 import metadata from './package-lock.json' with { type: 'json' }
 const { version } = metadata
 
@@ -69,8 +70,16 @@ const labels = ['en', 'ko', 'ja', 'zh'].map((language) => {
   return { ...shared, ...browserLabels(locale) }
 })
 
+// The flow view's entry: the desktop components it draws, and the words they use, are found from here (flowBuild.mts).
+const flowEntries = [here('src/Flow.tsx')]
+
 export default defineConfig({
+  // One tsconfig for every file, also the desktop and phone modules the web imports (whose own extend Expo's).
+  tsconfig: './tsconfig.json',
   plugins: [
+    deskModules(),
+    flowAssets(flowEntries),
+    flowCoverage(flowEntries),
     {
       name: 'desktop-icon-license',
       generateBundle() {
@@ -86,6 +95,9 @@ export default defineConfig({
     __WEB_BUILD__: JSON.stringify(release ? version + ' · ' + release : version),
     __APP_LABELS__: JSON.stringify(labels),
   },
+  css: { postcss: { plugins: [deskScopeCss()] } },
+  // The desktop's code-colour worker is bundled with the same stand-ins (it answers without colours).
+  worker: { format: 'es', plugins: () => [deskModules()] },
   resolve: {
     dedupe: ['react', 'react-dom', '@noble/ciphers', '@noble/curves', '@noble/hashes'],
     alias: {
@@ -100,10 +112,10 @@ export default defineConfig({
     fs: {
       allow: [
         here('.'),
-        here('../native/windows/web/src/icons'),
+        here('../native/windows/web/src'),
         here('../native/contracts/fixtures'),
-        here('../native/windows/web/src/assets'),
         here('../mobile/src/api'),
+        here('../mobile/src/lib'),
         here('../locales'),
       ],
     },

@@ -36,12 +36,25 @@
       ],
       "@/lib/i18n": [
         "./src/i18n.ts"
+      ],
+      "@/api/types": [
+        "../mobile/src/api/types.ts"
+      ],
+      "@tokens/*": [
+        "../native/contracts/fixtures/*"
+      ],
+      "@locales/*": [
+        "../locales/*"
+      ],
+      "@mobile/*": [
+        "../mobile/src/*"
       ]
     }
   },
   "include": [
     "src",
     "test",
-    "vite.config.mts"
+    "vite.config.mts",
+    "flowBuild.mts"
   ]
 }

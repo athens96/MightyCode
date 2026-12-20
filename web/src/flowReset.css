@@ -1,0 +1,9 @@
+/* The desktop's components inside the flow (Flow.tsx) are drawn by the desktop's own style sheets, scoped to the flow by
+   flowBuild.mts with the same `:is(.desk-flow, body > :not(#root))` this rule starts with. The web's element rules (buttons,
+   small, headings, lists) are taken back inside it first, so only the desktop's rules apply there; SVG keeps its own
+   attributes. Loaded before the desktop sheets, so their rules of the same weight win. */
+:is(.desk-flow, body > :not(#root)) :where(:not(svg, svg *)),
+:is(.desk-flow, body > :not(#root)) :where(:not(svg, svg *))::before,
+:is(.desk-flow, body > :not(#root)) :where(:not(svg, svg *))::after {
+  all: revert;
+}
