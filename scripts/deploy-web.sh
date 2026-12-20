@@ -148,17 +148,23 @@ build_web() {
   if find web/dist -name '*.map' | grep -q .; then die "web/dist 에 소스맵이 있습니다"; fi
 }
 
+# macOS 의 rsync(openrsync)에는 --chmod 가 없어, 올린 뒤 서버에서 권한을 맞춘다 (폴더 755, 파일 644)
+stage_modes() {
+  "${SSH[@]}" "chmod -R u=rwX,go=rX $APP_DIR/stage"
+}
+
 upload() {
   local kit
   kit="$(mktemp -d)"
   render "$kit"
   say "업로드"
   "${SSH[@]}" "mkdir -p $APP_DIR/stage/web $APP_DIR/stage/auth $APP_DIR/stage/scripts $APP_DIR/stage/kit"
-  "${RSYNC[@]}" --chmod=D755,F644 web/dist/ "$DEPLOY_HOST:$APP_DIR/stage/web/"
-  "${RSYNC[@]}" --chmod=D755,F644 --exclude node_modules auth/src auth/package-lock.json "$DEPLOY_HOST:$APP_DIR/stage/auth/"
-  "${RSYNC[@]}" --chmod=D755,F644 scripts/install-web.mjs "$DEPLOY_HOST:$APP_DIR/stage/scripts/"
-  "${RSYNC[@]}" --chmod=D755,F644 "$kit/" "$DEPLOY_HOST:$APP_DIR/stage/kit/"
+  "${RSYNC[@]}" web/dist/ "$DEPLOY_HOST:$APP_DIR/stage/web/"
+  "${RSYNC[@]}" --exclude node_modules auth/src auth/package-lock.json "$DEPLOY_HOST:$APP_DIR/stage/auth/"
+  "${RSYNC[@]}" scripts/install-web.mjs "$DEPLOY_HOST:$APP_DIR/stage/scripts/"
+  "${RSYNC[@]}" "$kit/" "$DEPLOY_HOST:$APP_DIR/stage/kit/"
   rm -rf "$kit"
+  stage_modes
 }
 
 verify() {
@@ -229,8 +235,9 @@ EOF
   kit="$(mktemp -d)"
   render "$kit"
   "${SSH[@]}" "mkdir -p $APP_DIR/stage/kit"
-  "${RSYNC[@]}" --chmod=D755,F644 "$kit/" "$DEPLOY_HOST:$APP_DIR/stage/kit/"
+  "${RSYNC[@]}" "$kit/" "$DEPLOY_HOST:$APP_DIR/stage/kit/"
   rm -rf "$kit"
+  stage_modes
   remote <<'EOF'
 cd "$APP_DIR"
 remote_units
