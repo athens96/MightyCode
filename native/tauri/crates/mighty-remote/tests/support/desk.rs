@@ -17,7 +17,8 @@ use mighty_delegation::delivery::DelegationDeliveryItem;
 use mighty_files::changes::ChangeSet;
 use mighty_platform::BoxFuture;
 use mighty_remote::phone::desk::{
-    ActionAnswer, MobileDesktopAction, MobileError, MobileImageResult, MobilePaneDigest, MobilePaneExtras, PhoneDesk,
+    ActionAnswer, MobileBotRequest, MobileDesktopAction, MobileError, MobileImageResult, MobileLoopRequest, MobilePaneDigest,
+    MobilePaneExtras, PhoneDesk,
 };
 use mighty_remote::phone::router::{Router, RouterOptions};
 use mighty_remote::relay::connection::{MobileDevice, MobileReply};
@@ -35,6 +36,8 @@ type Of<T> = Option<Arc<dyn Fn(&RunSession) -> T + Send + Sync>>;
 type ActionFn = Arc<dyn Fn(&MobileDesktopAction) -> Result<ActionAnswer, MobileError> + Send + Sync>;
 type CountFn = Arc<dyn Fn(&str) -> i32 + Send + Sync>;
 type ImageFn = Arc<dyn Fn(String, Vec<u8>) -> BoxFuture<'static, MobileImageResult> + Send + Sync>;
+type BotFn = Arc<dyn Fn(&MobileBotRequest) -> Result<Value, MobileError> + Send + Sync>;
+type LoopFn = Arc<dyn Fn(&MobileLoopRequest) -> Result<Value, MobileError> + Send + Sync>;
 
 /// A temp folder deleted when dropped.
 pub struct Temp(pub PathBuf);
@@ -96,6 +99,17 @@ pub struct Calls {
     pub bots: Option<Value>,
     pub bots_digest: Option<String>,
     pub bot_requests: Vec<mighty_remote::phone::desk::MobileBotRequest>,
+    /// The browser's bots payload (None: a desk without bots), the browser's bot actions and their answer (`{ok:true}` when unset).
+    pub web_bots: Option<Value>,
+    pub web_bot_requests: Vec<MobileBotRequest>,
+    pub web_bot_answer: Option<BotFn>,
+    /// The loops payload (None: a desk without loops), the browser's loop actions, their answer and the rounds of any loop.
+    pub loops: Option<Value>,
+    pub loop_requests: Vec<MobileLoopRequest>,
+    pub loop_answer: Option<LoopFn>,
+    pub rounds: Option<Value>,
+    /// The agents a browser may start.
+    pub agents: Vec<String>,
 }
 
 pub type MobideskAction = MobileDesktopAction;
@@ -446,6 +460,36 @@ impl PhoneDesk for Desk {
         }
         calls.bot_requests.push(request);
         Box::pin(async { Ok(serde_json::json!({"ok": true})) })
+    }
+    fn web_agents(&self) -> Vec<String> {
+        self.calls().agents.clone()
+    }
+    fn web_bots(&self, _scope: &mighty_remote::web::Scope) -> Option<Value> {
+        self.calls().web_bots.clone()
+    }
+    fn web_bot_action(&self, _scope: mighty_remote::web::Scope, request: MobileBotRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
+        let answer = {
+            let mut calls = self.calls();
+            calls.web_bot_requests.push(request.clone());
+            calls.web_bot_answer.clone()
+        };
+        let result = answer.map_or_else(|| Ok(serde_json::json!({"ok": true})), |answer| answer(&request));
+        Box::pin(async move { result })
+    }
+    fn loops(&self, _allowed: Option<&[String]>) -> Option<Value> {
+        self.calls().loops.clone()
+    }
+    fn loop_rounds(&self, _id: &str, _allowed: Option<&[String]>) -> Option<Result<Value, MobileError>> {
+        self.calls().rounds.clone().map(Ok)
+    }
+    fn web_loop_action(&self, request: MobileLoopRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
+        let answer = {
+            let mut calls = self.calls();
+            calls.loop_requests.push(request.clone());
+            calls.loop_answer.clone()
+        };
+        let result = answer.map_or_else(|| Ok(serde_json::json!({"ok": true})), |answer| answer(&request));
+        Box::pin(async move { result })
     }
 }
 
