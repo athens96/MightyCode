@@ -1,0 +1,11 @@
+# /etc/systemd/system/mighty-code-backup.timer
+[Unit]
+Description=Daily Mighty Code web account database backup
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

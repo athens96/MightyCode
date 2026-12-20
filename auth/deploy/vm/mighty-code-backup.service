@@ -1,0 +1,17 @@
+# /etc/systemd/system/mighty-code-backup.service: one SQLite snapshot (online backup API, integrity checked), then old ones removed.
+[Unit]
+Description=Mighty Code web account database backup
+
+[Service]
+Type=oneshot
+User={{APP_USER}}
+Group={{APP_USER}}
+WorkingDirectory={{APP_DIR}}/auth
+UMask=0077
+ExecStart=/bin/sh -c 'exec {{APP_DIR}}/node/bin/node src/snapshot.ts backup {{APP_DIR}}/data/account.sqlite {{APP_DIR}}/backups/$(date -u +%%Y%%m%%dT%%H%%M%%SZ).sqlite'
+ExecStartPost=/usr/bin/find {{APP_DIR}}/backups -name '*.sqlite' -mtime +{{BACKUP_DAYS}} -delete
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{APP_DIR}}/data {{APP_DIR}}/backups
