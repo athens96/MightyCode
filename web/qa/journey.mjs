@@ -83,15 +83,17 @@ try {
     await until('computer appears', () => find('option[value="' + machines[index].invitation.serverId + '"]'))
     assert.deepEqual(opened, [])
   }
-  const select = async (index, expected) => {
+  // A computer reopens the screen it left with its unsent draft (MC-501); neither shows on the other one.
+  const select = async (index, expected, kept = '') => {
     const { serverId } = machines[index].invitation
     await user.selectOptions(find('.hosts select'), serverId)
+    await press('sidebar.workspacesHeader')
     const pane = await until('workspace window', () => find('.listing button.window'))
     assert.equal(find('.hosts select').value, serverId)
     await user.click(pane)
     await until('original conversation', () => find('.transcript')?.textContent.includes(expected))
     const input = find('form.composer textarea')
-    assert.equal(input.value, '')
+    assert.equal(input.value, kept)
     return input
   }
   const first = await select(0, 'darwin')
@@ -104,7 +106,7 @@ try {
   await press('viewRequest')
   await press('permission.allowOnce')
   await until('permission response', () => text().includes(label('sentAnswer')))
-  await select(0, 'darwin')
+  await select(0, 'darwin', draft)
   assert.ok(!text().includes(work))
   await select(1, work)
   assert.deepEqual(opened, ['darwin', 'win32', 'darwin', 'win32'])

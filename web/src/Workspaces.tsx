@@ -4,7 +4,7 @@ import { Conversation } from './Conversation'
 import { date, w, t } from './i18n'
 import { label, pathId, type State } from './protocol'
 import { created } from './sessions'
-import { Back, Empty, Status, useTask, type Screen } from './ui'
+import { Back, Empty, Status, useDraft, useTask, type Screen } from './ui'
 
 type Workspace = State['workspaces'][number]
 function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Workspace; back: () => void }) {
@@ -12,6 +12,8 @@ function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Wor
   const agents = view.info.agents
   const [choice, select] = useState(agents[0])
   const task = useTask()
+  const path = '/m1/workspaces/' + pathId(workspace.id) + '/sessions'
+  const draft = useDraft(screen, path)
   const allowed = view.info.access.execute
   return (
     <div className="editor">
@@ -23,14 +25,16 @@ function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Wor
         className="panel stack pad"
         onSubmit={(event) => {
           event.preventDefault()
-          if (!allowed || !choice || !agents.includes(choice)) return
+          if (!allowed || !choice || !agents.includes(choice) || draft.waiting) return
           void task.run(async () => {
-            const { sessionId } = created.parse(
-              await desk.command(view, '/m1/workspaces/' + pathId(workspace.id) + '/sessions', {
-                kind: 'claude',
-                provider: choice,
-              }),
-            )
+            let reply: unknown
+            try {
+              reply = await desk.command(view, path, { kind: 'claude', provider: choice })
+            } catch (error) {
+              draft.hold(error)
+              throw error
+            }
+            const { sessionId } = created.parse(reply)
             await desk.refresh(false)
             if (task.live()) go({ section: 'workspaces', sessionId })
           })
@@ -66,7 +70,7 @@ function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Wor
           <button
             className="primary"
             type="submit"
-            disabled={task.busy || !allowed || !choice || !agents.includes(choice)}
+            disabled={task.busy || draft.waiting || !allowed || !choice || !agents.includes(choice)}
           >
             <Icon name="plus" />
             {w('newWindow')}
@@ -76,6 +80,7 @@ function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Wor
           </button>
         </div>
         {task.notice}
+        {draft.notice}
       </form>
     </div>
   )

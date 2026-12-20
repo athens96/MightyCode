@@ -198,7 +198,8 @@ export function openTunnel({
           const id = crypto.randomUUID()
           const timer = setTimeout(() => {
             pending.delete(id)
-            reject(new Failure('timeout'))
+            // A late reply is not an expired approval: the link stays and Retry can use it.
+            reject(new Failure('slow'))
           }, 30_000)
           pending.set(id, { resolve, reject, timer })
           try {
