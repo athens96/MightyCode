@@ -1637,6 +1637,21 @@ def web_check(project, steps):
     return install + [(args, cwd) for args in steps]
 
 
+# The npm CI's `npm ci` runs: setup-node's Node 22 (mobile-relay-scripts.yml) bundles npm 10.9. npm 11 here accepts a lock file
+# npm 10 refuses (0.8.8: a Dependabot lock dropped a nested typescript entry and only CI's `npm ci` saw it, MC-493).
+CI_NPM = "10.9.9"
+
+
+def npm_lock_check(folder, log_dir):
+    """`npm ci --dry-run` with CI's npm on a copy of the folder's package.json and lock file: fails as CI's install would when
+    the two are out of sync for that npm. The copy keeps the folder's own node_modules untouched; nothing is installed."""
+    copy = os.path.join(log_dir, "npm-lock", folder.replace("/", "-"))
+    os.makedirs(copy, exist_ok=True)
+    for name in ("package.json", "package-lock.json"):
+        shutil.copyfile(os.path.join(ROOT, folder, name), os.path.join(copy, name))
+    return [(["npx", "-y", f"npm@{CI_NPM}", "ci", "--dry-run", "--ignore-scripts", "--no-audit", "--no-fund"], copy)]
+
+
 def preflight_checks(a, changed, log_dir):
     """The checks, cheap ones first. Each: name, the CI job it mirrors, and cmds [(args, cwd)] or fn, or skip (why it does not run)."""
     with open(os.path.join(ROOT, "scripts", "locale-touched-baseline"), encoding="utf-8") as f:
@@ -1660,6 +1675,9 @@ def preflight_checks(a, changed, log_dir):
         {"name": "페이지 타입 검사·단위 테스트", "ci": "native-tauri.yml tauri, native-windows.yml windows",
          "cmds": npm_check("native/windows/web", ["typecheck", "test"])},
         {"name": "Claude 모드 검사", "ci": "native-macos.yml macos-tests", "cmds": npm_check("mods/mighty-bridge/tests", ["check"])},
+        {"name": f"폰 앱 lock 파일 (CI의 npm {CI_NPM})", "ci": "mobile-relay-scripts.yml mobile", "paths": MOBILE_PATHS,
+         "hint": f"`npx npm@{CI_NPM} install --package-lock-only`로 mobile/package-lock.json을 다시 만드세요",
+         "cmds": lambda: npm_lock_check("mobile", log_dir)},
         {"name": "폰 앱 타입 검사·테스트", "ci": "mobile-relay-scripts.yml mobile", "paths": MOBILE_PATHS,
          "hint": "`.expo/types`의 /loops 경로 오류는 가짜입니다: mobile/.expo/types를 지우고 다시 돌리세요",
          "cmds": lambda: npm_check("mobile", ["typecheck", "test"])},

@@ -106,6 +106,7 @@ pub fn reason(reason: DelegationReasonCode, locale: &Locale) -> String {
     use DelegationReasonCode as R;
     let key = match reason {
         R::NotGit => "delegation.reason.notGit",
+        R::GitTimedOut => "delegation.reason.gitTimedOut",
         R::DetachedHead => "delegation.reason.detachedHead",
         R::UnbornBranch => "delegation.reason.unbornBranch",
         R::WidthCap => "delegation.reason.widthCap",

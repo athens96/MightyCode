@@ -321,6 +321,9 @@ pub fn hint(reason: DelegationReasonCode) -> &'static str {
             " (in this permission mode only the human merges, from the child's card in the app; tell the user the child is ready)"
         }
         DelegationReasonCode::AgentUnknown => " (agent must be claude, codex or antigravity, or left out for your own)",
+        DelegationReasonCode::GitTimedOut => {
+            " (git did not answer in time in your folder, which may still be a repository; try again in a moment)"
+        }
         _ => "",
     }
 }

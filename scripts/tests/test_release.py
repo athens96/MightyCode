@@ -1538,6 +1538,7 @@ class PreflightTests(unittest.TestCase):
         for folder in ("native/windows/web", "mods/mighty-bridge/tests", "mobile", "relay", "relay/cloudflare", "phone-updates", "web",
                        "auth"):
             os.makedirs(os.path.join(self.root, folder, "node_modules"))
+            Path(self.root, folder, "package.json").write_text("{}", encoding="utf-8")
             Path(self.root, folder, "package-lock.json").write_text("{}", encoding="utf-8")
             Path(self.root, folder, "node_modules", ".package-lock.json").write_text("{}", encoding="utf-8")
             os.utime(os.path.join(self.root, folder, "package-lock.json"), (1000, 1000))
@@ -1675,6 +1676,54 @@ class PreflightTests(unittest.TestCase):
         stop = self.said[-1]
         self.assertIn("웹 클라이언트  [CI: web.yml web]", stop)
         self.assertNotIn("계정 서버", stop)
+
+    def test_the_phone_lock_file_is_checked_with_cis_npm_on_a_copy(self):
+        # MC-493: npm 11 here took a lock file CI's npm 10 refused; the check runs CI's npm on a copy, mobile/ untouched.
+        Path(self.root, "mobile", "package-lock.json").write_text('{"lockfileVersion": 3}', encoding="utf-8")
+        self.run_preflight(("preflight", "--skip-tests"), changed=["mobile/package-lock.json"])
+        lock = [(args, cwd) for args, cwd, _ in self.ran if args[:1] == ["npx"]]
+        copy = os.path.join("release", "preflight", "npm-lock", "mobile")
+        self.assertEqual(lock, [(["npx", "-y", f"npm@{release.CI_NPM}", "ci", "--dry-run", "--ignore-scripts", "--no-audit",
+                                  "--no-fund"], copy)])
+        self.assertEqual(Path(self.root, copy, "package-lock.json").read_text(encoding="utf-8"), '{"lockfileVersion": 3}')
+        self.assertTrue(Path(self.root, copy, "package.json").exists())
+        ran = [(" ".join(args), cwd) for args, cwd, _ in self.ran]
+        self.assertLess(ran.index((" ".join(lock[0][0]), copy)), ran.index(("npm run typecheck", "mobile")))
+
+        self.ran.clear()
+        self.run_preflight(("preflight", "--skip-tests"), changed=["docs/release.md"])
+        self.assertFalse(any(args[:1] == ["npx"] for args, _, _ in self.ran))
+        self.assertIn(f"폰 앱 lock 파일 (CI의 npm {release.CI_NPM}) — 건너뜀", "\n".join(self.said))
+
+    def test_a_lock_file_cis_npm_refuses_fails_preflight_with_how_to_fix_it(self):
+        self.failing = {f"npm@{release.CI_NPM}"}
+        self.assertEqual(self.run_preflight(("preflight", "--skip-tests"), changed=["mobile/package.json"]), 1)
+        said = "\n".join(self.said)
+        self.assertIn(f"폰 앱 lock 파일 (CI의 npm {release.CI_NPM}) — 실패", said)
+        self.assertIn(f"npx npm@{release.CI_NPM} install --package-lock-only", said)
+        self.assertIn("npm run typecheck", self.commands())  # the phone's own checks still run
+
+    def test_cis_npm_follows_the_node_the_mobile_job_sets_up(self):
+        # npm 10.9 is what Node 22 bundles: a new node-version in the workflow must move CI_NPM with it.
+        workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "mobile-relay-scripts.yml"
+        job = workflow.read_text(encoding="utf-8").split("name: Mobile (Expo / React Native)", 1)[1]
+        self.assertIn("node-version: '22'", job[:600])  # the job's own setup-node step
+        self.assertTrue(release.CI_NPM.startswith("10."))
+
+    @unittest.skipUnless(os.environ.get("MIGHTY_NPM_CI_TEST"), "runs npx npm@CI_NPM (network once); set MIGHTY_NPM_CI_TEST=1")
+    def test_cis_npm_refuses_a_lock_file_missing_a_dependency(self):
+        # The 0.8.8 case in small: package.json wants a package the lock file does not have (Dependabot dropped one).
+        Path(self.root, "mobile", "package.json").write_text(
+            '{"name": "t", "version": "1.0.0", "devDependencies": {"left-pad": "1.3.0"}}', encoding="utf-8")
+        Path(self.root, "mobile", "package-lock.json").write_text(
+            '{"name": "t", "version": "1.0.0", "lockfileVersion": 3, "requires": true,'
+            ' "packages": {"": {"name": "t", "version": "1.0.0"}}}', encoding="utf-8")
+        log_dir = os.path.join(self.root, "release", "preflight")
+        with patch.object(release, "ROOT", self.root):
+            [(args, cwd)] = release.npm_lock_check("mobile", log_dir)
+        log = os.path.join(log_dir, "lock.log")
+        self.assertNotEqual(release.preflight_run(args, cwd, None, log), 0)
+        self.assertIn("Missing: left-pad@1.3.0 from lock file", Path(log).read_text(encoding="utf-8"))
 
     def test_a_missing_or_stale_node_modules_is_installed_first(self):
         shutil.rmtree(os.path.join(self.root, "mods/mighty-bridge/tests/node_modules"))

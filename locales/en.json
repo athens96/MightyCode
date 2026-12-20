@@ -1698,6 +1698,7 @@
   "delegation.reason.parentBusy": "the parent pane is running; try again once it is idle (parent_busy).",
   "delegation.reason.mergeHumanOnly": "in this permission mode only you merge this child, from its card (merge_human_only).",
   "delegation.reason.notGit": "this pane's folder is not a git repository (not_git).",
+  "delegation.reason.gitTimedOut": "git did not answer in time, so the delegation could not start; try again in a moment (git_timed_out).",
   "delegation.reason.detachedHead": "this pane's folder has a commit checked out, not a branch (detached_head).",
   "delegation.reason.unbornBranch": "this pane's branch has no commit yet (unborn_branch).",
   "delegation.reason.widthCap": "this pane's compare run already has 4 open child panes; close finished ones to make room (width_cap).",

@@ -1698,6 +1698,7 @@
   "delegation.reason.parentBusy": "親ペインが実行中です。待機中になってからやり直してください (parent_busy)。",
   "delegation.reason.mergeHumanOnly": "この権限モードでは、この子はカードから自分でマージします (merge_human_only)。",
   "delegation.reason.notGit": "このペインのフォルダはgitリポジトリではありません (not_git)。",
+  "delegation.reason.gitTimedOut": "gitが時間内に応答しなかったため、委任を始められませんでした。しばらくしてからやり直してください (git_timed_out)。",
   "delegation.reason.detachedHead": "このペインのフォルダはブランチではなくコミットをチェックアウトしています (detached_head)。",
   "delegation.reason.unbornBranch": "このペインのブランチにはまだコミットがありません (unborn_branch)。",
   "delegation.reason.widthCap": "このペインの比較実行の子ペインがすでに4つ開いています。終わった子ペインを閉じると空きができます (width_cap)。",

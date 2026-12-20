@@ -110,6 +110,17 @@ fn the_window_says_each_state_action_and_answer_in_the_apps_language() {
         assert!(!words.starts_with("delegation."), "{reason:?} has its words");
     }
     assert!(text::reason(DelegationReasonCode::HeldNotRemovable, &locale).contains(DelegationReasonCode::HeldNotRemovable.name()));
+    // MC-494: a git that did not answer in time is told as that, not as a folder that is no repository.
+    let timed_out = text::reason(DelegationReasonCode::GitTimedOut, &locale);
+    assert!(timed_out.contains("git_timed_out") && timed_out != text::reason(DelegationReasonCode::NotGit, &locale), "{timed_out}");
+    let answer = mighty_delegation::mcp::delegation::result(&mighty_delegation::request::DelegationResponse::refusal(
+        DelegationReasonCode::GitTimedOut,
+    ))
+    .to_string();
+    assert!(
+        answer.contains("Refused: git_timed_out (git did not answer in time") && answer.contains(r#""refused":"git_timed_out""#),
+        "{answer}"
+    );
 }
 
 /// The merge and undo records of DelegationGitVerification's card checks (`RecordingMerge`, `RecordingUndo`): a merge goes on record with
