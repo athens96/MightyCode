@@ -1062,6 +1062,7 @@ dependencies = [
  "hmac",
  "indexmap",
  "oauth2",
+ "openssl",
  "p256",
  "rand 0.8.8",
  "regex",

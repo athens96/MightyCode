@@ -1,6 +1,8 @@
 //! Discoverable, user-verified credentials. Existing user handles are 32
 //! bytes, so use WebauthnCore's byte API instead of changing them to UUIDs.
 mod browser;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     store::{digest, random, valid_id, Store, Tokens, MINUTE},
