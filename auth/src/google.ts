@@ -85,10 +85,8 @@ export class Google {
       else if (flow.address === address) own.push(key)
     }
     for (const key of own.slice(0, Math.max(0, own.length - flowsPerAddress + 1))) this.flows.delete(key)
-    for (const key of this.flows.keys()) {
-      if (this.flows.size < flowCapacity) break
-      this.flows.delete(key)
-    }
+    // A full table refuses new flows rather than dropping other browsers' sign-ins in progress.
+    if (this.flows.size >= flowCapacity) throw new Refusal(429)
     const state = random(),
       bind = random(),
       nonce = random(),
@@ -110,8 +108,10 @@ export class Google {
   }
   async finish(state: string, code: string, bind: string): Promise<Identity> {
     const flow = this.flows.get(state)
-    this.flows.delete(state)
+    if (flow && flow.expires <= this.store.now()) this.flows.delete(state)
+    // Another browser holding the state cannot end this browser's flow; the right browser uses it up.
     if (!flow || flow.expires <= this.store.now() || !bind || !same(flow.bind, bind)) throw new Refusal()
+    this.flows.delete(state)
     if (!/^[\x21-\x7e]{1,2048}$/.test(code)) throw new Refusal(400)
     const answer = tokens.safeParse(
       await this.exchange(
