@@ -23,3 +23,10 @@ priority = 50
 [[profile.default.overrides]]
 filter = 'binary_id(mighty-delegation::loop_perf_v071)'
 threads-required = 'num-test-threads'
+
+# The macOS process-group fixture has three seconds to start its child and record its pid before the timeout
+# kills the group. Under concurrent process load the deadline sometimes expires before the fixture writes the pid.
+[[profile.default.overrides]]
+filter = 'binary_id(mighty-tools::toolkit_mac) & test(=a_command_past_its_deadline_is_stopped_with_its_group)'
+threads-required = 'num-test-threads'
+priority = 90
