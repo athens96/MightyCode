@@ -17,7 +17,7 @@ use crate::phone::router::Router;
 
 mod account;
 mod receipts;
-pub use account::AccountClient;
+pub use account::{AccountClient, display_code, link_pictures};
 pub(crate) use receipts::{Intent, Target};
 
 pub const CODE_SECONDS: i64 = 300;

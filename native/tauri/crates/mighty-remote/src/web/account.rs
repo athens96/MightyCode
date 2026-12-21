@@ -189,6 +189,34 @@ fn host_proof(secret: &[u8; 32], exchange: &[u8; 32], fields: &[&str]) -> Result
 }
 
 /// The server's lists, plus the ids it stopped listing for less than [`LEASE_SECONDS`] (see [`Link`]'s `missing`).
+/// The account server's short code (MC-510): 8 Crockford base32 characters. A server without it still sends 12 hex digits.
+const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+fn valid_code(code: &str) -> bool {
+    (code.len() == 12 && code.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)))
+        || (code.len() == 8 && code.bytes().all(|b| CROCKFORD.contains(&b)))
+}
+
+/// The code as people read it: `XXXX-XXXX` for a short code, three groups of four for an old one.
+pub fn display_code(code: &str) -> String {
+    let groups: Vec<&str> = code.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap_or("")).collect();
+    groups.join("-")
+}
+
+/// The 64 pictures a key fingerprint is shown as, on the app and on the web: native/contracts/fixtures/link-pictures.json.
+const PICTURES: [&str; 64] = [
+    "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐔", "🐧", "🐦", "🦆", "🦉", "🐴", "🦄",
+    "🐝", "🐛", "🦋", "🐌", "🐞", "🐢", "🐍", "🐙", "🦀", "🐬", "🐳", "🦈", "🍎", "🍊", "🍋", "🍌", "🍉", "🍇", "🍓", "🍒", "🍑", "🍍",
+    "🥝", "🥕", "🌽", "🍄", "🌵", "🌲", "🌻", "🌹", "🍀", "🌙", "🌈", "🔥", "💧", "🎃", "🎈", "🎁", "🔔", "🎵", "🚀", "🚗",
+];
+
+/// Six pictures from the first 36 bits of a base64url fingerprint, so a person can compare two screens at a glance.
+pub fn link_pictures(fingerprint: &str) -> Option<[&'static str; 6]> {
+    let raw = URL64.decode(fingerprint).ok()?;
+    let head: [u8; 5] = raw.get(..5)?.try_into().ok()?;
+    let v = head.iter().fold(0u64, |v, b| (v << 8) | u64::from(*b));
+    Some(std::array::from_fn(|i| PICTURES[((v >> (34 - 6 * i)) & 63) as usize]))
+}
+
 fn merge(link: &Link, sync: Sync, now: i64) -> Link {
     let mut next = link.clone();
     let mut missing = BTreeMap::new();
@@ -289,14 +317,14 @@ impl AccountClient {
                 &origin,
                 "begin",
                 json!({"serverId":server,"publicKey":public_key,
-            "name":name,"platform":platform,"nonce":nonce,"proof":proof}),
+            "name":name,"platform":platform,"nonce":nonce,"proof":proof,"short":true}),
             )
             .await?;
         let text = |k: &str| result[k].as_str().map(String::from).ok_or(Refusal::Invalid);
         let issuer = text("issuer")?;
         key(&issuer)?;
         let code = text("code")?;
-        if code.len() != 12 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !valid_code(&code) {
             return Err(Refusal::Invalid);
         }
         let attempt = text("attempt")?;
@@ -414,6 +442,32 @@ impl AccountClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The web reads the same fixture, so a computer and a browser show the same pictures for one key.
+    #[test]
+    fn pictures_match_the_shared_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!("../../../../../contracts/fixtures/link-pictures.json")).unwrap();
+        let pictures: Vec<&str> = fixture["pictures"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+        assert_eq!(pictures, PICTURES);
+        let vectors = fixture["vectors"].as_array().unwrap();
+        assert!(!vectors.is_empty());
+        for vector in vectors {
+            let shown = link_pictures(vector["fingerprint"].as_str().unwrap()).unwrap().concat();
+            assert_eq!(shown, vector["pictures"].as_str().unwrap());
+        }
+        assert_eq!(link_pictures("AAAA"), None, "too short for 36 bits");
+    }
+
+    #[test]
+    fn codes_are_short_crockford_or_old_hex() {
+        assert!(valid_code("7K3QM9XZ"));
+        assert!(valid_code("0123456789AB"));
+        for bad in ["7K3QM9XU", "7k3qm9xz", "7K3Q-M9XZ", "0123456789AG", "ABC", ""] {
+            assert!(!valid_code(bad), "{bad}");
+        }
+        assert_eq!(display_code("7K3QM9XZ"), "7K3Q-M9XZ");
+        assert_eq!(display_code("0123456789AB"), "0123-4567-89AB");
+    }
 
     /// The same inputs as the account server's check in auth/test/hijack.test.ts: the host's proof must match it byte for byte.
     #[test]
