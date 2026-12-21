@@ -13,7 +13,7 @@ use p256::ecdsa::{
     signature::{Signer, Verifier},
     Signature, SigningKey, VerifyingKey,
 };
-use rand::rngs::OsRng;
+use p256::elliptic_curve::Generate;
 use rusqlite::params;
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -40,7 +40,7 @@ impl Service {
         let now = clock.clone();
         Self {
             store: Store::with_clock(":memory:", move || now.load(Ordering::Relaxed)).unwrap(),
-            devices: Devices::new(SigningKey::random(&mut OsRng), ORIGIN),
+            devices: Devices::new(SigningKey::generate(), ORIGIN),
             clock,
         }
     }
@@ -121,7 +121,7 @@ impl Computer {
     fn new(id: u64) -> Self {
         Self {
             id: format!("{id:064x}"),
-            key: StaticSecret::random_from_rng(OsRng),
+            key: StaticSecret::random(),
             bearer_hash: digest(random(32)),
         }
     }
@@ -164,7 +164,7 @@ fn registration(key: &SigningKey, user: &Session) -> Value {
     let signature: Signature = key.sign(challenge.as_bytes());
     json!({
         "name":"  브라우저  ",
-        "key":URL64.encode(key.verifying_key().to_encoded_point(false)),
+        "key":URL64.encode(key.verifying_key().to_sec1_point(false)),
         "signature":URL64.encode(signature.to_bytes())
     })
 }
@@ -500,8 +500,8 @@ fn registration_survives_relogin_and_the_certificate_matches_the_desktop_wire() 
     let other = service.account();
     let link = service.approve(&pc, &user);
     service.poll(&pc, &link).unwrap();
-    let key = SigningKey::random(&mut OsRng);
-    let expected = digest(key.verifying_key().to_encoded_point(false));
+    let key = SigningKey::generate();
+    let expected = digest(key.verifying_key().to_sec1_point(false));
     let proof = registration(&key, &user);
     assert_eq!(
         service.profile(&user)["challenge"],
@@ -523,7 +523,7 @@ fn registration_survives_relogin_and_the_certificate_matches_the_desktop_wire() 
     );
     // A concurrent request authenticated before the first registration cannot replace
     // this session's key. The candidate device must also roll back.
-    let race = registration(&SigningKey::random(&mut OsRng), &user);
+    let race = registration(&SigningKey::generate(), &user);
     assert_eq!(
         service.browser(&user, "device/register", race),
         refused(409)
@@ -546,7 +546,7 @@ fn registration_survives_relogin_and_the_certificate_matches_the_desktop_wire() 
         profile["computers"][0]["fingerprint"],
         digest(pc.public_key())
     );
-    let alternate = registration(&SigningKey::random(&mut OsRng), &attached);
+    let alternate = registration(&SigningKey::generate(), &attached);
     assert_eq!(
         service.browser(&attached, "device/register", alternate),
         refused(409)
@@ -607,7 +607,7 @@ fn first_host_poll_and_sync_include_only_this_accounts_revocations() {
     let owner = service.account();
     let other = service.account();
     for user in [&owner, &other] {
-        let proof = registration(&SigningKey::random(&mut OsRng), user);
+        let proof = registration(&SigningKey::generate(), user);
         let device = service.browser(user, "device/register", proof).unwrap();
         service
             .store

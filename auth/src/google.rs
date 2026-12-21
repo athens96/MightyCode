@@ -9,7 +9,6 @@ use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use oauth2::PkceCodeChallenge;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -173,11 +172,14 @@ impl Google {
         family: Option<String>,
         now: i64,
     ) -> Result<(String, String)> {
-        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256_len(48);
+        // PKCE S256 (RFC 7636 §4.2). Reuse the service's base64url helpers
+        // for the 64-character verifier and its SHA-256 challenge.
+        let verifier = random(48);
+        let challenge = crate::store::digest(&verifier);
         let flow = Flow {
             state: random(32),
             nonce: random(32),
-            verifier: verifier.secret().clone(),
+            verifier,
             link,
             family,
             expires: now + FLOW_LIFE,
@@ -204,7 +206,7 @@ impl Google {
             .append_pair("scope", "openid email profile")
             .append_pair("state", &flow.state)
             .append_pair("nonce", &flow.nonce)
-            .append_pair("code_challenge", challenge.as_str())
+            .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("prompt", "select_account");
         Ok((url.to_string(), B64.encode(data)))

@@ -42,7 +42,7 @@ pub(super) struct HostProof {
 
 impl HostProof {
     pub(super) fn new(origin: &str) -> Self {
-        let exchange = StaticSecret::random_from_rng(OsRng);
+        let exchange = StaticSecret::random();
         let exchange_key = URL64.encode(PublicKey::from(&exchange).as_bytes());
         let mut nonce_key = [0; 32];
         OsRng.fill_bytes(&mut nonce_key);
