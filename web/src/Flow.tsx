@@ -17,20 +17,13 @@ import { MightyView, useShownSession } from '../../native/windows/web/src/mighty
 import type { Translate } from '../../native/windows/web/src/i18n/locale'
 import type { RunSession } from '../../native/windows/web/src/store/models'
 import { FlowHost, translate } from './flowHost'
-import type { Flow } from './flowData'
+import { flowWords, type Flow } from './flowData'
 
-// The words of the page's language only, each language a file of its own (flowBuild.mts).
-const words: Record<string, () => Promise<{ default: Readonly<Record<string, string>> }>> = {
-  en: () => import('virtual:flow-labels/en'),
-  ko: () => import('virtual:flow-labels/ko'),
-  ja: () => import('virtual:flow-labels/ja'),
-  zh: () => import('virtual:flow-labels/zh'),
-}
 const lookups = new Map<string, Translate>()
 async function lookup(language: string): Promise<Translate> {
   const known = lookups.get(language)
   if (known) return known
-  const made = translate((await (words[language] ?? words.en!)()).default)
+  const made = translate((await flowWords(language)).default)
   lookups.set(language, made)
   return made
 }

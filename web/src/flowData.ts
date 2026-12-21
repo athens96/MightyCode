@@ -37,3 +37,13 @@ export const flow = z
     trimmed: reply.trimmed,
   }))
 export type Flow = z.output<typeof flow>
+
+// The flow view's words of one language, each a file of its own (flowBuild.mts). Flow.tsx reads them; a conversation that can
+// show the flow asks for them early, with the view's own file (Conversation.tsx), so opening it waits for neither (MC-514).
+const words: Record<string, () => Promise<{ default: Readonly<Record<string, string>> }>> = {
+  en: () => import('virtual:flow-labels/en'),
+  ko: () => import('virtual:flow-labels/ko'),
+  ja: () => import('virtual:flow-labels/ja'),
+  zh: () => import('virtual:flow-labels/zh'),
+}
+export const flowWords = (language: string) => (words[language] ?? words.en!)()

@@ -1,13 +1,14 @@
 import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
-import { flow } from './flowData'
+import { flow, flowWords } from './flowData'
 import { date, language, t, w } from './i18n'
 import { Failure, label, pathId, type Session } from './protocol'
 import { detail, page, stopped, submitted, type Detail, type PaneSettings, type Page } from './sessions'
 import { Back, Loading, Status, Text, literal, bytes, useDraft, useRead, useTask, type Screen } from './ui'
 
 // The desktop's Mighty view, loaded the first time a flow is shown.
-const FlowView = lazy(() => import('./Flow'))
+const loadFlow = () => import('./Flow')
+const FlowView = lazy(loadFlow)
 export const FLOW_EVERY = 3000
 
 /**
@@ -41,6 +42,12 @@ export function Conversation({ screen, session, source, back }: Props) {
   // The whole diagram comes again for each read: while the pane keeps moving, at most one every few seconds (MC-514).
   const flowRead = useRead(screen, offered && mode === 'flow' ? path + '/mighty' : undefined, session.revision, flow, FLOW_EVERY)
   const gone = flowRead.error === 'gone'
+  // The view's code and words load while its reply is on the way, not after it (MC-514). A failure shows when the view mounts.
+  useEffect(() => {
+    if (!offered) return
+    void loadFlow().catch(() => {})
+    void flowWords(language).catch(() => {})
+  }, [offered])
   useEffect(() => {
     if (gone) setNoFlow(session.id)
   }, [gone, session.id])
