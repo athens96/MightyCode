@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import logo from '../../native/windows/web/src/assets/app-icon.png'
 import { date, t, w } from './i18n'
@@ -43,9 +43,13 @@ export function Shell({ desk, computers, start, content, manage, device }: Props
   const close = useCallback(() => setManaging(false), [])
   const host = view.kind === 'start' ? undefined : view.host
   const list = host && !computers.some((c) => c.serverId === host.serverId) ? [...computers, host] : computers
-  useEffect(() => {
-    startScreen.shown = view.kind === 'start'
-  }, [view.kind])
+  useLayoutEffect(() => {
+    if (managing && admin) return
+    startScreen.desk = desk
+    return () => {
+      startScreen.desk = undefined
+    }
+  }, [desk, managing, admin])
   useEffect(() => pageUpdates.watch(), [])
   const latest = useSyncExternalStore(pageUpdates.subscribe, pageUpdates.latest, pageUpdates.latest)
   // A connected computer's screens name themselves (WorkspaceFrame).
