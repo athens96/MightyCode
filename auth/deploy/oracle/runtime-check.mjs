@@ -25,7 +25,7 @@ const cookies = new Map()
 const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
 writeFileSync(signing, pair.privateKey.export({ format: 'pem', type: 'pkcs8' }), { flag: 'wx', mode: 0o600 })
 
-const env = { PATH: process.env.PATH, WEB_ORIGIN: origin, MC_SIGNING_KEY: signing, PORT: port, MC_BEHIND_CADDY: '0' }
+const env = { PATH: process.env.PATH, WEB_ORIGIN: origin, MC_SIGNING_KEY: signing, PORT: port, MC_BEHIND_CADDY: '0', MC_PASSKEY_SIGNUP: '1' }
 
 async function withServer(file, run) {
   const child = spawn(process.execPath, ['src/main.ts'], {

@@ -1,6 +1,6 @@
 # /etc/systemd/system/mighty-code-auth.service (rendered by scripts/deploy-web.sh from auth/deploy/vm/app.conf)
 [Unit]
-Description=Mighty Code web account server (passkeys, sessions, device certificates)
+Description=Mighty Code web account server (Google sign-in, sessions, device certificates, admin)
 After=network.target
 
 [Service]
@@ -10,6 +10,12 @@ WorkingDirectory={{APP_DIR}}/auth
 Environment=WEB_ORIGIN=https://{{DOMAIN}}
 Environment=MC_SIGNING_KEY={{APP_DIR}}/data/signing.pem
 Environment=MC_DATABASE={{APP_DIR}}/data/account.sqlite
+# Google sign-in and admins (MC-509): written by `scripts/deploy-web.sh google|admins`. Missing files turn them off.
+Environment=MC_GOOGLE_CLIENT={{APP_DIR}}/data/google-oauth.json
+Environment=MC_ADMINS={{APP_DIR}}/data/admins
+# Read for the admin screen's service status.
+Environment=MC_RELEASE_FILE={{APP_DIR}}/release
+Environment=MC_BACKUPS={{APP_DIR}}/backups
 Environment=PORT={{PORT}}
 Environment=HOST=127.0.0.1
 # nginx on this VM sets X-Real-IP; the server only listens on loopback.

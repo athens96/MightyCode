@@ -59,7 +59,7 @@ test('one IPv6 /64 counts as one client; IPv4 and IPv4-mapped addresses count on
 
 async function serve(t: TestContext, trustProxy: boolean) {
   const store = new Store(':memory:')
-  const api = accountServer({ store, origin, key: signingPair().privateKey, trustProxy })
+  const api = accountServer({ store, origin, key: signingPair().privateKey, trustProxy, passkeySignup: true })
   api.listen(0, '127.0.0.1')
   await once(api, 'listening')
   t.after(() => {

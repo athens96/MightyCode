@@ -10,6 +10,8 @@ services:
       WEB_ORIGIN: https://${WEB_HOST:?set WEB_HOST}
       MC_SIGNING_KEY: /run/signing.pem
       MC_DATABASE: /data/account.sqlite
+      MC_GOOGLE_CLIENT: /data/google-oauth.json
+      MC_ADMINS: /data/admins
       MC_BEHIND_CADDY: "1"
       PORT: "8080"
     volumes:
