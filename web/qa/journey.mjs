@@ -62,10 +62,23 @@ try {
     }
   }
   window.PublicKeyCredential = globalThis.PublicKeyCredential
+  // The page only signs up with Google now (MC-509): make the older kind of passkey account through the API,
+  // then sign out and back in with the page's passkey button.
+  const { startRegistration } = await import('@simplewebauthn/browser')
+  const call = async (path, body = {}) => {
+    const headers = { 'Content-Type': 'application/json', 'X-Mighty-Web': '1' }
+    const response = await globalThis.fetch('/api/' + path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(body),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  await call('register', await startRegistration({ optionsJSON: await call('register/options') }))
   await load()
-  await press('signup')
-  await until('one-time recovery', () => find('code.secret')?.textContent.length === 32)
-  await press('saved')
+  await until('passkey account', () => text().includes(label('connectGoogle')))
   await press('signOut')
   await press('login')
   await until('login', () => text().includes(label('account')))
