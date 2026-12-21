@@ -39,7 +39,7 @@ function account(change: Partial<Account> = {}): Account {
     inspect: vi.fn(async () => machine),
     confirm: vi.fn(async () => {}),
     revoke: async () => ({ ok: true }),
-    unlink: vi.fn(async () => ({ ok: true })),
+    unlink: vi.fn(async () => ({ ok: true as const })),
     remove: async () => ({ ok: true }),
     proof: vi.fn(async () => {
       throw new Failure('denied')
