@@ -1,0 +1,130 @@
+use mighty_code_auth::admin::{Admin, Service};
+use mighty_code_auth::store::{random, Refusal, Store};
+use mighty_code_auth::{Error, Result};
+use rusqlite::params;
+use serde_json::json;
+
+fn member(db: &Store, email: &str, sub: &str, status: &str) -> Result<String> {
+    let id = random(32);
+    db.db.execute(
+        "INSERT INTO accounts VALUES(?,?,?,'',0)",
+        params![id, random(32), random(32)],
+    )?;
+    db.db.execute(
+        "INSERT INTO members(account,email,sub,status) VALUES(?,?,?,?)",
+        params![id, email, sub, status],
+    )?;
+    Ok(id)
+}
+fn admin(db: &Store) -> Admin {
+    Admin::new(
+        db,
+        ["Owner@example.test".into()],
+        Service {
+            started: db.now(),
+            release_file: None,
+            backups: None,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn operator_is_bound_to_a_verified_subject_even_after_address_reassignment() -> Result<()> {
+    let db = Store::open(":memory:")?;
+    let owner = member(&db, "owner@example.test", "first", "active")?;
+    let operator = admin(&db);
+    assert!(operator.is_admin(&db, &owner)?);
+    let other = member(&db, "owner@example.test", "second", "active")?;
+    assert!(!operator.claim(&db, "owner@example.test", "second")?);
+    assert!(!operator.is_admin(&db, &other)?);
+    let restarted = admin(&db);
+    assert!(restarted.is_admin(&db, &owner)?);
+    assert!(!restarted.is_admin(&db, &other)?);
+    let removed = Admin::new(
+        &db,
+        [],
+        Service {
+            started: db.now(),
+            release_file: None,
+            backups: None,
+        },
+    )?;
+    assert!(!removed.is_admin(&db, &owner)?);
+    for action in ["block", "delete", "signout"] {
+        assert_eq!(
+            operator.act(&db, json!({"id":owner,"action":action,"confirm":true})),
+            Err(Error::Status(409))
+        );
+    }
+    Ok(())
+}
+#[test]
+fn account_actions_require_confirmation_and_revoke_sessions_and_devices() -> Result<()> {
+    let db = Store::open(":memory:")?;
+    let operator = admin(&db);
+    let id = member(&db, "one@example.test", "s", "pending")?;
+    let pair = db.start(&id)?;
+    let action = |op: &str| operator.act(&db, json!({"id":id,"action":op}));
+    assert_eq!(operator.accounts(&db)?["accounts"][0]["status"], "pending");
+    assert_eq!(action("delete"), Err(Error::Status(400)));
+    action("approve")?;
+    assert_eq!(db.status(&id)?, "active");
+    db.db.execute(
+        "INSERT INTO devices VALUES(?,?,'one','key',10,NULL)",
+        params![id, random(32)],
+    )?;
+    action("block")?;
+    assert!(db.authenticate(&pair.access).is_err());
+    assert!(db.start(&id).is_err());
+    assert_eq!(operator.overview(&db)?["devices"], 0);
+    action("approve")?;
+    assert_eq!(db.status(&id)?, "blocked");
+    action("unblock")?;
+    let pair = db.start(&id)?;
+    action("signout")?;
+    assert!(db.rotate(&pair.refresh).is_err());
+    operator.act(&db, json!({"id":id,"action":"delete","confirm":true}))?;
+    assert_eq!(operator.accounts(&db)?, json!({"accounts":[]}));
+    assert_eq!(action("delete"), Err(Error::Status(404)));
+    Ok(())
+}
+
+#[test]
+fn overview_keeps_legacy_field_and_summarizes_only_backup_metadata() -> Result<()> {
+    let db = Store::open(":memory:")?;
+    let folder = tempfile::tempdir().unwrap();
+    let release = folder.path().join("version");
+    let backups = folder.path().join("copies");
+    std::fs::create_dir(&backups).unwrap();
+    std::fs::write(&release, "abc123\n").unwrap();
+    std::fs::write(backups.join("snapshot.sqlite"), b"test").unwrap();
+    std::fs::write(backups.join(".partial"), b"test").unwrap();
+    let op = Admin::new(
+        &db,
+        [],
+        Service {
+            started: db.now() - 60,
+            release_file: Some(release.clone()),
+            backups: Some(backups),
+        },
+    )?;
+    db.refuse(Refusal::Denied)?;
+    let report = op.overview(&db)?;
+    assert_eq!(report["backup"]["count"], 1);
+    assert_eq!(report["events"]["denied"], 1);
+    assert_eq!(report["node"], report["runtime"]);
+    assert!(report["runtime"].as_str().unwrap().starts_with("Rust"));
+    assert_eq!(report["release"], "abc123");
+    std::fs::write(&release, "invalid release").unwrap();
+    assert_eq!(op.overview(&db)?["release"], serde_json::Value::Null);
+    for mode in ["open", "approval", "closed"] {
+        op.set_signup(&db, json!({"mode":mode}))?;
+        assert_eq!(op.overview(&db)?["signup"], mode);
+    }
+    assert_eq!(
+        op.set_signup(&db, json!({"mode":"any"})),
+        Err(Error::Status(400))
+    );
+    Ok(())
+}
