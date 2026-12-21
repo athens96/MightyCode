@@ -117,5 +117,15 @@ pub fn snapshot(action: Action, source: &Path, destination: &Path) -> Result<(),
     require_new(destination)?;
     // Unlike rename, a hard link never replaces the destination, even across a race.
     fs::hard_link(&temporary.0, destination)?;
+    // The VM can stop the running service as soon as this command returns.
+    // Persist the published name as well as the contents before acknowledging success.
+    #[cfg(target_os = "linux")]
+    {
+        let dir = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::File::open(dir)?.sync_all()?;
+    }
     Ok(())
 }

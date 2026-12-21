@@ -156,12 +156,21 @@ esac
     def test_invalid_binary_or_failed_backup_keeps_current_release(self):
         self.legacy()
         binary = self.root / "bins/mighty-code-backup"
-        for mode in ["exit 1", 'echo "mighty-code-backup 1"; exit 1', 'echo "mighty-code-backup 1"; test "$1" = --version']:
+        for mode in ["exit 1", 'echo "mighty-code-backup 1"; exit 1', 'echo "mighty-code-backup 1.0"; test "$1" = --version']:
             binary.write_text("#!/bin/bash\n" + mode + "\n")
             self.update("invalid", success=False)
             self.check_release("legacy")
             self.assertNotIn("restart", (self.root / "events").read_text() if (self.root / "events").exists() else "")
             self.assertEqual(self.db.read_text(), "database fixture")
+
+    def test_mismatched_binary_pair_stops_before_backup(self):
+        self.legacy()
+        binary = self.root / "bins/mighty-code-backup"
+        binary.write_text(binary.read_text().replace("mighty-code-backup 1.0", "mighty-code-backup 2.0"))
+        self.update("mixed", success=False)
+        self.check_release("legacy")
+        self.assertFalse(list((self.root / "backups").iterdir()))
+        self.assertFalse((self.root / "events").exists())
 
     def test_missing_key_or_lost_live_database_stops_before_activation(self):
         self.legacy()

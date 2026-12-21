@@ -75,7 +75,8 @@ fi
 # Always back up with a local Rust image, including when returning to a legacy service.
 # The backup process gets no signing-key mount or network access.
 snapshot() {
-    local file="$1$(date -u +%Y%m%dT%H%M%S%NZ).sqlite"
+    local file
+    file="$1$(date -u +%Y%m%dT%H%M%S%NZ).sqlite"
     docker run --rm --pull never --network none --read-only --user 1000:1000 \
       --cap-drop ALL --security-opt no-new-privileges \
       -v "$root/db:/data" -v "$root/backups:/backups" \
@@ -111,5 +112,5 @@ if [[ $action == deploy || $action == rollback ]]; then
     mv "$root/rust-image.new" "$root/rust-image"
     compose up -d --no-build --pull never --wait --wait-timeout 120
 fi
-curl -fsS --max-time 10 --retry 4 --retry-all-errors "https://$WEB_HOST/healthz" | grep -q '"ok":true'
+curl -fsS --max-time 10 --retry 4 --retry-all-errors "https://$WEB_HOST/healthz" | grep -F '"ok":true' >/dev/null
 curl -fsSI --max-time 10 "https://$WEB_HOST/" | tr -d '\r' | grep -Fxi "X-Mighty-Build: $RELEASE"

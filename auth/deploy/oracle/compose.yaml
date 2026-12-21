@@ -20,6 +20,8 @@ services:
     # Only Caddy reaches this backend. A separate network permits outbound Google OAuth requests.
     networks: [private, oauth]
     restart: unless-stopped
+    # Leave time for the server to drain requests (25s) and flush SQLite counters.
+    stop_grace_period: 35s
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]

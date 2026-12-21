@@ -118,5 +118,6 @@ class Container(unittest.TestCase):
         compose = (KIT / "compose.yaml").read_text().split("  site:\n")[0]
         self.assertNotIn("node", server + compose)
         self.assertNotIn("ports:", compose)
+        self.assertIn("stop_grace_period: 35s", compose)
         self.assertIn("http://127.0.0.1:8080/healthz", compose)
         self.assertIn("signing.pem:/run/signing.pem:ro", compose)

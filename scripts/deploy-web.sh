@@ -62,7 +62,7 @@ release_deploy_lock() {
 
 acquire_deploy_lock() {
   if [ -n "$DEPLOY_LOCK_TOKEN" ]; then return; fi
-  local dir="$APP_DIR/.deploy-web.lock" token="$-$RANDOM-$RANDOM"
+  local dir="$APP_DIR/.deploy-web.lock" token="$$-$RANDOM-$RANDOM"
   "${SSH[@]}" "mkdir -m 700 '$dir' && mkdir '$dir/$token'" ||
     die "배포 잠금을 얻지 못했습니다. 다른 작업과 $dir 를 확인하세요."
   DEPLOY_LOCK_TOKEN="$token"
@@ -115,8 +115,8 @@ remote_backup() { # 서비스와 같은 사용자로 스냅샷 하나
 
 remote_wait() { # 재시작한 서비스가 /healthz 에 답할 때까지
   local i
-  for i in $(seq 1 20); do
-    if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" 2>/dev/null | grep -q '"ok":true'; then
+  for ((i = 1; i <= 20; i++)); do
+    if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" 2>/dev/null | grep -F '"ok":true' >/dev/null; then
       systemctl is-active "$SERVICE"; return
     fi
     sleep 1
@@ -161,7 +161,7 @@ build_web() {
   [ -d native/windows/web/node_modules ] || (cd native/windows/web && npm ci --ignore-scripts --no-audit --no-fund)
   (cd web && node_modules/.bin/tsc --noEmit && MIGHTY_WEB_BUILD="$RELEASE" node_modules/.bin/vite build --logLevel warn)
   [ -f web/dist/index.html ] || die "web/dist/index.html 이 없습니다"
-  if find web/dist -name '*.map' | grep -q .; then die "web/dist 에 소스맵이 있습니다"; fi
+  if [ -n "$(find web/dist -name '*.map' -print -quit)" ]; then die "web/dist 에 소스맵이 있습니다"; fi
 }
 
 # macOS 의 rsync(openrsync)에는 --chmod 가 없어, 올린 뒤 서버에서 권한을 맞춘다 (폴더 755, 파일 644)

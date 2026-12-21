@@ -20,7 +20,7 @@ remote_rust() {
   if [ -f "$prefix/complete" ]; then return; fi
   tmp="$(mktemp -d "$APP_DIR/build/rust.XXXXXXXX")"
   (
-    cd "$tmp"
+    cd "$tmp" || exit 1
     for component in rustc rust-std cargo; do
       name="$component-$RUST_VERSION-$target"
       curl -fsSL --proto '=https' "https://static.rust-lang.org/dist/$name.tar.xz.sha256" -o "$name.sha256"
@@ -41,7 +41,7 @@ remote_build_auth() {
     install -d -m 700 "$APP_DIR/build"
     remote_rust "$rust"
     (
-      cd "$bins"
+      cd "$bins" || exit 1
       export PATH="$rust/bin:$PATH" CARGO_HOME="$APP_DIR/build/cargo" CARGO_TARGET_DIR="$APP_DIR/build/target"
       # rsync preserves mtimes. Always rebuild this crate, even on an older checkout.
       cargo clean --locked --release --package mighty-code-auth
@@ -59,6 +59,8 @@ remote_build_auth() {
 
 # Keep the active service pair, timer and build header with the release. The first upgrade
 # from Node needs the exact installed files. Leave its interpreter and node_modules intact.
+# Read the system files as root, write the release copies as the deployment user.
+# shellcheck disable=SC2024
 remote_capture_units() {
   local f
   if [ ! -d auth/units ]; then
@@ -75,8 +77,10 @@ remote_capture_units() {
 remote_data_state() {
   local db="$APP_DIR/data/account.sqlite" key="$APP_DIR/data/signing.pem" path traces
   if sudo test -f "$db" && sudo test -s "$db"; then
-    sudo -u "$APP_USER" test -s "$key" && sudo -u "$APP_USER" test -r "$key" ||
-      { echo "! 기존 서명 키를 먼저 확인하세요" >&2; return 1; }
+    if ! sudo -u "$APP_USER" test -s "$key" || ! sudo -u "$APP_USER" test -r "$key"; then
+      echo "! 기존 서명 키를 먼저 확인하세요" >&2
+      return 1
+    fi
     echo existing
     return
   fi
@@ -97,7 +101,7 @@ remote_create_key() {
 }
 
 remote_validate() {
-  local suffix="$1" dir="$APP_DIR/auth$1" f version
+  local suffix="$1" dir="$APP_DIR/auth$1" f version pair_version=""
   [ -f "web/dist$suffix/index.html" ] && [[ "$(cat "release$suffix")" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] ||
     { echo "! 빌드 또는 화면 파일이 없습니다 ($suffix)" >&2; return 1; }
   for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer nginx-headers.conf; do
@@ -112,6 +116,11 @@ remote_validate() {
       if ! version="$(sudo -u "$APP_USER" "$dir/$f" --version)" || [[ "$version" != "$f "* ]]; then
         echo "! $dir/$f 실행 실패" >&2; return 1
       fi
+      version="${version#* }"
+      if [ -z "$version" ] || { [ -n "$pair_version" ] && [ "$version" != "$pair_version" ]; }; then
+        echo "! 계정 서버와 백업 도구의 버전이 다릅니다" >&2; return 1
+      fi
+      pair_version="$version"
     done
   fi
 }
@@ -141,7 +150,7 @@ remote_swap() {
 
 remote_switch() {
   local suffix="$1" previous="" state
-  cd "$APP_DIR"
+  cd "$APP_DIR" || return 1
   state="$(remote_data_state)"
   remote_validate "$suffix"
   if [ -e auth.swap ] || [ -e web/dist.swap ] || [ -e release.swap ]; then
@@ -175,7 +184,7 @@ remote_switch() {
 }
 
 remote_update() {
-  cd "$APP_DIR"
+  cd "$APP_DIR" || return 1
   rm -rf auth.next web/dist.next release.next
   remote_build_auth
   mkdir -p web
