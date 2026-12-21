@@ -23,12 +23,16 @@ scripts/deploy-web.sh admins EMAIL...  # 관리자 이메일 목록을 바꾸고
 
 같은 VM에는 한 번에 한 작업만 배포한다. 설치·업데이트·되돌리기·사이트 변경은 공유 경로 `stage/`와 `*.next`를 사용한다. 배포 도구는 `/opt/mighty-code/.deploy-web.lock`으로 중복 실행을 거부한다. SSH 연결이 끊겨 잠금이 남으면 원격 빌드와 교체 작업이 끝났는지, 중단된 `*.swap`이 없는지 확인한 뒤 해당 잠금의 빈 하위 폴더와 잠금 폴더만 정리한다.
 
-1. 업데이트에 앞서 `scripts/deploy-web.sh status`와 `scripts/deploy-web.sh backup`으로 현재 서비스와 백업을 확인한다. VM의 `data/account.sqlite`와 `data/signing.pem`, 도메인, Google 파일, 관리자 목록은 그대로 쓴다. 진행 중인 Google 로그인은 서버를 바꾼 뒤 다시 시도한다.
+1. 업데이트에 앞서 `scripts/deploy-web.sh status`와 `scripts/deploy-web.sh backup`으로 현재 서비스와 백업을 확인한다. 처음 전환할 때는 `scripts/deploy-web.sh site`도 먼저 실행한다. 일반 업데이트는 nginx 헤더만 교체하므로 기존 사이트에 큰 요청을 JSON으로 거절하는 규칙이 없으면 공개 주소 검사가 실패한다. VM의 `data/account.sqlite`와 `data/signing.pem`, 도메인, Google 파일, 관리자 목록은 그대로 쓴다. 진행 중인 Google 로그인은 서버를 바꾼 뒤 다시 시도한다.
 2. 기본 업데이트는 Ubuntu의 `aarch64`와 `x86_64`에서 동작한다. 로컬은 웹 정적 파일과 `auth/Cargo.toml`, `Cargo.lock`, Git이 추적하는 Rust·SQL 파일을 올린다. VM에는 빌드 도구를 준비하고 `app.conf`에 고정한 버전의 Rust 공식 배포 파일을 SHA-256으로 확인해 `/opt/mighty-code/build/`에 설치한다. 배포 사용자로 `cargo build --locked --release --bins --jobs 2`를 실행한다. 설치에 필요한 디스크와 외부 패키지 다운로드를 허용할 수 있는지 먼저 확인한다.
 3. VM 빌드를 생략하려면 같은 커밋의 `auth/`에서 대상 Ubuntu의 CPU·런타임에 맞춰 `cargo build --locked --release --bins`를 실행한다. 검증한 Linux 실행 파일 두 개를 로컬 한 폴더에 두고 `AUTH_BIN_DIR=/absolute/linux/bin scripts/deploy-web.sh`로 올린다. Mac에서 일반 빌드한 파일은 Linux에서 실행되지 않는다.
 4. 두 경로 모두 서비스 사용자로 `mighty-code-auth --version`과 `mighty-code-backup --version`을 실행해 두 버전이 일치하는지 확인하고 DB를 백업한 뒤에만 현재 빌드를 교체한다. 실행 파일은 `/opt/mighty-code/auth/`에 있다. 서비스 시작, 루프백 `/healthz`, nginx 설정 적용이 실패하면 직전 빌드가 있을 때 자동 복귀를 시도하고 배포는 실패로 끝난다. 이때 `status`와 `logs`를 확인한다. 공개 주소 검사만 실패한 경우에는 활성 빌드를 확인한 뒤 필요하면 `rollback`을 실행한다.
 5. 기존 설치에서 DB가 없거나 비어 있으면 서비스가 멈춰 있어도 배포와 복귀를 중단한다. 서명 키나 백업, 이전 서비스 설정만 남아 있을 때도 먼저 DB와 키를 확인한다. 새 설치에서만 최초 서명 키를 만든다.
 6. `rollback`은 웹·계정 서버·서비스와 백업 타이머 설정·nginx 헤더를 직전 빌드와 맞바꾼다. DB는 현재 상태를 유지하므로 버전 간 DB 호환성을 먼저 확인한다. 첫 전환에서는 예전 `auth.prev/src`, `auth.prev/node_modules`와 `/opt/mighty-code/node`도 복귀에 필요하다. 이 파일들은 되돌리기 기간에 보존한다. 한 번 더 `rollback`하면 Rust 빌드로 돌아온다.
+
+복귀 직후에는 VM에 복원된 빌드 번호와 공개 페이지의 `X-Mighty-Build`를 대조한다. 이전 Node 서버로 돌아가면 당시 지원하던 로그인·HTTPS·정적 파일 검사를 실행한다. Rust 서버로 돌아오면 압축, 가입 제한, 큰 요청의 JSON 응답, 요청 횟수 제한까지 검사한다. 검사 실패 시 먼저 `status`로 현재 활성 빌드를 확인한다. 복귀를 반복하면 두 버전이 다시 바뀐다.
+
+기기 연결에는 MC-510이 반영된 서버가 필요하다. 그 이전 서버는 새 앱의 짧은 코드를 받지 못하고, 확장된 `linking` 테이블에 새 행도 쓸 수 없다. 첫 Rust 전환 전에 복귀 대상이 `client`와 `ticket` 열을 지원하는지 확인한다.
 
 ### 구글 로그인 준비 (MC-509)
 
