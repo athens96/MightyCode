@@ -67,7 +67,6 @@ const labels = languages.map((language) => {
           'plan.card.cancel',
           'phone.pair.connect',
           'phone.composer.stop',
-          'automation.history.retry',
           'phone.questionnaire.back',
         ].includes(key),
     ),
