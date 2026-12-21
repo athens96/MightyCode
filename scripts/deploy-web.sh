@@ -9,6 +9,7 @@
 #   scripts/deploy-web.sh backup      계정 DB 스냅샷 하나 더 (매일 04:30 UTC 에는 타이머가 만든다)
 #   scripts/deploy-web.sh verify      공개 주소의 헤더·API 를 auth/deploy/oracle/verify.mjs 로 검사
 #   scripts/deploy-web.sh rollback    직전 웹 빌드·계정 서버와 맞바꾼다 (DB 는 그대로, 먼저 백업; 다시 실행하면 원래대로)
+#   scripts/deploy-web.sh site        이 사이트의 nginx 파일만 최신으로 고친다 (nginx-site-patch.py, 여러 번 실행해도 안전)
 #   scripts/deploy-web.sh google FILE Google Cloud Console 에서 받은 OAuth 클라이언트 JSON 을 올리고 재시작 (구글 로그인 켜기)
 #   scripts/deploy-web.sh admins [EMAIL...]  관리자 이메일 목록을 바꾸고 재시작. 이메일 없이 실행하면 지금 목록을 보인다
 #
@@ -98,6 +99,26 @@ remote_headers() { # 빌드 번호와 보안 헤더 (매 업데이트)
   sudo nginx -t -q && sudo systemctl reload nginx
 }
 
+remote_site() { # 이 사이트 파일만 고친다: 모든 server 에 server_tokens off, /api/ 의 413 을 JSON 으로 (MC-512)
+  local site="/etc/nginx/sites-available/$APP" keep result
+  sudo test -f "$site" || { echo "! $site 가 없습니다. 먼저 setup 을 실행하세요." >&2; exit 1; }
+  keep="$(mktemp)"
+  sudo cp "$site" "$keep"
+  # 모르는 모양의 파일이면 고치지 않고 멈춘다 (set -e)
+  result="$(sudo python3 "$APP_DIR/stage/kit/nginx-site-patch.py" "$site" "$APP")"
+  if [ "$result" = changed ]; then
+    if ! sudo nginx -t -q; then
+      sudo cp "$keep" "$site"; rm -f "$keep"
+      echo "! 고친 $site 를 nginx 가 받지 않아 되돌렸습니다" >&2; exit 1
+    fi
+    sudo systemctl reload nginx
+    echo "nginx: $site 를 고쳤습니다 (이전 파일: $keep)"
+  else
+    rm -f "$keep"
+    echo "nginx: $site 는 이미 최신입니다"
+  fi
+}
+
 remote_backup() { # 서비스와 같은 사용자로 스냅샷 하나
   if sudo test -f "$APP_DIR/data/account.sqlite"; then
     sudo systemctl start mighty-code-backup.service
@@ -123,7 +144,8 @@ remote_wait() { # 재시작한 서비스가 /healthz 에 답할 때까지
 render() { # app.conf 값을 넣은 설치 파일을 $1 폴더에 만든다
   local out="$1" f
   mkdir -p "$out"
-  for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer nginx-site.conf nginx-headers.conf; do
+  for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer nginx-site.conf nginx-headers.conf \
+    nginx-site-patch.py; do
     sed -e "s|{{APP}}|$APP|g" -e "s|{{APP_DIR}}|$APP_DIR|g" -e "s|{{APP_USER}}|$APP_USER|g" \
       -e "s|{{DOMAIN}}|$DOMAIN|g" -e "s|{{PORT}}|$PORT|g" -e "s|{{RELAY}}|$RELAY|g" \
       -e "s|{{BACKUP_DAYS}}|$BACKUP_DAYS|g" -e "s|{{RELEASE}}|$RELEASE|g" "$KIT/$f" > "$out/$f"
@@ -261,8 +283,24 @@ sudo nginx -t -q && sudo systemctl reload nginx
 if ! sudo test -d "/etc/letsencrypt/live/$DOMAIN"; then
   sudo certbot --nginx -d "$DOMAIN" --redirect --non-interactive --agree-tos --register-unsafely-without-email
 fi
+# certbot 이 만든 80 번 server 까지 포함해, 사이트 파일이 처음 뒤에 바뀐 내용을 받는다
+remote_site
 EOF
   cmd_update
+}
+
+cmd_site() { # 사이트 파일 고치기만 (MC-512). 헤더 조각은 다음 업데이트 때 바뀐다.
+  RELEASE=site
+  local kit
+  kit="$(mktemp -d)"
+  render "$kit"
+  "${SSH[@]}" "mkdir -p $APP_DIR/stage/kit"
+  "${RSYNC[@]}" "$kit/" "$DEPLOY_HOST:$APP_DIR/stage/kit/"
+  rm -rf "$kit"
+  stage_modes
+  remote <<'EOF'
+remote_site
+EOF
 }
 
 cmd_status() {
@@ -384,7 +422,8 @@ case "${1:-update}" in
   backup) cmd_backup ;;
   verify) cmd_verify ;;
   rollback) cmd_rollback ;;
+  site) cmd_site ;;
   google) shift; cmd_google "$@" ;;
   admins) shift; cmd_admins "$@" ;;
-  *) sed -n '2,19p' "$0"; exit 2 ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac

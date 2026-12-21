@@ -7,6 +7,7 @@
 
 {$WEB_HOST} {
 	root * /srv
+	encode gzip
 	header {
 		-Server
 		X-Mighty-Build "{$RELEASE}"
@@ -39,5 +40,11 @@
 	}
 	handle {
 		respond 404
+	}
+	# A body over 32KB: JSON, as the account server answers it (MC-512).
+	handle_errors 413 {
+		header Content-Type application/json
+		header Cache-Control no-store
+		respond `{"error":413}` 413
 	}
 }
