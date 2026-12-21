@@ -7016,5 +7016,9 @@
   "web.client.theme": "테마",
   "web.client.themeSystem": "시스템",
   "web.client.themeLight": "라이트",
-  "web.client.themeDark": "다크"
+  "web.client.themeDark": "다크",
+  "web.client.version": "버전",
+  "web.client.updateReady": "웹의 새 버전이 있습니다.",
+  "web.client.updateNow": "새로고침",
+  "web.client.updateHint": "새로고침하면 보내지 않은 글은 사라집니다."
 }

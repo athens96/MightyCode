@@ -197,6 +197,10 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     themeSystem: t('web.client.themeSystem'),
     themeLight: t('web.client.themeLight'),
     themeDark: t('web.client.themeDark'),
+    version: t('web.client.version'),
+    updateReady: t('web.client.updateReady'),
+    updateNow: t('web.client.updateNow'),
+    updateHint: t('web.client.updateHint'),
   };
 }
 

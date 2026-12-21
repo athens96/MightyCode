@@ -7016,5 +7016,9 @@
   "web.client.theme": "Theme",
   "web.client.themeSystem": "System",
   "web.client.themeLight": "Light",
-  "web.client.themeDark": "Dark"
+  "web.client.themeDark": "Dark",
+  "web.client.version": "Version",
+  "web.client.updateReady": "A new version of the web is available.",
+  "web.client.updateNow": "Reload",
+  "web.client.updateHint": "Text you have not sent is lost when the page reloads."
 }
