@@ -175,6 +175,7 @@ const overview = z.object({
   started: z.number(),
   now: z.number(),
   node: z.string().max(100),
+  runtime: z.string().max(100).optional(),
   dbBytes: counts,
   backup: z.object({ last: z.number().nullable(), count: counts }),
   signup: z.enum(['open', 'approval', 'closed']),

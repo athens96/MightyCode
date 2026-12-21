@@ -6915,7 +6915,7 @@
   "web.client.serviceStatus": "서비스 상태",
   "web.client.release": "배포 버전",
   "web.client.started": "서버 시작",
-  "web.client.runtime": "Node.js 버전",
+  "web.client.runtime": "서버 런타임",
   "web.client.database": "데이터베이스 크기",
   "web.client.backup": "마지막 백업",
   "web.client.backups": "백업 {count}개 보관 중",

@@ -63,13 +63,21 @@ test('the admin screen shows the service status and every account, pending first
   await open(admin)
   expect(screen.getByText(w('serviceStatus'))).toBeTruthy()
   expect(screen.getByText('web-1a2b3c4')).toBeTruthy()
-  expect(screen.getByText('v24.15.0')).toBeTruthy()
+  expect(screen.getByText('Node.js v24.15.0')).toBeTruthy()
   expect(screen.getByText(w('backups', { count: '7' }))).toBeTruthy()
   expect(screen.getByText(w('signIns')).nextElementSibling?.textContent).toBe('11')
   const rows = Array.from(document.querySelectorAll('.member strong'), (e) => e.textContent)
   expect(rows).toEqual(members.map((m) => m.email))
   expect(within(row('waiting@example.com')).getByText(w('statusPending'))).toBeTruthy()
   expect(within(row('stopped@example.com')).getByText(w('passkeyOnly'), { exact: false })).toBeTruthy()
+})
+
+test('the Rust service reports its own runtime including during a mixed client rollout', async () => {
+  const admin = calls()
+  admin.overview = vi.fn(async () => ({ ...overview, runtime: 'Rust · mighty-code-auth 0.1.0' }))
+  await open(admin)
+  expect(screen.getByText('Rust · mighty-code-auth 0.1.0')).toBeTruthy()
+  expect(screen.queryByText('Node.js v24.15.0')).toBeNull()
 })
 
 test('an administrator row has no actions', async () => {

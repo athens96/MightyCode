@@ -6915,7 +6915,7 @@
   "web.client.serviceStatus": "服务状态",
   "web.client.release": "已部署版本",
   "web.client.started": "服务器启动",
-  "web.client.runtime": "Node.js 版本",
+  "web.client.runtime": "服务器运行时",
   "web.client.database": "数据库大小",
   "web.client.backup": "上次备份",
   "web.client.backups": "保留 {count} 个备份",

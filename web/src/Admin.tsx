@@ -98,7 +98,7 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
           <dl className="stats">
             <Stat name="release" value={overview.release ?? '—'} />
             <Stat name="started" value={seconds(overview.started)} />
-            <Stat name="runtime" value={overview.node} />
+            <Stat name="runtime" value={overview.runtime ?? `Node.js ${overview.node}`} />
             <Stat name="database" value={megabytes(overview.dbBytes)} />
             <Stat name="backup" value={seconds(overview.backup.last)}>
               {w('backups', { count: count(overview.backup.count) })}

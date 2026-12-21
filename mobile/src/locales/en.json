@@ -6915,7 +6915,7 @@
   "web.client.serviceStatus": "Service status",
   "web.client.release": "Deployed build",
   "web.client.started": "Server started",
-  "web.client.runtime": "Node.js",
+  "web.client.runtime": "Server runtime",
   "web.client.database": "Database size",
   "web.client.backup": "Last backup",
   "web.client.backups": "{count} backups kept",

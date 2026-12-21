@@ -6915,7 +6915,7 @@
   "web.client.serviceStatus": "サービスの状態",
   "web.client.release": "デプロイ済みビルド",
   "web.client.started": "サーバー起動",
-  "web.client.runtime": "Node.js バージョン",
+  "web.client.runtime": "サーバーのランタイム",
   "web.client.database": "データベースのサイズ",
   "web.client.backup": "最終バックアップ",
   "web.client.backups": "バックアップ {count} 件を保管中",
