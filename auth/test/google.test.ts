@@ -111,7 +111,23 @@ async function fixture(t: TestContext, options: { passkeySignup?: boolean } = {}
       }
       return callback(new URLSearchParams({ state: to.searchParams.get('state') ?? '', code: 'code-1' }).toString())
     }
-    return { post, start, callback, google, cookies }
+    /** Finishes a flow already started, with Google's answer for `email`. */
+    function callbackWith(query: string, nonce: string, email: string) {
+      next = {
+        claims: {
+          iss: 'https://accounts.google.com',
+          aud: client.id,
+          sub: 'sub-' + email.replace(/[^0-9A-Za-z_-]/g, '_'),
+          email,
+          email_verified: true,
+          nonce,
+          iat: seconds,
+          exp: seconds + 3600,
+        },
+      }
+      return callback(query)
+    }
+    return { post, start, callback, callbackWith, google, cookies }
   }
   return { db, browser, exchanges, tick: (s: number) => (seconds += s) }
 }
@@ -292,4 +308,18 @@ test('the service makes no passkey accounts, and Google sign-in needs its client
     body: '{}',
   })
   assert.equal(res.status, 503)
+})
+
+test("another browser that holds the state cannot end this browser's sign-in", async (t) => {
+  const { browser } = await fixture(t)
+  const owner = browser()
+  const stranger = browser()
+  const to = await owner.start()
+  const state = to.searchParams.get('state') ?? ''
+  const query = new URLSearchParams({ state, code: 'code-1' }).toString()
+  // Without the flow cookie, the callback fails and leaves the flow alone.
+  assert.equal(await stranger.callback(query, false), '/#signin=failed')
+  // The browser that began it still finishes it (same state, its own cookie).
+  const nonce = to.searchParams.get('nonce') ?? ''
+  assert.equal(await owner.callbackWith(query, nonce, adminEmail), '/#signin=ok')
 })
