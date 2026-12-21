@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { request as plain } from 'node:http'
 import { request } from 'node:https'
 
-export async function verify(origin, release, local = {}, { rateLimit = true } = {}) {
+export async function verify(origin, release, local = {}, { rateLimit = true, legacyNode = false } = {}) {
   const target = new URL(origin)
   assert.equal(target.protocol, 'https:')
   assert.equal(target.origin, origin)
@@ -97,12 +97,14 @@ export async function verify(origin, release, local = {}, { rateLimit = true } =
     assert.match(asset.headers['cache-control'], /immutable/)
     assert.doesNotMatch(asset.text, /sourceMappingURL=|https?:\/\/[^"' ]*\.map\b/)
   }
-  // Scripts and styles travel compressed (MC-512).
-  for (const path of [assets.find((a) => a.endsWith('.js')), assets.find((a) => a.endsWith('.css'))]) {
-    const packed = await read(path, undefined, { 'Accept-Encoding': 'gzip' })
-    assert.equal(packed.code, 200)
-    assert.equal(packed.headers['content-encoding'], 'gzip', path + ' is not compressed')
-    assert.match(packed.headers.vary ?? '', /Accept-Encoding/i)
+  // A first rollback to Node also restores its pre-MC-512 headers and account API.
+  if (!legacyNode) {
+    for (const path of [assets.find((a) => a.endsWith('.js')), assets.find((a) => a.endsWith('.css'))]) {
+      const packed = await read(path, undefined, { 'Accept-Encoding': 'gzip' })
+      assert.equal(packed.code, 200)
+      assert.equal(packed.headers['content-encoding'], 'gzip', path + ' is not compressed')
+      assert.match(packed.headers.vary ?? '', /Accept-Encoding/i)
+    }
   }
   for (const path of [
     '/.env',
@@ -132,14 +134,16 @@ export async function verify(origin, release, local = {}, { rateLimit = true } =
   assert.equal(options.headers['cache-control'], 'no-store')
   assert.equal(JSON.parse(options.text).rpId, target.hostname)
   assert.equal(JSON.parse(options.text).userVerification, 'required')
-  // Passkey sign-up is closed in service (MC-509): MC_PASSKEY_SIGNUP=1 in the unit would open it again.
-  assert.equal((await read('/api/register/options', origin)).code, 404)
-  // A body over 32 KB is refused before the account server, with JSON as the account server answers.
-  const large = await read('/api/login/options', origin, {}, JSON.stringify({ pad: 'x'.repeat(40_000) }))
-  assert.equal(large.code, 413)
-  assert.match(large.headers['content-type'] ?? '', /^application\/json/)
-  assert.equal(JSON.parse(large.text).error, 413)
-  assert.doesNotMatch(large.text, /nginx|caddy|<html/i)
+  if (!legacyNode) {
+    // Passkey sign-up is closed in service (MC-509): MC_PASSKEY_SIGNUP=1 in the unit would open it again.
+    assert.equal((await read('/api/register/options', origin)).code, 404)
+    // A body over 32 KB is refused before the account server, with JSON as the account server answers.
+    const large = await read('/api/login/options', origin, {}, JSON.stringify({ pad: 'x'.repeat(40_000) }))
+    assert.equal(large.code, 413)
+    assert.match(large.headers['content-type'] ?? '', /^application\/json/)
+    assert.equal(JSON.parse(large.text).error, 413)
+    assert.doesNotMatch(large.text, /nginx|caddy|<html/i)
+  }
   const cookie = options.headers['set-cookie']?.[0] ?? ''
   assert.ok(
     cookie.startsWith('__Host-mc-flow=') &&
@@ -152,7 +156,7 @@ export async function verify(origin, release, local = {}, { rateLimit = true } =
   assert.equal(back.headers['cache-control'], 'no-store')
   // Last: an address the client claims in X-Real-IP or X-Forwarded-For must not escape the sign-in rate limit. A
   // shared nginx with real_ip settings for another site would make every limit and the same-network check spoofable.
-  if (rateLimit) {
+  if (rateLimit && !legacyNode) {
     let limited = false
     for (let i = 1; i <= 25 && !limited; i++) {
       const spoof = '198.51.100.' + i
@@ -165,11 +169,17 @@ export async function verify(origin, release, local = {}, { rateLimit = true } =
   return assets.sort()
 }
 if (import.meta.main) {
-  const [origin, release] = process.argv.slice(2)
-  if (!origin || !release) throw new Error('Use verify.mjs https://host release')
-  await verify(origin, release)
-  console.log(
-    'HTTPS, port 80, assets, compression, CSP, origin, health, passkey, sign-up, 413, Google return and rate limit checks passed',
-  )
-  console.log('The rate limit check used up this computer\'s sign-in budget: sign-in answers 429 here for a minute.')
+  const [origin, release, mode, ...extra] = process.argv.slice(2)
+  const legacyNode = mode === '--legacy-node'
+  if (!origin || !release || (mode !== undefined && !legacyNode) || extra.length)
+    throw new Error('Use verify.mjs https://host release [--legacy-node]')
+  await verify(origin, release, {}, { legacyNode })
+  if (legacyNode) {
+    console.log('Node rollback checks passed (HTTPS, port 80, assets, CSP, origin, health, passkey and Google return)')
+  } else {
+    console.log(
+      'HTTPS, port 80, assets, compression, CSP, origin, health, passkey, sign-up, 413, Google return and rate limit checks passed',
+    )
+    console.log('The rate limit check used up this computer\'s sign-in budget: sign-in answers 429 here for a minute.')
+  }
 }
