@@ -1,14 +1,12 @@
 // Uses only loopback. No trust store changes, real passkeys, DNS lookups, external hosts or OCI access.
 import assert from 'node:assert/strict'
-import { generateKeyPairSync } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { once } from 'node:events'
-import { accountServer } from '../../src/server.ts'
-import { Store } from '../../src/store.ts'
+import { signingKey, withAccount } from './runtime.mjs'
 import { verify } from './verify.mjs'
 
 const port = Number(process.env.PORT || 4256),
@@ -16,20 +14,20 @@ const port = Number(process.env.PORT || 4256),
 const home = mkdtempSync(join(tmpdir(), 'mc-web-'))
 const host = 'web.example.test:' + port,
   origin = 'https://' + host
-const store = new Store(join(home, 'account.sqlite'))
-const server = accountServer({
-  store,
-  origin,
-  key: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey,
-  behindCaddy: true,
-})
 const current = resolve(process.env.CANDIDATE_WEB || join(import.meta.dirname, '../../../web/dist'))
 const previous = process.env.PREVIOUS_WEB
 const caddy = process.env.CADDY || 'caddy'
 
 async function check(release, folder, last) {
   symlinkSync(resolve(folder), join(home, release), 'dir')
-  const env = { ...process.env, XDG_DATA_HOME: home, XDG_CONFIG_HOME: home, WEB_HOST: host, RELEASE: release }
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    XDG_DATA_HOME: home,
+    XDG_CONFIG_HOME: home,
+    WEB_HOST: host,
+    RELEASE: release,
+  }
   const proxy = spawn(caddy, ['run', '--config', 'Caddyfile'], { env, cwd: home, stdio: 'ignore' })
   await once(proxy, 'spawn')
   try {
@@ -84,19 +82,16 @@ try {
     ],
     { cwd: home, stdio: 'pipe' },
   )
-  server.listen(backend, '127.0.0.1')
-  await once(server, 'listening')
-  const assets = await check('candidate', current, !previous)
-  if (previous) {
-    assert.notDeepEqual(await check('rollback', previous, false), assets, 'Expected a different web build')
-    assert.deepEqual(await check('restored', current, true), assets, 'Expected to return to the same candidate')
-    console.log('Web rollback and recovery passed with the same account server')
-  }
+  const db = join(home, 'account.sqlite')
+  const signing = signingKey(home)
+  await withAccount({ db, signing, origin, port: backend, proxy: true }, async () => {
+    const assets = await check('candidate', current, !previous)
+    if (previous) {
+      assert.notDeepEqual(await check('rollback', previous, false), assets, 'Expected a different web build')
+      assert.deepEqual(await check('restored', current, true), assets, 'Expected to return to the same candidate')
+      console.log('Web rollback and recovery passed with the same account server')
+    }
+  })
 } finally {
-  if (server.listening) {
-    server.close()
-    server.closeAllConnections()
-  }
-  store.db.close()
   rmSync(home, { recursive: true, force: true })
 }

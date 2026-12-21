@@ -1,20 +1,15 @@
-import { spawn, execFileSync } from 'node:child_process'
-import { once } from 'node:events'
-import { mkdtempSync, writeFileSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { setTimeout as wait } from 'node:timers/promises'
-import { generateKeyPairSync } from 'node:crypto'
-import { authenticator } from '../../test/passkey.ts'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { authenticator } from '../../test/passkey.ts'
+import { copy, signingKey, withAccount } from './runtime.mjs'
 
-// Run the packaged entry point with its production dependencies and no inherited credentials.
-const cwd = resolve(process.env.CANDIDATE_AUTH || join(import.meta.dirname, '../..'))
 const port = Number(process.env.PORT || 4256)
 assert.ok(Number.isInteger(port) && port > 0 && port < 65536)
 
 const workspace = mkdtempSync(join(tmpdir(), 'mc-web-runtime-'))
-const signing = join(workspace, 'signing.pem'),
+const signing = signingKey(workspace),
   db = join(workspace, 'live.sqlite'),
   backup = join(workspace, 'backup.sqlite'),
   restored = join(workspace, 'restored.sqlite')
@@ -22,40 +17,7 @@ const origin = 'https://runtime.example.test'
 const url = 'http://127.0.0.1:' + port
 const user = authenticator(origin)
 const cookies = new Map()
-const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
-writeFileSync(signing, pair.privateKey.export({ format: 'pem', type: 'pkcs8' }), { flag: 'wx', mode: 0o600 })
-
-const env = { PATH: process.env.PATH, WEB_ORIGIN: origin, MC_SIGNING_KEY: signing, PORT: port, MC_BEHIND_CADDY: '0', MC_PASSKEY_SIGNUP: '1' }
-
-async function withServer(file, run) {
-  const child = spawn(process.execPath, ['src/main.ts'], {
-    cwd,
-    env: { ...env, MC_DATABASE: file },
-    stdio: ['ignore', 'ignore', 'inherit'],
-  })
-  const exit = once(child, 'exit')
-  try {
-    let ready = false
-    for (let i = 0; i < 80; i++) {
-      if (child.exitCode !== null) throw Error('Backend did not start')
-      try {
-        const health = await fetch(url + '/healthz', { signal: AbortSignal.timeout(500), redirect: 'error' })
-        if (health.status === 200 && (await health.json()).ok === true && statSync(file).isFile()) {
-          ready = true
-          break
-        }
-      } catch {}
-      await wait(80)
-    }
-    assert.equal(ready, true)
-    assert.equal(statSync(file).mode & 0o077, 0)
-    await run()
-  } finally {
-    if (child.exitCode === null) child.kill('SIGTERM')
-    const [code] = await exit
-    assert.equal(code, 0)
-  }
-}
+const withServer = (db, run) => withAccount({ db, signing, origin, port, signup: true }, run)
 
 async function send(path, body = {}, status = 200) {
   const response = await fetch(url + '/api/' + path, {
@@ -77,10 +39,6 @@ async function send(path, body = {}, status = 200) {
     else cookies.delete(key)
   }
   return response.json()
-}
-
-function copy(mode, source, dest) {
-  execFileSync(process.execPath, ['src/snapshot.ts', mode, source, dest], { cwd, stdio: 'pipe' })
 }
 
 try {
@@ -112,7 +70,7 @@ try {
     await send('profile', {}, 401)
   })
   console.log(
-    'Packaged Node entry succeeded: fresh start, WAL backup, graceful restart, session refresh, restore, new passkey login and logout',
+    'Packaged Rust server passed fresh start, WAL backup, graceful restart, session refresh, restore, new passkey login and logout',
   )
 } finally {
   rmSync(workspace, { force: true, recursive: true })

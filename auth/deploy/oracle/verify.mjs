@@ -107,6 +107,10 @@ export async function verify(origin, release, local = {}, { rateLimit = true } =
   for (const path of [
     '/.env',
     '/src/main.tsx',
+    '/src/main.rs',
+    '/Cargo.toml',
+    '/mighty-code-auth',
+    '/mighty-code-backup',
     '/api/',
     '/account.sqlite',
     '/signing.pem',
