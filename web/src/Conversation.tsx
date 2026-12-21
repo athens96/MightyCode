@@ -265,6 +265,9 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
       <div
         ref={scroll}
         className="transcript"
+        // MC-515: new turns are read out as they arrive, older ones are not.
+        role="log"
+        aria-label={w('chatView')}
         onScroll={(e) => {
           const box = e.currentTarget
           follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 70
@@ -318,6 +321,7 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
   const { text } = draft
   const [confirm, setConfirm] = useState(false)
   const stopButton = useRef<HTMLButtonElement>(null)
+  const field = useRef<HTMLTextAreaElement>(null)
   const restoreStopFocus = useRef(false)
   const task = useTask()
   const { view, desk } = screen
@@ -357,6 +361,8 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
       onSubmit={(e) => {
         e.preventDefault()
         if (!text.trim() || large || confirm || draft.waiting) return
+        // Send is disabled while sending; focus waits in the text, which only reads until the computer answers (MC-515).
+        field.current?.focus()
         void task.run(async () => {
           const reply = await draft.send(() => desk.command(view, path + '/submit', { text }))
           if (reply === undefined) return
@@ -367,8 +373,10 @@ function Composer({ screen, session, path }: { screen: Screen; session?: Session
       }}
     >
       <textarea
+        ref={field}
         value={text}
-        disabled={task.busy || draft.waiting}
+        readOnly={task.busy || draft.waiting}
+        aria-busy={task.busy || undefined}
         aria-label={w('yourTask')}
         placeholder={w('yourTask')}
         rows={2}

@@ -1,17 +1,46 @@
 import { useId, useState } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
-import { date, language, t, w } from './i18n'
+import { date, language, t, w, type Word } from './i18n'
 import { draft, loop, loopReason, loopStatus, rounds, useLoops, type Draft, type Loop, type Round } from './loopData'
 import { Failure, label, pathId } from './protocol'
-import { Back, bytes, Empty, Listing, Loading, Text, literal, useTask, useRead, type Screen } from './ui'
+import {
+  Back,
+  bytes,
+  characters,
+  Empty,
+  Listing,
+  Loading,
+  Text,
+  literal,
+  useConfirm,
+  useDetailFocus,
+  useTask,
+  useRead,
+  type Screen,
+} from './ui'
+
+// MC-515: a plan step's and a changed file's state in words; a state this page does not know shows none.
+const stepWords: Partial<Record<string, Word>> = {
+  pending: 'stepPending',
+  in_progress: 'stepActive',
+  completed: 'stepDone',
+  cancelled: 'stepCancelled',
+}
+// A rename shows as `old → new` already.
+const fileWords: Partial<Record<string, Word>> = { A: 'fileAdded', M: 'fileModified', D: 'fileDeleted' }
+const known = (words: Partial<Record<string, Word>>, token: string) => {
+  const key = Object.hasOwn(words, token) ? words[token] : undefined
+  return key ? ' · ' + w(key) : ''
+}
 
 export function Loops({ screen }: { screen: Screen }) {
   const read = useLoops(screen)
   const { route, go, view } = screen
+  const { id, create } = route.section === 'loops' ? route : {}
+  const focus = useDetailFocus(read.data?.enabled ? (id ?? (create ? 'new' : undefined)) : undefined)
   if (!read.supported) return <Empty icon="refresh-cw" title={w('unsupported')} />
   if (!read.data) return <Loading {...read} />
   if (!read.data.enabled) return <Empty icon="refresh-cw" title={t('phone.loops.disabled')} />
-  const { id, create } = route.section === 'loops' ? route : {}
   const rows = read.data.loops
   const selected = rows.find((row) => row.id === id)
   const allowed = read.control && view.info.access.execute
@@ -26,7 +55,7 @@ export function Loops({ screen }: { screen: Screen }) {
           : undefined
   const back = () => go({ section: 'loops' })
   return (
-    <div className={'split' + (id || create ? ' active' : '')}>
+    <div ref={focus.split} className={'split' + (id || create ? ' active' : '')}>
       <Listing>
         <div className="row spread">
           <h2>{t('loop.ui.tab')}</h2>
@@ -40,7 +69,7 @@ export function Loops({ screen }: { screen: Screen }) {
           <button
             key={row.id}
             className="item window plain"
-            aria-pressed={row.id === id}
+            aria-current={row.id === id ? 'true' : undefined}
             onClick={() => go({ section: 'loops', id: row.id })}
           >
             <span className="itemLabel">
@@ -54,7 +83,11 @@ export function Loops({ screen }: { screen: Screen }) {
         ))}
         {!rows.length && <small>{t('loop.ui.remote.empty')}</small>}
       </Listing>
-      <div className="detail">
+      <div
+        className="detail"
+        {...focus.detail}
+        aria-label={create ? w('newLoop') : selected ? selected.title || selected.goal : undefined}
+      >
         {create && !locked ? (
           <Create screen={screen} back={back} />
         ) : selected ? (
@@ -225,7 +258,7 @@ function Review({
             onChange={(e) => choose(e.target.checked ? [...chosen, c.id] : chosen.filter((id) => id !== c.id))}
           />
           <span>
-            {c.text} <small>{c.level}</small>
+            {c.text} <small>{w('checkLevel', { level: c.level })}</small>
           </span>
         </label>
       ))}
@@ -394,10 +427,12 @@ function Controls({
 }) {
   const task = useTask()
   const [note, edit] = useState('')
-  const [confirm, ask] = useState(false)
+  const stop = useConfirm<true>(!task.busy)
+  const confirm = !!stop.pending
+  const size = bytes(note)
   const send = (verb: 'note' | 'stop' | 'pause' | 'resume') => {
     if (disabled || task.busy) return
-    ask(false)
+    stop.close()
     void task.run(async () => {
       const reply = loop.parse(
         await screen.desk.command(screen.view, prefix + '/' + verb, verb === 'note' ? { text: note.trim() } : {}),
@@ -415,12 +450,17 @@ function Controls({
         <button disabled={unavailable || confirm || item.pausing} onClick={() => send(op)}>
           {t('loop.ui.action.' + op)}
         </button>
-        <button className="danger" disabled={unavailable || confirm} onClick={() => ask(true)}>
+        <button className="danger" disabled={unavailable || confirm} onClick={(e) => stop.open(true, e.currentTarget)}>
           {t('loop.ui.action.stop')}
         </button>
       </div>
       {confirm ? (
-        <div className="inset stack">
+        <div
+          className="inset stack"
+          role="group"
+          aria-label={t('phone.loops.stopConfirmTitle')}
+          onKeyDown={stop.onKeyDown}
+        >
           <strong>{t('phone.loops.stopConfirmTitle')}</strong>
           <p>
             {label(screen.view.host)} · {t('phone.loops.stopConfirmBody', { title: item.title })}
@@ -429,7 +469,9 @@ function Controls({
             <button disabled={unavailable} className="danger" onClick={() => send('stop')}>
               {w('confirm')}
             </button>
-            <button onClick={() => ask(false)}>{w('cancel')}</button>
+            <button autoFocus onClick={stop.close}>
+              {w('cancel')}
+            </button>
           </div>
         </div>
       ) : (
@@ -437,7 +479,7 @@ function Controls({
           className="stack"
           onSubmit={(e) => {
             e.preventDefault()
-            if (note.trim() && bytes(note) <= 2048) send('note')
+            if (note.trim() && size <= 2048) send('note')
           }}
         >
           <label>
@@ -445,8 +487,12 @@ function Controls({
             <textarea value={note} disabled={unavailable} onChange={(e) => edit(e.target.value)} />
           </label>
           <div className="row spread">
-            <small className={bytes(note) > 2048 ? 'danger' : ''}>{bytes(note)} / 2048 B</small>
-            <button disabled={unavailable || !note.trim() || bytes(note) > 2048 || note.includes('\0')}>
+            {/* People count characters; the computer's limit is 2048 bytes, so past it the counter says to shorten. */}
+            <small className={size > 2048 ? 'danger' : ''} role={size > 2048 ? 'alert' : undefined}>
+              {w('chars', { count: characters(note).toLocaleString(language) })}
+              {size > 2048 && ' · ' + w('textTooLong')}
+            </small>
+            <button disabled={unavailable || !note.trim() || size > 2048 || note.includes('\0')}>
               {t('loop.ui.notes.send')}
             </button>
           </div>
@@ -472,7 +518,8 @@ function Turn({ item, round }: { item: Loop; round: Round }) {
           <ol>
             {round.plan.map((step, i) => (
               <li key={i}>
-                {step.text} · {step.status}
+                {step.text}
+                {known(stepWords, step.status)}
               </li>
             ))}
           </ol>
@@ -505,7 +552,8 @@ function Turn({ item, round }: { item: Loop; round: Round }) {
         {round.files.map((file, i) => (
           <code key={i} dir="auto">
             {file.oldPath && literal(file.oldPath) + ' → '}
-            {literal(file.path)} · {file.status} +{file.added ?? 0} −{file.removed ?? 0}
+            {literal(file.path)}
+            {known(fileWords, file.status)} +{file.added ?? 0} −{file.removed ?? 0}
           </code>
         ))}
         {!round.files.length && (

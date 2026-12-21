@@ -87,9 +87,19 @@ test('each action sends the account and the action, then reloads the list and th
       fireEvent.click(within(row(email)).getByText(w(word)))
     })
   }
+  const confirm = () =>
+    act(async () => {
+      fireEvent.click(screen.getByText(w('confirm')))
+    })
   await press('waiting@example.com', 'approve')
+  // Blocking and signing out everywhere ask first (MC-515).
   await press('person@example.com', 'block')
+  expect(admin.act).toHaveBeenCalledTimes(1)
+  expect(screen.getByText(w('blockHelp'))).toBeTruthy()
+  await confirm()
   await press('person@example.com', 'signOutEverywhere')
+  expect(screen.getByText(w('signOutHelp'))).toBeTruthy()
+  await confirm()
   await press('stopped@example.com', 'unblock')
   expect(vi.mocked(admin.act).mock.calls).toEqual([
     ['waiting', 'approve'],
@@ -130,11 +140,21 @@ test('the sign-up mode shows the current one and sends a change', async () => {
     fireEvent.click(screen.getByText(w('signupApproval')))
   })
   expect(admin.signup).not.toHaveBeenCalled()
+  // Opening sign-up to anyone applies at once; closing it asks first (MC-515).
+  await act(async () => {
+    fireEvent.click(screen.getByText(w('signupOpen')))
+  })
+  expect(admin.signup).toHaveBeenCalledWith('open')
   await act(async () => {
     fireEvent.click(screen.getByText(w('signupClosed')))
   })
-  expect(admin.signup).toHaveBeenCalledWith('closed')
-  expect(admin.overview).toHaveBeenCalledTimes(2)
+  expect(admin.signup).toHaveBeenCalledTimes(1)
+  expect(screen.getByText(w('closeSignupHelp'))).toBeTruthy()
+  await act(async () => {
+    fireEvent.click(screen.getByText(w('confirm')))
+  })
+  expect(admin.signup).toHaveBeenLastCalledWith('closed')
+  expect(admin.overview).toHaveBeenCalledTimes(3)
 })
 
 test('a refused action is explained and the list stays', async () => {
@@ -144,6 +164,9 @@ test('a refused action is explained and the list stays', async () => {
   await act(async () => {
     fireEvent.click(within(row('person@example.com')).getByText(w('block')))
   })
+  await act(async () => {
+    fireEvent.click(screen.getByText(w('confirm')))
+  })
   expect(screen.getByRole('alert').textContent).toContain(w('protectedAccount'))
   expect(screen.getByText('person@example.com')).toBeTruthy()
 })
@@ -152,4 +175,22 @@ test('close returns to the page', async () => {
   const close = await open(calls())
   fireEvent.click(screen.getByText(t('common.close')))
   expect(close).toHaveBeenCalledTimes(1)
+})
+
+test('a confirmation takes focus on Cancel, Escape closes it and focus returns to the button that opened it', async () => {
+  const admin = calls()
+  await open(admin)
+  const opener = within(row('person@example.com')).getByText(w('block')) as HTMLButtonElement
+  opener.focus()
+  await act(async () => {
+    fireEvent.click(opener)
+  })
+  const group = screen.getByRole('group', { name: w('block') + ' · person@example.com' })
+  expect(document.activeElement).toBe(within(group).getByText(w('cancel')))
+  await act(async () => {
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  })
+  expect(screen.queryByText(w('blockHelp'))).toBeNull()
+  expect(document.activeElement).toBe(opener)
+  expect(admin.act).not.toHaveBeenCalled()
 })

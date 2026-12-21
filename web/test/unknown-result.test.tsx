@@ -14,7 +14,7 @@ afterEach(() => {
 
 const session = fixture.state.sessions[0]!
 const detail = { protocol: 1, revision: session.revision, session, entries: [], permissions: [], queued: [] }
-const locked = () => screen.queryByText(w('sendLocked'))
+const locked = () => screen.queryByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))
 
 // The first POST loses its reply. The receipt lookup answers only when the test says so.
 function lostReply() {
@@ -45,7 +45,7 @@ test.each([
   await user.click(screen.getByText(session.title))
   await user.type(await screen.findByRole('textbox'), 'do it once')
   await user.click(screen.getByText(w('enqueue')))
-  await screen.findByText(w('sendLocked'))
+  await screen.findByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))
   const send = screen.getByText(w('enqueue')).closest('button')!
   expect(send.disabled).toBe(true)
   expect(screen.getByRole('textbox')).toHaveProperty('value', 'do it once')
@@ -55,7 +55,7 @@ test.each([
   await act(async () => lookup.resolve({ state }))
   expect(locked()).toBeNull()
   expect(screen.getByRole('textbox')).toHaveProperty('value', after)
-  expect(screen.getByRole('textbox')).toHaveProperty('disabled', false)
+  expect(screen.getByRole('textbox')).toHaveProperty('readOnly', false)
   if (!after) await user.type(screen.getByRole('textbox'), 'next')
   expect(screen.getByText(w('enqueue')).closest('button')!.disabled).toBe(false)
 })
@@ -66,7 +66,7 @@ test('dismissing an unresolved receipt releases Send but keeps the draft', async
   await user.click(screen.getByText(session.title))
   await user.type(await screen.findByRole('textbox'), 'maybe sent')
   await user.click(screen.getByText(w('enqueue')))
-  await screen.findByText(w('sendLocked'))
+  await screen.findByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))
   await user.click(screen.getByText(w('dismiss')))
   expect(locked()).toBeNull()
   expect(screen.getByRole('textbox')).toHaveProperty('value', 'maybe sent')
@@ -84,7 +84,7 @@ test('a new window whose reply was lost cannot be created twice until the receip
       .map((e) => e.closest('button'))
       .find((b) => b?.closest('form'))!
   await user.click(create())
-  await screen.findByText(w('sendLocked'))
+  await screen.findByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))
   expect(create().disabled).toBe(true)
   await user.click(create())
   expect(posts).toEqual(['/m1/workspaces/w1/sessions'])
@@ -103,7 +103,7 @@ test('a disconnect keeps the typed draft and the open window for the same comput
   await user.type(await screen.findByRole('textbox'), 'half typed')
   await act(async () => window.dispatchEvent(new Event('offline')))
   expect(screen.queryByRole('textbox')).toBeNull()
-  await user.click(screen.getByText(t('automation.history.retry')))
+  await user.click(screen.getByText(w('reconnect')))
   expect(await screen.findByRole('textbox')).toHaveProperty('value', 'half typed')
 
   await act(() => desk.select(pc))
@@ -134,9 +134,9 @@ test('a request cut off by a disconnect stays locked after reconnecting until it
     window.dispatchEvent(new Event('offline'))
     reply.reject(new Failure('offline'))
   })
-  await user.click(screen.getByText(t('automation.history.retry')))
+  await user.click(screen.getByText(w('reconnect')))
   expect(await screen.findByRole('textbox')).toHaveProperty('value', 'sent while leaving')
-  expect(screen.getByRole('textbox')).toHaveProperty('disabled', true)
+  expect(screen.getByRole('textbox')).toHaveProperty('readOnly', true)
   expect(locked()).toBeTruthy()
   await act(async () => lookup.resolve({ state: 'accepted', runId: 'run-1' }))
   expect(locked()).toBeNull()

@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { z } from 'zod'
 import type { QuestionAnswer } from '../../mobile/src/api/types'
-import { date, t, w, type Word } from './i18n'
+import { date, language, t, w, type Word } from './i18n'
 import { Failure, label, pathId } from './protocol'
 import type { Permission } from './sessions'
-import { bytes, Text, useTask, type Screen } from './ui'
+import { bytes, characters, Text, useTask, type Screen } from './ui'
 
 const answer = z.object({ ok: z.literal(true) })
 type Questions = NonNullable<Permission['questionnaire']>
@@ -109,14 +109,26 @@ export function Decision({
 function Plan({ disabled, send }: Controls) {
   const [feedback, set] = useState('')
   const size = bytes(feedback.trim())
+  const hintId = useId()
   return (
     <div className="stack">
       <small>{t('plan.card.hint')}</small>
       <label>
         {w('giveFeedback')}
-        <textarea disabled={disabled} value={feedback} onChange={(event) => set(event.target.value)} />
-        <small className={size > 16384 ? 'danger' : ''}>{size} / 16384 B</small>
+        <textarea
+          disabled={disabled}
+          value={feedback}
+          aria-describedby={hintId}
+          onChange={(event) => set(event.target.value)}
+        />
       </label>
+      {/* People count characters; the computer's limit is 16384 bytes, so past it the counter says to shorten (MC-515). */}
+      <small id={hintId} className={size > 16384 ? 'danger' : ''} role={size > 16384 ? 'alert' : undefined}>
+        {w('chars', { count: characters(feedback.trim()).toLocaleString(language) })}
+        {size > 16384 && ' · ' + w('textTooLong')}
+      </small>
+      {/* Why approving is off while there is feedback: it would be thrown away (MC-515). */}
+      {size > 0 && <small>{w('planFeedbackHint', { revise: t('plan.card.revise') })}</small>}
       <div className="actions">
         <button
           className="primary"

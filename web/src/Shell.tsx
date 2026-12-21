@@ -4,7 +4,7 @@ import logo from '../../native/windows/web/src/assets/app-icon.png'
 import { date, t, w } from './i18n'
 import { label, type Computer } from './protocol'
 import { choose, subscribe, theme, themes, type Theme } from './theme'
-import { ListFold, type Route, type Screen } from './ui'
+import { ListFold, needsYou, type Route, type Screen } from './ui'
 import type { Connected, Desk } from './desk'
 import { pageUpdates, startScreen } from './update'
 
@@ -17,6 +17,8 @@ export const sections = {
   inbox: { title: w('inbox'), icon: 'bell' },
 } as const
 export type Section = keyof typeof sections
+/** The page's name in the tab and history, after the screen's own (MC-515). */
+const pageName = () => 'Mighty Code · ' + w('web')
 interface Props {
   desk: Desk
   computers: Computer[]
@@ -42,6 +44,12 @@ export function Shell({ desk, computers, start, content, manage }: Props) {
   }, [view.kind])
   useEffect(() => pageUpdates.watch(), [])
   const latest = useSyncExternalStore(pageUpdates.subscribe, pageUpdates.latest, pageUpdates.latest)
+  // A connected computer's screens name themselves (WorkspaceFrame).
+  const hostName = host && label(host)
+  useEffect(() => {
+    if (managing) document.title = w('manage') + ' · ' + pageName()
+    else if (view.kind !== 'online') document.title = hostName ? hostName + ' · ' + pageName() : pageName()
+  }, [managing, view.kind, hostName])
   return (
     <>
       <header className="top">
@@ -81,7 +89,14 @@ export function Shell({ desk, computers, start, content, manage }: Props) {
           </div>
         )}
         {manage && (
-          <button className="plain manageBtn" aria-pressed={managing} onClick={() => setManaging(!managing)}>
+          <button
+            className="plain manageBtn"
+            aria-pressed={managing}
+            // The label hides on a narrow screen; the button keeps its name (MC-515).
+            aria-label={w('manage')}
+            title={w('manage')}
+            onClick={() => setManaging(!managing)}
+          >
             <Icon name="users" size={17} />
             <span className="label">{w('manage')}</span>
           </button>
@@ -94,7 +109,7 @@ export function Shell({ desk, computers, start, content, manage }: Props) {
               : view.kind === 'error'
                 ? w('disconnected')
                 : view.kind === 'pending'
-                  ? w('pending')
+                  ? w('pendingShort')
                   : w('loading')}
           </div>
         )}
@@ -167,8 +182,9 @@ export function Shell({ desk, computers, start, content, manage }: Props) {
       ) : (
         <main className="empty">
           <Icon name={view.kind === 'error' ? 'monitor-x' : 'hourglass'} size={35} />
-          <h2>{label(view.host)}</h2>
-          <p role="status">{view.kind === 'error' ? w(view.problem) : w(view.kind)}</p>
+          <h1>{label(view.host)}</h1>
+          {/* The header's status already announces waiting and connecting; a problem is an alert here (MC-515). */}
+          <p role={view.kind === 'error' ? 'alert' : undefined}>{view.kind === 'error' ? w(view.problem) : w(view.kind)}</p>
           <small>
             {w('lastSeen')} · {date(view.host.lastSeen)}
           </small>
@@ -185,7 +201,7 @@ export function Shell({ desk, computers, start, content, manage }: Props) {
           <div className="actions">
             {view.kind === 'error' && ['offline', 'busy', 'timeout', 'slow', 'authOffline'].includes(view.problem) && (
               <button className="primary" onClick={() => void desk.select(view.host)}>
-                {t('automation.history.retry')}
+                {w('reconnect')}
               </button>
             )}
             <button onClick={desk.disconnect}>{t('phone.questionnaire.back')}</button>
@@ -213,6 +229,12 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
   const [list, toggleList] = useFold(desk, 'list')
   const fold = useMemo(() => ({ folded: list, toggle: toggleList }), [list, toggleList])
   const menuName = w(menu ? 'expandMenu' : 'collapseMenu')
+  // MC-515: what waits on a person, shown on the menu so it is seen from every screen.
+  const waiting = view.data.sessions.reduce((sum, s) => sum + needsYou(s), 0)
+  const hostName = label(view.host)
+  useEffect(() => {
+    document.title = [sections[section].title, hostName, pageName()].join(' · ')
+  }, [section, hostName])
   return (
     <main className={'frame' + (menu ? ' menu-folded' : '') + (list ? ' list-folded' : '')}>
       <nav aria-label={w('nav')}>
@@ -225,21 +247,31 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
         >
           <Icon name="panel-left" size={18} />
         </button>
-        {Object.entries(sections).map(([key, item]) => (
-          <button
-            key={key}
-            aria-current={key === section ? 'page' : undefined}
-            aria-label={menu ? item.title : undefined}
-            title={menu ? item.title : undefined}
-            className="plain"
-            onClick={() => {
-              if (key === 'workspaces' || key === 'bots' || key === 'loops' || key === 'inbox') go({ section: key })
-            }}
-          >
-            <Icon name={item.icon} size={18} />
-            <span className="label">{item.title}</span>
-          </button>
-        ))}
+        {Object.entries(sections).map(([key, item]) => {
+          const count = key === 'inbox' ? waiting : 0
+          const name = count ? item.title + ', ' + w('inboxCount', { count: String(count) }) : item.title
+          return (
+            <button
+              key={key}
+              aria-current={key === section ? 'page' : undefined}
+              aria-label={menu || count ? name : undefined}
+              title={menu || count ? name : undefined}
+              className="plain"
+              onClick={() => {
+                if (key === 'workspaces' || key === 'bots' || key === 'loops' || key === 'inbox') go({ section: key })
+              }}
+            >
+              <Icon name={item.icon} size={18} />
+              <span className="label">{item.title}</span>
+              {count > 0 && (
+                <span className="navCount" aria-hidden="true">
+                  <span className="dot" />
+                  {count}
+                </span>
+              )}
+            </button>
+          )
+        })}
         <div className="spacer" />
         {!view.info.access.execute && !view.info.access.respond && <small>{w('viewOnly')}</small>}
         <ThemeButton />
@@ -254,6 +286,7 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
         </button>
       </nav>
       <div className="page">
+        <h1 className="sr-only">{sections[section].title + ' · ' + hostName}</h1>
         <ReceiptList view={view} desk={desk} go={go} />
         <section key={section} className="screen">
           <ListFold.Provider value={fold}>{content({ view, desk, route, go })}</ListFold.Provider>
@@ -305,9 +338,8 @@ function ReceiptList({ desk, view, go }: Pick<Screen, 'view' | 'desk' | 'go'>) {
       {view.receipts.map((item) => (
         <div key={item.actionId} className="row spread">
           <div role="status">
-            <strong>
-              {w('receipt')} · {item.actionId.slice(0, 8)}
-            </strong>
+            {/* The action ID is the page's own; people tell receipts apart by what each one says (MC-515). */}
+            <strong>{w('receipt')}</strong>
             <small>
               {w(item.state === 'pending' ? 'checking' : item.state === 'accepted' ? 'received' : item.state)}
             </small>
@@ -319,7 +351,9 @@ function ReceiptList({ desk, view, go }: Pick<Screen, 'view' | 'desk' | 'go'>) {
                 {w('openWindow')}
               </button>
             )}
-            {item.state === 'unknown' && <button onClick={() => void desk.reconcile()}>{w('checkAgain')}</button>}
+            {(item.state === 'unknown' || item.state === 'pending') && (
+              <button onClick={() => void desk.reconcile()}>{w('checkAgain')}</button>
+            )}
             <button onClick={() => desk.dismiss(view, item.actionId)}>{w('dismiss')}</button>
           </div>
         </div>
