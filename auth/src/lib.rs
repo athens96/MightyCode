@@ -1,5 +1,7 @@
 //! Web account service. The wire format is shared by the web and native clients.
 pub mod devices;
+pub mod google;
+pub mod passkeys;
 pub mod snapshot;
 pub mod store;
 
