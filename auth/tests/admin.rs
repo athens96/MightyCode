@@ -60,6 +60,24 @@ fn operator_is_bound_to_a_verified_subject_even_after_address_reassignment() -> 
     Ok(())
 }
 #[test]
+fn changes_require_named_fields_and_refuse_positional_arrays() -> Result<()> {
+    let db = Store::open(":memory:")?;
+    let operator = admin(&db);
+    let id = member(&db, "one@example.test", "s", "pending")?;
+    assert_eq!(
+        operator.act(&db, json!([id, "delete", true])),
+        Err(Error::Status(400))
+    );
+    assert_eq!(
+        operator.set_signup(&db, json!(["open"])),
+        Err(Error::Status(400))
+    );
+    assert_eq!(db.status(&id)?, "pending");
+    assert_eq!(db.signup()?, "approval");
+    Ok(())
+}
+
+#[test]
 fn account_actions_require_confirmation_and_revoke_sessions_and_devices() -> Result<()> {
     let db = Store::open(":memory:")?;
     let operator = admin(&db);

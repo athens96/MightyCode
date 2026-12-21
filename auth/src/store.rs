@@ -210,11 +210,18 @@ impl Store {
     }
     pub fn authenticate(&self, token: &str) -> Result<Session> {
         let now = self.now();
-        self.db.query_row(
-            "SELECT account,family,device,fresh,expires FROM sessions WHERE accessHash=? AND accessEnd>? AND expires>? AND revoked IS NULL",
-            params![digest(token),now,now],
-            |r|Ok(Session{account:r.get(0)?,family:r.get(1)?,device:r.get(2)?,fresh:r.get(3)?,expires:r.get(4)?})
-        ).optional()?.ok_or(Error::Status(401))
+        self.db
+            .query_row("SELECT account,family,device,fresh,expires FROM sessions WHERE accessHash=? AND accessEnd>? AND expires>? AND revoked IS NULL", params![digest(token), now, now], |r| {
+                Ok(Session {
+                    account: r.get(0)?,
+                    family: r.get(1)?,
+                    device: r.get(2)?,
+                    fresh: r.get(3)?,
+                    expires: r.get(4)?,
+                })
+            })
+            .optional()?
+            .ok_or(Error::Status(401))
     }
 }
 impl Store {
@@ -232,8 +239,7 @@ impl Store {
             .optional()?)
     }
     pub fn alive(&self, family: &str, account: &str) -> Result<bool> {
-        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE family=? AND account=? AND revoked IS NULL AND expires>?)",
-            params![family,account,self.now()],|r|r.get(0))?)
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE family=? AND account=? AND revoked IS NULL AND expires>?)", params![family, account, self.now()], |r| r.get(0))?)
     }
     pub fn end(&self, family: &str) -> Result<()> {
         self.db.execute(
@@ -268,33 +274,33 @@ impl Store {
     /// Replay and expiry change the database even when the caller gets a 401.
     pub fn rotate(&self, previous: &str) -> Result<Tokens> {
         let hash = digest(previous);
-        self.transaction(||{
-            let now=self.now();
-            let row: Option<(String,String,i64)> = self.db.query_row(
-                "SELECT family,account,fresh FROM sessions WHERE refreshHash=? AND expires>? AND revoked IS NULL",
-                params![hash,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-            let Some((family,account,fresh))=row else{
-                let used: Option<(String,String)>=self.db.query_row(
-                    "SELECT s.family,s.account FROM consumed c JOIN sessions s ON s.family=c.family WHERE c.hash=?",
-                    [&hash],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-                if let Some((family,owner))=used{
+        self.transaction(|| {
+            let now = self.now();
+            let row: Option<(String, String, i64)> =
+                self.db.query_row("SELECT family,account,fresh FROM sessions WHERE refreshHash=? AND expires>? AND revoked IS NULL", params![hash, now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            let Some((family, account, fresh)) = row else {
+                let used: Option<(String, String)> = self.db.query_row("SELECT s.family,s.account FROM consumed c JOIN sessions s ON s.family=c.family WHERE c.hash=?", [&hash], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+                if let Some((family, owner)) = used {
                     self.end(&family)?;
-                    self.log(Some(&owner),"refresh-replay")?;
+                    self.log(Some(&owner), "refresh-replay")?;
                 }
                 return Ok(None);
             };
-            let end=(now+REFRESH_LIFE).min(fresh+SESSION_LIFE);
-            if end<=now{
-                self.db.execute("UPDATE sessions SET expires=? WHERE family=?",params![now,family])?;
+            let end = (now + REFRESH_LIFE).min(fresh + SESSION_LIFE);
+            if end <= now {
+                self.db.execute("UPDATE sessions SET expires=? WHERE family=?", params![now, family])?;
                 return Ok(None);
             }
-            let pair=Tokens{access:random(32),refresh:random(32)};
-            self.db.execute("UPDATE members SET seen=? WHERE account=?",params![now,account])?;
-            self.db.execute("INSERT INTO consumed(hash,family) VALUES(?,?)",params![hash,family])?;
-            self.db.execute("UPDATE sessions SET accessHash=?,accessEnd=?,refreshHash=?,expires=? WHERE family=?",
-                params![digest(&pair.access),(now+ACCESS_LIFE).min(end),digest(&pair.refresh),end,family])?;
+            let pair = Tokens {
+                access: random(32),
+                refresh: random(32),
+            };
+            self.db.execute("UPDATE members SET seen=? WHERE account=?", params![now, account])?;
+            self.db.execute("INSERT INTO consumed(hash,family) VALUES(?,?)", params![hash, family])?;
+            self.db.execute("UPDATE sessions SET accessHash=?,accessEnd=?,refreshHash=?,expires=? WHERE family=?", params![digest(&pair.access), (now + ACCESS_LIFE).min(end), digest(&pair.refresh), end, family])?;
             Ok(Some(pair))
-        })?.ok_or(Error::Status(401))
+        })?
+        .ok_or(Error::Status(401))
     }
 
     // Bound database writes regardless of the number of unsuccessful requests.

@@ -91,9 +91,7 @@ impl Admin {
         Ok(instance)
     }
     pub fn is_admin(&self, store: &Store, account: &str) -> Result<bool> {
-        let email:Option<String>=store.db.query_row(
-            "SELECT m.email FROM members m JOIN admins b ON b.email=m.email AND b.sub=m.sub WHERE m.account=?",
-            [account],|r|r.get(0)).optional()?;
+        let email: Option<String> = store.db.query_row("SELECT m.email FROM members m JOIN admins b ON b.email=m.email AND b.sub=m.sub WHERE m.account=?", [account], |r| r.get(0)).optional()?;
         Ok(email.is_some_and(|address| self.emails.contains(&address)))
     }
     /// The operator list is matched by verified email and bound to its first Google subject.
@@ -153,27 +151,33 @@ impl Admin {
         }))
     }
     pub fn accounts(&self, store: &Store) -> Result<Value> {
-        let mut stmt=store.db.prepare(
-          "SELECT a.id,m.email,m.name,coalesce(m.status,'active'),m.created,m.seen,m.sub IS NOT NULL,
+        let mut stmt = store.db.prepare(
+            "SELECT a.id,m.email,m.name,coalesce(m.status,'active'),m.created,m.seen,m.sub IS NOT NULL,
              EXISTS(SELECT 1 FROM admins b WHERE b.email=m.email AND b.sub=m.sub),
              (SELECT count(*) FROM hosts h WHERE h.account=a.id),
              (SELECT count(*) FROM devices d WHERE d.account=a.id AND d.revoked IS NULL)
            FROM accounts a LEFT JOIN members m ON m.account=a.id
-           ORDER BY coalesce(m.status,'active')='pending' DESC, m.seen IS NULL, m.seen DESC, a.id")?;
-        let rows=stmt.query_map([],|r|{
-            let email: Option<String>=r.get(1)?;
-            let google:bool=r.get(6)?;
-            let bound:bool=r.get(7)?;
-            let admin=google && bound && email.as_ref().is_some_and(|s|self.emails.contains(s));
-            Ok(json!({
-              "id":r.get::<_,String>(0)?, "email":email, "name":r.get::<_,Option<String>>(2)?,
-              "status":r.get::<_,String>(3)?, "created":r.get::<_,Option<i64>>(4)?, "seen":r.get::<_,Option<i64>>(5)?,
-              "admin":admin, "google":google, "hosts":r.get::<_,i64>(8)?, "devices":r.get::<_,i64>(9)?
-            }))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+           ORDER BY coalesce(m.status,'active')='pending' DESC, m.seen IS NULL, m.seen DESC, a.id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let email: Option<String> = r.get(1)?;
+                let google: bool = r.get(6)?;
+                let bound: bool = r.get(7)?;
+                let admin = google && bound && email.as_ref().is_some_and(|s| self.emails.contains(s));
+                Ok(json!({
+                  "id":r.get::<_,String>(0)?, "email":email, "name":r.get::<_,Option<String>>(2)?,
+                  "status":r.get::<_,String>(3)?, "created":r.get::<_,Option<i64>>(4)?, "seen":r.get::<_,Option<i64>>(5)?,
+                  "admin":admin, "google":google, "hosts":r.get::<_,i64>(8)?, "devices":r.get::<_,i64>(9)?
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"accounts":rows}))
     }
     pub fn act(&self, store: &Store, input: Value) -> Result<Value> {
+        if !input.is_object() {
+            return Err(Error::Status(400));
+        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Change {
@@ -197,33 +201,46 @@ impl Admin {
         {
             return Err(Error::Status(400));
         }
-        store.transaction(||{
-            let exists:bool=store.db.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?)",[&id],|r|r.get(0))?;
-            if !exists {return Err(Error::Status(404))}
-            if self.is_admin(store,&id)? {return Err(Error::Status(409))}
-            let now=store.now();
+        store.transaction(|| {
+            let exists: bool = store.db.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?)", [&id], |r| r.get(0))?;
+            if !exists {
+                return Err(Error::Status(404));
+            }
+            if self.is_admin(store, &id)? {
+                return Err(Error::Status(409));
+            }
+            let now = store.now();
             match action.as_str() {
-                "approve"|"unblock" => {
-                    let previous=if action=="approve"{"pending"}else{"blocked"};
-                    store.db.execute("UPDATE members SET status='active' WHERE account=? AND status=?",params![id,previous])?;
+                "approve" | "unblock" => {
+                    let previous = if action == "approve" {
+                        "pending"
+                    } else {
+                        "blocked"
+                    };
+                    store.db.execute("UPDATE members SET status='active' WHERE account=? AND status=?", params![id, previous])?;
                 }
-                "block"|"signout" => {
-                    store.db.execute("UPDATE sessions SET revoked=? WHERE account=? AND revoked IS NULL",params![now,id])?;
-                    if action=="block"{
-                        store.db.execute("INSERT INTO members(account,status) VALUES(?,'blocked') ON CONFLICT(account) DO UPDATE SET status=excluded.status",[&id])?;
-                        store.db.execute("UPDATE devices SET revoked=? WHERE account=? AND revoked IS NULL",params![now,id])?;
-                        store.db.execute("DELETE FROM linking WHERE account=?",[&id])?;
+                "block" | "signout" => {
+                    store.db.execute("UPDATE sessions SET revoked=? WHERE account=? AND revoked IS NULL", params![now, id])?;
+                    if action == "block" {
+                        store.db.execute("INSERT INTO members(account,status) VALUES(?,'blocked') ON CONFLICT(account) DO UPDATE SET status=excluded.status", [&id])?;
+                        store.db.execute("UPDATE devices SET revoked=? WHERE account=? AND revoked IS NULL", params![now, id])?;
+                        store.db.execute("DELETE FROM linking WHERE account=?", [&id])?;
                     }
                 }
-                "delete" if confirm => {store.db.execute("DELETE FROM accounts WHERE id=?",[&id])?;}
+                "delete" if confirm => {
+                    store.db.execute("DELETE FROM accounts WHERE id=?", [&id])?;
+                }
                 _ => return Err(Error::Status(400)),
             }
-            store.log((action!="delete").then_some(id.as_str()),&format!("admin-{action}"))
+            store.log((action != "delete").then_some(id.as_str()), &format!("admin-{action}"))
         })?;
         Ok(json!({"ok":true}))
     }
 
     pub fn set_signup(&self, store: &Store, input: Value) -> Result<Value> {
+        if !input.is_object() {
+            return Err(Error::Status(400));
+        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Mode {
@@ -233,9 +250,9 @@ impl Admin {
         if !matches!(mode.as_str(), "approval" | "closed" | "open") {
             return Err(Error::Status(400));
         }
-        store.transaction(||{
-            store.db.execute("INSERT INTO settings VALUES('signup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&mode])?;
-            store.log(None,&format!("admin-signup-{mode}"))
+        store.transaction(|| {
+            store.db.execute("INSERT INTO settings VALUES('signup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&mode])?;
+            store.log(None, &format!("admin-signup-{mode}"))
         })?;
         Ok(json!({"ok":true}))
     }
