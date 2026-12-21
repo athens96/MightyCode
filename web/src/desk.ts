@@ -55,6 +55,7 @@ export class Desk {
   readonly folded = { menu: false, list: false }
   constructor(private connect: Connect) {}
   forget = () => {
+    this.receipts.clear()
     this.drafts.clear()
     for (const notify of this.draftWatchers) notify()
     this.routes.clear()

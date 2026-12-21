@@ -14,10 +14,21 @@ type Record = { actionId: string; at: number }
 const saved = z.array(z.object({ actionId: z.uuidv4(), at: z.number().int() })).max(64)
 
 // A lookup key survives a reload in this tab. Never store an instruction or a credential.
+const prefix = 'mighty-web-request-'
 export class Receipts {
   private open = new Map<string, Record[]>()
   key(host: Computer, pipe: Pipe) {
-    return 'mighty-web-request-' + host.serverId + '-' + (pipe.device ?? 'temporary')
+    return prefix + host.serverId + '-' + (pipe.device ?? 'temporary')
+  }
+  // Sign-out: this tab keeps no computer, browser or action ID of the account (docs/web-client.md).
+  clear() {
+    this.open.clear()
+    try {
+      const keys = Array.from({ length: sessionStorage.length }, (_, i) => sessionStorage.key(i))
+      for (const key of keys) if (key?.startsWith(prefix)) sessionStorage.removeItem(key)
+    } catch {
+      /* Nothing was kept where storage is closed. */
+    }
   }
   entries(key: string) {
     const memory = this.open.get(key)

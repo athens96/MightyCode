@@ -107,3 +107,41 @@ test('an old selection can neither send a command nor update a detail during A â
   await expect(read).rejects.toMatchObject({ reason: 'gone' })
   await expect(desk.command(original, '/m1/sessions/s1/stop', {})).rejects.toMatchObject({ reason: 'offline' })
 })
+
+test('signing out wipes the lookups of every computer this tab used, and nothing else (MC-514)', async () => {
+  const storage = new Map<string, string>([['mighty-web-theme', 'dark']])
+  vi.stubGlobal('sessionStorage', {
+    get length() {
+      return storage.size
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, v: string) => storage.set(key, v),
+    removeItem: (key: string) => storage.delete(key),
+  })
+  storage.set('mighty-web-request-' + win.serverId + '-other', JSON.stringify([{ actionId: crypto.randomUUID(), at: Date.now() }]))
+  const device = 'D3v1ceIdOfThisBrowserKeyD3v1ceIdOfThisBrows'
+  const connect = async (_: unknown, events: ConnectionEvents): Promise<Pipe> => ({
+    device,
+    close() {},
+    async request(method, path) {
+      if (method === 'POST') {
+        events.closed(new Failure('offline'))
+        throw new Failure('offline')
+      }
+      if (path.endsWith('/info')) return fixture.info
+      return fixture.state
+    },
+  })
+  const desk = new Desk(connect)
+  await desk.select(mac)
+  await expect(desk.command(online(desk), '/m1/sessions/s1/submit', { text: 'x' })).rejects.toBeTruthy()
+  expect(storage.has('mighty-web-request-' + mac.serverId + '-' + device)).toBe(true)
+  // Sign-out: AccountPanel's clear() disconnects, App's onClear forgets.
+  desk.disconnect()
+  desk.forget()
+  expect([...storage.keys()]).toEqual(['mighty-web-theme'])
+  // The memory copy went too: the same computer again shows no lookup left from the account.
+  await desk.select(mac)
+  expect(online(desk).receipts).toEqual([])
+})
