@@ -8,7 +8,7 @@ use mighty_platform::{
 };
 use mighty_remote::{
     identity::Identity,
-    web::{Access, AccountClient, Admission, Approve, Refusal},
+    web::{Access, AccountClient, Admission, Approval, Approve, Refusal, link_pictures},
 };
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use serde_json::{Value, json};
@@ -112,6 +112,146 @@ impl Host {
         let proof = sign(device, &format!("mighty-web-proof-v1\n{}\nnonce\nclient\n{cert}", self.id.server_id()));
         json!({"certificate":cert,"proof":proof,"name":"Browser"})
     }
+    /// A browser with key `n` in session `session`, naming itself `name`: the device id is what the host derives from the key.
+    fn browser(&self, n: u8, session: u8, name: &str) -> (Value, String) {
+        let mut claims = self.claims();
+        let device = B64.encode(Sha256::digest(B64.decode(point(n)).unwrap()));
+        claims["key"] = json!(point(n));
+        claims["device"] = json!(device);
+        claims["session"] = json!(B64.encode([session; 32]));
+        let mut input = self.credential(claims, 1, n);
+        input["name"] = json!(name);
+        (input, device)
+    }
+    fn pending(&self, input: &Value) -> mighty_remote::web::Pending {
+        let Admission::Pending(pending) = self.access.certificate(input, "nonce", "client").unwrap() else { panic!("asked before") };
+        pending
+    }
+}
+
+/// The prompts the person here saw, in order, with the virtual time each opened and closed and how many were open at once.
+#[derive(Default)]
+struct Person {
+    seen: std::sync::Mutex<Vec<(Approval, tokio::time::Instant)>>,
+    closed: std::sync::Mutex<Vec<tokio::time::Instant>>,
+    open: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+impl Person {
+    /// Answers each prompt after `think`, allowing only `allow` (by device id; `None` allows every one).
+    fn asks(self: &Arc<Self>, think: std::time::Duration, allow: Option<String>) -> Approve {
+        let person = self.clone();
+        Arc::new(move |approval: Approval| {
+            let (person, allow) = (person.clone(), allow.clone());
+            Box::pin(async move {
+                use std::sync::atomic::Ordering::SeqCst;
+                let yes = allow.is_none_or(|device| approval.device.as_deref() == Some(device.as_str()));
+                person.seen.lock().unwrap().push((approval, tokio::time::Instant::now()));
+                let now_open = person.open.fetch_add(1, SeqCst) + 1;
+                person.most.fetch_max(now_open, SeqCst);
+                tokio::time::sleep(think).await;
+                person.open.fetch_sub(1, SeqCst);
+                person.closed.lock().unwrap().push(tokio::time::Instant::now());
+                yes
+            })
+        })
+    }
+}
+
+/// MC-511 S3 / MC-513: a second browser on the account copies the owner's name ("Web · " + the first 6 characters of its device id,
+/// as the web names itself). The prompts open one after the other, and each carries the device id this computer derived from the
+/// browser's own key, so the pictures differ; the owner's "Allow" is no longer thrown away when the other is let in.
+#[tokio::test(start_paused = true)]
+async fn two_browsers_with_one_name_are_asked_one_at_a_time_each_by_its_own_key() {
+    let h = Host::new();
+    h.link().await;
+    let (_, owner_device) = h.browser(2, 7, "x");
+    let shown = format!("Web · {}", &owner_device[..6]);
+    let (owner_input, _) = h.browser(2, 7, &shown);
+    let (other_input, other_device) = h.browser(3, 11, &shown);
+    assert_ne!(owner_device, other_device);
+    let (owner, other) = (h.pending(&owner_input), h.pending(&other_input));
+    let person = Arc::new(Person::default());
+    let ask = person.asks(std::time::Duration::from_secs(5), None);
+    let (a, b) = tokio::join!(h.access.approve(owner, &ask), h.access.approve(other, &ask));
+    assert_eq!(person.most.load(std::sync::atomic::Ordering::SeqCst), 1, "one prompt at a time");
+    let seen = person.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].0.name, seen[1].0.name, "the names are the same");
+    assert_eq!(seen[0].0.device.as_deref(), Some(owner_device.as_str()), "first come, first asked");
+    assert_eq!(seen[1].0.device.as_deref(), Some(other_device.as_str()));
+    assert_ne!(link_pictures(&owner_device).unwrap(), link_pictures(&other_device).unwrap(), "the pictures tell them apart");
+    assert!(seen[1].1 >= person.closed.lock().unwrap()[0], "the second prompt opens once the first is answered");
+    // Both were allowed, and neither answer was thrown away.
+    let (a, b) = (a.unwrap().0, b.unwrap().0);
+    assert_eq!((a.id.as_str(), b.id.as_str()), (owner_device.as_str(), other_device.as_str()));
+    assert!(h.access.valid(&a) && h.access.valid(&b));
+}
+
+/// The person compares the pictures and refuses the browser that only copied the name.
+#[tokio::test(start_paused = true)]
+async fn the_person_refuses_the_browser_whose_pictures_differ() {
+    let h = Host::new();
+    h.link().await;
+    let (owner_input, owner_device) = h.browser(2, 7, "Web · same");
+    let (other_input, _) = h.browser(3, 11, "Web · same");
+    let (owner, other) = (h.pending(&owner_input), h.pending(&other_input));
+    let person = Arc::new(Person::default());
+    let ask = person.asks(std::time::Duration::from_secs(2), Some(owner_device.clone()));
+    let (a, b) = tokio::join!(h.access.approve(other, &ask), h.access.approve(owner, &ask));
+    assert_eq!(a.err(), Some(Refusal::Denied));
+    assert_eq!(b.unwrap().0.id, owner_device);
+    assert_eq!(h.access.browsers().len(), 1);
+}
+
+/// Waiting in line counts toward the browser's 60 s (it gives up at 65 s after `auth_pending`). A browser whose turn comes with less
+/// than 10 s left is told `timeout` without a prompt; one whose turn comes earlier is asked for the time it has left.
+#[tokio::test(start_paused = true)]
+async fn a_browser_waiting_in_line_is_asked_for_the_time_it_has_left() {
+    let h = Host::new();
+    h.link().await;
+    let (first_input, _) = h.browser(2, 7, "first");
+    let (late_input, _) = h.browser(3, 11, "late");
+    let person = Arc::new(Person::default());
+    let slow = person.asks(std::time::Duration::from_secs(55), None);
+    let start = tokio::time::Instant::now();
+    let (a, b) = tokio::join!(h.access.approve(h.pending(&first_input), &slow), h.access.approve(h.pending(&late_input), &slow));
+    assert!(a.is_ok());
+    assert_eq!(b.err(), Some(Refusal::Timeout));
+    assert_eq!(person.seen.lock().unwrap().len(), 1, "no prompt that would close at once");
+    assert!(start.elapsed() <= std::time::Duration::from_secs(60));
+    // It tries again and is asked.
+    let (late_again, _) = h.browser(3, 12, "late");
+    let quick = person.asks(std::time::Duration::from_secs(1), None);
+    let (c, d) = tokio::join!(h.access.approve(h.pending(&late_again), &quick), async {
+        let (third, _) = h.browser(4, 13, "third");
+        let pending = h.pending(&third);
+        // Never answered: it waits one turn, then has 59 s at its prompt and runs out of time.
+        let never: Approve = Arc::new(|_| Box::pin(std::future::pending()));
+        let began = tokio::time::Instant::now();
+        let result = h.access.approve(pending, &never).await;
+        (result, began.elapsed())
+    });
+    assert!(c.is_ok());
+    assert_eq!(d.0.err(), Some(Refusal::Timeout));
+    assert_eq!(d.1, std::time::Duration::from_secs(60));
+}
+
+/// Two tabs of one browser share its key. Once the person allows the first, the second is let in without a second prompt.
+#[tokio::test(start_paused = true)]
+async fn a_second_tab_of_an_allowed_browser_is_not_asked_again() {
+    let h = Host::new();
+    h.link().await;
+    let (one, device) = h.browser(2, 7, "tab");
+    let (two, _) = h.browser(2, 8, "tab");
+    let (first, second) = (h.pending(&one), h.pending(&two));
+    let person = Arc::new(Person::default());
+    let ask = person.asks(std::time::Duration::from_secs(3), None);
+    let (a, b) = tokio::join!(h.access.approve(first, &ask), h.access.approve(second, &ask));
+    assert_eq!(person.seen.lock().unwrap().len(), 1);
+    let (a, b) = (a.unwrap().0, b.unwrap().0);
+    assert_eq!((a.id.as_str(), b.id.as_str()), (device.as_str(), device.as_str()));
+    assert!(h.access.valid(&a) && h.access.valid(&b));
 }
 
 #[tokio::test]

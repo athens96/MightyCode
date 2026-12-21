@@ -22,6 +22,11 @@ pub(crate) use receipts::{Intent, Target};
 
 pub const CODE_SECONDS: i64 = 300;
 pub const LEASE_SECONDS: i64 = 12 * 3600;
+/// The browser waits this long after `auth_pending` (the web gives up at 65 s), in line and at the prompt together.
+const APPROVAL_SECONDS: u64 = 60;
+/// A browser whose turn comes later than this before its time runs out is told `timeout` instead of a prompt that would close
+/// at once. It may try again; a one-time code stays usable.
+const SHORTEST_PROMPT: Duration = Duration::from_secs(10);
 const MAX_BROWSERS: usize = 32;
 
 pub(crate) fn now() -> i64 {
@@ -120,8 +125,12 @@ struct State {
 /// Only labels and a snapshot of the proposed grants go to the approval dialog.
 #[derive(Clone)]
 pub struct Approval {
+    /// The name the browser gave itself. Anyone can copy it.
     pub name: String,
     pub scope: Scope,
+    /// MC-513: the browser's device id, the SHA-256 of its key as base64url, which this computer derived from the certificate
+    /// ([`link_pictures`] shows it as the pictures the browser's waiting screen shows). None for a one-time code, which has no key.
+    pub device: Option<String>,
 }
 
 pub type Approve = Arc<dyn Fn(Approval) -> BoxFuture<'static, bool> + Send + Sync>;
@@ -158,6 +167,8 @@ pub struct Pending {
     revision: u64,
     session: Option<String>,
     expires: i64,
+    /// The one-time code this request claimed (its hash and end), handed back if the request only ran out of time.
+    code: Option<(String, i64)>,
 }
 
 pub enum Admission {
@@ -192,6 +203,8 @@ pub struct Access {
     state: Mutex<State>,
     path: PathBuf,
     journal: receipts::Journal,
+    /// One browser is asked about at a time, first come first asked (MC-513).
+    asking: tokio::sync::Mutex<()>,
 }
 
 #[derive(Deserialize)]
@@ -213,6 +226,7 @@ impl Access {
             state: Mutex::new(State { saved, ..State::default() }),
             journal: receipts::Journal::new(path.with_extension("requests")),
             path,
+            asking: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -220,12 +234,18 @@ impl Access {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn save(&self, state: &mut State, mut next: Saved) -> Result<(), Refusal> {
+    fn save(&self, state: &mut State, next: Saved) -> Result<(), Refusal> {
+        self.write(state, next)?;
+        state.revision += 1;
+        Ok(())
+    }
+
+    /// Saves without a new revision: a browser let in leaves the other requests waiting for their answer valid.
+    fn write(&self, state: &mut State, mut next: Saved) -> Result<(), Refusal> {
         next.browsers.retain(|_, b| b.expires.is_none_or(|end| end > now()));
         let bytes = serde_json::to_vec(&next).map_err(|_| Refusal::Unsaved)?;
         atomic_write(&self.path, &bytes, None, portable_replace).map_err(|_| Refusal::Unsaved)?;
         state.saved = next;
-        state.revision += 1;
         Ok(())
     }
 
@@ -341,7 +361,8 @@ impl Access {
                     return Err(Refusal::Invalid);
                 }
                 // Claim before waiting so concurrent registrations cannot share an approval.
-                let (_, expires) = state.code.take().ok_or(Refusal::Invalid)?;
+                let code = state.code.take().ok_or(Refusal::Invalid)?;
+                let expires = code.1;
                 let token = Zeroizing::new(random_token());
                 let browser = Browser {
                     id: random_token(),
@@ -351,7 +372,14 @@ impl Access {
                     generation: random_token(),
                     expires: Some(now() + LEASE_SECONDS),
                 };
-                Ok(Admission::Pending(Pending { browser, token: Some(token), expires, session: None, revision: state.revision }))
+                Ok(Admission::Pending(Pending {
+                    browser,
+                    token: Some(token),
+                    expires,
+                    session: None,
+                    revision: state.revision,
+                    code: Some(code),
+                }))
             }
             Credentials::Token { id, token } => {
                 let b = state.saved.browsers.get(&id).ok_or(Refusal::Revoked)?;
@@ -365,9 +393,41 @@ impl Access {
         }
     }
 
-    pub async fn approve(&self, pending: Pending, ask: &Approve) -> Result<(Lease, Option<Zeroizing<String>>), Refusal> {
-        let request = Approval { name: pending.browser.name.clone(), scope: pending.browser.scope.clone() };
-        if !tokio::time::timeout(Duration::from_secs(60), ask(request)).await.map_err(|_| Refusal::Timeout)? {
+    /// Puts the browser to the person here, one browser at a time: a second one waits for the first answer, within the same
+    /// [`APPROVAL_SECONDS`] from `auth_pending`. A one-time code is spent by a refusal or a grant, and handed back when the
+    /// request only ran out of time or went away (docs/web-client.md).
+    pub async fn approve(&self, mut pending: Pending, ask: &Approve) -> Result<(Lease, Option<Zeroizing<String>>), Refusal> {
+        let mut code = Return { access: self, code: pending.code.take(), revision: pending.revision };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(APPROVAL_SECONDS);
+        let _turn = tokio::time::timeout_at(deadline, self.asking.lock()).await.map_err(|_| Refusal::Timeout)?;
+        {
+            let state = self.lock();
+            if !state.saved.enabled || state.revision != pending.revision || !pending.browser.scope.read {
+                return Err(Refusal::Revoked);
+            }
+            // Another tab of the same browser key was let in while this one waited: the person already answered.
+            if let Some(browser) = state.saved.browsers.get(&pending.browser.id)
+                && pending.token.is_none()
+                && browser.token_hash.is_none()
+            {
+                if !browser.scope.read {
+                    return Err(Refusal::Revoked);
+                }
+                let mut lease = browser.lease(pending.expires);
+                lease.session = pending.session;
+                return Ok((lease, None));
+            }
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left < SHORTEST_PROMPT {
+            return Err(Refusal::Timeout);
+        }
+        let device = pending.token.is_none().then(|| pending.browser.id.clone());
+        let request = Approval { name: pending.browser.name.clone(), scope: pending.browser.scope.clone(), device };
+        let allowed = tokio::time::timeout(left, ask(request)).await.map_err(|_| Refusal::Timeout)?;
+        // Answered: the code is spent either way.
+        code.code = None;
+        if !allowed {
             return Err(Refusal::Denied);
         }
         let mut state = self.lock();
@@ -384,7 +444,7 @@ impl Access {
         let mut lease = pending.browser.lease(pending.browser.expires.unwrap_or(pending.expires));
         lease.session = pending.session;
         next.browsers.insert(lease.id.clone(), pending.browser);
-        self.save(&mut state, next)?;
+        self.write(&mut state, next)?;
         Ok((lease, pending.token))
     }
 
@@ -398,6 +458,24 @@ impl Access {
                 .browsers
                 .get(&lease.id)
                 .is_some_and(|b| b.generation == lease.generation && b.scope.read && b.scope == lease.scope)
+    }
+}
+
+/// Hands a claimed one-time code back unless the request was answered: when it ran out of time, waited in vain or its browser
+/// left. Only while the code is still valid, no newer code was issued and nothing changed the grants since it was claimed.
+struct Return<'a> {
+    access: &'a Access,
+    code: Option<(String, i64)>,
+    revision: u64,
+}
+
+impl Drop for Return<'_> {
+    fn drop(&mut self) {
+        let Some(code) = self.code.take() else { return };
+        let mut state = self.access.lock();
+        if state.code.is_none() && state.saved.enabled && state.revision == self.revision && code.1 > now() {
+            state.code = Some(code);
+        }
     }
 }
 

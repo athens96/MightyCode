@@ -116,7 +116,14 @@ impl Access {
             token_hash: None,
             expires: None,
         };
-        Ok(Admission::Pending(Pending { browser, token: None, session: Some(c.session), expires: c.exp, revision: state.revision }))
+        Ok(Admission::Pending(Pending {
+            browser,
+            token: None,
+            session: Some(c.session),
+            expires: c.exp,
+            revision: state.revision,
+            code: None,
+        }))
     }
 
     fn link(&self) -> Option<Link> {

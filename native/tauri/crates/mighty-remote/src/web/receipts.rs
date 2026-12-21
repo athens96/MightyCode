@@ -15,7 +15,8 @@ const RETENTION: i64 = 30 * 86400;
 const REFUSED_RETENTION: i64 = 3600;
 const SWEEP_SECONDS: i64 = 3600;
 const LIMIT: usize = 32_768;
-/// One browser cannot use up the receipts of every other browser.
+/// One browser cannot use up the receipts of every other browser. At its limit its oldest finished receipts make room
+/// (MC-513): they only answer a reply lost minutes ago. Only receipts still pending or of unknown outcome fill it up.
 const DEVICE_LIMIT: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -120,6 +121,25 @@ fn id(text: &str) -> bool {
 struct Entry {
     device: Option<String>,
     expires: i64,
+    created: i64,
+    /// Accepted or refused: the outcome is known, so the receipt may make room for a newer one of its browser. Its decision
+    /// hash stays in [`Index::decisions`] until the process ends.
+    finished: bool,
+}
+
+impl Entry {
+    fn new(device: Option<String>, expires: i64) -> Self {
+        Self { device, expires, created: 0, finished: false }
+    }
+
+    fn of(receipt: &Receipt, expires: i64) -> Self {
+        Self { device: Some(receipt.grant.clone()), expires, created: receipt.created, finished: known(receipt) }
+    }
+}
+
+/// Accepted or refused. A 5xx outcome reads as `unknown` and stays.
+fn known(receipt: &Receipt) -> bool {
+    receipt.completed.as_ref().is_some_and(|o| o.status < 500)
 }
 
 #[derive(Default)]
@@ -133,11 +153,11 @@ struct Index {
 }
 
 impl Index {
-    fn add(&mut self, key: String, device: Option<String>, expires: i64) {
-        if let Some(device) = &device {
+    fn add(&mut self, key: String, entry: Entry) {
+        if let Some(device) = &entry.device {
             *self.devices.entry(device.clone()).or_default() += 1;
         }
-        let old = self.entries.insert(key, Entry { device, expires });
+        let old = self.entries.insert(key, entry);
         self.forget(old);
     }
 
@@ -232,9 +252,9 @@ impl Journal {
                     {
                         index.decisions.insert(decision.clone(), saved.created);
                     }
-                    index.add(key.to_owned(), Some(saved.grant), saved.created.saturating_add(keep));
+                    index.add(key.to_owned(), Entry::of(&saved, saved.created.saturating_add(keep)));
                 }
-                Err(_) => index.add(key.to_owned(), None, modified(&file).unwrap_or(time).saturating_add(REFUSED_RETENTION)),
+                Err(_) => index.add(key.to_owned(), Entry::new(None, modified(&file).unwrap_or(time).saturating_add(REFUSED_RETENTION))),
             }
         }
         index.loaded = true;
@@ -284,6 +304,25 @@ impl Journal {
         }
     }
 
+    /// Below its limit, or brought below it by deleting the browser's oldest finished receipts. False when every one of its
+    /// receipts is still pending or of unknown outcome.
+    fn make_room(&self, index: &mut Index, grant: &str) -> io::Result<bool> {
+        while index.devices.get(grant).is_some_and(|n| *n >= DEVICE_LIMIT) {
+            let oldest = index
+                .entries
+                .iter()
+                .filter(|(key, e)| e.finished && e.device.as_deref() == Some(grant) && !index.running.contains(*key))
+                .min_by_key(|(_, e)| e.created)
+                .map(|(key, _)| key.clone());
+            let Some(key) = oldest else { return Ok(false) };
+            match fs::remove_file(self.path(&key)) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => index.remove(&key),
+            }
+        }
+        Ok(true)
+    }
+
     fn claim(&self, op: &Operation, intent: Option<Intent>) -> io::Result<Claim> {
         let mut index = self.lock();
         self.sweep(&mut index)?;
@@ -292,7 +331,7 @@ impl Journal {
             Ok(bytes) => {
                 let Ok(saved) = serde_json::from_slice::<Receipt>(&bytes) else {
                     if !index.entries.contains_key(&op.key) {
-                        index.add(op.key.clone(), None, now().saturating_add(REFUSED_RETENTION));
+                        index.add(op.key.clone(), Entry::new(None, now().saturating_add(REFUSED_RETENTION)));
                     }
                     return Ok(Claim::Unknown);
                 };
@@ -308,7 +347,7 @@ impl Journal {
             Err(e) => return Err(e),
         }
         let (Some(intent), Some(digest)) = (intent, op.digest.clone()) else { return Ok(Claim::Missing) };
-        if index.entries.len() >= LIMIT || index.devices.get(&op.grant).is_some_and(|n| *n >= DEVICE_LIMIT) {
+        if !self.make_room(&mut index, &op.grant)? || index.entries.len() >= LIMIT {
             return Ok(Claim::Busy);
         }
         if intent.decision.as_ref().is_some_and(|id| index.decisions.contains_key(id)) {
@@ -318,9 +357,9 @@ impl Journal {
         fs::create_dir_all(&self.directory)?;
         // Exclusive creation makes a second process fail closed, too.
         drop(fs::File::create_new(&path)?);
-        index.add(op.key.clone(), Some(op.grant.clone()), receipt.created.saturating_add(RETENTION));
+        index.add(op.key.clone(), Entry::of(&receipt, receipt.created.saturating_add(RETENTION)));
         if let Err(e) = persist(&path, &receipt) {
-            index.add(op.key.clone(), Some(op.grant.clone()), now().saturating_add(REFUSED_RETENTION));
+            index.add(op.key.clone(), Entry::new(Some(op.grant.clone()), now().saturating_add(REFUSED_RETENTION)));
             return Err(e);
         }
         index.running.insert(op.key.clone());
@@ -340,6 +379,7 @@ impl Journal {
         }
         receipt.completed = Some(outcome);
         let Some(entry) = index.entries.get_mut(key) else { return Ok(()) };
+        entry.finished = known(&receipt);
         if refused(&receipt) {
             entry.expires = entry.expires.min(now().saturating_add(REFUSED_RETENTION));
         }

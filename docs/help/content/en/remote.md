@@ -22,7 +22,7 @@ The web service is at [https://mightycode.duckdns.org](https://mightycode.duckdn
 3. Select {{ui:settings.web.account}}. Your default browser opens the web service at “Add a computer”. The address carries no code. To use another service address, open {{ui:settings.web.origin}} below the button and change it.
 4. Sign in on the web with your Google account. A new account works once an administrator approves it.
 5. When this computer shows under “Add a computer”, check that the app and the web show the same six pictures, then select Add. Add it within five minutes. If the pictures differ, do not add it.
-6. The web selects the computer you added. Check the browser name and shared items in the app. Approve within 60 seconds. Repeat this approval once for each new browser.
+6. The web selects the computer you added. Check that the six pictures in the app's prompt match the ones on the web's waiting screen and that the shared items are right, then approve within 60 seconds. If the pictures differ, do not approve. The browser name is what the browser calls itself, so another browser can use the same one. Prompts open one at a time; approve each new browser once.
 
 To connect from a browser on another computer, or when this computer does not show under “Add a computer”, open {{ui:settings.web.codeFallback}} in the app to see a code like `XXXX-XXXX`. On the web, choose Connect with a code under “Add a computer” and enter it within five minutes. The web finds a computer without a code only when both connect from the same network.
 

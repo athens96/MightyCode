@@ -25,7 +25,7 @@ async fn pair(store: &Access) -> (Lease, String) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn web_pairing_is_opt_in_one_use_and_expires_during_approval() {
+async fn web_pairing_is_opt_in_one_use_and_outlives_an_approval_that_ran_out_of_time() {
     let temp = Temp::new("web-pair");
     let store = Access::open(temp.path().join("web.json"), "computer").unwrap();
     assert!(!store.enabled());
@@ -38,16 +38,48 @@ async fn web_pairing_is_opt_in_one_use_and_expires_during_approval() {
     let Admission::Pending(pending) = store.admit(join(&current)).unwrap() else { panic!() };
     assert!(matches!(store.approve(pending, &decision(false)).await, Err(Refusal::Denied)));
     assert!(store.admit(join(&current)).is_err());
-    let expiring = store.issue().unwrap();
-    let Admission::Pending(pending) = store.admit(join(&expiring)).unwrap() else { panic!() };
+    let slow = store.issue().unwrap();
+    let Admission::Pending(pending) = store.admit(join(&slow)).unwrap() else { panic!() };
+    assert!(store.admit(join(&slow)).is_err(), "claimed while it waits");
     let never: Approve = Arc::new(|_| Box::pin(std::future::pending()));
     assert!(matches!(store.approve(pending, &never).await, Err(Refusal::Timeout)));
-    assert!(store.admit(join(&expiring)).is_err());
     assert!(store.browsers().is_empty());
+    // MC-511 S9 / MC-513: an approval that only ran out of time leaves the code usable (docs/web-client.md), and a grant spends it.
+    let Admission::Pending(pending) = store.admit(join(&slow)).unwrap() else { panic!("the same info connects again") };
+    assert!(store.approve(pending, &decision(true)).await.is_ok());
+    assert!(store.admit(join(&slow)).is_err(), "spent once allowed");
+    assert_eq!(store.browsers().len(), 1);
     let Admission::Pending(pending) = store.admit(join(&store.issue().unwrap())).unwrap() else { panic!() };
     store.set_enabled(false).unwrap();
     store.set_enabled(true).unwrap();
     assert!(matches!(store.approve(pending, &decision(true)).await, Err(Refusal::Revoked)));
+}
+
+/// A code goes back only to where it was: not after a newer code, not after the switch went off and on, and also when the browser
+/// left while the person was being asked.
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_code_comes_back_only_while_nothing_replaced_it() {
+    let temp = Temp::new("web-pair-return");
+    let store = Access::open(temp.path().join("web.json"), "computer").unwrap();
+    store.set_enabled(true).unwrap();
+    let never: Approve = Arc::new(|_| Box::pin(std::future::pending()));
+    let old = store.issue().unwrap();
+    let Admission::Pending(pending) = store.admit(join(&old)).unwrap() else { panic!() };
+    let newer = store.issue().unwrap();
+    assert!(store.approve(pending, &never).await.is_err());
+    assert!(store.admit(join(&old)).is_err(), "a newer code replaced it");
+    let Admission::Pending(pending) = store.admit(join(&newer)).unwrap() else { panic!() };
+    store.set_enabled(false).unwrap();
+    store.set_enabled(true).unwrap();
+    assert!(store.approve(pending, &never).await.is_err());
+    assert!(store.admit(join(&newer)).is_err(), "switching off ended it");
+    let left = store.issue().unwrap();
+    let Admission::Pending(pending) = store.admit(join(&left)).unwrap() else { panic!() };
+    tokio::select! {
+        _ = store.approve(pending, &never) => panic!("still asking"),
+        () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+    }
+    assert!(matches!(store.admit(join(&left)), Ok(Admission::Pending(_))), "the browser left before an answer");
 }
 
 #[tokio::test]

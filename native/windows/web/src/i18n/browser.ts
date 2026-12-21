@@ -282,6 +282,8 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     timeLeft: t('web.client.timeLeft'),
     allowWait: t('web.client.allowWait'),
     pictures: t('web.client.pictures'),
+    // MC-513: the waiting screen shows this browser's own pictures to compare with the computer's prompt.
+    matchPictures: t('web.client.matchPictures'),
     linkExpired: t('web.client.linkExpired'),
     linkConflict: t('web.client.linkConflict'),
     codeWay: t('settings.web.codeFallback'),

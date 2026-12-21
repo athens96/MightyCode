@@ -5,6 +5,7 @@ import { date, t, w } from './i18n'
 import { label, type Computer } from './protocol'
 import { choose, subscribe, theme, themes, type Theme } from './theme'
 import { ListFold, needsYou, type Route, type Screen } from './ui'
+import { DevicePictures } from './DevicePictures'
 import type { Connected, Desk } from './desk'
 import { pageUpdates, startScreen } from './update'
 
@@ -26,9 +27,11 @@ interface Props {
   content(screen: Screen): ReactNode
   /** The administrator's screen (MC-509), given only to an administrator's account. */
   manage?: (close: () => void) => ReactNode
+  /** MC-513: this browser's device id when it reaches `host` with its account key, shown as pictures while it waits. */
+  device?: (host: Computer) => string | undefined
 }
 
-export function Shell({ desk, computers, start, content, manage }: Props) {
+export function Shell({ desk, computers, start, content, manage, device }: Props) {
   useEffect(desk.watch, [desk])
   const view = useSyncExternalStore(desk.subscribe, desk.snapshot)
   const [managing, setManaging] = useState(false)
@@ -185,6 +188,7 @@ export function Shell({ desk, computers, start, content, manage }: Props) {
           <h1>{label(view.host)}</h1>
           {/* The header's status already announces waiting and connecting; a problem is an alert here (MC-515). */}
           <p role={view.kind === 'error' ? 'alert' : undefined}>{view.kind === 'error' ? w(view.problem) : w(view.kind)}</p>
+          {view.kind === 'pending' && <DevicePictures device={device?.(view.host)} />}
           <small>
             {w('lastSeen')} · {date(view.host.lastSeen)}
           </small>

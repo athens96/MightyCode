@@ -6828,6 +6828,9 @@
   "settings.web.unavailable": "网页连接需要默认中继和本地存储。",
   "settings.web.approve": "允许此浏览器连接到 {computer} 吗？",
   "settings.web.verify": "请检查浏览器名称、共享项目和权限。仅批准您本人发起的请求。",
+  "settings.web.approveName": "浏览器自称的名称：{name}",
+  "settings.web.approvePictures": "核对图案：{pictures}",
+  "settings.web.approvePicturesHint": "仅当浏览器的等待画面显示相同图案时才允许。其他浏览器也可以使用相同的名称。",
   "settings.web.revoke": "撤销浏览器",
   "settings.web.empty": "未选择任何项目",
   "settings.web.saveFailed": "无法保存网页连接设置。请检查中继和存储。",
@@ -7099,6 +7102,7 @@
   "web.client.timeLeft": "剩余 {time}",
   "web.client.allowWait": "正在等待电脑允许",
   "web.client.pictures": "核对图案",
+  "web.client.matchPictures": "电脑的允许窗口显示相同的图案时再允许。图案不同就不要允许。",
   "web.client.linkExpired": "找不到连接请求，或已过期。请检查代码，或在应用中重新开始。",
   "web.client.linkConflict": "无法添加。此账户中已有使用其他密钥的同一台电脑，或该请求已处理。",
   "web.client.codeHelp": "可以直接粘贴。大小写和空格会自动修正。"
