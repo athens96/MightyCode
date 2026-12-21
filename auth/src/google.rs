@@ -126,7 +126,11 @@ impl Google {
     /// Accept the Google Cloud web client download or its inner object.
     pub fn new(client_json: &str, origin: &str) -> Result<Self> {
         let mut doc: Value = serde_json::from_str(client_json).map_err(|_| Error::Internal)?;
-        let inner = doc.get_mut("web").map(Value::take).unwrap_or(doc);
+        let inner = doc
+            .get_mut("web")
+            .filter(|web| !web.is_null())
+            .map(Value::take)
+            .unwrap_or(doc);
         if !inner.is_object() {
             return Err(Error::Internal);
         }
@@ -234,12 +238,16 @@ impl Google {
         while used.first().is_some_and(|(expiry, _)| *expiry <= now) {
             used.pop_first();
         }
-        if !used.insert((flow.expires, flow.state.clone())) {
+        let entry = (flow.expires, flow.state.clone());
+        if used.contains(&entry) {
             return Err(DENIED);
         }
-        if used.len() > USED_CAPACITY {
+        // A slow callback can expire before all the cached ones. Evict
+        // before insertion so this callback cannot evict its own state.
+        if used.len() >= USED_CAPACITY {
             used.pop_first();
         }
+        used.insert(entry);
         Ok(flow)
     }
 

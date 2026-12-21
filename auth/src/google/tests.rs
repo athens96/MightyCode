@@ -47,9 +47,15 @@ fn token(nonce: &str, changes: Value) -> Value {
 fn reads_cloud_download_and_web_client_but_rejects_missing_credentials() {
     assert!(Google::new(CLIENT, ORIGIN).is_ok());
     assert!(Google::new(r#"{"client_id":"id","client_secret":"secret"}"#, ORIGIN).is_ok());
+    assert!(Google::new(
+        r#"{"web":null,"client_id":"id","client_secret":"secret"}"#,
+        ORIGIN,
+    )
+    .is_ok());
     for invalid in [
         "",
         "{}",
+        r#"{"web":null}"#,
         r#"["id","secret"]"#,
         r#"{"web":["id","secret"]}"#,
         r#"{"web":{"client_id":"id","client_secret":""}}"#,
@@ -57,6 +63,25 @@ fn reads_cloud_download_and_web_client_but_rejects_missing_credentials() {
     ] {
         assert!(Google::new(invalid, ORIGIN).is_err());
     }
+}
+
+#[test]
+fn a_late_callback_cannot_evict_its_own_replay_marker_from_a_full_cache() {
+    let google = local();
+    let (url, cookie) = google.begin(None, None, NOW).unwrap();
+    let state = &query(&url)["state"];
+    // These callbacks all began later but finished first.
+    google
+        .used
+        .lock()
+        .unwrap()
+        .extend((0..USED_CAPACITY).map(|n| (NOW + FLOW_LIFE + 1, n.to_string())));
+    let now = NOW + FLOW_LIFE - 1;
+    google.consume(state, &cookie, now).unwrap();
+    assert!(matches!(google.consume(state, &cookie, now), Err(DENIED)));
+    let used = google.used.lock().unwrap();
+    assert_eq!(used.len(), USED_CAPACITY);
+    assert!(used.contains(&(NOW + FLOW_LIFE, state.clone())));
 }
 
 #[tokio::test]
