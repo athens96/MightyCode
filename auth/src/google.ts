@@ -1,6 +1,6 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
-import { minute, random, Refusal, type Store } from './store.ts'
+import { id, minute, random, Refusal, type Store } from './store.ts'
 
 /** The web client the operator made in Google Cloud Console (MC-509). */
 export type GoogleClient = { id: string; secret: string }
@@ -42,12 +42,25 @@ const claims = z.object({
   iat: z.number(),
   name: z.string().optional(),
 })
-export type Identity = { sub: string; email: string; name: string | null; link: string | null }
-type Flow = { bind: string; nonce: string; verifier: string; link: string | null; address: string; expires: number }
+/** `link`: the passkey account this Google account joins. `family`: the session this sign-in replaces. */
+export type Identity = { sub: string; email: string; name: string | null; link: string | null; family: string | null }
+// The whole flow travels sealed in the browser's Lax cookie (MC-512): the server keeps no table of pending flows
+// that many addresses could fill to refuse everyone else.
+const flow = z.strictObject({
+  state: id,
+  nonce: id,
+  verifier: z.string().regex(/^[A-Za-z0-9_-]{64}$/),
+  link: id.nullable(),
+  family: id.nullable(),
+  expires: z.number(),
+})
+type Flow = z.infer<typeof flow>
 
-const flowLife = 10 * minute,
-  flowCapacity = 2048,
-  flowsPerAddress = 8
+export const flowLife = 10 * minute
+// Used states are kept until their flow would expire anyway. The cap only drops the oldest: it never refuses.
+const usedCapacity = 65536
+const sealing = 'aes-256-gcm',
+  label = Buffer.from('mighty-code google flow v1')
 const same = (a: string, b: string) => {
   const x = Buffer.from(a),
     y = Buffer.from(b)
@@ -69,29 +82,44 @@ export class Google {
   readonly client: GoogleClient
   readonly redirect: string
   private exchange: Exchange
-  private flows = new Map<string, Flow>()
+  // Made at each start, so a restart only ends the sign-ins in progress.
+  private key = randomBytes(32)
+  private used = new Map<string, number>()
   constructor(store: Store, origin: string, client: GoogleClient, exchange: Exchange = exchangeWithGoogle) {
     this.store = store
     this.client = client
     this.redirect = origin + '/api/google/callback'
     this.exchange = exchange
   }
-  /** `bind` goes in the browser's cookie: only the browser that began a flow can finish it (no login CSRF). */
-  begin(address: string, link: string | null) {
-    const now = this.store.now()
-    const own: string[] = []
-    for (const [key, flow] of this.flows) {
-      if (flow.expires <= now) this.flows.delete(key)
-      else if (flow.address === address) own.push(key)
+  private seal(value: Flow) {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv(sealing, this.key, iv)
+    cipher.setAAD(label)
+    const body = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()])
+    return Buffer.concat([iv, body, cipher.getAuthTag()]).toString('base64url')
+  }
+  private open(sealed: string): Flow | undefined {
+    if (!/^[A-Za-z0-9_-]{40,1024}$/.test(sealed)) return
+    const bytes = Buffer.from(sealed, 'base64url')
+    try {
+      const decipher = createDecipheriv(sealing, this.key, bytes.subarray(0, 12))
+      decipher.setAAD(label)
+      decipher.setAuthTag(bytes.subarray(bytes.length - 16))
+      const text = Buffer.concat([decipher.update(bytes.subarray(12, bytes.length - 16)), decipher.final()])
+      return flow.parse(JSON.parse(text.toString('utf8')))
+    } catch {
+      return
     }
-    for (const key of own.slice(0, Math.max(0, own.length - flowsPerAddress + 1))) this.flows.delete(key)
-    // A full table refuses new flows rather than dropping other browsers' sign-ins in progress.
-    if (this.flows.size >= flowCapacity) throw new Refusal(429)
+  }
+  /**
+   * The returned `cookie` is the sealed flow for the browser's cookie: only the browser that began a flow can finish
+   * it (no login CSRF), and nothing about it is kept here until it finishes.
+   */
+  begin(link: string | null, family: string | null) {
     const state = random(),
-      bind = random(),
       nonce = random(),
       verifier = random(48)
-    this.flows.set(state, { bind, nonce, verifier, link, address, expires: now + flowLife })
+    const cookie = this.seal({ state, nonce, verifier, link, family, expires: this.store.now() + flowLife })
     const url = new URL(authEndpoint)
     url.search = new URLSearchParams({
       client_id: this.client.id,
@@ -104,14 +132,23 @@ export class Google {
       code_challenge_method: 'S256',
       prompt: 'select_account',
     }).toString()
-    return { url: url.toString(), bind }
+    return { url: url.toString(), cookie }
   }
-  async finish(state: string, code: string, bind: string): Promise<Identity> {
-    const flow = this.flows.get(state)
-    if (flow && flow.expires <= this.store.now()) this.flows.delete(state)
-    // Another browser holding the state cannot end this browser's flow; the right browser uses it up.
-    if (!flow || flow.expires <= this.store.now() || !bind || !same(flow.bind, bind)) throw new Refusal()
-    this.flows.delete(state)
+  /** Each state finishes once. Another browser holding the state, without this browser's cookie, cannot end it. */
+  private use(state: string, expires: number) {
+    const now = this.store.now()
+    for (const [key, end] of this.used) {
+      if (end > now && this.used.size < usedCapacity) break
+      this.used.delete(key)
+    }
+    if (this.used.has(state)) return false
+    this.used.set(state, expires)
+    return true
+  }
+  async finish(state: string, code: string, sealed: string): Promise<Identity> {
+    const begun = this.open(sealed)
+    if (!begun || begun.expires <= this.store.now() || !same(begun.state, state)) throw new Refusal()
+    if (!this.use(begun.state, begun.expires)) throw new Refusal()
     if (!/^[\x21-\x7e]{1,2048}$/.test(code)) throw new Refusal(400)
     const answer = tokens.safeParse(
       await this.exchange(
@@ -121,7 +158,7 @@ export class Google {
           client_secret: this.client.secret,
           redirect_uri: this.redirect,
           grant_type: 'authorization_code',
-          code_verifier: flow.verifier,
+          code_verifier: begun.verifier,
         }),
       ),
     )
@@ -135,7 +172,13 @@ export class Google {
     }
     const now = this.store.now()
     if (token.aud !== this.client.id || (token.azp !== undefined && token.azp !== this.client.id)) throw new Refusal()
-    if (token.exp <= now || token.iat > now + 5 * minute || !same(token.nonce, flow.nonce)) throw new Refusal()
-    return { sub: token.sub, email: token.email.toLowerCase(), name: displayName(token.name), link: flow.link }
+    if (token.exp <= now || token.iat > now + 5 * minute || !same(token.nonce, begun.nonce)) throw new Refusal()
+    return {
+      sub: token.sub,
+      email: token.email.toLowerCase(),
+      name: displayName(token.name),
+      link: begun.link,
+      family: begun.family,
+    }
   }
 }

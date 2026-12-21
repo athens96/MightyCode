@@ -17,6 +17,8 @@ const action = z.strictObject({
 /**
  * The admin is whoever signed in with Google with a verified email on the server's admin list (`data/admins`).
  * The list lives on the server, not in the repository, and an admin cannot be blocked or deleted from the web.
+ * Each listed email is bound to the Google account (`sub`) that first signed in with it (MC-512): a different Google
+ * account that later shows the same email, a reassigned address for example, is not admin.
  */
 export class Admin {
   readonly store: Store
@@ -26,13 +28,34 @@ export class Admin {
     this.store = store
     this.emails = new Set([...emails].map((email) => email.trim().toLowerCase()).filter(Boolean))
     this.service = service
+    // Admins from before the binding: an email with exactly one Google account already signed in keeps that account.
+    for (const email of this.emails) {
+      if (store.one('SELECT 1 FROM admins WHERE email=?', email)) continue
+      const subs = store.all('SELECT DISTINCT sub FROM members WHERE email=? AND sub IS NOT NULL', email)
+      if (subs.length === 1) this.bind(email, z.string().parse(subs[0]?.sub))
+    }
+  }
+  private bind(email: string, sub: string) {
+    this.store.run('INSERT INTO admins VALUES(?,?,?) ON CONFLICT(email) DO NOTHING', email, sub, this.store.now())
+    this.store.log(null, 'admin-bind')
   }
   isAdmin(account: string) {
-    const row = this.store.one('SELECT email FROM members WHERE account=? AND sub IS NOT NULL', account)
+    const row = this.store.one(
+      'SELECT m.email FROM members m JOIN admins b ON b.email=m.email AND b.sub=m.sub WHERE m.account=?',
+      account,
+    )
     return typeof row?.email === 'string' && this.emails.has(row.email)
   }
-  isAdminEmail(email: string) {
-    return this.emails.has(email.toLowerCase())
+  /** At a Google sign-in: whether this Google account is the admin for its email. The first one binds the email. */
+  claim(email: string, sub: string) {
+    const address = email.toLowerCase()
+    if (!this.emails.has(address)) return false
+    const row = this.store.one('SELECT sub FROM admins WHERE email=?', address)
+    if (!row) {
+      this.bind(address, sub)
+      return true
+    }
+    return row.sub === sub
   }
   private backups() {
     if (!this.service.backups) return { last: null, count: 0 }
@@ -80,12 +103,17 @@ export class Admin {
       hosts: count(db, 'SELECT count(*) AS n FROM hosts'),
       devices: count(db, 'SELECT count(*) AS n FROM devices WHERE revoked IS NULL'),
       sessions: count(db, 'SELECT count(*) AS n FROM sessions WHERE revoked IS NULL AND expires>?', now),
-      events: { signIn: events('sign-in'), denied: events('denied'), rateLimit: events('rate-limit') },
+      events: {
+        signIn: events('sign-in'),
+        denied: db.refusals('denied', since),
+        rateLimit: db.refusals('rate-limit', since),
+      },
     }
   }
   accounts() {
     const rows = this.store.all(`
       SELECT a.id, m.email, m.name, coalesce(m.status,'active') AS status, m.created, m.seen, m.sub IS NOT NULL AS google,
+        EXISTS(SELECT 1 FROM admins b WHERE b.email=m.email AND b.sub=m.sub) AS bound,
         (SELECT count(*) FROM hosts h WHERE h.account=a.id) AS hosts,
         (SELECT count(*) FROM devices d WHERE d.account=a.id AND d.revoked IS NULL) AS devices
       FROM accounts a LEFT JOIN members m ON m.account=a.id
@@ -99,7 +127,7 @@ export class Admin {
           email,
           name: z.string().nullable().parse(row.name),
           status: z.enum(statuses).parse(row.status),
-          admin: google && email !== null && this.emails.has(email),
+          admin: google && row.bound === 1 && email !== null && this.emails.has(email),
           created: z.number().nullable().parse(row.created),
           seen: z.number().nullable().parse(row.seen),
           hosts: z.number().parse(row.hosts),
