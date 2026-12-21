@@ -19,6 +19,8 @@ def function(name):
 
 # No ssh, network, root, host /etc, installed services or real databases.
 MOCKS = r"""
+# Use the deployment logger's interface. macOS also ships an unrelated speech command named say.
+say() { printf '== %s\n' "$*"; }
 die() { echo "$*" >&2; exit 2; }
 sudo() {
   case "$1" in
