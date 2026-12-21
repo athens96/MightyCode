@@ -43,7 +43,7 @@ if (!language) {
     assert.equal(document.documentElement.lang, language.split('-')[0])
     assert.equal(document.querySelector('h1')?.textContent, words.first)
     const buttons = Array.from(document.querySelectorAll('button'), (b) => b.textContent)
-    assert.ok(buttons.includes(words.signup))
+    assert.ok(buttons.includes(words.googleLogin))
     assert.ok(buttons.includes(words.login))
     const toggle = Array.from(document.querySelectorAll('summary')).find((el) => el.textContent === words.oneTime)
     assert.ok(toggle)

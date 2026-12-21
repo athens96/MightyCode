@@ -1,17 +1,36 @@
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
-import { loadAccount, register, signIn, signOut, type Account, type Preview, Unauthorized } from './account'
+import {
+  google,
+  loadAccount,
+  signIn,
+  signOut,
+  takeSignInResult,
+  type Account,
+  type Preview,
+  type SignInResult,
+  type Standing,
+  Unauthorized,
+} from './account'
 import { type Desk } from './desk'
 import { date, w, type Word } from './i18n'
 import { label, reason } from './protocol'
 
 type Confirm = { title: Word; item: string; run: () => Promise<unknown>; exit?: boolean }
+// What the page says when Google sends the browser back without a usable sign-in (MC-509).
+const signInWords = {
+  closed: 'signinClosed',
+  blocked: 'signinBlocked',
+  taken: 'signinTaken',
+  cancelled: 'signinCancelled',
+  failed: 'signinFailed',
+} as const satisfies Record<Exclude<SignInResult, 'ok' | 'pending'>, Word>
 
 export function useAccount(desk: Desk, onClear: () => void) {
-  const [account, setAccount] = useState<Account>()
+  const [account, setAccount] = useState<Account | Standing>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState<ReturnType<typeof reason> | 'linkSlow'>()
-  const [recovery, setRecovery] = useState('')
+  const [result, setResult] = useState<SignInResult>()
   const [candidate, setCandidate] = useState<{ host: Preview; code: string }>()
   const [linked, setLinked] = useState<{ serverId: string; until: number }>()
   const [confirm, setConfirm] = useState<Confirm>()
@@ -25,7 +44,7 @@ export function useAccount(desk: Desk, onClear: () => void) {
     setCandidate(undefined)
     setConfirm(undefined)
     setError(undefined)
-    setRecovery('')
+    setResult(undefined)
     setLinked(undefined)
     desk.disconnect()
     onClear()
@@ -52,13 +71,16 @@ export function useAccount(desk: Desk, onClear: () => void) {
       if (current !== generation.current) return
       if (account && next.account !== account.account) clear()
       setAccount(next)
-      if (next.computers.some((c) => c.serverId === linked?.serverId)) setLinked(undefined)
+      if (next.status === 'active' && next.computers.some((c) => c.serverId === linked?.serverId)) setLinked(undefined)
     } catch (error) {
       if (initial && error instanceof Unauthorized) return
       throw error
     }
   }
   useEffect(() => {
+    // Read before the profile loads, so the address bar and history lose `#signin=…` at once.
+    const back = takeSignInResult()
+    if (back) setResult(back)
     void run(() => refresh(true))
     if (typeof BroadcastChannel !== 'undefined') {
       channel.current = new BroadcastChannel('mighty-account')
@@ -70,7 +92,7 @@ export function useAccount(desk: Desk, onClear: () => void) {
     }
   }, [desk])
   useEffect(() => {
-    if (!linked || busy || !account || error || confirm || candidate) return
+    if (!linked || busy || account?.status !== 'active' || error || confirm || candidate) return
     let checking = false
     const timer = setInterval(() => {
       if (checking) return
@@ -87,16 +109,22 @@ export function useAccount(desk: Desk, onClear: () => void) {
     return () => clearInterval(timer)
   }, [linked, busy, account, error, confirm, candidate])
 
-  function login(type: 'login' | 'register' | 'recover', code?: string) {
+  // The passkey is only for accounts made before Google sign-in (MC-509).
+  function login() {
+    setResult(undefined)
     void run(async () => {
       const current = generation.current
-      const secret = type === 'login' ? await signIn() : await register(code)
+      await signIn()
       if (current !== generation.current) return
       channel.current?.postMessage('changed')
-      if (secret) setRecovery(secret)
       await refresh()
     }, true)
   }
+  const toGoogle = (account?: string) =>
+    void run(async () => {
+      setResult(undefined)
+      await google(account)
+    })
 
   function exit() {
     clear()
@@ -116,53 +144,61 @@ export function useAccount(desk: Desk, onClear: () => void) {
   )
   const panel = (
     <fieldset disabled={busy} className="stack account">
-      {recovery ? (
+      {result && result !== 'ok' && result !== 'pending' && (
+        <p role={result === 'cancelled' ? 'status' : 'alert'}>{w(signInWords[result])}</p>
+      )}
+      {!account ? (
         <>
-          <h3>{w('saveCode')}</h3>
-          <code className="secret">{recovery}</code>
-          <button className="primary" onClick={() => setRecovery('')}>
-            {w('saved')}
+          <button className="primary" onClick={() => toGoogle()}>
+            <Icon name="globe" size={18} />
+            {w('googleLogin')}
           </button>
-        </>
-      ) : !account ? (
-        <>
-          <button className="primary" onClick={() => login('login')}>
-            <Icon name="shield" size={18} />
+          <small>{w('googleHelp')}</small>
+          <button className="plain quiet" onClick={login}>
+            <Icon name="shield" size={15} />
             {w('login')}
           </button>
-          <button onClick={() => login('register')}>{w('signup')}</button>
-          <details>
-            <summary>{w('recover')}</summary>
-            <form
-              className="stack"
-              autoComplete="off"
-              onSubmit={(e) => {
-                e.preventDefault()
-                const value = String(new FormData(e.currentTarget).get('code'))
-                e.currentTarget.reset()
-                login('recover', value.trim())
-              }}
-            >
-              <label>
-                {w('recoverHelp')}
-                <input type="password" required name="code" autoComplete="off" maxLength={32} minLength={32} />
-              </label>
-              <button type="submit">{w('recover')}</button>
-            </form>
-          </details>
           {error === 'signInAgain' && logout}
         </>
+      ) : account.status !== 'active' ? (
+        <div className="stack standing">
+          <span className={'badge ' + (account.status === 'pending' ? 'waiting' : 'error')}>
+            {w(account.status === 'pending' ? 'statusPending' : 'statusBlocked')}
+          </span>
+          <h3>{w('signedInAs', { email: account.email ?? account.name ?? account.account.slice(0, 8) })}</h3>
+          <p>{w(account.status === 'pending' ? 'pendingHelp' : 'signinBlocked')}</p>
+          <div className="actions">
+            {account.status === 'pending' && (
+              <button onClick={() => void run(() => refresh())}>
+                <Icon name="rotate-ccw" size={15} />
+                {w('refresh')}
+              </button>
+            )}
+            {logout}
+          </div>
+        </div>
       ) : (
         <>
           <div className="row spread">
-            <h3>
-              {w('account')} · {account.account.slice(0, 8)}
-            </h3>
+            <h3>{account.email ?? w('account') + ' · ' + account.account.slice(0, 8)}</h3>
             <button className="plain" onClick={() => void run(() => refresh())}>
               <Icon name="rotate-ccw" size={15} />
               {w('refresh')}
             </button>
           </div>
+          {!account.google && !confirm && (
+            <div className="notice stack">
+              <strong className="row">
+                <span className="dot" />
+                {w('connectGoogle')}
+              </strong>
+              <small>{w('connectGoogleHelp')}</small>
+              <button onClick={() => toGoogle(account.account)}>
+                <Icon name="globe" size={16} />
+                {w('connectGoogle')}
+              </button>
+            </div>
+          )}
           {confirm ? (
             <div className="stack">
               <strong>
@@ -289,7 +325,7 @@ export function useAccount(desk: Desk, onClear: () => void) {
                     onClick={() =>
                       setConfirm({
                         title: 'deleteAccount',
-                        item: account.account.slice(0, 8),
+                        item: account.email ?? account.account.slice(0, 8),
                         run: account.remove,
                         exit: true,
                       })
@@ -312,5 +348,5 @@ export function useAccount(desk: Desk, onClear: () => void) {
       )}
     </fieldset>
   )
-  return { account: recovery ? undefined : account, panel, recovery }
+  return { account: account?.status === 'active' ? account : undefined, panel }
 }

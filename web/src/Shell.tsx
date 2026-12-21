@@ -20,17 +20,31 @@ interface Props {
   computers: Computer[]
   start: ReactNode
   content(screen: Screen): ReactNode
+  /** The administrator's screen (MC-509), given only to an administrator's account. */
+  manage?: (close: () => void) => ReactNode
 }
 
-export function Shell({ desk, computers, start, content }: Props) {
+export function Shell({ desk, computers, start, content, manage }: Props) {
   useEffect(desk.watch, [desk])
   const view = useSyncExternalStore(desk.subscribe, desk.snapshot)
+  const [managing, setManaging] = useState(false)
+  const admin = !!manage
+  useEffect(() => {
+    if (!admin) setManaging(false)
+  }, [admin])
+  const close = useCallback(() => setManaging(false), [])
   const host = view.kind === 'start' ? undefined : view.host
   const list = host && !computers.some((c) => c.serverId === host.serverId) ? [...computers, host] : computers
   return (
     <>
       <header className="top">
-        <button className="brand plain" onClick={desk.disconnect}>
+        <button
+          className="brand plain"
+          onClick={() => {
+            setManaging(false)
+            desk.disconnect()
+          }}
+        >
           <img src={logo} width="31" height="31" alt="" /> Mighty Code <small>{w('web')}</small>
         </button>
         {list.length > 0 && (
@@ -40,6 +54,7 @@ export function Shell({ desk, computers, start, content }: Props) {
               aria-label={w('choose')}
               value={host?.serverId ?? ''}
               onChange={(e) => {
+                setManaging(false)
                 const computer = list.find((c) => c.serverId === e.target.value)
                 if (computer) void desk.select(computer)
                 else desk.disconnect()
@@ -53,6 +68,12 @@ export function Shell({ desk, computers, start, content }: Props) {
               ))}
             </select>
           </div>
+        )}
+        {manage && (
+          <button className="plain manageBtn" aria-pressed={managing} onClick={() => setManaging(!managing)}>
+            <Icon name="users" size={17} />
+            <span className="label">{w('manage')}</span>
+          </button>
         )}
         {host && (
           <div className="status" role="status">
@@ -77,7 +98,9 @@ export function Shell({ desk, computers, start, content }: Props) {
           </button>
         )}
       </header>
-      {view.kind === 'start' ? (
+      {managing && manage ? (
+        <main className="managePage">{manage(close)}</main>
+      ) : view.kind === 'start' ? (
         <main className="welcome">
           <section className="intro">
             <span className="eyebrow">

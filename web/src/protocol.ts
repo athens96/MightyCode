@@ -91,6 +91,8 @@ export type Problem =
   | 'authOffline'
   | 'signInAgain'
   | 'passkeyError'
+  | 'googleOff'
+  | 'protectedAccount'
   | 'badRequest'
 export class Failure extends Error {
   constructor(

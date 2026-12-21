@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { useAccount } from './AccountPanel'
-import type { Account } from './account'
+import { administer, type Account } from './account'
+import { Admin } from './Admin'
 import { content } from './Dashboard'
 import { Desk } from './desk'
 import { Shell } from './Shell'
@@ -63,12 +64,14 @@ export function App() {
         return openTunnel({ host, events, signal, proof })
       }),
   )
-  const { account, panel, recovery } = useAccount(desk, () => {
+  const { account, panel } = useAccount(desk, () => {
     proofs.clear()
     desk.forget()
     setHosts([])
   })
   current.current = account
+  const id = account?.admin ? account.account : undefined
+  const admin = useMemo(() => id && administer(id), [id])
   const forget = useCallback(
     (serverId: string) => {
       proofs.delete(serverId)
@@ -98,16 +101,14 @@ export function App() {
       start={
         <>
           {panel}
-          {!recovery && (
-            <Pair
-              known={[...hosts, ...(account?.computers ?? [])]}
-              add={(host, proof) => {
-                proofs.set(host.serverId, proof)
-                setHosts((old) => [host, ...old.filter((c) => c.serverId !== host.serverId)])
-                void desk.select(host)
-              }}
-            />
-          )}
+          <Pair
+            known={[...hosts, ...(account?.computers ?? [])]}
+            add={(host, proof) => {
+              proofs.set(host.serverId, proof)
+              setHosts((old) => [host, ...old.filter((c) => c.serverId !== host.serverId)])
+              void desk.select(host)
+            }}
+          />
           {hosts.map((host) => (
             <button className="plain" key={host.serverId} onClick={() => forget(host.serverId)}>
               {w('forgetTemporary')} · {host.name} · {host.serverId.slice(0, 6)}
@@ -116,6 +117,7 @@ export function App() {
         </>
       }
       content={content}
+      manage={admin ? (close) => <Admin admin={admin} close={close} /> : undefined}
     />
   )
 }
