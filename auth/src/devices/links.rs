@@ -194,10 +194,21 @@ impl Devices {
             for _ in 0..3 {
                 let code = code(machine.short);
                 let created = store.db.execute(
-                    "INSERT INTO linking(codeHash,attempt,serverId,name,platform,publicKey,secretHash,expires,account,client,ticket)
+                    "INSERT INTO linking(codeHash,attempt,serverId,name,platform,publicKey,
+                                         secretHash,expires,account,client,ticket)
                      VALUES(?,?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(codeHash) DO NOTHING",
-                    params![digest(&code), attempt, machine.server_id, machine.name, machine.platform,
-                        machine.public_key, secret_hash, store.now() + 5 * MINUTE, client, random(32)],
+                    params![
+                        digest(&code),
+                        attempt,
+                        machine.server_id,
+                        machine.name,
+                        machine.platform,
+                        machine.public_key,
+                        secret_hash,
+                        store.now() + 5 * MINUTE,
+                        client,
+                        random(32),
+                    ],
                 )?;
                 if created == 1 {
                     return Ok(json!({ "code": code, "attempt": attempt, "issuer": self.issuer }));
@@ -209,21 +220,32 @@ impl Devices {
 
     pub(super) fn poll(&self, store: &Store, attempt: &str, secret_hash: &str) -> Result<Value> {
         store.transaction(|| {
-            let (account, machine, public_key) = store.db.query_row(
-                "SELECT account,serverId,publicKey FROM linking WHERE attempt=? AND secretHash=? AND expires>?",
-                params![attempt, secret_hash, store.now()],
-                |row| Ok((row.get::<_, Option<String>>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)),
-            ).optional()?.ok_or(Error::Status(404))?;
-            let Some(account) = account else { return Ok(json!({ "pending": true })); };
+            let (account, machine, public_key): (Option<String>, String, String) = store
+                .db
+                .query_row(
+                    "SELECT account,serverId,publicKey FROM linking
+                     WHERE attempt=? AND secretHash=? AND expires>?",
+                    params![attempt, secret_hash, store.now()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?
+                .ok_or(Error::Status(404))?;
+            let Some(account) = account else {
+                return Ok(json!({ "pending": true }));
+            };
             if !valid_id(&account) || !valid_server_id(&machine) {
                 return Err(Error::Internal);
             }
             // Another confirmation could have completed since the browser accepted.
             check_key(store, &account, &machine, &public_key)?;
-            let prior: Option<String> = store.db.query_row(
-                "SELECT account FROM hosts WHERE serverId=? AND secretHash=? AND account<>?",
-                [&machine, secret_hash, &account], |row| row.get(0),
-            ).optional()?;
+            let prior: Option<String> = store
+                .db
+                .query_row(
+                    "SELECT account FROM hosts WHERE serverId=? AND secretHash=? AND account<>?",
+                    [&machine, secret_hash, &account],
+                    |row| row.get(0),
+                )
+                .optional()?;
             if let Some(owner) = prior {
                 store.log(Some(&owner), "unlink")?;
             }
@@ -234,7 +256,8 @@ impl Devices {
             )?;
             store.db.execute(
                 "INSERT INTO hosts(serverId,account,name,platform,publicKey,secretHash,lastSeen)
-                 SELECT serverId,account,name,platform,publicKey,secretHash,? FROM linking WHERE attempt=?",
+                 SELECT serverId,account,name,platform,publicKey,secretHash,?
+                 FROM linking WHERE attempt=?",
                 params![store.now() * 1000, attempt],
             )?;
             retire(store, &machine, secret_hash)?;
@@ -261,6 +284,9 @@ impl Devices {
                 )
                 .optional()?
                 .ok_or(Error::Status(401))?;
+            if !valid_id(&account) {
+                return Err(Error::Internal);
+            }
             if unlink {
                 store.db.execute(
                     "DELETE FROM hosts WHERE serverId=? AND secretHash=?",
@@ -291,15 +317,19 @@ impl Devices {
                 r.get(0)
             })?
             .collect::<rusqlite::Result<Vec<String>>>()?;
-        Ok(
-            json!({"account": account, "issuer": self.issuer, "devices": devices, "sessions": sessions}),
-        )
+        Ok(json!({
+            "account": account,
+            "issuer": self.issuer,
+            "devices": devices,
+            "sessions": sessions,
+        }))
     }
 }
 
 pub(super) fn profile(store: &Store, session: &Session) -> Result<Value> {
     let mut statement = store.db.prepare(
-        "SELECT serverId,name,platform,publicKey,lastSeen FROM hosts WHERE account=? ORDER BY lastSeen DESC",
+        "SELECT serverId,name,platform,publicKey,lastSeen FROM hosts
+         WHERE account=? ORDER BY lastSeen DESC",
     )?;
     let mut rows = statement.query([&session.account])?;
     let mut computers = Vec::new();
@@ -308,12 +338,20 @@ pub(super) fn profile(store: &Store, session: &Session) -> Result<Value> {
         machine["lastSeen"] = Value::from(row.get::<_, i64>("lastSeen")?);
         computers.push(machine);
     }
-    let devices = store.db.prepare("SELECT id,name,seen FROM devices WHERE account=? AND revoked IS NULL ORDER BY seen DESC")?
-        .query_map([&session.account],|row|Ok(json!({
-            "id": row.get::<_,String>(0)?,
-            "name": row.get::<_,String>(1)?,
-            "seen": row.get::<_,i64>(2)?,
-        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let devices = store
+        .db
+        .prepare(
+            "SELECT id,name,seen FROM devices
+             WHERE account=? AND revoked IS NULL ORDER BY seen DESC",
+        )?
+        .query_map([&session.account], |row| {
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "name": row.get::<_, String>(1)?,
+                "seen": row.get::<_, i64>(2)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({
         "account": session.account,
         "device": session.device,
