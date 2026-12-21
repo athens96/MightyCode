@@ -138,6 +138,7 @@ esac
         self.update("first")
         self.check_release("first")
         self.assertFalse(self.db.exists())
+        self.db.write_text("created on first start")
         self.update("second")
         self.check_release("second")
         self.run_vm("remote_switch .prev")
@@ -153,12 +154,22 @@ esac
     def test_invalid_binary_or_failed_backup_keeps_current_release(self):
         self.legacy()
         binary = self.root / "bins/mighty-code-backup"
-        for mode in ["exit 1", 'echo "mighty-code-backup 1"; test "$1" = --version']:
+        for mode in ["exit 1", 'echo "mighty-code-backup 1"; exit 1', 'echo "mighty-code-backup 1"; test "$1" = --version']:
             binary.write_text("#!/bin/bash\n" + mode + "\n")
             self.update("invalid", success=False)
             self.check_release("legacy")
-            self.assertFalse((self.root / "events").exists())
+            self.assertNotIn("restart", (self.root / "events").read_text() if (self.root / "events").exists() else "")
             self.assertEqual(self.db.read_text(), "database fixture")
+
+    def test_missing_key_or_lost_live_database_stops_before_activation(self):
+        self.legacy()
+        for path in [self.key, self.db]:
+            original = path.read_bytes()
+            path.unlink()
+            self.update("unsafe", success=False)
+            self.assertFalse(path.exists())
+            path.write_bytes(original)
+            self.check_release("legacy")
 
     def test_upload_only_tracked_rust_inputs(self):
         self.run_vm('package_auth "$APP_DIR/package"')
@@ -166,3 +177,30 @@ esac
                     for p in (self.root / "package").rglob("*") if p.is_file()}
         self.assertTrue({"Cargo.lock", "Cargo.toml", "src/schema.sql", "src/bin/mighty-code-backup.rs"} <= uploaded)
         self.assertFalse({f for f in uploaded if not f.endswith((".rs", ".sql", "Cargo.lock", "Cargo.toml"))})
+
+    def test_source_build_uses_locked_inputs_and_installs_only_two_binaries(self):
+        self.run_vm(r"""
+        remote_packages() { :; }
+        remote_rust() {
+          mkdir -p "$1/bin"
+          cat > "$1/bin/cargo" <<'BUILD'
+#!/bin/bash
+set -eu
+echo "$*" >> "$HOME/cargo-log"
+[ -s Cargo.toml ] && [ -s Cargo.lock ] && [ -s src/schema.sql ] || exit 1
+if [ "$1" = build ]; then
+  mkdir -p "$CARGO_TARGET_DIR/release"
+  cp "$HOME"/bins/* "$CARGO_TARGET_DIR/release/"
+  touch "$CARGO_TARGET_DIR/release/not-for-deployment"
+fi
+BUILD
+          chmod +x "$1/bin/cargo"
+        }
+        RELEASE=source
+        render "$APP_DIR/stage/kit"
+        package_auth "$APP_DIR/stage/auth"
+        echo source > "$APP_DIR/stage/web/index.html"
+        remote_update
+        """)
+        self.check_release("source")
+        self.assertIn("build --locked --release --bins", (self.root / "cargo-log").read_text())

@@ -160,3 +160,62 @@ fn missing_wrong_or_inconsistent_database_does_not_publish_a_copy() {
         .collect();
     assert_eq!(remaining, vec![source]);
 }
+
+#[test]
+fn concurrent_backups_publish_one_complete_copy() {
+    use std::{sync::Barrier, thread};
+
+    let root = tempdir().unwrap();
+    let source = root.path().join("source.sqlite");
+    let saved = root.path().join("shared.sqlite");
+    let store = Store::open(&source).unwrap();
+    store
+        .db
+        .execute("INSERT INTO accounts VALUES('owner','a','b','c',0)", [])
+        .unwrap();
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        let attempt = || {
+            start.wait();
+            run("backup", &source, &saved)
+        };
+        let first = scope.spawn(attempt);
+        let second = scope.spawn(attempt);
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+    });
+    let db = Connection::open(&saved).unwrap();
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM accounts WHERE id='owner'"),
+        1
+    );
+    assert!(root.path().read_dir().unwrap().all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .contains(".mighty-snapshot-")));
+}
+
+#[test]
+fn preflight_needs_no_database_and_failure_omits_sensitive_paths() {
+    let root = tempdir().unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(CLI)
+            .current_dir(root.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let version = invoke(&["--version"]);
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap().trim(),
+        concat!("mighty-code-backup ", env!("CARGO_PKG_VERSION"))
+    );
+    let failure = invoke(&["restore", "private-account-name", "private-destination"]);
+    assert!(!failure.status.success());
+    assert!(failure.stdout.is_empty());
+    assert!(!String::from_utf8(failure.stderr)
+        .unwrap()
+        .contains("private-"));
+    assert_eq!(root.path().read_dir().unwrap().count(), 0);
+}

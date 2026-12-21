@@ -75,6 +75,7 @@ if [[ $action == backup ]]; then
     exit
 fi
 if [[ $action == deploy || $action == rollback ]]; then
+    [[ -s $root/signing.pem ]] || fail "Restore the existing signing key before switching."
     docker image inspect "mighty-web:$RELEASE" >/dev/null
     if [[ -s $root/db/account.sqlite ]]; then snapshot before-; fi
     printf '%s\n' "$image" > "$root/rust-image.new"

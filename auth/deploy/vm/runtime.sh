@@ -72,10 +72,11 @@ remote_capture_units() {
 }
 
 remote_validate() {
-  local suffix="$1" dir="$APP_DIR/auth$1" f
+  local suffix="$1" dir="$APP_DIR/auth$1" f version
   [ -f "web/dist$suffix/index.html" ] && [[ "$(cat "release$suffix")" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] ||
     { echo "! 빌드 또는 화면 파일이 없습니다 ($suffix)" >&2; return 1; }
-  sudo -u "$APP_USER" test -r "$APP_DIR/data/signing.pem"
+  sudo -u "$APP_USER" test -s "$APP_DIR/data/signing.pem" && sudo -u "$APP_USER" test -r "$APP_DIR/data/signing.pem" ||
+    { echo "! 기존 서명 키를 먼저 확인하세요" >&2; return 1; }
   for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer nginx-headers.conf; do
     [ -s "$dir/units/$f" ] || { echo "! $dir/units/$f 가 없습니다" >&2; return 1; }
   done
@@ -85,8 +86,9 @@ remote_validate() {
   else
     for f in mighty-code-auth mighty-code-backup; do
       # Reject incompatible CPU, glibc or OpenSSL before touching the running release.
-      [[ "$(sudo -u "$APP_USER" "$dir/$f" --version)" == "$f "* ]] ||
-        { echo "! $dir/$f 실행 실패" >&2; return 1; }
+      if ! version="$(sudo -u "$APP_USER" "$dir/$f" --version)" || [[ "$version" != "$f "* ]]; then
+        echo "! $dir/$f 실행 실패" >&2; return 1
+      fi
     done
   fi
 }
@@ -124,6 +126,9 @@ remote_switch() {
   if [ -e auth ] || [ -e web/dist ] || [ -e release ]; then
     [ -d auth ] && [ -f web/dist/index.html ] && [ -s release ] ||
       { echo "! 현재 빌드가 불완전합니다" >&2; return 1; }
+    if sudo systemctl is-active -q "$SERVICE" && ! sudo test -s "$APP_DIR/data/account.sqlite"; then
+      echo "! 실행 중인 서버의 DB가 없습니다. 이전 데이터를 확인하세요" >&2; return 1
+    fi
     remote_capture_units
     previous=1
   fi

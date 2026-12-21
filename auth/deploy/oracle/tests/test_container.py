@@ -37,6 +37,7 @@ class Container(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        (self.root / "signing.pem").write_text("synthetic key")
         (self.root / "db").mkdir()
         (self.root / "db/account.sqlite").write_text("synthetic DB")
 
@@ -66,7 +67,7 @@ class Container(unittest.TestCase):
     def test_backup_has_no_build_and_failed_snapshot_blocks_switch(self):
         backup = self.run_kit("backup")
         self.assertIn("/app/mighty-code-backup backup /data/account.sqlite /backups/", backup)
-        self.assertNotIn(" compose build", backup)
+        self.assertFalse(any(line.startswith("compose ") and line.endswith(" build") for line in backup.splitlines()))
         self.assertNotIn(" up ", backup)
         self.assertNotIn(" up ", self.run_kit("deploy", fail_backup=True))
 

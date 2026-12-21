@@ -122,7 +122,7 @@ render() { # app.conf 값을 넣은 설치 파일을 $1 폴더에 만든다
 }
 
 release_id() {
-  local inputs=(web auth locales native/windows/web mobile/src/api mobile/src/lib native/contracts VERSION scripts/install-web.mjs scripts/deploy-web.sh)
+  local inputs=(web auth locales native/windows/web mobile/src/api mobile/src/lib native/contracts native/licenses/lucide-LICENSE VERSION scripts/install-web.mjs scripts/deploy-web.sh)
   RELEASE="$(git rev-parse --short=12 HEAD)"
   if [ -n "$(git status --porcelain --untracked-files=no -- "${inputs[@]}")" ]; then
     [ "${DEPLOY_DIRTY:-}" = 1 ] || die "커밋 안 된 웹·계정 서버 변경이 있습니다. 커밋하거나 DEPLOY_DIRTY=1 로 실행하세요."
