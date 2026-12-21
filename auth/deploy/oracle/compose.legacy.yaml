@@ -1,0 +1,5 @@
+# Only for rollback to a previously deployed image that did not contain curl.
+services:
+  auth:
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1))"]

@@ -34,21 +34,51 @@ if [[ $action == deploy ]]; then
     if command -v netfilter-persistent >/dev/null; then netfilter-persistent save; fi
 fi
 [[ -r $root/domain && $(cat "$root/domain") == "$WEB_HOST" ]] || fail "Unknown passkey domain."
-compose() { docker compose -f compose.yaml "$@"; }
+files=(-f compose.yaml)
+compose() { docker compose "${files[@]}" "$@"; }
 compose config --quiet
-if [[ $action == backup ]]; then
-    compose run --rm --no-deps --pull never -v "$root/backups:/backups" auth node src/snapshot.ts backup /data/account.sqlite "/backups/$(date -u +%Y%m%dT%H%M%SZ).sqlite"
-    exit
-fi
 if [[ $action == deploy ]]; then
     if ! docker image inspect "mighty-auth:$RELEASE" "mighty-web:$RELEASE" >/dev/null 2>&1; then
         compose build
     fi
 fi
+
+# Always back up with a local Rust image, including when returning to a legacy service.
+# The backup process gets no signing-key mount or network access.
+snapshot() {
+    local file="$1$(date -u +%Y%m%dT%H%M%S%NZ).sqlite"
+    docker run --rm --pull never --network none --read-only --user 1000:1000 \
+      --cap-drop ALL --security-opt no-new-privileges \
+      -v "$root/db:/data" -v "$root/backups:/backups" \
+      "$image" /app/mighty-code-backup backup /data/account.sqlite "/backups/$file"
+}
+
+if [[ $action != check ]]; then
+    cmd="$(docker image inspect -f '{{json .Config.Cmd}}' "mighty-auth:$RELEASE")"
+    case "$cmd" in
+        '["/app/mighty-code-auth"]')
+            image="$(docker image inspect -f '{{.Id}}' "mighty-auth:$RELEASE")"
+            ;;
+        '["node","src/main.ts"]')
+            [[ $action != deploy ]] || fail "A legacy release already has that ID. Use a new release ID."
+            files+=(-f compose.legacy.yaml)
+            compose config --quiet
+            [[ -s $root/rust-image ]] || fail "No Rust backup image recorded. Use the previous release kit."
+            image="$(cat "$root/rust-image")"
+            ;;
+        *) fail "Unrecognized account server image." ;;
+    esac
+    [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Invalid local account server image ID."
+fi
+if [[ $action == backup ]]; then
+    snapshot ""
+    exit
+fi
 if [[ $action == deploy || $action == rollback ]]; then
-    if [[ -s $root/db/account.sqlite ]]; then
-        compose run --rm --no-deps --pull never -v "$root/backups:/backups" auth node src/snapshot.ts backup /data/account.sqlite "/backups/before-$(date -u +%Y%m%dT%H%M%SZ).sqlite"
-    fi
+    docker image inspect "mighty-web:$RELEASE" >/dev/null
+    if [[ -s $root/db/account.sqlite ]]; then snapshot before-; fi
+    printf '%s\n' "$image" > "$root/rust-image.new"
+    mv "$root/rust-image.new" "$root/rust-image"
     compose up -d --no-build --pull never --wait --wait-timeout 120
 fi
 curl -fsS --max-time 10 --retry 4 --retry-all-errors "https://$WEB_HOST/healthz" | grep -q '"ok":true'
