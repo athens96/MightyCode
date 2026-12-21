@@ -1,5 +1,6 @@
 //! Web account service. The wire format is shared by the web and native clients.
 pub mod admin;
+pub mod devices;
 pub mod store;
 
 /// Only the status goes to the browser. Never put a request, a credential or a
