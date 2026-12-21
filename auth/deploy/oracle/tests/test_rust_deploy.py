@@ -23,12 +23,13 @@ die() { echo "$*" >&2; exit 2; }
 sudo() {
   case "$1" in
     -u) shift 2; "$@" ;;
-    install|cat|test|ls) "$@" ;;
-    systemctl) echo "$*" >> "$APP_DIR/events" ;;
+    install|cat|test|ls|find) "$@" ;;
+    systemctl) echo "$*" >> "$APP_DIR/events"; [ "$2" != is-active ] ;;
     nginx) [ "$(cat release)" != badnginx ] ;;
     *) echo "unexpected sudo $*" >&2; exit 2 ;;
   esac
 }
+remote_create_key() { printf "key fixture" > "$APP_DIR/data/signing.pem"; }
 remote_wait() {
   [ "$(cat release)" != unhealthy ]
 }
@@ -49,7 +50,6 @@ class Deploy(unittest.TestCase):
         for directory in [self.service.parent, self.headers.parent, self.key.parent,
                           self.root / "backups", self.root / "stage/web", self.root / "bins"]:
             directory.mkdir(parents=True)
-        self.key.write_text("key fixture")
         for name in ["mighty-code-auth", "mighty-code-backup"]:
             binary = self.root / "bins" / name
             binary.write_text(
@@ -64,6 +64,7 @@ esac
             binary.chmod(0o755)
 
     def legacy(self):
+        self.key.write_text("key fixture")
         self.db.write_text("database fixture")
         (self.root / "node/bin").mkdir(parents=True)
         node = self.root / "node/bin/node"
@@ -87,6 +88,7 @@ esac
             'APP_DIR="$HOME"',
             RUNTIME.replace("/etc/", "$APP_DIR/etc/"),
             function("render"), function("package_auth"), function("remote_backup"),
+            function("acquire_deploy_lock"), function("release_deploy_lock"),
             MOCKS, commands
         ])
         result = subprocess.run(
@@ -170,6 +172,37 @@ esac
             self.assertFalse(path.exists())
             path.write_bytes(original)
             self.check_release("legacy")
+
+    def test_stopped_service_and_rollback_refuse_empty_or_lost_database(self):
+        self.legacy()
+        self.update("rust")
+        for missing in [True, False]:
+            if missing:
+                self.db.unlink()
+            else:
+                self.db.touch()
+            self.update("unsafe", success=False)
+            self.run_vm("remote_switch .prev", success=False)
+            self.check_release("rust")
+            self.assertEqual(self.db.exists(), not missing)
+            self.assertEqual((self.root / "release.prev").read_text(), "legacy")
+
+    def test_key_or_backup_alone_is_not_a_fresh_install(self):
+        for path in [self.key, self.root / "backups/saved.sqlite", self.root / "data/account.sqlite-wal"]:
+            path.write_text("preserve")
+            self.update("unsafe", success=False)
+            self.assertFalse(self.auth.exists())
+            self.assertEqual(path.read_text(), "preserve")
+            path.unlink()
+
+    def test_second_deploy_cannot_overwrite_or_release_another_lock(self):
+        routine = 'SSH=(bash -c)\nDEPLOY_LOCK_TOKEN=""\nacquire_deploy_lock\nacquire_deploy_lock'
+        lock = self.root / ".deploy-web.lock"
+        self.run_vm(routine)
+        self.assertFalse(lock.exists())
+        (lock / "another").mkdir(parents=True)
+        self.run_vm(routine, success=False)
+        self.assertTrue((lock / "another").is_dir())
 
     def test_upload_only_tracked_rust_inputs(self):
         self.run_vm('package_auth "$APP_DIR/package"')

@@ -37,7 +37,7 @@ remote_rust() {
 remote_build_auth() {
   local bins="$APP_DIR/stage/auth" rust="$APP_DIR/build/rust-$RUST_VERSION"
   if [ -f "$bins/Cargo.toml" ]; then
-    remote_packages build-essential pkg-config libssl-dev ca-certificates xz-utils
+    remote_packages build-essential ca-certificates xz-utils
     install -d -m 700 "$APP_DIR/build"
     remote_rust "$rust"
     (
@@ -71,12 +71,35 @@ remote_capture_units() {
   fi
 }
 
+# A stopped service can still own accounts. Only an empty installation may start without the DB.
+remote_data_state() {
+  local db="$APP_DIR/data/account.sqlite" key="$APP_DIR/data/signing.pem" path traces
+  if sudo test -f "$db" && sudo test -s "$db"; then
+    sudo -u "$APP_USER" test -s "$key" && sudo -u "$APP_USER" test -r "$key" ||
+      { echo "! 기존 서명 키를 먼저 확인하세요" >&2; return 1; }
+    echo existing
+    return
+  fi
+  traces="$(sudo find "$APP_DIR/data" "$APP_DIR/backups" -mindepth 1 -print -quit)" || return 1
+  for path in auth auth.prev web/dist web/dist.prev release release.prev node/bin/node; do
+    if [ -e "$APP_DIR/$path" ]; then traces=existing; break; fi
+  done
+  if [ -n "$traces" ] || sudo test -e "/etc/systemd/system/$SERVICE.service"; then
+    echo "! 기존 설치의 account.sqlite 가 없거나 비어 있습니다. DB와 서명 키를 복구하세요." >&2
+    return 1
+  fi
+  echo new
+}
+
+remote_create_key() {
+  sudo -u "$APP_USER" sh -c 'umask 077; set -C; openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 > "$1"' sh "$APP_DIR/data/signing.pem"
+  echo "서명 키를 만들었습니다 (P-256, $APP_DIR/data/signing.pem, 600)"
+}
+
 remote_validate() {
   local suffix="$1" dir="$APP_DIR/auth$1" f version
   [ -f "web/dist$suffix/index.html" ] && [[ "$(cat "release$suffix")" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] ||
     { echo "! 빌드 또는 화면 파일이 없습니다 ($suffix)" >&2; return 1; }
-  sudo -u "$APP_USER" test -s "$APP_DIR/data/signing.pem" && sudo -u "$APP_USER" test -r "$APP_DIR/data/signing.pem" ||
-    { echo "! 기존 서명 키를 먼저 확인하세요" >&2; return 1; }
   for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer nginx-headers.conf; do
     [ -s "$dir/units/$f" ] || { echo "! $dir/units/$f 가 없습니다" >&2; return 1; }
   done
@@ -85,7 +108,7 @@ remote_validate() {
       { echo "! 이전 빌드의 Node 실행 파일이나 패키지가 없습니다" >&2; return 1; }
   else
     for f in mighty-code-auth mighty-code-backup; do
-      # Reject incompatible CPU, glibc or OpenSSL before touching the running release.
+      # Reject incompatible CPU or shared libraries before touching the running release.
       if ! version="$(sudo -u "$APP_USER" "$dir/$f" --version)" || [[ "$version" != "$f "* ]]; then
         echo "! $dir/$f 실행 실패" >&2; return 1
       fi
@@ -117,8 +140,9 @@ remote_swap() {
 }
 
 remote_switch() {
-  local suffix="$1" previous=""
+  local suffix="$1" previous="" state
   cd "$APP_DIR"
+  state="$(remote_data_state)"
   remote_validate "$suffix"
   if [ -e auth.swap ] || [ -e web/dist.swap ] || [ -e release.swap ]; then
     echo "! 중단된 교체 작업을 먼저 점검하세요" >&2; return 1
@@ -126,24 +150,23 @@ remote_switch() {
   if [ -e auth ] || [ -e web/dist ] || [ -e release ]; then
     [ -d auth ] && [ -f web/dist/index.html ] && [ -s release ] ||
       { echo "! 현재 빌드가 불완전합니다" >&2; return 1; }
-    if sudo systemctl is-active -q "$SERVICE" && ! sudo test -s "$APP_DIR/data/account.sqlite"; then
-      echo "! 실행 중인 서버의 DB가 없습니다. 이전 데이터를 확인하세요" >&2; return 1
-    fi
     remote_capture_units
     previous=1
   fi
-  if [ "$suffix" = .next ]; then
+  if [ "$state" = new ]; then
+    remote_create_key
+  elif [ "$suffix" = .next ]; then
     remote_backup "$APP_DIR/auth.next/mighty-code-backup"
-    rm -rf auth.prev web/dist.prev release.prev
   else
     remote_backup
   fi
+  if [ "$suffix" = .next ]; then rm -rf auth.prev web/dist.prev release.prev; fi
   remote_swap "$suffix"
   if ! remote_activate; then
     if [ -n "$previous" ]; then
       echo "! 새 빌드 시작 실패, 직전 빌드로 돌아갑니다" >&2
       remote_swap .prev
-      sudo systemctl reset-failed "$SERVICE"
+      sudo systemctl reset-failed "$SERVICE" || true
       remote_activate
     fi
     return 1

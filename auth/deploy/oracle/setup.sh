@@ -16,12 +16,17 @@ if [[ $action == deploy ]]; then
         apt-get install -y docker.io docker-compose-v2 openssl curl
         systemctl enable --now docker
     fi
+fi
+if [[ $action == deploy || $action == rollback ]]; then
+    exec 9>/run/lock/mighty-web.lock
+    flock -n 9 || fail "Another account server deployment is in progress."
+fi
+prepare_host() {
     install -d -m 0700 "$root"
     if [[ ! -f $root/domain ]]; then printf '%s\n' "$WEB_HOST" > "$root/domain"; fi
     [[ $(cat "$root/domain") == "$WEB_HOST" ]] || fail "The passkey domain is already pinned."
     install -d -m 0700 -o 1000 -g 1000 "$root/db" "$root/backups"
-    if [[ ! -f $root/signing.pem ]]; then
-        [[ ! -f $root/db/account.sqlite ]] || fail "Restore the signing key before starting an existing database."
+    if [[ $state == new ]]; then
         openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$root/signing.new"
         chown 1000:1000 "$root/signing.new"
         mv "$root/signing.new" "$root/signing.pem"
@@ -32,14 +37,38 @@ if [[ $action == deploy ]]; then
           iptables -I INPUT -p tcp --dport "$port" -j ACCEPT
     done
     if command -v netfilter-persistent >/dev/null; then netfilter-persistent save; fi
-fi
-[[ -r $root/domain && $(cat "$root/domain") == "$WEB_HOST" ]] || fail "Unknown passkey domain."
+}
+
 files=(-f compose.yaml)
 compose() { docker compose "${files[@]}" "$@"; }
 compose config --quiet
-if [[ $action == deploy ]]; then
-    if ! docker image inspect "mighty-auth:$RELEASE" "mighty-web:$RELEASE" >/dev/null 2>&1; then
+state=existing
+if [[ $action == deploy || $action == rollback ]]; then
+    if [[ ! -f $root/db/account.sqlite || ! -s $root/db/account.sqlite ]]; then
+        # An inactive container, a pinned domain, a key or old backups still indicate existing data.
+        records=""
+        if [[ -d $root ]]; then records="$(find "$root" -mindepth 1 -print -quit)"; fi
+        containers="$(compose ps --all --quiet)"
+        [[ $action == deploy && -z $records && -z $containers ]] ||
+          fail "Missing or empty account database. Restore the database and signing key before switching."
+        state=new
+    fi
+    if [[ $state == existing && ! -s $root/signing.pem ]]; then
+        fail "Restore the existing signing key before switching."
+    fi
+fi
+if [[ $state == existing ]]; then
+    [[ -r $root/domain && $(cat "$root/domain") == "$WEB_HOST" ]] || fail "Unknown passkey domain."
+fi
+if [[ $action == deploy || $action == rollback ]]; then
+    # Never rebuild a partial pair over a previously reviewed image.
+    auth_id="$(docker image ls --quiet "mighty-auth:$RELEASE")"
+    web_id="$(docker image ls --quiet "mighty-web:$RELEASE")"
+    if [[ -z $auth_id && -z $web_id ]]; then
+        [[ $action == deploy ]] || fail "Rollback requires both local images."
         compose build
+    elif [[ -z $auth_id || -z $web_id ]]; then
+        fail "Incomplete image pair. Restore both reviewed images or use a new release ID."
     fi
 fi
 
@@ -75,12 +104,12 @@ if [[ $action == backup ]]; then
     exit
 fi
 if [[ $action == deploy || $action == rollback ]]; then
-    [[ -s $root/signing.pem ]] || fail "Restore the existing signing key before switching."
     docker image inspect "mighty-web:$RELEASE" >/dev/null
-    if [[ -s $root/db/account.sqlite ]]; then snapshot before-; fi
+    if [[ $action == deploy ]]; then prepare_host; fi
+    if [[ $state == existing ]]; then snapshot before-; fi
     printf '%s\n' "$image" > "$root/rust-image.new"
     mv "$root/rust-image.new" "$root/rust-image"
     compose up -d --no-build --pull never --wait --wait-timeout 120
 fi
 curl -fsS --max-time 10 --retry 4 --retry-all-errors "https://$WEB_HOST/healthz" | grep -q '"ok":true'
-curl -fsSI --max-time 10 "https://$WEB_HOST/" | tr -d '\r' | grep -Fi "X-Mighty-Build: $RELEASE"
+curl -fsSI --max-time 10 "https://$WEB_HOST/" | tr -d '\r' | grep -Fxi "X-Mighty-Build: $RELEASE"

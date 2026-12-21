@@ -23,14 +23,13 @@ COPY auth/deploy/oracle/Caddyfile /etc/caddy/Caddyfile
 
 FROM rust:1.100.0-bookworm AS server
 WORKDIR /repo/auth
-RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 COPY auth/Cargo.toml auth/Cargo.lock ./
 COPY auth/src/ ./src/
 RUN cargo build --locked --release --bins
 
 FROM debian:bookworm-slim AS auth
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libssl3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=server /repo/auth/target/release/mighty-code-auth /repo/auth/target/release/mighty-code-backup ./
 # Keep the original volume owner for existing accounts and signing keys.
 USER 1000:1000

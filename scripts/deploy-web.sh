@@ -52,6 +52,23 @@ URL="https://$DOMAIN"
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '! %s\n' "$*" >&2; exit 1; }
 
+# stage and *.next are shared across SSH sessions. Keep the same lock for setup → update.
+DEPLOY_LOCK_TOKEN=""
+release_deploy_lock() {
+  local dir="$APP_DIR/.deploy-web.lock"
+  "${SSH[@]}" "rmdir '$dir/$DEPLOY_LOCK_TOKEN' && rmdir '$dir'" ||
+    echo "! 배포 잠금 해제 실패. 다른 작업이 없는지 확인한 뒤 $dir 를 점검하세요." >&2
+}
+
+acquire_deploy_lock() {
+  if [ -n "$DEPLOY_LOCK_TOKEN" ]; then return; fi
+  local dir="$APP_DIR/.deploy-web.lock" token="$-$RANDOM-$RANDOM"
+  "${SSH[@]}" "mkdir -m 700 '$dir' && mkdir '$dir/$token'" ||
+    die "배포 잠금을 얻지 못했습니다. 다른 작업과 $dir 를 확인하세요."
+  DEPLOY_LOCK_TOKEN="$token"
+  trap release_deploy_lock EXIT
+}
+
 # 원격에서 bash 로 실행: 설정 값 + 아래 remote_* 함수 + 넘겨준 본문
 remote() {
   local vars="" v
@@ -92,7 +109,7 @@ remote_backup() { # 서비스와 같은 사용자로 스냅샷 하나
     fi
     sudo ls -1t "$APP_DIR/backups" | head -1 | sed 's/^/backup: /'
   else
-    echo "backup: DB 가 아직 없습니다"
+    echo "! 기존 계정 DB가 없습니다" >&2; return 1
   fi
 }
 
@@ -193,6 +210,7 @@ verify() {
 
 cmd_update() {
   release_id
+  acquire_deploy_lock
   build_web
   upload
   say "계정 서버 설치와 재시작"
@@ -214,19 +232,14 @@ for d in data backups; do
   sudo install -d -m 700 -o "$APP_USER" -g "$APP_USER" "$APP_DIR/$d"
 done
 
-# 서명 키: 처음에만 만든다. DB 가 있는데 키가 없으면 새 키로 덮지 않는다 (연결된 컴퓨터가 모두 거부한다).
-if ! sudo test -f "$APP_DIR/data/signing.pem"; then
-  if sudo test -f "$APP_DIR/data/account.sqlite"; then
-    echo "! account.sqlite 는 있는데 signing.pem 이 없습니다. 키를 되찾거나 docs/web-oracle.md 의 키 교체 절차를 따르세요." >&2; exit 1
-  fi
-  sudo -u "$APP_USER" sh -c "umask 077; openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out '$APP_DIR/data/signing.pem'"
-  echo "서명 키를 만들었습니다 (P-256, $APP_DIR/data/signing.pem, 600)"
-fi
+# 새 키는 실행 파일까지 검사한 뒤 첫 설치에서만 만든다.
+remote_data_state >/dev/null
 
 if ! systemctl is-active -q "$SERVICE" && ss -ltnH "sport = :$PORT" | grep -q .; then
   echo "! 127.0.0.1:$PORT 를 다른 프로그램이 쓰고 있습니다. auth/deploy/vm/app.conf 의 PORT 를 바꾸세요." >&2; exit 1
 fi
 EOF
+  acquire_deploy_lock
   RELEASE=setup
   local kit
   kit="$(mktemp -d)"
@@ -257,6 +270,7 @@ EOF
 }
 
 cmd_site() { # 사이트 파일 고치기만 (MC-512). 헤더 조각은 다음 업데이트 때 바뀐다.
+  acquire_deploy_lock
   RELEASE=site
   local kit
   kit="$(mktemp -d)"
@@ -304,6 +318,7 @@ cmd_verify() {
 }
 
 cmd_rollback() { # 한 번 더 실행하면 다시 앞으로 간다 (현재 ↔ 직전)
+  acquire_deploy_lock
   remote <<'EOF'
 remote_switch .prev
 EOF
@@ -347,6 +362,7 @@ cmd_google() { # 구글 로그인 (MC-509): 클라이언트 파일 하나를 서
       process.exit(1)
     }" "$file" "$callback" || die "Google OAuth 클라이언트 파일을 올리지 않았습니다"
   say "구글 로그인 클라이언트 올리기 ($DOMAIN)"
+  acquire_deploy_lock
   put_data google-oauth.json < "$file"
   remote <<'EOF'
 remote_restart
@@ -365,6 +381,7 @@ cmd_admins() { # 관리자 (MC-509): 이 목록의 이메일로 구글 로그인
     list+="$email"$'\n'
   done
   say "관리자 $#명 ($DOMAIN)"
+  acquire_deploy_lock
   printf '%s' "$list" | put_data admins
   remote <<'EOF'
 remote_restart

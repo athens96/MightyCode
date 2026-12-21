@@ -11,12 +11,16 @@ SETUP = (KIT / "setup.sh").read_text()
 RUN_RELEASE = SETUP[SETUP.index("files=(-f compose.yaml)"):]
 MOCKS = r"""
 set -euo pipefail
-root="$HOME"
+root="$HOME/state"
+prepare_host() { mkdir -p "$root"; }
 WEB_HOST=test.example
 fail() { echo "$1" >&2; exit 1; }
 docker() {
-  echo "$*" >> "$root/actions"
+  echo "$*" >> "$HOME/actions"
   case "$*" in
+    'image ls --quiet mighty-auth:'*) if [[ $missing != auth && $missing != both ]]; then echo auth; fi ;;
+    'image ls --quiet mighty-web:'*) if [[ $missing != web && $missing != both ]]; then echo web; fi ;;
+    'compose -f compose.yaml ps --all --quiet') if [[ $stopped == yes ]]; then echo stopped; fi ;;
     'image inspect -f {{json .Config.Cmd}} mighty-auth:legacy') echo '["node","src/main.ts"]' ;;
     'image inspect -f {{json .Config.Cmd}} mighty-auth:current') echo '["/app/mighty-code-auth"]' ;;
     'image inspect -f {{.Id}} mighty-auth:current') printf 'sha256:%064d\n' 1 ;;
@@ -26,7 +30,7 @@ docker() {
 curl() {
   case "$*" in
     */healthz) echo '{"ok":true}' ;;
-    *) echo "X-Mighty-Build: $RELEASE" ;;
+    *) echo "X-Mighty-Build: $RELEASE$suffix" ;;
   esac
 }
 """
@@ -36,20 +40,24 @@ class Container(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name) / "state"
+        self.root.mkdir()
+        (self.root / "domain").write_text("test.example")
         (self.root / "signing.pem").write_text("synthetic key")
         (self.root / "db").mkdir()
         (self.root / "db/account.sqlite").write_text("synthetic DB")
 
-    def run_kit(self, action, release="current", fail_backup=False):
-        log = self.root / "actions"
+    def run_kit(self, action, release="current", fail_backup=False, *, missing="", stopped=False,
+                suffix="", expect_failure=False):
+        log = self.root.parent / "actions"
         log.write_text("")
         result = subprocess.run(
-            ["bash", "-s"], input=MOCKS + RUN_RELEASE, text=True, capture_output=True, cwd=self.root,
-            env={"PATH": os.environ["PATH"], "HOME": str(self.root), "action": action,
+            ["bash", "-s"], input=MOCKS + RUN_RELEASE, text=True, capture_output=True, cwd=self.root.parent,
+            env={"PATH": os.environ["PATH"], "HOME": str(self.root.parent), "action": action,
+                 "missing": missing, "stopped": "yes" if stopped else "no", "suffix": suffix,
                  "RELEASE": release, "fail_backup": "yes" if fail_backup else "no"},
         )
-        self.assertEqual(result.returncode == 0, not fail_backup, result.stdout + result.stderr)
+        self.assertEqual(result.returncode == 0, not (fail_backup or expect_failure), result.stdout + result.stderr)
         return log.read_text()
 
     def test_deploy_and_legacy_rollback_both_back_up_using_pinned_rust_image(self):
@@ -70,6 +78,35 @@ class Container(unittest.TestCase):
         self.assertFalse(any(line.startswith("compose ") and line.endswith(" build") for line in backup.splitlines()))
         self.assertNotIn(" up ", backup)
         self.assertNotIn(" up ", self.run_kit("deploy", fail_backup=True))
+
+    def test_either_half_of_an_image_pair_blocks_build_and_switch(self):
+        for missing in ["auth", "web"]:
+            log = self.run_kit("deploy", missing=missing, expect_failure=True)
+            self.assertNotIn(" build", log)
+            self.assertNotIn(" up ", log)
+        self.assertIn("compose -f compose.yaml build", self.run_kit("deploy", missing="both"))
+
+    def test_stopped_service_rejects_missing_and_empty_databases_even_during_rollback(self):
+        db = self.root / "db/account.sqlite"
+        db.unlink()
+        for action in ["deploy", "rollback"]:
+            self.assertNotIn(" up ", self.run_kit(action, stopped=True, expect_failure=True))
+        db.touch()
+        self.assertNotIn(" up ", self.run_kit("deploy", expect_failure=True))
+        db.unlink()
+        db.parent.rmdir()
+        for name in ["domain", "signing.pem"]:
+            (self.root / name).unlink()
+        (self.root / "rust-image").write_text("old image id")
+        self.assertNotIn(" up ", self.run_kit("deploy", expect_failure=True))
+        (self.root / "rust-image").unlink()
+        self.assertNotIn(" up ", self.run_kit("deploy", stopped=True, expect_failure=True))
+        fresh = self.run_kit("deploy")
+        self.assertNotIn("mighty-code-backup backup", fresh)
+        self.assertIn(" up ", fresh)
+
+    def test_partial_release_header_is_rejected(self):
+        self.run_kit("check", suffix="-other-release", expect_failure=True)
 
     def test_runtime_image_and_default_health_check_do_not_require_node(self):
         dockerfile = (KIT / "Dockerfile").read_text()

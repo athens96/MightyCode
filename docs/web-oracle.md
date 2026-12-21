@@ -21,11 +21,14 @@ scripts/deploy-web.sh admins EMAIL...  # 관리자 이메일 목록을 바꾸고
 
 ### 첫 Rust 전환과 되돌리기
 
+같은 VM에는 한 번에 한 작업만 배포한다. 설치·업데이트·되돌리기·사이트 변경은 공유 경로 `stage/`와 `*.next`를 사용한다. 배포 도구는 `/opt/mighty-code/.deploy-web.lock`으로 중복 실행을 거부한다. SSH 연결이 끊겨 잠금이 남으면 원격 빌드와 교체 작업이 끝났는지, 중단된 `*.swap`이 없는지 확인한 뒤 해당 잠금의 빈 하위 폴더와 잠금 폴더만 정리한다.
+
 1. 업데이트에 앞서 `scripts/deploy-web.sh status`와 `scripts/deploy-web.sh backup`으로 현재 서비스와 백업을 확인한다. VM의 `data/account.sqlite`와 `data/signing.pem`, 도메인, Google 파일, 관리자 목록은 그대로 쓴다. 진행 중인 Google 로그인은 서버를 바꾼 뒤 다시 시도한다.
 2. 기본 업데이트는 Ubuntu의 `aarch64`와 `x86_64`에서 동작한다. 로컬은 웹 정적 파일과 `auth/Cargo.toml`, `Cargo.lock`, Git이 추적하는 Rust·SQL 파일을 올린다. VM에는 빌드 도구를 준비하고 `app.conf`에 고정한 버전의 Rust 공식 배포 파일을 SHA-256으로 확인해 `/opt/mighty-code/build/`에 설치한다. 배포 사용자로 `cargo build --locked --release --bins --jobs 2`를 실행한다. 설치에 필요한 디스크와 외부 패키지 다운로드를 허용할 수 있는지 먼저 확인한다.
 3. VM 빌드를 생략하려면 같은 커밋의 `auth/`에서 대상 Ubuntu의 CPU·런타임에 맞춰 `cargo build --locked --release --bins`를 실행한다. 검증한 Linux 실행 파일 두 개를 로컬 한 폴더에 두고 `AUTH_BIN_DIR=/absolute/linux/bin scripts/deploy-web.sh`로 올린다. Mac에서 일반 빌드한 파일은 Linux에서 실행되지 않는다.
 4. 두 경로 모두 서비스 사용자로 `mighty-code-auth --version`과 `mighty-code-backup --version`을 확인하고 DB를 백업한 뒤에만 현재 빌드를 교체한다. 실행 파일은 `/opt/mighty-code/auth/`에 있다. 서비스 시작, 루프백 `/healthz`, nginx 설정 적용이 실패하면 직전 빌드가 있을 때 자동 복귀를 시도하고 배포는 실패로 끝난다. 이때 `status`와 `logs`를 확인한다. 공개 주소 검사만 실패한 경우에는 활성 빌드를 확인한 뒤 필요하면 `rollback`을 실행한다.
-5. `rollback`은 웹·계정 서버·서비스와 백업 타이머 설정·nginx 헤더를 직전 빌드와 맞바꾼다. DB는 현재 상태를 유지하므로 버전 간 DB 호환성을 먼저 확인한다. 첫 전환에서는 예전 `auth.prev/src`, `auth.prev/node_modules`와 `/opt/mighty-code/node`도 복귀에 필요하다. 이 파일들은 되돌리기 기간에 보존한다. 한 번 더 `rollback`하면 Rust 빌드로 돌아온다.
+5. 기존 설치에서 DB가 없거나 비어 있으면 서비스가 멈춰 있어도 배포와 복귀를 중단한다. 서명 키나 백업, 이전 서비스 설정만 남아 있을 때도 먼저 DB와 키를 확인한다. 새 설치에서만 최초 서명 키를 만든다.
+6. `rollback`은 웹·계정 서버·서비스와 백업 타이머 설정·nginx 헤더를 직전 빌드와 맞바꾼다. DB는 현재 상태를 유지하므로 버전 간 DB 호환성을 먼저 확인한다. 첫 전환에서는 예전 `auth.prev/src`, `auth.prev/node_modules`와 `/opt/mighty-code/node`도 복귀에 필요하다. 이 파일들은 되돌리기 기간에 보존한다. 한 번 더 `rollback`하면 Rust 빌드로 돌아온다.
 
 ### 구글 로그인 준비 (MC-509)
 
@@ -35,7 +38,27 @@ scripts/deploy-web.sh admins EMAIL...  # 관리자 이메일 목록을 바꾸고
 4. `scripts/deploy-web.sh admins owner@example.com` — 관리자 이메일은 서버의 `data/admins`에만 둔다.
 5. 예전 패스키 계정의 주인은 패스키로 로그인해 5분 안에 구글을 연결한다. 관리자 이메일의 구글 계정이면 그 계정이 관리자가 된다.
 
-관리자는 목록의 이메일로 **처음 로그인한 구글 계정**(`sub`)에 묶인다 (MC-512). 서버의 `admins` 표에 남고, 같은 이메일을 보이는 다른 구글 계정(주소를 다시 배정받은 사람 등)은 관리자가 아니다. 이 묶음이 생기기 전부터 그 이메일로 로그인한 구글 계정이 꼭 하나 있으면 서버가 시작할 때 그 계정에 묶는다. 관리자가 구글 계정을 바꿔야 하면 DB를 백업하고 서비스를 멈춘다. 예전 이메일의 묶음을 `sqlite3`로 지운 뒤 서비스를 다시 시작해 새 계정으로 먼저 로그인한다. 예를 들어 `sudo -u mighty-code sqlite3 /opt/mighty-code/data/account.sqlite "DELETE FROM admins WHERE email='admin@example.com'"`을 실행하기 전에 실제 대상 이메일을 확인한다. 목록에서 이메일을 빼도 묶음은 남는다.
+관리자는 목록의 이메일로 **처음 로그인한 구글 계정**(`sub`)에 묶인다 (MC-512). 서버의 `admins` 표에 남고, 같은 이메일을 보이는 다른 구글 계정(주소를 다시 배정받은 사람 등)은 관리자가 아니다. 이 묶음이 생기기 전부터 그 이메일로 로그인한 구글 계정이 꼭 하나 있으면 서버가 시작할 때 그 계정에 묶는다. 목록에서 이메일을 빼도 DB의 연결 기록은 남는다. `admins`의 행을 지우면 다음 시작 때 과거 계정이 다시 연결될 수 있다.
+
+#### 같은 이메일의 Google 관리자를 교체할 때
+
+1. 다른 관리자의 접근이 되는지 먼저 확인한다. `scripts/deploy-web.sh admins`에 남길 관리자 이메일을 모두 전달해 변경할 주소를 목록에서 뺀다. 인자를 생략하면 현재 목록만 보인다.
+2. 새 Google 계정으로 로그인하고 다른 관리자가 일반 계정으로 승인한다. 운영자가 계정 소유자를 확인한 뒤 VM에서 `members`의 새 계정 ID·이메일·Google `sub`와 `admins`의 기존 `sub`를 각각 확인한다. 같은 이메일을 쓰는 계정이 여럿일 수 있으므로 이메일만으로 고르지 않는다.
+3. DB를 백업하고 서비스를 멈춘다. VM에서 `sudo -u mighty-code sqlite3 /opt/mighty-code/data/account.sqlite`로 열고 아래 예시의 이메일과 세 식별자를 실제로 확인한 값으로 바꾼다.
+
+```sql
+BEGIN IMMEDIATE;
+UPDATE admins SET sub='NEW_SUB', at=unixepoch()
+WHERE email='admin@example.com' AND sub='OLD_SUB'
+  AND EXISTS (
+    SELECT 1 FROM members
+    WHERE account='NEW_ACCOUNT_ID' AND email=admins.email
+      AND sub='NEW_SUB' AND status='active'
+  );
+SELECT changes();
+```
+
+4. 변경이 정확히 한 행이고 대상이 맞을 때만 `COMMIT;`한다. 다른 결과에는 `ROLLBACK;`하고 계정을 다시 확인한다. 변경한 주소를 포함해 전체 관리자 목록을 다시 지정하고 재시작 후 새 계정만 해당 주소의 관리자 권한을 갖는지 확인한다.
 
 파일이 없으면 구글 로그인이 꺼진 채로 돈다(`google sign-in off`). 새 가입은 기본으로 관리자 허락을 기다리고, 관리 화면에서 바꿀 수 있다.
 
@@ -75,6 +98,7 @@ node auth/deploy/oracle/verify.mjs "https://$WEB_HOST" "$RELEASE"
 
 - 첫 실행은 Docker Compose, 최초 서명 키, 방화벽, Caddy 자동 TLS와 두 컨테이너를 준비한다. `/var/lib/mighty-web/domain`과 키를 재사용한다. 이미 DB가 있는데 키가 없거나 도메인이 바뀌면 중단한다. 소스가 달라지면 새 릴리스 ID를 쓴다. 컨테이너에 원격 개발 도구나 앱 자격 증명을 넣지 않는다.
 - 웹 화면은 Node 빌드 단계에서 만든 뒤 Caddy가 정적 파일을 제공한다. 계정 이미지는 Debian 기반이며 `1000:1000`으로 실행해 기존 볼륨 소유자를 유지한다. 호스트에 계정 서버 포트를 공개하지 않는다. Caddy와 통신하는 내부망 외에 Google 로그인용 외부 연결망을 쓴다. 상태 검사는 컨테이너 안에서 `curl`로 루프백 `/healthz`를 확인한다.
+- 처음 설치한 전용 VM에서는 미리 검증한 두 이미지를 함께 올리거나 같은 태그로 둘 다 빌드한다. 한쪽 이미지만 있는 태그는 덮어쓰지 않고 중단한다. 기존 도메인·이미지 ID·키·백업 또는 중지된 컨테이너 기록이 남아 있는데 DB가 없거나 비어 있으면 먼저 복구한다.
 - 시험 환경에서 새 프로필로 구글 로그인·관리자 허락·해제(시험 환경용 OAuth 클라이언트와 돌아오는 주소를 따로 만든다), Mac과 Windows에서 최초 승인·재접속·철회를 확인한다. 같은 커밋의 검증된 두 이미지를 다이제스트로 대조한 뒤 운영 VM에서 같은 태그로 로드하고 배포한다. 계정·패스키·인증 키를 시험에서 운영으로 복사하지 않는다. 앱에는 운영 주소를 `MIGHTY_WEB_ORIGIN`으로 빌드하거나 앱의 웹 연결 탭에서 직접 지정한다.
 - 운영자는 외부 HTTPS 감시에 `/healthz`의 200과 `{"ok":true}`, 인증서 만료일, `/` 빌드 번호를 등록한다. 1분 간격 3회 실패나 인증서 잔여 14일 미만, 디스크 80% 초과, 백업 24시간 이상 지연 시 담당자에게 알린다. SQLite와 외부 TLS를 둘 다 확인한다. 쿠키, IP, 폼, 응답, 대화, URL 쿼리를 기록하지 않는다. 서버의 이벤트 종류·시간·계정 ID 기록은 30일 뒤 정리한다.
 
