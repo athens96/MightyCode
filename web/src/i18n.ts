@@ -30,8 +30,8 @@ export function loadLabels() {
 }
 
 export type Word = BrowserWord
-export function w(key: Word) {
-  return t(key)
+export function w(key: Word, values?: Record<string, string>) {
+  return t(key, values)
 }
 export function t(key: string, values?: Record<string, string>) {
   const label = labels[key] ?? key

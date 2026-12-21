@@ -26,7 +26,7 @@ test('the active language picks its configured bundle on any build machine', asy
       expect(w('first')).toBe('first')
       await loadLabels()
       expect(w('first')).toBe(catalogue['web.client.first'])
-      expect(w('signup')).toBe(catalogue['web.client.signup'])
+      expect(w('googleLogin')).toBe(catalogue['web.client.googleLogin'])
     }
   } finally {
     vi.unstubAllGlobals()

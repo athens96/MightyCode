@@ -25,7 +25,8 @@ function credential(credential) {
 export async function startAccounts() {
   const store = new Store(':memory:')
   const key = signingPair().privateKey
-  const auth = accountServer({ store, origin, key })
+  // The QA journeys make their account with a software passkey; the service itself signs in with Google (MC-509).
+  const auth = accountServer({ store, origin, key, passkeySignup: true })
   auth.listen(0, '127.0.0.1')
   await once(auth, 'listening')
   const url = 'http://127.0.0.1:' + auth.address().port

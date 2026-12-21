@@ -62,15 +62,30 @@ try {
     }
   }
   window.PublicKeyCredential = globalThis.PublicKeyCredential
+  // The page only signs up with Google now (MC-509): make the older kind of passkey account through the API,
+  // then sign out and back in with the page's passkey button.
+  const { startRegistration } = await import('@simplewebauthn/browser')
+  const call = async (path, body = {}) => {
+    const headers = { 'Content-Type': 'application/json', 'X-Mighty-Web': '1' }
+    const response = await globalThis.fetch('/api/' + path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(body),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  await call('register', await startRegistration({ optionsJSON: await call('register/options') }))
   await load()
-  await press('signup')
-  await until('one-time recovery', () => find('code.secret')?.textContent.length === 32)
-  await press('saved')
+  await until('passkey account', () => text().includes(label('connectGoogle')))
   await press('signOut')
   await press('login')
   await until('login', () => text().includes(label('account')))
   for (const [index, suffix] of ['', '-pc'].entries()) {
     const request = await command('begin' + suffix)
+    // MC-510: the add-a-computer card is open while the account has no computer; open it for the second one.
+    if (index === 1) await press('addComputer')
     const field = await until('pair code', () => find('input[name=code]:enabled'))
     await user.type(field, request.code)
     await press('inspect')
@@ -81,8 +96,12 @@ try {
     assert.equal((await command('poll' + suffix)).linked, true)
     if (index === 1) await press('refresh')
     await until('computer appears', () => find('option[value="' + machines[index].invitation.serverId + '"]'))
-    assert.deepEqual(opened, [])
+    // The page opens the computer it just linked, so the app asks to allow this browser (MC-510).
+    await until('linked computer opens', () => opened.length === index + 1)
+    assert.equal(opened[index], machines[index].invitation.platform)
+    await user.click(await until('disconnect', () => find('button[aria-label="' + label('disconnect') + '"]')))
   }
+  opened.length = 0
   // A computer reopens the screen it left with its unsent draft (MC-501); neither shows on the other one.
   const select = async (index, expected, kept = '') => {
     const { serverId } = machines[index].invitation

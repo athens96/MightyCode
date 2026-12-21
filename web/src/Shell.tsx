@@ -6,8 +6,10 @@ import { label, type Computer } from './protocol'
 import { choose, subscribe, theme, themes, type Theme } from './theme'
 import { ListFold, type Route, type Screen } from './ui'
 import type { Connected, Desk } from './desk'
+import { pageUpdates, startScreen } from './update'
 
 declare const __WEB_BUILD__: string
+declare const __WEB_VERSION__: string
 export const sections = {
   workspaces: { title: t('sidebar.workspacesHeader'), icon: 'folder' },
   bots: { title: t('phone.tabs.bots'), icon: 'bot' },
@@ -20,18 +22,41 @@ interface Props {
   computers: Computer[]
   start: ReactNode
   content(screen: Screen): ReactNode
+  /** The administrator's screen (MC-509), given only to an administrator's account. */
+  manage?: (close: () => void) => ReactNode
 }
 
-export function Shell({ desk, computers, start, content }: Props) {
+export function Shell({ desk, computers, start, content, manage }: Props) {
   useEffect(desk.watch, [desk])
   const view = useSyncExternalStore(desk.subscribe, desk.snapshot)
+  const [managing, setManaging] = useState(false)
+  const admin = !!manage
+  useEffect(() => {
+    if (!admin) setManaging(false)
+  }, [admin])
+  const close = useCallback(() => setManaging(false), [])
   const host = view.kind === 'start' ? undefined : view.host
   const list = host && !computers.some((c) => c.serverId === host.serverId) ? [...computers, host] : computers
+  useEffect(() => {
+    startScreen.shown = view.kind === 'start'
+  }, [view.kind])
+  useEffect(() => pageUpdates.watch(), [])
+  const latest = useSyncExternalStore(pageUpdates.subscribe, pageUpdates.latest, pageUpdates.latest)
   return (
     <>
       <header className="top">
-        <button className="brand plain" onClick={desk.disconnect}>
-          <img src={logo} width="31" height="31" alt="" /> Mighty Code <small>{w('web')}</small>
+        <button
+          className="brand plain"
+          onClick={() => {
+            setManaging(false)
+            desk.disconnect()
+          }}
+          title={w('version') + ' ' + __WEB_BUILD__}
+        >
+          <img src={logo} width="31" height="31" alt="" /> Mighty Code{' '}
+          <small>
+            {w('web')} <span className="version">{__WEB_VERSION__}</span>
+          </small>
         </button>
         {list.length > 0 && (
           <div className="hosts">
@@ -40,6 +65,7 @@ export function Shell({ desk, computers, start, content }: Props) {
               aria-label={w('choose')}
               value={host?.serverId ?? ''}
               onChange={(e) => {
+                setManaging(false)
                 const computer = list.find((c) => c.serverId === e.target.value)
                 if (computer) void desk.select(computer)
                 else desk.disconnect()
@@ -53,6 +79,12 @@ export function Shell({ desk, computers, start, content }: Props) {
               ))}
             </select>
           </div>
+        )}
+        {manage && (
+          <button className="plain manageBtn" aria-pressed={managing} onClick={() => setManaging(!managing)}>
+            <Icon name="users" size={17} />
+            <span className="label">{w('manage')}</span>
+          </button>
         )}
         {host && (
           <div className="status" role="status">
@@ -77,7 +109,21 @@ export function Shell({ desk, computers, start, content }: Props) {
           </button>
         )}
       </header>
-      {view.kind === 'start' ? (
+      {latest && (
+        <div className="update row spread" role="status">
+          <span>
+            <Icon name="refresh-cw" size={16} />
+            <strong>{w('updateReady')}</strong>
+            {view.kind !== 'start' && <small>{w('updateHint')}</small>}
+          </span>
+          <button className="primary" onClick={() => location.reload()}>
+            {w('updateNow')}
+          </button>
+        </div>
+      )}
+      {managing && manage ? (
+        <main className="managePage">{manage(close)}</main>
+      ) : view.kind === 'start' ? (
         <main className="welcome">
           <section className="intro">
             <span className="eyebrow">

@@ -5,6 +5,7 @@ COPY scripts/install-web.mjs ../scripts/
 COPY web/package-lock.json ./
 RUN node ../scripts/install-web.mjs web
 COPY web/ ./
+COPY VERSION ../VERSION
 COPY locales/ ../locales/
 COPY native/windows/web/package.json ../native/windows/web/package.json
 COPY native/windows/web/src/i18n/browser.ts ../native/windows/web/src/i18n/browser.ts

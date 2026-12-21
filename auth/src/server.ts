@@ -2,12 +2,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { KeyObject } from 'node:crypto'
 import { isIPv4, isIPv6 } from 'node:net'
 import { z } from 'zod'
+import { Admin, type Service } from './admin.ts'
 import { Devices, linkCode } from './devices.ts'
+import { flowLife, Google, type Exchange, type GoogleClient, type Identity } from './google.ts'
 import { Passkeys } from './passkeys.ts'
-import { accessLife, digest, id, minute, refreshLife, Refusal, serverId, Store } from './store.ts'
+import { accessLife, digest, id, minute, random, refreshLife, Refusal, serverId, Store } from './store.ts'
 
-function cookie(name: string, value: string, seconds: number) {
-  return `__Host-mc-${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${seconds}`
+function cookie(name: string, value: string, seconds: number, site: 'Strict' | 'Lax' = 'Strict') {
+  return `__Host-mc-${name}=${value}; Path=/; HttpOnly; Secure; SameSite=${site}; Max-Age=${seconds}`
 }
 function tokens(res: ServerResponse, pair?: { access: string; refresh: string }) {
   res.setHeader('Set-Cookie', [
@@ -69,7 +71,7 @@ export class Attempts {
   }
 }
 /**
- * The client a rate limit or a pending-flow cap counts. One IPv6 client usually holds a whole /64, so it counts by its
+ * The client a rate limit counts. One IPv6 client usually holds a whole /64, so it counts by its
  * /64 prefix; an IPv4 address (also when IPv4-mapped) counts by itself. Anything else is kept as it is.
  */
 export function clientKey(address: string) {
@@ -125,7 +127,12 @@ const empty = z.strictObject({})
 const machine = z.strictObject({ serverId })
 const device = z.strictObject({ id })
 const sensitive = z.strictObject({ confirm: z.literal(true) })
+// A pending (not yet approved) account may only see itself, sign out or delete itself (MC-509).
+const pendingRoutes = new Set(['profile', 'delete'])
+const signInResults = new Set(['ok', 'pending', 'closed', 'blocked', 'taken', 'cancelled', 'failed'])
 const loginRoutes = new Set([
+  'google/start',
+  'google/callback',
   'register/options',
   'register',
   'login/options',
@@ -133,6 +140,7 @@ const loginRoutes = new Set([
   'recover/options',
   'link/inspect',
   'link/confirm',
+  'link/claim',
   // host/challenge stores nothing, so it counts with the other routes.
   'host/begin',
 ])
@@ -143,6 +151,11 @@ export function accountServer({
   key,
   trustProxy = false,
   behindCaddy = false,
+  google: googleClient,
+  exchange,
+  admins = [],
+  service = { started: store.now() },
+  passkeySignup = false,
 }: {
   store: Store
   origin: string
@@ -151,14 +164,118 @@ export function accountServer({
   trustProxy?: boolean
   /** The earlier name of `trustProxy`. */
   behindCaddy?: boolean
+  /** Google sign-in; without it `google/start` answers 503 (MC-509). */
+  google?: GoogleClient
+  /** Replaces the token request to Google (tests). */
+  exchange?: Exchange
+  /** Verified Google emails that administer the service. */
+  admins?: Iterable<string>
+  service?: Service
+  /** New accounts and recovery with passkeys: off in service (Google only, MC-509), on in local fixtures. */
+  passkeySignup?: boolean
 }) {
   const url = new URL(origin)
   if (url.protocol !== 'https:' || url.origin !== origin || url.hostname.split('.').length < 2)
     throw new Error('Set a dedicated HTTPS origin')
   const passkeys = new Passkeys(store, origin)
   const devices = new Devices(store, key, origin)
+  const google = googleClient ? new Google(store, origin, googleClient, exchange) : undefined
+  const admin = new Admin(store, admins, service)
   const limiter = new Attempts()
   let pruned = 0
+  function clientOf(req: IncomingMessage) {
+    const address = trustProxy || behindCaddy ? req.headers['x-real-ip'] : req.socket.remoteAddress
+    if (typeof address !== 'string') throw new Refusal(400)
+    return digest(clientKey(address))
+  }
+  /** Finds or makes the account for a Google identity. Returns the sign-in result and, when it may sign in, the account. */
+  function admit(person: Identity): { result: string; account?: string } {
+    return store.transaction(() => {
+      const now = store.now()
+      // A link needs the passkey session that began it to be still signed in (MC-512).
+      if (person.link && !(person.family && store.alive(person.family, person.link))) return { result: 'failed' }
+      const isAdmin = admin.claim(person.email, person.sub)
+      let row = store.one('SELECT account,status FROM members WHERE sub=?', person.sub)
+      if (row && person.link && row.account !== person.link) return { result: 'taken' }
+      if (!row && person.link) {
+        // An account made with a passkey takes its first Google account and keeps everything it had.
+        const linked = store.one('SELECT sub FROM members WHERE account=?', person.link)
+        if (linked?.sub) return { result: 'taken' }
+        if (!store.one('SELECT 1 FROM accounts WHERE id=?', person.link)) return { result: 'failed' }
+        store.run(
+          `INSERT INTO members(account,sub,email,name,status,created) VALUES(?,?,?,?,'active',NULL)
+          ON CONFLICT(account) DO UPDATE SET sub=excluded.sub,email=excluded.email,name=excluded.name`,
+          person.link,
+          person.sub,
+          person.email,
+          person.name,
+        )
+        store.log(person.link, 'google-link')
+        row = store.one('SELECT account,status FROM members WHERE sub=?', person.sub)
+      }
+      if (!row) {
+        const mode = store.signup()
+        if (!isAdmin && mode === 'closed') return { result: 'closed' }
+        const account = random()
+        // Passkey columns stay unique and unusable: a passkey id never contains ':'.
+        store.run('INSERT INTO accounts VALUES(?,?,?,?,0)', account, digest(random()), 'google:' + account, '')
+        store.run(
+          'INSERT INTO members(account,sub,email,name,status,created) VALUES(?,?,?,?,?,?)',
+          account,
+          person.sub,
+          person.email,
+          person.name,
+          isAdmin || mode === 'open' ? 'active' : 'pending',
+          now,
+        )
+        store.log(account, 'register')
+        row = store.one('SELECT account,status FROM members WHERE sub=?', person.sub)
+      }
+      const account = id.parse(row?.account)
+      store.run('UPDATE members SET email=?,name=? WHERE account=?', person.email, person.name, account)
+      let status = String(row?.status)
+      if (isAdmin && status !== 'active') {
+        store.run("UPDATE members SET status='active' WHERE account=?", account)
+        status = 'active'
+      }
+      if (status === 'blocked') {
+        store.log(account, 'blocked-sign-in')
+        return { result: 'blocked' }
+      }
+      return { result: status === 'pending' ? 'pending' : 'ok', account }
+    })
+  }
+  async function callback(req: IncomingMessage, res: ServerResponse) {
+    const finish = (result: string, extra: string[] = []) => {
+      res.statusCode = 303
+      res.setHeader('Set-Cookie', [...extra, cookie('google', '', 0, 'Lax')])
+      res.setHeader('Location', '/#signin=' + (signInResults.has(result) ? result : 'failed'))
+      res.end()
+    }
+    try {
+      limiter.take(clientOf(req) + 'login', 20, store.now())
+    } catch {
+      return finish('failed')
+    }
+    const query = new URL(req.url ?? '/', origin).searchParams
+    if (!google) return finish('failed')
+    if (query.get('error')) return finish('cancelled')
+    let person: Identity
+    try {
+      person = await google.finish(query.get('state') ?? '', query.get('code') ?? '', readCookie(req, 'google'))
+    } catch {
+      store.refuse('denied')
+      return finish('failed')
+    }
+    const { result, account } = admit(person)
+    if (!account) return finish(result)
+    // Google's redirect back is cross-site, so the Strict session cookies are rarely here: the flow names the session
+    // this sign-in replaces (MC-512).
+    store.logout(readCookie(req, 'access'), readCookie(req, 'refresh'))
+    if (person.family) store.end(person.family)
+    const pair = store.start(account)
+    finish(result, [cookie('access', pair.access, accessLife), cookie('refresh', pair.refresh, refreshLife)])
+  }
   async function dispatch(req: IncomingMessage, res: ServerResponse) {
     if (req.url === '/healthz' && req.method === 'GET') {
       store.one('SELECT 1 FROM accounts LIMIT 1')
@@ -179,11 +296,9 @@ export function accountServer({
       res.setHeader('Access-Control-Allow-Origin', origin)
       res.setHeader('Vary', 'Origin')
     }
-    const address = trustProxy || behindCaddy ? req.headers['x-real-ip'] : req.socket.remoteAddress
-    if (typeof address !== 'string') throw new Refusal(400)
     const now = store.now()
     const limited = loginRoutes.has(path)
-    const client = digest(clientKey(address))
+    const client = clientOf(req)
     limiter.take(client + (limited ? 'login' : 'other'), limited ? 20 : 240, now)
     if (pruned + minute < now) {
       store.prune()
@@ -198,7 +313,7 @@ export function accountServer({
         empty.parse(input)
         return devices.challenge(secretHash)
       }
-      if (path === 'host/begin') return devices.begin(input, secretHash)
+      if (path === 'host/begin') return devices.begin(input, secretHash, client)
       if (path === 'host/poll') return devices.poll(z.strictObject({ attempt: id }).parse(input).attempt, secretHash)
       if (path === 'host/sync' || path === 'host/unlink')
         return devices.sync(machine.parse(input).serverId, secretHash, path === 'host/unlink')
@@ -207,7 +322,31 @@ export function accountServer({
     const flow = readCookie(req, 'flow')
     const access = readCookie(req, 'access'),
       refresh = readCookie(req, 'refresh')
+    if (!passkeySignup && (path === 'register/options' || path === 'recover/options' || path === 'register'))
+      throw new Refusal(404)
     switch (path) {
+      case 'google/start': {
+        empty.parse(input)
+        if (!google) throw new Refusal(503)
+        let link: string | null = null
+        let family: string | null
+        try {
+          const session = store.authenticate(access)
+          family = session.family
+          if (!store.one('SELECT 1 FROM members WHERE account=? AND sub IS NOT NULL', session.account)) {
+            // Linking Google to a passkey account needs a passkey sign-in just before, as deleting it does (MC-512).
+            if (session.fresh + 5 * minute < now) throw new Refusal(403)
+            link = session.account
+          }
+        } catch (error) {
+          if (error instanceof Refusal && error.status === 403) throw error
+          // Not signed in: a new or returning Google account. A refresh cookie still names the session it replaces.
+          family = store.familyOf(refresh)
+        }
+        const { url: to, cookie: sealed } = google.begin(link, family)
+        res.setHeader('Set-Cookie', cookie('google', sealed, flowLife, 'Lax'))
+        return { url: to }
+      }
       case 'register/options':
       case 'recover/options':
       case 'login/options': {
@@ -248,10 +387,38 @@ export function accountServer({
     const session = store.authenticate(access)
     const expectedAccount = req.headers['x-mighty-account']
     if (expectedAccount !== undefined && expectedAccount !== session.account) throw new Refusal(403)
+    const status = store.status(session.account)
+    if (status !== 'active' && !pendingRoutes.has(path)) throw new Refusal(403)
+    if (path.startsWith('admin/')) {
+      if (!admin.isAdmin(session.account)) throw new Refusal(403)
+      switch (path) {
+        case 'admin/overview':
+          empty.parse(input)
+          return admin.overview()
+        case 'admin/accounts':
+          empty.parse(input)
+          return admin.accounts()
+        case 'admin/account':
+          return admin.act(input)
+        case 'admin/signup':
+          return admin.setSignup(input)
+        default:
+          throw new Refusal(404)
+      }
+    }
     switch (path) {
-      case 'profile':
+      case 'profile': {
         empty.parse(input)
-        return devices.profile(session)
+        const member = store.one('SELECT email,name,sub FROM members WHERE account=?', session.account)
+        return {
+          ...devices.profile(session),
+          email: typeof member?.email === 'string' ? member.email : null,
+          name: typeof member?.name === 'string' ? member.name : null,
+          status,
+          admin: admin.isAdmin(session.account),
+          google: typeof member?.sub === 'string',
+        }
+      }
       case 'device/register':
         return devices.register(session, input)
       case 'device/revoke':
@@ -265,6 +432,14 @@ export function accountServer({
         const { code, fingerprint } = z.strictObject({ code: linkCode, fingerprint: id }).parse(input)
         devices.confirm(session, code, fingerprint)
         return { ok: true }
+      }
+      // MC-510: the web asks about every 4 s while its add card is open, so this counts with the other routes.
+      case 'link/nearby':
+        empty.parse(input)
+        return devices.nearby(client)
+      case 'link/claim': {
+        const { ticket, fingerprint } = z.strictObject({ ticket: id, fingerprint: id }).parse(input)
+        return devices.claim(session, ticket, fingerprint, client)
       }
       case 'unlink':
         store.run('DELETE FROM hosts WHERE account=? AND serverId=?', session.account, machine.parse(input).serverId)
@@ -280,10 +455,21 @@ export function accountServer({
         throw new Refusal(404)
     }
   }
-  return createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, (req, res) => {
+  const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, (req, res) => {
     res.setHeader('Content-Type', 'application/json')
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
+    // Google sends the browser back here with a top-level GET; it answers with a redirect to the page (MC-509).
+    if (req.method === 'GET' && /^\/api\/google\/callback(\?|$)/.test(req.url ?? '')) {
+      res.setHeader('Content-Type', 'text/plain')
+      void callback(req, res).catch(() => {
+        if (res.headersSent) return res.end()
+        res.statusCode = 303
+        res.setHeader('Location', '/#signin=failed')
+        res.end()
+      })
+      return
+    }
     void dispatch(req, res)
       .then((value) => res.end(JSON.stringify(value)))
       .catch((error: unknown) => {
@@ -292,7 +478,7 @@ export function accountServer({
         if (status === 429) res.setHeader('Retry-After', '60')
         if (status === 401 || status === 429) {
           try {
-            store.log(null, status === 429 ? 'rate-limit' : 'denied')
+            store.refuse(status === 429 ? 'rate-limit' : 'denied')
           } catch {
             /* preserve the original status */
           }
@@ -300,4 +486,13 @@ export function accountServer({
         res.end(JSON.stringify({ error: status }))
       })
   })
+  // Refusals counted since the last minute are written when the server stops.
+  server.on('close', () => {
+    try {
+      store.flushRefusals()
+    } catch {
+      /* the database may already be closed */
+    }
+  })
+  return server
 }

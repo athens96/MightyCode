@@ -1,11 +1,12 @@
-//! Keep the platform-specific desktop boundaries even for an otherwise writable web grant.
+//! MC-507: a web grant shows every agent the desktop runs, on both desktop platforms, in any permission mode.
 mod support;
+use mighty_core::model::RunSettings;
 use mighty_remote::{phone::router::WebRouter, web::Scope};
 use serde_json::{Value, json};
 use support::desk::{World, pane};
 
 #[tokio::test]
-async fn agent_requiring_full_access_cannot_be_driven_through_an_existing_or_changed_pane() {
+async fn every_agent_and_full_access_pane_is_shown_and_driven_as_the_grants_allow() {
     for platform in ["darwin", "win32"] {
         let world = World::with("web-provider", |o| o.platform = platform);
         let scope = Scope { workspaces: vec!["w".into()], execute: true, respond: true, ..Scope::read_only() };
@@ -16,22 +17,25 @@ async fn agent_requiring_full_access_cannot_be_driven_through_an_existing_or_cha
             assert!(!Scope::allows_agent(invalid, platform));
         }
         for provider in mighty_core::wire::PROVIDERS {
-            let shared = provider == "claude" || (platform == "darwin" && provider == "codex");
-            let mut agent = pane("agent", "w");
-            agent.provider = Some(provider.into());
-            assert_eq!(Scope::allows_agent(provider, platform), shared);
-            world.desk.set_sessions(vec![agent]);
-            let list = router.request("test", "GET", "/m1/state", Default::default()).await;
-            let state: Value = serde_json::from_str(&list.body).unwrap();
-            assert_eq!(!state["sessions"].as_array().unwrap().is_empty(), shared, "{platform} {provider}");
-            let detail = router.request("test", "GET", "/m1/sessions/agent", Default::default()).await;
-            assert_eq!(detail.status, if shared { 200 } else { 404 });
-            if !shared {
-                let body = json!({"text":"not allowed"});
+            for mode in ["manual", "fullAccess"] {
+                let mut agent = pane("agent", "w");
+                agent.provider = Some(provider.into());
+                agent.settings = Some(RunSettings { permission_mode: mode.into(), ..RunSettings::default() });
+                assert!(Scope::allows_agent(provider, platform));
+                world.desk.set_sessions(vec![agent]);
+                let list = router.request("test", "GET", "/m1/state", Default::default()).await;
+                let state: Value = serde_json::from_str(&list.body).unwrap();
+                assert_eq!(state["sessions"].as_array().unwrap().len(), 1, "{platform} {provider} {mode}");
+                let detail = router.request("test", "GET", "/m1/sessions/agent", Default::default()).await;
+                assert_eq!(detail.status, 200, "{platform} {provider} {mode}");
+                let body = json!({"text":"go"});
                 let reply = router.request("test", "POST", "/m1/sessions/agent/submit", body.as_object().unwrap().clone()).await;
-                assert_eq!(reply.status, 404);
-                assert!(world.desk.actions().is_empty());
+                assert_ne!(reply.status, 404, "{platform} {provider} {mode}");
             }
         }
     }
+    let linux = World::with("web-provider-linux", |o| o.platform = "linux");
+    linux.desk.set_sessions(vec![pane("agent", "w")]);
+    let router = WebRouter::new(&linux.router, Scope { workspaces: vec!["w".into()], ..Scope::read_only() });
+    assert_eq!(router.request("test", "GET", "/m1/sessions/agent", Default::default()).await.status, 404, "only the desktop platforms");
 }

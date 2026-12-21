@@ -15,16 +15,18 @@ section: remote
 
 ## 在浏览器中使用自己的电脑 {#web}
 
-网页服务地址为 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)。执行任务的 Mac 或 Windows 电脑需要安装 Mighty Code 0.8.9 或更高版本。Mac 支持 Claude 和 Codex，Windows 支持 Claude。请先在这台电脑上登录所用的智能体。
+网页服务地址为 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)。执行任务的 Mac 或 Windows 电脑需要安装 Mighty Code 0.8.9 或更高版本。共享工作区中的所有智能体窗格都会显示在网页上，不论智能体种类和权限模式（包括完全访问），并按授予的权限使用（从 0.8.10 起；0.8.9 在 Mac 上只显示 Claude 和 Codex，在 Windows 上只显示 Claude，并隐藏完全访问的窗格）。请先在这台电脑上登录所用的智能体。
 
 1. 在应用中打开 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}}，开启 {{ui:settings.web.toggle}}。
 2. 在 {{ui:settings.web.new}} 下选择要共享的工作区和独立机器人。默认只有 {{ui:settings.web.read}} 权限。按需添加 {{ui:settings.web.execute}} 或 {{ui:settings.web.respond}} 权限。
-3. 确认应用的 {{ui:settings.web.origin}} 中填有 `https://mightycode.duckdns.org`，然后选择 {{ui:settings.web.account}}。这一步会把这台电脑关联到该地址上的账号。如果输入框为空或填的是其他地址，请重新输入此地址。
-4. 在浏览器中直接打开 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)，使用通行密钥登录。首次注册时，请将恢复码保存在安全的地方。
-5. 在 5 分钟内将应用显示的 12 位代码输入网页。仅当电脑名称和公钥指纹都与应用一致时才确认连接。
-6. 在网页中选择电脑。在应用中核对浏览器名称和共享范围，60 秒内批准。每个新浏览器只需批准一次。
+3. 选择 {{ui:settings.web.account}}。默认浏览器会打开网页服务的“添加电脑”。地址中不含代码。要使用其他服务地址，请展开按钮下方的 {{ui:settings.web.origin}} 进行修改。
+4. 在网页上用 Google 账号登录。新注册的账号需经管理员批准后才能使用。
+5. “添加电脑”中出现这台电脑时，确认应用和网页显示相同的六个图案，然后点“添加”。请在 5 分钟内添加。图案不同就不要添加。
+6. 网页会直接选中刚添加的电脑。在应用中核对浏览器名称和共享范围，60 秒内批准。每个新浏览器只需批准一次。
 
-如果只想在当前标签页使用，请在应用中选择 {{ui:settings.web.copy}}。在 5 分钟内粘贴到网页的一次性连接输入框中，然后在应用中批准。刷新或关闭标签页后，这些连接信息会消失。
+从另一台电脑的浏览器连接，或“添加电脑”中没有出现这台电脑时，请在应用中展开 {{ui:settings.web.codeFallback}}，查看形如 `XXXX-XXXX` 的代码。在网页的“添加电脑”中选择“用代码连接”，并在 5 分钟内输入。只有两边从同一网络连接时，网页才能不用代码找到电脑。
+
+如果只想在当前标签页使用，请在应用中展开 {{ui:settings.web.otherWays}}，选择 {{ui:settings.web.copy}}。在 5 分钟内粘贴到网页的一次性连接输入框中，然后在应用中批准。刷新或关闭标签页后，这些连接信息会消失。
 
 ### 重新连接或撤销访问 {#web-reconnect}
 

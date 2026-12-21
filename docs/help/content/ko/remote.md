@@ -15,16 +15,18 @@ Mac이나 Windows 컴퓨터 두 대의 Mighty Code를 이으면, 한쪽에서 �
 
 ## 웹에서 내 컴퓨터 사용하기 {#web}
 
-웹 서비스 주소는 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)입니다. 작업을 실행할 Mac이나 Windows PC에 Mighty Code 0.8.9 이상이 필요합니다. Mac에서는 Claude와 Codex, Windows에서는 Claude를 쓸 수 있습니다. 먼저 컴퓨터에서 사용할 에이전트에 로그인하세요.
+웹 서비스 주소는 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)입니다. 작업을 실행할 Mac이나 Windows PC에 Mighty Code 0.8.9 이상이 필요합니다. 공유한 워크스페이스의 에이전트 창은 에이전트 종류와 권한 모드(전체 권한 포함)에 상관없이 모두 웹에 보이고, 허락한 권한대로 쓸 수 있습니다(0.8.10부터. 0.8.9에서는 Mac에서 Claude와 Codex, Windows에서 Claude만 보이고 전체 권한 창은 숨겨졌습니다). 먼저 컴퓨터에서 사용할 에이전트에 로그인하세요.
 
 1. 앱에서 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}} 탭을 열고 {{ui:settings.web.toggle}} 스위치를 켭니다.
 2. {{ui:settings.web.new}} 아래에서 공개할 워크스페이스와 독립 봇을 고릅니다. 처음에는 {{ui:settings.web.read}} 권한만 있습니다. 필요한 경우에만 {{ui:settings.web.execute}} 또는 {{ui:settings.web.respond}} 권한을 추가하세요.
-3. 앱의 {{ui:settings.web.origin}} 칸의 주소가 `https://mightycode.duckdns.org`인지 확인하고 {{ui:settings.web.account}} 단추를 누릅니다. 이 컴퓨터를 그 주소의 계정에 연결하는 단계입니다. 칸이 비어 있거나 다른 주소가 있으면 이 주소를 다시 입력하세요.
-4. 브라우저에서 [https://mightycode.duckdns.org](https://mightycode.duckdns.org) 주소를 직접 열고 패스키로 로그인합니다. 처음 계정을 만들 때는 복구 코드를 안전한 곳에 따로 보관하세요.
-5. 앱의 12자리 코드를 5분 안에 웹에 입력합니다. 컴퓨터 이름과 공개키 지문이 앱과 일치할 때만 연결을 확인하세요.
-6. 웹에서 컴퓨터를 선택합니다. 앱에 표시된 브라우저 이름과 공유 범위를 확인한 뒤 60초 안에 승인합니다. 새 브라우저마다 한 번씩 승인합니다.
+3. {{ui:settings.web.account}} 단추를 누릅니다. 기본 브라우저가 웹 서비스의 「컴퓨터 추가」 화면으로 열립니다. 주소에는 코드가 들어가지 않습니다. 다른 서비스 주소를 쓰려면 단추 아래 {{ui:settings.web.origin}}를 펼쳐 바꿉니다.
+4. 웹에서 Google 계정으로 로그인합니다. 처음 가입한 계정은 관리자가 허락한 뒤에 쓸 수 있습니다.
+5. 「컴퓨터 추가」에 이 컴퓨터가 보이면 앱과 웹에 같은 그림 여섯 개가 보이는지 확인하고 추가를 누릅니다. 5분 안에 추가하세요. 그림이 다르면 추가하지 마세요.
+6. 웹이 추가한 컴퓨터를 바로 선택합니다. 앱에 표시된 브라우저 이름과 공유 범위를 확인한 뒤 60초 안에 승인합니다. 새 브라우저마다 한 번씩 승인합니다.
 
-한 탭에서만 연결하려면 앱의 {{ui:settings.web.copy}} 단추를 누릅니다. 5분 안에 웹의 일회용 연결 입력란에 붙여 넣고 앱에서 승인하세요. 새로고침하거나 탭을 닫으면 일회용 연결 정보가 사라집니다.
+다른 컴퓨터의 브라우저에서 연결하거나 「컴퓨터 추가」에 이 컴퓨터가 보이지 않으면, 앱에서 {{ui:settings.web.codeFallback}}을 펼쳐 `XXXX-XXXX` 모양의 코드를 확인합니다. 웹의 「컴퓨터 추가」에서 코드로 연결을 누르고 5분 안에 입력하세요. 웹은 두 컴퓨터가 같은 네트워크에서 접속할 때만 코드 없이 찾아 줍니다.
+
+한 탭에서만 연결하려면 앱의 {{ui:settings.web.otherWays}}을 펼쳐 {{ui:settings.web.copy}} 단추를 누릅니다. 5분 안에 웹의 일회용 연결 입력란에 붙여 넣고 앱에서 승인하세요. 새로고침하거나 탭을 닫으면 일회용 연결 정보가 사라집니다.
 
 ### 작업을 이어 가거나 접근을 끊으려면 {#web-reconnect}
 

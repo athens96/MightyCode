@@ -27,6 +27,11 @@ const first = () => {
     device: 'c'.repeat(43),
     computers: [],
     devices: [],
+    email: 'person@example.com',
+    name: 'Person',
+    status: 'active',
+    admin: false,
+    google: true,
     inspect: vi.fn(async () => machine),
     confirm: vi.fn(async () => {}),
     revoke: async () => ({ ok: true }),
@@ -35,6 +40,8 @@ const first = () => {
     proof: async () => {
       throw new Error('No relay connection until the person chooses the computer')
     },
+    nearby: vi.fn(async () => ({ now: Date.now() / 1000, computers: [] })),
+    claim: vi.fn(async () => machine),
   }
   return account
 }
@@ -61,8 +68,10 @@ async function waitForPoll() {
     await vi.advanceTimersByTimeAsync(3000)
   })
 }
-test('a slow host appears automatically only after the fingerprint is confirmed', async () => {
+test('a slow host opens by itself only after the fingerprint is confirmed and the profile lists it (MC-510)', async () => {
   const account = first()
+  const proof = vi.fn(account.proof)
+  account.proof = proof
   await preview(account)
   await act(async () => {
     fireEvent.click(screen.getByText(w('confirmLink')))
@@ -70,10 +79,14 @@ test('a slow host appears automatically only after the fingerprint is confirmed'
   expect(account.confirm).toHaveBeenCalledWith(code, machine)
   await waitForPoll()
   expect(screen.getByText(w('linked'))).toBeTruthy()
+  expect(screen.getByText(w('allowWait'))).toBeTruthy()
+  expect(proof).not.toHaveBeenCalled()
   vi.mocked(loadAccount).mockResolvedValue({ ...account, computers: [machine] })
   await waitForPoll()
   expect(screen.queryByText(w('linked'))).toBeNull()
-  expect(screen.getByRole('button', { name: (text) => text.includes(label(machine)) })).toBeTruthy()
+  // The computer is opened so that the app asks to allow this browser.
+  expect(proof).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('heading', { name: label(machine) })).toBeTruthy()
   await waitForPoll()
   expect(loadAccount).toHaveBeenCalledTimes(3)
 })

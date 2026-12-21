@@ -171,6 +171,26 @@ img {
   margin-right: auto;
   white-space: nowrap;
 }
+/* MC-508: a newer web build is on the server; the strip stays until the page reloads. Uniform border, no accent stripe. */
+.update {
+  padding: 0.55rem clamp(0.85rem, 3vw, 3rem);
+  border-bottom: 1px solid var(--line);
+  background: var(--hover);
+  gap: 0.75rem;
+}
+.update > span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  color: var(--accent);
+}
+.update small {
+  color: var(--muted);
+}
+.brand .version {
+  font-variant-numeric: tabular-nums;
+}
 .brand small {
   color: var(--accent);
   font-size: 0.72rem;
@@ -355,6 +375,7 @@ nav button {
 }
 @media (max-width: 450px) {
   .brand small,
+  .manageBtn .label,
   nav small {
     display: none;
   }
@@ -420,11 +441,94 @@ details[open] > summary {
   justify-content: space-between;
   flex-wrap: wrap;
 }
-.secret {
+/* MC-509: the older passkey sign-in stays, small, under the Google button. */
+.quiet {
+  justify-self: start;
+  min-height: 32px;
+  padding-inline: 0.2rem;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+/* A card with one even border; its state is a dot beside the title, never a coloured edge. */
+.notice {
   padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  gap: 0.6rem;
+}
+.notice .dot {
+  background: var(--accent);
+}
+.standing .badge {
+  justify-self: start;
+}
+.chip {
+  flex: none;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.1rem 0.5rem;
+  border-radius: 6px;
+  color: var(--accent);
+  background: var(--hover);
+}
+.managePage {
+  width: min(1100px, 94vw);
+  margin: clamp(1.2rem, 4vh, 2.5rem) auto 4rem;
+}
+.manage {
+  padding: 0;
+  border: 0;
+}
+.manage .segmented {
+  justify-self: start;
+  flex-wrap: wrap;
+}
+.manageBtn[aria-pressed='true'] {
+  background: var(--hover);
+  color: var(--accent);
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+.stats > div {
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   background: var(--bg);
-  border-radius: 9px;
-  user-select: all;
+}
+.stats dt {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.stats dd {
+  margin: 0.15rem 0 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.members {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+.member {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+  padding-block: 0.8rem;
+  border-top: 1px solid var(--line);
+}
+.member > .grow {
+  flex: 1 1 18rem;
+}
+.member .actions button {
+  min-height: 32px;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.88rem;
 }
 
 .receipts {
@@ -865,4 +969,154 @@ legend {
 .trimmed {
   padding: 0.35rem clamp(1rem, 2.5vw, 2rem);
   border-bottom: 1px solid var(--line);
+}
+
+/* MC-510: the add-a-computer card. One even border on all four sides; the step and waiting show as dots and numbers. */
+.addCard {
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  border-radius: 12px;
+  gap: 0.8rem;
+}
+.addCard h3 {
+  font-size: 1rem;
+}
+.addCard .chip {
+  font-variant-numeric: tabular-nums;
+}
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+.step {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 0.7rem;
+  padding: 0.6rem 0;
+}
+.step + .step {
+  border-top: 1px dashed var(--line);
+}
+.step > .stack {
+  gap: 0.5rem;
+}
+.step .n {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: var(--surface);
+}
+.step.done .n {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: var(--surface);
+}
+.step.now .n {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.step.later {
+  opacity: 0.6;
+}
+.pendingLine {
+  gap: 0.5rem;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.dot.running {
+  background: var(--accent);
+  animation: dot-pulse 1.4s infinite;
+}
+@keyframes dot-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dot.running {
+    animation: none;
+  }
+}
+.nearby {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+.nearby > li,
+.candidate {
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  gap: 0.6rem;
+}
+.pictures {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+.pictures > span {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  max-height: 3rem;
+  font-size: 1.45rem;
+  line-height: 1;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.fingerprint {
+  font-size: 0.72rem;
+  color: var(--muted);
+  word-break: break-all;
+}
+.countdown {
+  display: grid;
+  gap: 0.25rem;
+  flex: 1;
+  min-width: 6rem;
+  max-width: 12rem;
+}
+.countdown small {
+  font-variant-numeric: tabular-nums;
+}
+.progress {
+  display: block;
+  height: 4px;
+  border-radius: 9px;
+  background: var(--line);
+  overflow: hidden;
+}
+.progress i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 9px;
+}
+.codeWay > summary,
+.addCard details > summary {
+  font-size: 0.9rem;
+}
+.codeForm .code {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-align: center;
+  text-transform: uppercase;
+}
+.codeForm .code::placeholder {
+  color: var(--line);
+  font-weight: 400;
 }

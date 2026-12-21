@@ -9,6 +9,9 @@
 #   scripts/deploy-web.sh backup      계정 DB 스냅샷 하나 더 (매일 04:30 UTC 에는 타이머가 만든다)
 #   scripts/deploy-web.sh verify      공개 주소의 헤더·API 를 auth/deploy/oracle/verify.mjs 로 검사
 #   scripts/deploy-web.sh rollback    직전 웹 빌드·계정 서버와 맞바꾼다 (DB 는 그대로, 먼저 백업; 다시 실행하면 원래대로)
+#   scripts/deploy-web.sh site        이 사이트의 nginx 파일만 최신으로 고친다 (nginx-site-patch.py, 여러 번 실행해도 안전)
+#   scripts/deploy-web.sh google FILE Google Cloud Console 에서 받은 OAuth 클라이언트 JSON 을 올리고 재시작 (구글 로그인 켜기)
+#   scripts/deploy-web.sh admins [EMAIL...]  관리자 이메일 목록을 바꾸고 재시작. 이메일 없이 실행하면 지금 목록을 보인다
 #
 # 접속 정보: auth/deploy/vm/.env.deploy (git 제외). 없으면 같은 VM 을 쓰는 ~/MightyTrade/deploy/.env.deploy.
 #   DEPLOY_HOST=ubuntu@1.2.3.4
@@ -96,6 +99,26 @@ remote_headers() { # 빌드 번호와 보안 헤더 (매 업데이트)
   sudo nginx -t -q && sudo systemctl reload nginx
 }
 
+remote_site() { # 이 사이트 파일만 고친다: 모든 server 에 server_tokens off, /api/ 의 413 을 JSON 으로 (MC-512)
+  local site="/etc/nginx/sites-available/$APP" keep result
+  sudo test -f "$site" || { echo "! $site 가 없습니다. 먼저 setup 을 실행하세요." >&2; exit 1; }
+  keep="$(mktemp)"
+  sudo cp "$site" "$keep"
+  # 모르는 모양의 파일이면 고치지 않고 멈춘다 (set -e)
+  result="$(sudo python3 "$APP_DIR/stage/kit/nginx-site-patch.py" "$site" "$APP")"
+  if [ "$result" = changed ]; then
+    if ! sudo nginx -t -q; then
+      sudo cp "$keep" "$site"; rm -f "$keep"
+      echo "! 고친 $site 를 nginx 가 받지 않아 되돌렸습니다" >&2; exit 1
+    fi
+    sudo systemctl reload nginx
+    echo "nginx: $site 를 고쳤습니다 (이전 파일: $keep)"
+  else
+    rm -f "$keep"
+    echo "nginx: $site 는 이미 최신입니다"
+  fi
+}
+
 remote_backup() { # 서비스와 같은 사용자로 스냅샷 하나
   if sudo test -f "$APP_DIR/data/account.sqlite"; then
     sudo systemctl start mighty-code-backup.service
@@ -121,7 +144,8 @@ remote_wait() { # 재시작한 서비스가 /healthz 에 답할 때까지
 render() { # app.conf 값을 넣은 설치 파일을 $1 폴더에 만든다
   local out="$1" f
   mkdir -p "$out"
-  for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer nginx-site.conf nginx-headers.conf; do
+  for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer nginx-site.conf nginx-headers.conf \
+    nginx-site-patch.py; do
     sed -e "s|{{APP}}|$APP|g" -e "s|{{APP_DIR}}|$APP_DIR|g" -e "s|{{APP_USER}}|$APP_USER|g" \
       -e "s|{{DOMAIN}}|$DOMAIN|g" -e "s|{{PORT}}|$PORT|g" -e "s|{{RELAY}}|$RELAY|g" \
       -e "s|{{BACKUP_DAYS}}|$BACKUP_DAYS|g" -e "s|{{RELEASE}}|$RELEASE|g" "$KIT/$f" > "$out/$f"
@@ -259,8 +283,24 @@ sudo nginx -t -q && sudo systemctl reload nginx
 if ! sudo test -d "/etc/letsencrypt/live/$DOMAIN"; then
   sudo certbot --nginx -d "$DOMAIN" --redirect --non-interactive --agree-tos --register-unsafely-without-email
 fi
+# certbot 이 만든 80 번 server 까지 포함해, 사이트 파일이 처음 뒤에 바뀐 내용을 받는다
+remote_site
 EOF
   cmd_update
+}
+
+cmd_site() { # 사이트 파일 고치기만 (MC-512). 헤더 조각은 다음 업데이트 때 바뀐다.
+  RELEASE=site
+  local kit
+  kit="$(mktemp -d)"
+  render "$kit"
+  "${SSH[@]}" "mkdir -p $APP_DIR/stage/kit"
+  "${RSYNC[@]}" "$kit/" "$DEPLOY_HOST:$APP_DIR/stage/kit/"
+  rm -rf "$kit"
+  stage_modes
+  remote <<'EOF'
+remote_site
+EOF
 }
 
 cmd_status() {
@@ -269,6 +309,7 @@ systemctl --no-pager --lines=0 status "$SERVICE" | head -5
 systemctl --no-pager list-timers mighty-code-backup.timer | head -2
 grep -o 'X-Mighty-Build "[^"]*"' "/etc/nginx/snippets/$APP.conf" || true
 sudo ls -1t "$APP_DIR/backups" 2>/dev/null | head -3 | sed 's/^/backup: /'
+sudo journalctl -u "$SERVICE" -n 200 --no-pager -o cat | grep 'google sign-in' | tail -1 || true
 EOF
   local code
   code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$URL/healthz" || true)
@@ -314,6 +355,65 @@ EOF
   cmd_verify
 }
 
+remote_restart() { # 새 unit(MC-509 환경 변수)이 깔린 뒤에만: 아니면 업데이트를 먼저
+  grep -q MC_GOOGLE_CLIENT "/etc/systemd/system/$SERVICE.service" || { echo "! 서버의 $SERVICE 가 예전 것입니다. 먼저 scripts/deploy-web.sh 로 업데이트하세요." >&2; exit 1; }
+  sudo systemctl restart "$SERVICE"
+  remote_wait
+  sudo journalctl -u "$SERVICE" -n 20 --no-pager -o cat | grep 'google sign-in' | tail -1 || true
+}
+
+# $APP_DIR/data/$1 을 서비스 사용자 소유 600 으로, 표준 입력에서 받아 바꿔 넣는다 (내용은 화면·로그에 남기지 않는다)
+put_data() {
+  "${SSH[@]}" "sudo -u $APP_USER sh -c 'umask 077; cat > $APP_DIR/data/$1.tmp && mv $APP_DIR/data/$1.tmp $APP_DIR/data/$1'"
+}
+
+cmd_google() { # 구글 로그인 (MC-509): 클라이언트 파일 하나를 서버에만 둔다. 저장소에는 넣지 않는다.
+  local file="${1:-}" callback="$URL/api/google/callback"
+  [ -n "$file" ] && [ -f "$file" ] || die "사용법: scripts/deploy-web.sh google <Google Cloud Console 에서 받은 client_secret_….json>"
+  [ -d auth/node_modules/zod ] || node scripts/install-web.mjs auth
+  # 모양과 리디렉션 URI 만 확인한다. 값은 출력하지 않는다.
+  # 오류 문구에 파일 내용이 섞이지 않도록 정해진 문장만 출력한다.
+  node --input-type=module -e "
+    import { readFileSync } from 'node:fs'
+    import { readGoogleClient } from './auth/src/google.ts'
+    let uris
+    try {
+      const text = readFileSync(process.argv[1], 'utf8')
+      readGoogleClient(text)
+      uris = JSON.parse(text).web?.redirect_uris
+    } catch {
+      console.error('! client_id·client_secret 이 있는 웹 애플리케이션 유형의 JSON 이 아닙니다')
+      process.exit(1)
+    }
+    if (Array.isArray(uris) && !uris.includes(process.argv[2])) {
+      console.error('! 이 클라이언트의 승인된 리디렉션 URI 에 ' + process.argv[2] + ' 가 없습니다')
+      process.exit(1)
+    }" "$file" "$callback" || die "Google OAuth 클라이언트 파일을 올리지 않았습니다"
+  say "구글 로그인 클라이언트 올리기 ($DOMAIN)"
+  put_data google-oauth.json < "$file"
+  remote <<'EOF'
+remote_restart
+EOF
+}
+
+cmd_admins() { # 관리자 (MC-509): 이 목록의 이메일로 구글 로그인한 계정이 관리자다. 저장소에는 넣지 않는다.
+  local email list=""
+  if [ "$#" -eq 0 ]; then
+    "${SSH[@]}" "sudo test -f $APP_DIR/data/admins && sudo cat $APP_DIR/data/admins || echo '(관리자 없음)'"
+    return
+  fi
+  for email in "$@"; do
+    email="$(printf '%s' "$email" | tr '[:upper:]' '[:lower:]')"
+    [[ "$email" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] || die "이메일 형식이 아닙니다: $email"
+    list+="$email"$'\n'
+  done
+  say "관리자 $#명 ($DOMAIN)"
+  printf '%s' "$list" | put_data admins
+  remote <<'EOF'
+remote_restart
+EOF
+}
+
 case "${1:-update}" in
   update) cmd_update ;;
   setup) cmd_setup ;;
@@ -322,5 +422,8 @@ case "${1:-update}" in
   backup) cmd_backup ;;
   verify) cmd_verify ;;
   rollback) cmd_rollback ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  site) cmd_site ;;
+  google) shift; cmd_google "$@" ;;
+  admins) shift; cmd_admins "$@" ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac

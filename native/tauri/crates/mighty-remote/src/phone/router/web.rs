@@ -371,8 +371,9 @@ impl WebRouter {
     }
 }
 
-/// MC-506: a browser's settings write is the phone's, held to the model and the permission mode and never full access (a full-access
-/// pane is not a browser's to see). The desktop pane keeps its view (`"keep"`): the phone's write turns it to the Mighty view.
+/// MC-506: a browser's settings write is the phone's, held to the model and the permission mode and never full access: the browser
+/// drives a full-access pane the desktop chose (MC-507) but never chooses it. The desktop pane keeps its view (`"keep"`): the phone's
+/// write turns it to the Mighty view.
 fn settings_body(mut input: Map<String, Value>) -> Result<Map<String, Value>, MobileError> {
     check_fields(&input, &["model", "permissionMode"])?;
     if input.is_empty() || input.values().any(|v| !v.is_string()) {

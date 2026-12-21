@@ -6,6 +6,8 @@ export const minute = 60,
   day = 86400,
   accessLife = 15 * minute,
   refreshLife = 30 * day,
+  // A session ends this long after its last real sign-in, however often it refreshes (MC-512).
+  sessionLife = 90 * day,
   certificateLife = day / 2
 export const random = (size = 32) => randomBytes(size).toString('base64url')
 export const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('base64url')
@@ -65,16 +67,40 @@ CREATE TABLE IF NOT EXISTS hosts(${hostTable}) STRICT;
 CREATE TABLE IF NOT EXISTS linking(
  codeHash TEXT PRIMARY KEY, attempt TEXT UNIQUE NOT NULL, serverId TEXT NOT NULL,
  name TEXT NOT NULL, platform TEXT NOT NULL, publicKey TEXT NOT NULL, secretHash TEXT NOT NULL,
- expires INTEGER NOT NULL, account TEXT REFERENCES accounts(id) ON DELETE CASCADE
+ expires INTEGER NOT NULL, account TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+ client TEXT, ticket TEXT
 ) STRICT;
+-- Google sign-in, approval and admin (MC-509). Accounts made before it have no row here and count as active.
+CREATE TABLE IF NOT EXISTS members(
+ account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, sub TEXT UNIQUE, email TEXT, name TEXT,
+ status TEXT NOT NULL CHECK(status IN ('active','pending','blocked')), created INTEGER, seen INTEGER
+) STRICT;
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS audit(
  account TEXT REFERENCES accounts(id) ON DELETE CASCADE, event TEXT NOT NULL, at INTEGER NOT NULL
 ) STRICT;
+-- MC-512: only new tables and indexes, so the build before it still starts on this database (rollback).
+-- Refused requests (401, 429) are counted in memory and written as one row per event and minute.
+CREATE TABLE IF NOT EXISTS refusals(event TEXT NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS refusals_at ON refusals(at);
+-- The Google account (sub) each admin email signed in with first; only that account is admin for the email.
+CREATE TABLE IF NOT EXISTS admins(email TEXT PRIMARY KEY, sub TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS audit_event ON audit(event, at);
+CREATE INDEX IF NOT EXISTS audit_account ON audit(account);
+CREATE INDEX IF NOT EXISTS consumed_family ON consumed(family);
+CREATE INDEX IF NOT EXISTS linking_account ON linking(account);
 `
+
+export const statuses = ['active', 'pending', 'blocked'] as const
+export type Status = (typeof statuses)[number]
+export const signupModes = ['open', 'approval', 'closed'] as const
+export type SignupMode = (typeof signupModes)[number]
 
 export class Store {
   readonly db: DatabaseSync
   readonly now: () => number
+  private refused = new Map<string, number>()
+  private flushed = 0
   constructor(file: string, now = () => Math.floor(Date.now() / 1000)) {
     this.db = new DatabaseSync(file)
     this.db.exec(schema)
@@ -87,6 +113,11 @@ export class Store {
         DROP TABLE hosts;
         ALTER TABLE hosts_v2 RENAME TO hosts;
         COMMIT;`)
+    // Databases made before 0.8.10 have no client or ticket for a code (MC-510). SQLite adds no UNIQUE column.
+    const linking = new Set(this.all('PRAGMA table_info(linking)').map((column) => column.name))
+    for (const column of ['client', 'ticket'])
+      if (!linking.has(column)) this.db.exec(`ALTER TABLE linking ADD COLUMN ${column} TEXT`)
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS linking_ticket ON linking(ticket)')
   }
   one(sql: string, ...params: SQLInputValue[]) {
     return this.db.prepare(sql).get(...params)
@@ -111,15 +142,63 @@ export class Store {
   log(account: string | null, event: string) {
     this.run('INSERT INTO audit VALUES(?,?,?)', account, event, this.now())
   }
+  /**
+   * Counts a refused request (401 or 429) without a write per request, so refusals cannot grow the database faster
+   * than one row per event and minute (MC-512).
+   */
+  refuse(event: string) {
+    this.refused.set(event, (this.refused.get(event) ?? 0) + 1)
+    if (this.flushed + minute <= this.now()) this.flushRefusals()
+  }
+  flushRefusals() {
+    const now = this.now()
+    this.flushed = now
+    if (!this.refused.size) return
+    const counts = [...this.refused]
+    this.refused.clear()
+    this.transaction(() => {
+      for (const [event, n] of counts) this.run('INSERT INTO refusals VALUES(?,?,?)', event, now, n)
+    })
+  }
+  /** Refusals of one event since `since`, those still in memory included. Older builds wrote one audit row each. */
+  refusals(event: string, since: number) {
+    const rows = this.one('SELECT coalesce(sum(n),0) AS n FROM refusals WHERE event=? AND at>?', event, since)
+    const audit = this.one('SELECT count(*) AS n FROM audit WHERE event=? AND at>?', event, since)
+    return Number(rows?.n ?? 0) + Number(audit?.n ?? 0) + (this.refused.get(event) ?? 0)
+  }
   prune() {
     const now = this.now()
+    this.flushRefusals()
     // A linked computer may begin again to replace a link it lost, so only expiry retires a code here.
     this.run('DELETE FROM linking WHERE expires<=?', now)
+    // Spent refresh tokens go with their session (consumed_family keeps each cascade an index lookup, MC-512). A
+    // session lives at most sessionLife, so they never pile up.
     this.run('DELETE FROM sessions WHERE expires<=? OR revoked<=?', now, now - certificateLife)
     this.run('DELETE FROM audit WHERE at<=?', now - 30 * day)
+    this.run('DELETE FROM refusals WHERE at<=?', now - 30 * day)
+  }
+  status(account: string): Status {
+    const row = this.one('SELECT status FROM members WHERE account=?', account)
+    return row ? z.enum(statuses).parse(row.status) : 'active'
+  }
+  signup(): SignupMode {
+    const row = this.one("SELECT value FROM settings WHERE key='signup'")
+    const mode = z.enum(signupModes).safeParse(row?.value)
+    return mode.success ? mode.data : 'approval'
+  }
+  setSignup(mode: SignupMode) {
+    this.run("INSERT INTO settings VALUES('signup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", mode)
   }
   start(account: string) {
     const now = this.now()
+    // A blocked account gets no session, whichever way it signs in.
+    if (this.status(account) === 'blocked') throw new Refusal(403)
+    this.run(
+      `INSERT INTO members(account,status,seen) VALUES(?,'active',?)
+      ON CONFLICT(account) DO UPDATE SET seen=excluded.seen`,
+      account,
+      now,
+    )
     const access = random(),
       refresh = random(),
       family = random()
@@ -153,7 +232,7 @@ export class Store {
     const tokens = this.transaction(() => {
       const now = this.now()
       const row = this.one(
-        'SELECT family,account FROM sessions WHERE refreshHash=? AND expires>? AND revoked IS NULL',
+        'SELECT family,account,fresh FROM sessions WHERE refreshHash=? AND expires>? AND revoked IS NULL',
         old,
         now,
       )
@@ -167,22 +246,48 @@ export class Store {
         }
         return
       }
+      const family = id.parse(row.family)
+      // Refreshing never moves the end past sessionLife after the last real sign-in: then the person signs in again.
+      const end = Math.min(now + refreshLife, z.number().parse(row.fresh) + sessionLife)
+      if (end <= now) {
+        this.run('UPDATE sessions SET expires=? WHERE family=?', now, family)
+        return
+      }
       const access = random(),
         refresh = random()
-      const family = id.parse(row.family)
+      this.run('UPDATE members SET seen=? WHERE account=?', now, id.parse(row.account))
       this.run('INSERT INTO consumed VALUES(?,?)', old, family)
       this.run(
         'UPDATE sessions SET accessHash=?, accessEnd=?, refreshHash=?, expires=? WHERE family=?',
         digest(access),
-        now + accessLife,
+        Math.min(now + accessLife, end),
         digest(refresh),
-        now + refreshLife,
+        end,
         family,
       )
       return { access, refresh }
     })
     if (!tokens) throw new Refusal()
     return tokens
+  }
+  /** The session family a refresh cookie names, while it is not revoked. */
+  familyOf(refresh: string) {
+    if (!refresh) return null
+    const row = this.one('SELECT family FROM sessions WHERE refreshHash=? AND revoked IS NULL', digest(refresh))
+    return row ? id.parse(row.family) : null
+  }
+  /** Whether the session family is still signed in to `account`. */
+  alive(family: string, account: string) {
+    return !!this.one(
+      'SELECT 1 FROM sessions WHERE family=? AND account=? AND revoked IS NULL AND expires>?',
+      family,
+      account,
+      this.now(),
+    )
+  }
+  /** Ends a session family, as signing out of it does. */
+  end(family: string) {
+    this.run('UPDATE sessions SET revoked=? WHERE family=? AND revoked IS NULL', this.now(), family)
   }
   logout(access: string, refresh: string) {
     // Another tab may have rotated both cookies while this logout was in flight.

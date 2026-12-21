@@ -27,7 +27,9 @@ export function begin(
   devices: Devices,
   host: { machine: { serverId: string; publicKey: string }; privateKey: KeyObject },
   secretHash: string,
+  { client = null, short = false }: { client?: string | null; short?: boolean } = {},
 ) {
   const challenge = devices.challenge(secretHash)
-  return devices.begin(answer(devices.origin, host.machine, host.privateKey, secretHash, challenge), secretHash)
+  const body = answer(devices.origin, host.machine, host.privateKey, secretHash, challenge)
+  return devices.begin(short ? { ...body, short: true } : body, secretHash, client)
 }

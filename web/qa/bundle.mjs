@@ -76,7 +76,7 @@ if (!language) {
     assert.equal(document.documentElement.lang, language.split('-')[0])
     assert.equal(document.querySelector('h1')?.textContent, words.first)
     const buttons = Array.from(document.querySelectorAll('button'), (b) => b.textContent)
-    assert.ok(buttons.includes(words.signup))
+    assert.ok(buttons.includes(words.googleLogin))
     assert.ok(buttons.includes(words.login))
     assert.ok(!chunks.some((name) => name.startsWith('relay')), 'the relay loaded with the first page')
     const toggle = Array.from(document.querySelectorAll('summary')).find((el) => el.textContent === words.oneTime)
@@ -92,7 +92,13 @@ if (!language) {
     assert.equal(window.location.href, 'https://studio.example.test/')
     assert.equal(window.history.length, 1)
     assert.equal(window.localStorage.length + window.sessionStorage.length, 0)
-    assert.deepEqual(attempts, [['/api/profile', 'POST', 'same-origin']])
+    // MC-508: a build with a release ID also asks for `/` headers to find a newer build, without cookies.
+    const updates = attempts.filter(([path, method]) => path === '/' && method === 'HEAD')
+    assert.ok(updates.every(([, , credentials]) => credentials === 'omit'))
+    assert.deepEqual(
+      attempts.filter((attempt) => !updates.includes(attempt)),
+      [['/api/profile', 'POST', 'same-origin']],
+    )
     assert.deepEqual(loaded, [language.split('-')[0]])
     assert.equal(opened, 0)
     console.log(language, 'production entry, account outage and private invitation input passed')

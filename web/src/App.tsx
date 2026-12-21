@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { useAccount } from './AccountPanel'
-import type { Account } from './account'
+import { administer, type Account } from './account'
+import { Admin } from './Admin'
 import { content } from './Dashboard'
 import { Desk } from './desk'
 import { Shell } from './Shell'
@@ -8,11 +9,19 @@ import { Failure, reason, type Computer, type Problem } from './protocol'
 import type { Proof } from './relay'
 import { t, w } from './i18n'
 
-function Pair({ known, add }: { known: Computer[]; add: (host: Computer, proof: Proof) => void }) {
+function Pair({
+  summary,
+  known,
+  add,
+}: {
+  summary: string
+  known: () => Computer[]
+  add: (host: Computer, proof: Proof) => void
+}) {
   const [invalid, setInvalid] = useState<Problem>()
   return (
     <details>
-      <summary>{w('oneTime')}</summary>
+      <summary>{summary}</summary>
       <form
         className="stack"
         autoComplete="off"
@@ -25,7 +34,7 @@ function Pair({ known, add }: { known: Computer[]; add: (host: Computer, proof: 
           import('./relay').then(
             ({ parseInvitation }) => {
               try {
-                const { host, proof } = parseInvitation(String(values.get('details')), String(values.get('name')), known)
+                const { host, proof } = parseInvitation(String(values.get('details')), String(values.get('name')), known())
                 setInvalid(undefined)
                 add(host, proof)
               } catch (error) {
@@ -71,12 +80,30 @@ export function App() {
         return openTunnel({ host, events, signal, proof })
       }),
   )
-  const { account, panel, recovery } = useAccount(desk, () => {
-    proofs.clear()
-    desk.forget()
-    setHosts([])
-  })
+  // The one-time paste: under the add-a-computer card when signed in, on its own otherwise (MC-510).
+  const pair = (summary: string) => (
+    <Pair
+      summary={summary}
+      known={() => [...hosts, ...(current.current?.computers ?? [])]}
+      add={(host, proof) => {
+        proofs.set(host.serverId, proof)
+        setHosts((old) => [host, ...old.filter((c) => c.serverId !== host.serverId)])
+        void desk.select(host)
+      }}
+    />
+  )
+  const { account, panel } = useAccount(
+    desk,
+    () => {
+      proofs.clear()
+      desk.forget()
+      setHosts([])
+    },
+    pair,
+  )
   current.current = account
+  const id = account?.admin ? account.account : undefined
+  const admin = useMemo(() => id && administer(id), [id])
   const forget = useCallback(
     (serverId: string) => {
       proofs.delete(serverId)
@@ -106,16 +133,7 @@ export function App() {
       start={
         <>
           {panel}
-          {!recovery && (
-            <Pair
-              known={[...hosts, ...(account?.computers ?? [])]}
-              add={(host, proof) => {
-                proofs.set(host.serverId, proof)
-                setHosts((old) => [host, ...old.filter((c) => c.serverId !== host.serverId)])
-                void desk.select(host)
-              }}
-            />
-          )}
+          {!account && pair(w('oneTime'))}
           {hosts.map((host) => (
             <button className="plain" key={host.serverId} onClick={() => forget(host.serverId)}>
               {w('forgetTemporary')} · {host.name} · {host.serverId.slice(0, 6)}
@@ -124,6 +142,7 @@ export function App() {
         </>
       }
       content={content}
+      manage={admin ? (close) => <Admin admin={admin} close={close} /> : undefined}
     />
   )
 }

@@ -17,7 +17,7 @@ use crate::phone::router::Router;
 
 mod account;
 mod receipts;
-pub use account::AccountClient;
+pub use account::{AccountClient, display_code, link_pictures};
 pub(crate) use receipts::{Intent, Target};
 
 pub const CODE_SECONDS: i64 = 300;
@@ -60,9 +60,10 @@ impl Scope {
         snapshot.workspaces().iter().filter(|w| self.allows_workspace(w)).map(|w| w.id().to_owned()).collect()
     }
 
-    // Web grants have no equivalent of the desktop's full-access switch.
+    /// MC-507: every agent the desktop runs, in any permission mode. The desktop's grants (the workspaces, `read`, `execute`) are the
+    /// boundary, so a pane in full access or an agent with no sandbox here shows and runs as the grants allow.
     pub fn allows_agent(provider: &str, platform: &str) -> bool {
-        matches!(platform, "darwin" | "win32") && crate::remote::host::RemoteHost::confined_agent(provider, platform == "win32")
+        matches!(platform, "darwin" | "win32") && mighty_core::wire::PROVIDERS.contains(&provider)
     }
 
     pub fn allows_pane(&self, snapshot: &AppSnapshot, pane: &RunSession, platform: &str) -> bool {
@@ -71,7 +72,6 @@ impl Scope {
             || !Self::allows_agent(pane.provider(), platform)
             || pane.mirror.is_some()
             || pane.ask_target.is_some()
-            || pane.settings.as_ref().is_some_and(|s| s.permission_mode == "fullAccess")
         {
             return false;
         }

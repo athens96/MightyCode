@@ -14,7 +14,7 @@ async function fixture(t: TestContext) {
   let seconds = 1_800_000_000
   const db = new Store(':memory:', () => seconds)
   const signing = signingPair()
-  const api = accountServer({ store: db, origin, key: signing.privateKey })
+  const api = accountServer({ store: db, origin, key: signing.privateKey, passkeySignup: true })
   api.listen(0, '127.0.0.1')
   await once(api, 'listening')
   t.after(() => {

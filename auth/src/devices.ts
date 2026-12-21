@@ -20,6 +20,8 @@ export const host = z.strictObject({
   platform: z.enum(['win32', 'darwin']),
   nonce: z.string().regex(/^[0-9]{10}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/),
   proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  // MC-510: an app that shows an 8-character code asks for one. Older apps take only 12 hex digits.
+  short: z.literal(true).optional(),
 })
 const challengeLife = 2 * minute
 const x25519Spki = Buffer.from('302a300506032b656e032100', 'hex')
@@ -42,7 +44,17 @@ export function hostProof(
   const info = ['mighty-account-host-proof-v1', origin, machine, publicKey, secretHash, nonce].join('\n')
   return Buffer.from(hkdfSync('sha256', shared, Buffer.alloc(0), info, 32)).toString('base64url')
 }
-export const linkCode = z.string().regex(/^[0-9A-F]{12}$/)
+/** A code in its canonical form: 12 hex digits (0.8.9 apps) or 8 Crockford base32 characters (MC-510), no dash. */
+export const linkCode = z.string().regex(/^(?:[0-9A-F]{12}|[0-9A-HJKMNP-TV-Z]{8})$/)
+const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+/** Eight Crockford base32 characters of 40 random bits, 5 bits each from the most significant (MC-510). */
+export function shortCode(bytes = randomBytes(5)) {
+  let value = 0n
+  for (const byte of bytes.subarray(0, 5)) value = (value << 8n) | BigInt(byte)
+  let code = ''
+  for (let i = 0; i < 8; i++) code += crockford[Number((value >> BigInt(35 - 5 * i)) & 31n)]
+  return code
+}
 export const browser = z.strictObject({
   name: label,
   key: z.string().regex(/^B[A-Za-z0-9_-]{86}$/),
@@ -111,20 +123,23 @@ export class Devices {
     if (!timingSafeEqual(Buffer.from(proof), Buffer.from(machine.proof))) throw new Refusal(403)
   }
   // A host proves possession of a separate secret derived locally and of its X25519 key.
-  // Its relay token is never used here.
-  begin(body: unknown, secretHash: string) {
+  // Its relay token is never used here. `client` is the network client that asked (MC-510): only a browser signed in
+  // from the same client sees this computer in `link/nearby` and may claim it without the code.
+  begin(body: unknown, secretHash: string, client: string | null = null) {
     // 0.8.6-0.8.8 hosts send no proof. They need a newer app.
     if (body && typeof body === 'object' && !('proof' in body)) throw new Refusal(426)
     const machine = host.parse(body)
     this.prove(machine, secretHash)
     const db = this.store
-    const code = randomBytes(6).toString('hex').toUpperCase(),
-      attempt = random()
+    const code = machine.short ? shortCode() : randomBytes(6).toString('hex').toUpperCase(),
+      attempt = random(),
+      ticket = random()
     db.transaction(() => {
       // The newest code of a computer replaces its earlier ones.
       db.run('DELETE FROM linking WHERE serverId=? AND secretHash=?', machine.serverId, secretHash)
       db.run(
-        'INSERT INTO linking VALUES(?,?,?,?,?,?,?,?,NULL)',
+        `INSERT INTO linking(codeHash,attempt,serverId,name,platform,publicKey,secretHash,expires,account,client,ticket)
+        VALUES(?,?,?,?,?,?,?,?,NULL,?,?)`,
         digest(code),
         attempt,
         machine.serverId,
@@ -133,6 +148,8 @@ export class Devices {
         machine.publicKey,
         secretHash,
         db.now() + 5 * minute,
+        client,
+        ticket,
       )
     })
     return { code, attempt, issuer: this.issuer }
@@ -151,23 +168,55 @@ export class Devices {
     if (current && current.publicKey !== publicKey) throw new Refusal(409)
   }
   confirm(session: Session, code: string, expected: string) {
+    this.settle(session, expected, 'codeHash=?', digest(code))
+  }
+  /**
+   * The computers that began linking from the network client this browser asks from and nobody has taken yet,
+   * newest first (MC-510). `expires` is in Unix seconds, like `now`.
+   */
+  nearby(client: string) {
+    const now = this.store.now()
+    const computers = this.store
+      .all(
+        `SELECT ticket,name,platform,publicKey,expires FROM linking
+        WHERE client=? AND ticket IS NOT NULL AND account IS NULL AND expires>? ORDER BY expires DESC, rowid DESC LIMIT 3`,
+        client,
+        now,
+      )
+      .map((row) => {
+        const { publicKey: _, ...rest } = withFingerprint(row)
+        return rest
+      })
+    return { now, computers }
+  }
+  /** Takes a computer from `nearby` for this account: only from the client that began it, with its fingerprint. */
+  claim(session: Session, ticket: string, expected: string, client: string) {
+    return this.settle(session, expected, 'ticket=? AND client=?', ticket, client)
+  }
+  private settle(session: Session, expected: string, where: string, ...keys: string[]) {
     const db = this.store
-    db.transaction(() => {
-      const hash = digest(code)
-      const pending = this.inspect(code)
+    return db.transaction(() => {
+      const row = db.one(
+        `SELECT ${hostColumns} FROM linking WHERE ${where} AND expires>? AND account IS NULL`,
+        ...keys,
+        db.now(),
+      )
+      if (!row) throw new Refusal(404)
+      const pending = withFingerprint(row)
       if (pending.fingerprint !== expected) throw new Refusal(409)
       // A code for a computer this account already has, under another key, is someone else's (MC-469).
       this.refuseOtherKey(session.account, z.string().parse(pending.serverId), z.string().parse(pending.publicKey))
       if (
         !db.run(
-          `UPDATE linking SET account=? WHERE codeHash=? AND expires>? AND account IS NULL`,
+          `UPDATE linking SET account=? WHERE ${where} AND expires>? AND account IS NULL`,
           session.account,
-          hash,
+          ...keys,
           db.now(),
         )
       )
         throw new Refusal(409)
       db.log(session.account, 'confirm-computer')
+      return pending
     })
   }
   poll(attempt: string, secretHash: string) {
