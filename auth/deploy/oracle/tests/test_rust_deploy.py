@@ -124,6 +124,51 @@ esac
             self.assertEqual({p.name for p in self.auth.iterdir()},
                              {"mighty-code-auth", "mighty-code-backup", "units"})
 
+    def test_status_and_backup_drain_long_listings_under_pipefail(self):
+        self.legacy()
+        status = function("cmd_status").replace("/etc/nginx/", "$APP_DIR/etc/nginx/")
+        mocks = r"""
+        remote() { source /dev/stdin; }
+        curl() { printf 200; }
+        listing() { awk -v name="$1" 'BEGIN { for (i=1; i<=50000; i++) print name i }'; }
+        systemctl() { listing unit; }
+        sudo() {
+          case "$1" in
+            test|systemctl) return 0 ;;
+            ls) listing snapshot ;;
+            journalctl) echo "google sign-in on" ;;
+            *) return 2 ;;
+          esac
+        }
+        URL=https://web.example.test
+        """
+        result = self.run_vm(status + mocks + "cmd_status\nremote_backup")
+        self.assertEqual(result.stdout.count("unit1\n"), 2)
+        self.assertNotIn("unit6", result.stdout)
+        self.assertIn("healthz -> 200", result.stdout)
+        self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("backup: ")],
+                         ["backup: snapshot1", "backup: snapshot2", "backup: snapshot3", "backup: snapshot1"])
+        self.run_vm(status + mocks + "systemctl() { return 3; }\ncmd_status", success=False)
+
+    def test_rollback_checks_restored_build_and_only_uses_legacy_contract_for_node(self):
+        self.legacy()
+        self.update("rust")
+        commands = "\n".join([function("verify"), function("cmd_verify"), function("cmd_rollback"), r"""
+        URL=https://web.example.test
+        acquire_deploy_lock() { :; }
+        remote() ( source /dev/stdin; )
+        node() { echo "checking $*"; }
+        curl() { echo "X-Mighty-Build: stale"; }
+        cmd_rollback
+        """])
+        restored = self.run_vm(commands)
+        self.check_release("legacy")
+        self.assertIn("checking auth/deploy/oracle/verify.mjs https://web.example.test legacy --legacy-node\n",
+                      restored.stdout)
+        current = self.run_vm(commands)
+        self.check_release("rust")
+        self.assertIn("checking auth/deploy/oracle/verify.mjs https://web.example.test rust\n", current.stdout)
+
     def test_first_transition_rollback_and_return_restore_service_and_timer(self):
         self.legacy()
         self.update("rust")
