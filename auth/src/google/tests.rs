@@ -84,6 +84,14 @@ fn a_late_callback_cannot_evict_its_own_replay_marker_from_a_full_cache() {
     assert!(used.contains(&(NOW + FLOW_LIFE, state.clone())));
 }
 
+#[test]
+fn s256_matches_rfc7636_appendix_b() {
+    assert_eq!(
+        digest("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+}
+
 #[tokio::test]
 async fn exchanges_code_with_pkce_once_and_preserves_link_and_family() {
     let google = local();

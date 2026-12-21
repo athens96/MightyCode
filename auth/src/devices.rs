@@ -100,7 +100,7 @@ fn challenge(session: &Session) -> String {
 impl Devices {
     pub fn new(key: SigningKey, origin: &str) -> Self {
         Self {
-            issuer: URL64.encode(key.verifying_key().to_encoded_point(false)),
+            issuer: URL64.encode(key.verifying_key().to_sec1_point(false)),
             signing_key: key,
             proof: proof::HostProof::new(origin),
         }
