@@ -20,8 +20,11 @@ test('the active language picks its configured bundle on any build machine', asy
     for (const [code, catalogue] of Object.entries({ en, ko, ja, zh })) {
       vi.stubGlobal('navigator', { language: 'fr', languages: ['fr', code] })
       vi.resetModules()
-      const { language, w } = await import('../src/i18n')
+      const { language, loadLabels, w } = await import('../src/i18n')
       expect(language).toBe(code)
+      // Only the page's language is loaded, before the first render (MC-514).
+      expect(w('first')).toBe('first')
+      await loadLabels()
       expect(w('first')).toBe(catalogue['web.client.first'])
       expect(w('signup')).toBe(catalogue['web.client.signup'])
     }

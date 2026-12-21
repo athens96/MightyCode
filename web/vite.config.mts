@@ -1,6 +1,7 @@
+/// <reference types="vitest/config" />
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { defineConfig, loadEnv, type UserConfig } from 'vite'
+import { defineConfig, loadEnv, type Plugin, type UserConfig } from 'vite'
 import { browserLabels } from '../native/windows/web/src/i18n/browser.ts'
 import { deskModules, deskScopeCss, flowAssets, flowCoverage } from './flowBuild.mts'
 import metadata from './package-lock.json' with { type: 'json' }
@@ -12,7 +13,8 @@ if (release && !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(release)) throw new Error('In
 const here = (file: string) => resolve(import.meta.dirname, file)
 
 // Keep the native and phone dictionaries out of the browser bundle.
-const labels = ['en', 'ko', 'ja', 'zh'].map((language) => {
+const languages = ['en', 'ko', 'ja', 'zh']
+const labels = languages.map((language) => {
   const locale = JSON.parse(readFileSync(here('../locales/' + language + '.json'), 'utf8'))
   const shared = Object.fromEntries(
     Object.entries(locale).filter(
@@ -71,6 +73,24 @@ const labels = ['en', 'ko', 'ja', 'zh'].map((language) => {
   return { ...shared, ...browserLabels(locale) }
 })
 
+// MC-514: each language's words are a file of their own and the page loads only its own before the first render (i18n.ts).
+// A word a language lacks is the English one, as the page read it when all four were in its first file.
+const labelsId = 'virtual:app-labels/'
+function appLabels(): Plugin {
+  return {
+    name: 'mighty-app-labels',
+    resolveId(source) {
+      return source.startsWith(labelsId) ? '\0' + labelsId + 'words-' + source.slice(labelsId.length) + '.js' : null
+    },
+    load(id) {
+      if (!id.startsWith('\0' + labelsId)) return null
+      const index = languages.indexOf(id.slice(1 + labelsId.length + 'words-'.length, -3))
+      if (index < 0) throw new Error('Unknown page language ' + id)
+      return 'export default ' + JSON.stringify({ ...labels[0], ...labels[index] })
+    },
+  }
+}
+
 // The flow view's entry: the desktop components it draws, and the words they use, are found from here (flowBuild.mts).
 const flowEntries = [here('src/Flow.tsx')]
 
@@ -78,6 +98,7 @@ const config: UserConfig = {
   // One tsconfig for every file, also the desktop and phone modules the web imports (whose own extend Expo's).
   tsconfig: './tsconfig.json',
   plugins: [
+    appLabels(),
     deskModules(),
     flowAssets(flowEntries),
     flowCoverage(flowEntries),
@@ -94,7 +115,6 @@ const config: UserConfig = {
   ],
   define: {
     __WEB_BUILD__: JSON.stringify(release ? version + ' · ' + release : version),
-    __APP_LABELS__: JSON.stringify(labels),
   },
   css: { postcss: { plugins: [deskScopeCss()] } },
   // The desktop's code-colour worker is bundled with the same stand-ins (it answers without colours).
@@ -121,6 +141,8 @@ const config: UserConfig = {
       ],
     },
   },
+  // The page's words are loaded before any test, as main.tsx loads them before the first render.
+  test: { setupFiles: ['./test/labels.ts'] },
   build: {
     target: 'es2022',
     assetsInlineLimit: 0,

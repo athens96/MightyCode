@@ -1,7 +1,14 @@
 import type { BrowserWord } from '../../native/windows/web/src/i18n/browser'
 
-declare const __APP_LABELS__: readonly Record<string, string>[]
-const languages = ['en', 'ko', 'ja', 'zh']
+type Labels = Readonly<Record<string, string>>
+// One file per language (vite.config.mts); the page loads its own before the first render.
+const files: Record<string, () => Promise<{ default: Labels }>> = {
+  en: () => import('virtual:app-labels/en'),
+  ko: () => import('virtual:app-labels/ko'),
+  ja: () => import('virtual:app-labels/ja'),
+  zh: () => import('virtual:app-labels/zh'),
+}
+const languages = Object.keys(files)
 export function selectLanguage(preferences: readonly string[]) {
   for (const preference of preferences) {
     const code = preference.toLowerCase().split('-')[0]
@@ -12,14 +19,22 @@ export function selectLanguage(preferences: readonly string[]) {
 export const language = selectLanguage(
   typeof navigator === 'undefined' ? [] : [navigator.language, ...(navigator.languages ?? [])],
 )
-const column = languages.indexOf(language)
+let labels: Labels = {}
+let loading: Promise<void> | undefined
+/** The page language's words. Until they arrive, a word shows as its key. */
+export function loadLabels() {
+  loading ??= files[language]!().then((file) => {
+    labels = file.default
+  })
+  return loading
+}
 
 export type Word = BrowserWord
 export function w(key: Word) {
   return t(key)
 }
 export function t(key: string, values?: Record<string, string>) {
-  const label = __APP_LABELS__[column]?.[key] ?? __APP_LABELS__[0]?.[key] ?? key
+  const label = labels[key] ?? key
   return label.replace(/\{(\w+)\}/g, (_, name: string) => values?.[name] ?? '')
 }
 

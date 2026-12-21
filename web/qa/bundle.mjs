@@ -1,19 +1,42 @@
 // Mount the actual production entry in a separate DOM per language. No public service or real browser is used.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { setTimeout as wait } from 'node:timers/promises'
 import { productionPage } from './dom.mjs'
 import { browserLabels } from '../../native/windows/web/src/i18n/browser.ts'
 
 const locales = ['en-US', 'ko-KR', 'ja-JP', 'zh-CN']
 const language = process.argv[2]
+const assets = new URL('../dist/assets/', import.meta.url)
+const catalogueOf = (code) =>
+  browserLabels(JSON.parse(readFileSync(new URL('../../locales/' + code.split('-')[0] + '.json', import.meta.url), 'utf8')))
 if (!language) {
+  // MC-514: the first file holds no language's words; each language's are a file of their own.
+  const files = readdirSync(assets)
+  const entry = readFileSync(new URL(files.find((file) => /^index-[\w-]+\.js$/.test(file)), assets), 'utf8')
+  for (const code of locales) {
+    const words = catalogueOf(code)
+    const own = files.filter((file) => file.startsWith('words-' + code.split('-')[0] + '-'))
+    assert.equal(own.length, 1, code)
+    assert.ok(readFileSync(new URL(own[0], assets), 'utf8').includes(words.authOffline), code)
+    assert.ok(!entry.includes(words.authOffline), code + ' words in the first file')
+  }
   for (const code of locales) execFileSync(process.execPath, [import.meta.filename, code], { stdio: 'inherit' })
 } else {
   assert.ok(locales.includes(language))
-  const catalogue = new URL('../../locales/' + language.split('-')[0] + '.json', import.meta.url)
-  const words = browserLabels(JSON.parse(readFileSync(catalogue, 'utf8')))
+  const words = catalogueOf(language)
+  // Which language files the page loads: its own only.
+  const loaded = []
+  registerHooks({
+    resolve(specifier, context, next) {
+      const resolved = next(specifier, context)
+      const name = resolved.url.split('/').pop()
+      if (resolved.url.startsWith(assets.href) && name.startsWith('words-')) loaded.push(name.split('-')[1])
+      return resolved
+    },
+  })
   const { window, document, preloads, load } = productionPage(language)
   const attempts = []
   let opened = 0
@@ -59,6 +82,7 @@ if (!language) {
     assert.equal(window.history.length, 1)
     assert.equal(window.localStorage.length + window.sessionStorage.length, 0)
     assert.deepEqual(attempts, [['/api/profile', 'POST', 'same-origin']])
+    assert.deepEqual(loaded, [language.split('-')[0]])
     assert.equal(opened, 0)
     console.log(language, 'production entry, account outage and private invitation input passed')
   } finally {
