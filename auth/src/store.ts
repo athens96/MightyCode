@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS hosts(${hostTable}) STRICT;
 CREATE TABLE IF NOT EXISTS linking(
  codeHash TEXT PRIMARY KEY, attempt TEXT UNIQUE NOT NULL, serverId TEXT NOT NULL,
  name TEXT NOT NULL, platform TEXT NOT NULL, publicKey TEXT NOT NULL, secretHash TEXT NOT NULL,
- expires INTEGER NOT NULL, account TEXT REFERENCES accounts(id) ON DELETE CASCADE
+ expires INTEGER NOT NULL, account TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+ client TEXT, ticket TEXT
 ) STRICT;
 -- Google sign-in, approval and admin (MC-509). Accounts made before it have no row here and count as active.
 CREATE TABLE IF NOT EXISTS members(
@@ -98,6 +99,11 @@ export class Store {
         DROP TABLE hosts;
         ALTER TABLE hosts_v2 RENAME TO hosts;
         COMMIT;`)
+    // Databases made before 0.8.10 have no client or ticket for a code (MC-510). SQLite adds no UNIQUE column.
+    const linking = new Set(this.all('PRAGMA table_info(linking)').map((column) => column.name))
+    for (const column of ['client', 'ticket'])
+      if (!linking.has(column)) this.db.exec(`ALTER TABLE linking ADD COLUMN ${column} TEXT`)
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS linking_ticket ON linking(ticket)')
   }
   one(sql: string, ...params: SQLInputValue[]) {
     return this.db.prepare(sql).get(...params)

@@ -140,6 +140,7 @@ const loginRoutes = new Set([
   'recover/options',
   'link/inspect',
   'link/confirm',
+  'link/claim',
   // host/challenge stores nothing, so it counts with the other routes.
   'host/begin',
 ])
@@ -307,7 +308,7 @@ export function accountServer({
         empty.parse(input)
         return devices.challenge(secretHash)
       }
-      if (path === 'host/begin') return devices.begin(input, secretHash)
+      if (path === 'host/begin') return devices.begin(input, secretHash, client)
       if (path === 'host/poll') return devices.poll(z.strictObject({ attempt: id }).parse(input).attempt, secretHash)
       if (path === 'host/sync' || path === 'host/unlink')
         return devices.sync(machine.parse(input).serverId, secretHash, path === 'host/unlink')
@@ -419,6 +420,14 @@ export function accountServer({
         const { code, fingerprint } = z.strictObject({ code: linkCode, fingerprint: id }).parse(input)
         devices.confirm(session, code, fingerprint)
         return { ok: true }
+      }
+      // MC-510: the web asks about every 4 s while its add card is open, so this counts with the other routes.
+      case 'link/nearby':
+        empty.parse(input)
+        return devices.nearby(client)
+      case 'link/claim': {
+        const { ticket, fingerprint } = z.strictObject({ ticket: id, fingerprint: id }).parse(input)
+        return devices.claim(session, ticket, fingerprint, client)
       }
       case 'unlink':
         store.run('DELETE FROM hosts WHERE account=? AND serverId=?', session.account, machine.parse(input).serverId)
