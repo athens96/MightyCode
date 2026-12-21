@@ -31,15 +31,17 @@ For one tab only, open {{ui:settings.web.otherWays}} in the app and select {{ui:
 ### Reconnect or end access {#web-reconnect}
 
 - Check the computer name and operating system at the top before sending a request. The selected computer runs the task. Closing the tab leaves accepted work running. Questions and approvals wait for a reply.
-- If the computer sleeps or the app quits, you cannot send a request. Wake the computer, open the app, and reconnect to the same computer. If a receipt is missing, check the run history before sending again.
+- If the computer sleeps or the app quits, you cannot send a request. Wake the computer, open the app, and select Reconnect on the web. If you didn't allow the browser within 60 seconds, also select Reconnect, then allow it in the window on the computer's screen.
+- If the web can't confirm that the computer received a request, it locks sending in that window. Select Check receipt in the receipt bar at the top, or, once the run history shows it did not run, select Dismiss to unlock. Your text stays.
+- When a window waits for an answer or approval, the Inbox item in the menu shows how many.
 - In the app, change what a browser can access or select {{ui:settings.web.revoke}} for that browser. Turn off {{ui:settings.web.toggle}} to revoke all browsers. Stop running tasks separately in the app.
 - To change a pane's model and permission from the web, turn on both {{ui:settings.web.execute}} and {{ui:settings.web.paneSettings}} for that browser in the app. Both are off by default. You can't change them while the pane is working, and a change applies from the next request. Full access can't be chosen from the web.
-- The theme button in the web's left menu cycles through System, Light and Dark. The choice stays in that browser only.
+- Once a computer is connected, the theme button in the menu (on the left on a wide screen, in the top row on a narrow one) cycles through System, Light and Dark. The choice stays in that browser only. The web's language follows the browser's (Korean, English, Japanese or Chinese; English for any other).
 - To remove the computer from your account, select {{ui:settings.web.unlink}} in the app. If you lose a device, sign in on another device and revoke the lost one. Without access to the account server, a computer can accept an existing certificate for up to 12 hours after issue. Turn off web access on the computer for immediate effect.
 
 ### Account data {#web-data}
 
-The account server stores your account ID, public passkey details, a hash of the recovery code, session records, and device details. Device details include names, operating systems, IDs, public keys, and last contact times. The server keeps authentication events for 30 days. The browser and computer encrypt task content end to end.
+The account server stores your account ID, your Google account's email and name, session records, and device details. Accounts made before Google sign-in also keep public passkey details and a hash of the recovery code; new accounts have no passkey or recovery code. Device details include names, operating systems, IDs, public keys, and last contact times. The server keeps authentication events for 30 days. The browser and computer encrypt task content end to end.
 
 Deleting an account on the web removes its account, devices, sessions, and authentication events from the server. Backups expire within seven days. Local work history stays on your computer. For support, share only the web build, app and browser versions, connection stage, and error type. Keep connection details, recovery codes, and conversations private.
 
