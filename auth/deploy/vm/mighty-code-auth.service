@@ -20,7 +20,7 @@ Environment=PORT={{PORT}}
 Environment=HOST=127.0.0.1
 # nginx on this VM sets X-Real-IP; the server only listens on loopback.
 Environment=MC_TRUST_PROXY=1
-ExecStart={{APP_DIR}}/node/bin/node src/main.ts
+ExecStart={{APP_DIR}}/auth/mighty-code-auth
 Restart=always
 RestartSec=2
 UMask=0077

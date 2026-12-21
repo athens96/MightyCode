@@ -3,7 +3,7 @@
 # MightyTrade·MightyWork 와 같은 VM, 같은 방식(nginx + systemd + certbot)이다. 값은 auth/deploy/vm/app.conf 에 있다.
 #
 #   scripts/deploy-web.sh             업데이트: 로컬에서 웹 빌드 → 웹·계정 서버 업로드 → DB 백업 → 재시작 → verify
-#   scripts/deploy-web.sh setup       처음 설치 (여러 번 실행해도 안전): 패키지·Node 24·서비스 사용자·서명 키·systemd·nginx·HTTPS 후 업데이트
+#   scripts/deploy-web.sh setup       처음 설치 (여러 번 실행해도 안전): 패키지·서비스 사용자·서명 키·systemd·nginx·HTTPS 후 업데이트
 #   scripts/deploy-web.sh status      서비스 상태, 올라간 빌드, /healthz
 #   scripts/deploy-web.sh logs [N]    계정 서버 로그 마지막 N줄 (기본 100)
 #   scripts/deploy-web.sh backup      계정 DB 스냅샷 하나 더 (매일 04:30 UTC 에는 타이머가 만든다)
@@ -13,6 +13,7 @@
 #   scripts/deploy-web.sh google FILE Google Cloud Console 에서 받은 OAuth 클라이언트 JSON 을 올리고 재시작 (구글 로그인 켜기)
 #   scripts/deploy-web.sh admins [EMAIL...]  관리자 이메일 목록을 바꾸고 재시작. 이메일 없이 실행하면 지금 목록을 보인다
 #
+# AUTH_BIN_DIR 에 대상 Linux 용 mighty-code-auth, mighty-code-backup 을 준비하면 VM 빌드를 생략한다.
 # 접속 정보: auth/deploy/vm/.env.deploy (git 제외). 없으면 같은 VM 을 쓰는 ~/MightyTrade/deploy/.env.deploy.
 #   DEPLOY_HOST=ubuntu@1.2.3.4
 #   DEPLOY_KEY=~/.ssh/oci-free
@@ -24,6 +25,8 @@ cd "$ROOT"
 KIT=auth/deploy/vm
 # shellcheck source=/dev/null
 . "$KIT/app.conf"
+# shellcheck source=../auth/deploy/vm/runtime.sh
+. "$KIT/runtime.sh"
 
 read_deploy_env() { # 접속 정보 두 줄만 읽는다 (파일을 실행하지 않는다)
   local file="$1" key value
@@ -52,51 +55,12 @@ die() { printf '! %s\n' "$*" >&2; exit 1; }
 # 원격에서 bash 로 실행: 설정 값 + 아래 remote_* 함수 + 넘겨준 본문
 remote() {
   local vars="" v
-  for v in APP APP_DIR APP_USER DOMAIN SERVICE PORT NODE_MAJOR NODE_MIN RELEASE; do
+  for v in APP APP_DIR APP_USER DOMAIN SERVICE PORT RUST_VERSION RELEASE; do
     vars+="$(printf '%s=%q' "$v" "${!v-}")"$'\n'
   done
   { echo "set -euo pipefail"; printf '%s' "$vars"
     declare -F | awk '$3 ~ /^remote_/ {print $3}' | while read -r f; do declare -f "$f"; done
     cat; } | "${SSH[@]}" bash -s
-}
-
-remote_node() { # Node 24 를 $APP_DIR/node 에 둔다. 시스템 node 는 건드리지 않는다.
-  local arch have base tmp file
-  case "$(uname -m)" in aarch64) arch=arm64 ;; x86_64) arch=x64 ;; *) echo "! 지원하지 않는 CPU: $(uname -m)" >&2; exit 1 ;; esac
-  if [ -x "$APP_DIR/node/bin/node" ]; then
-    have="$("$APP_DIR/node/bin/node" -p process.versions.node)"
-    if [ "${have%%.*}" = "$NODE_MAJOR" ] && [ "$(printf '%s\n%s\n' "$NODE_MIN" "$have" | sort -V | head -1)" = "$NODE_MIN" ]; then
-      echo "node $have"; return
-    fi
-  fi
-  base="https://nodejs.org/dist/latest-v$NODE_MAJOR.x"
-  tmp="$(mktemp -d)"
-  curl -fsSL --proto '=https' "$base/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"
-  file="$(awk -v suffix="-linux-$arch.tar.xz" '{ if (substr($2, length($2) - length(suffix) + 1) == suffix && $2 ~ /^node-v[0-9.]+-/) print $2 }' "$tmp/SHASUMS256.txt")"
-  [ -n "$file" ] || { echo "! $base 에 linux-$arch 빌드가 없습니다" >&2; exit 1; }
-  curl -fsSL --proto '=https' "$base/$file" -o "$tmp/$file"
-  (cd "$tmp" && grep -E "  $file\$" SHASUMS256.txt | sha256sum -c --quiet -)
-  mkdir "$tmp/node" && tar -xJf "$tmp/$file" -C "$tmp/node" --strip-components=1
-  have="$("$tmp/node/bin/node" -p process.versions.node)"
-  [ "$(printf '%s\n%s\n' "$NODE_MIN" "$have" | sort -V | head -1)" = "$NODE_MIN" ] || { echo "! node $have < $NODE_MIN" >&2; exit 1; }
-  rm -rf "$APP_DIR/node.prev"; [ -d "$APP_DIR/node" ] && mv "$APP_DIR/node" "$APP_DIR/node.prev"
-  mv "$tmp/node" "$APP_DIR/node"; chmod -R a+rX "$APP_DIR/node"; rm -rf "$tmp"
-  echo "node $have ($file, SHA-256 확인)"
-}
-
-remote_units() { # 렌더한 unit 이 바뀌었으면 설치한다
-  local f changed=""
-  for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer; do
-    if ! sudo cmp -s "$APP_DIR/stage/kit/$f" "/etc/systemd/system/$f"; then
-      sudo install -m 644 "$APP_DIR/stage/kit/$f" "/etc/systemd/system/$f"; changed=1
-    fi
-  done
-  [ -z "$changed" ] || sudo systemctl daemon-reload
-}
-
-remote_headers() { # 빌드 번호와 보안 헤더 (매 업데이트)
-  sudo install -m 644 "$APP_DIR/stage/kit/nginx-headers.conf" "/etc/nginx/snippets/$APP.conf"
-  sudo nginx -t -q && sudo systemctl reload nginx
 }
 
 remote_site() { # 이 사이트 파일만 고친다: 모든 server 에 server_tokens off, /api/ 의 413 을 JSON 으로 (MC-512)
@@ -121,7 +85,11 @@ remote_site() { # 이 사이트 파일만 고친다: 모든 server 에 server_to
 
 remote_backup() { # 서비스와 같은 사용자로 스냅샷 하나
   if sudo test -f "$APP_DIR/data/account.sqlite"; then
-    sudo systemctl start mighty-code-backup.service
+    if [ -n "${1:-}" ]; then
+      sudo -u "$APP_USER" "$1" backup "$APP_DIR/data/account.sqlite" "$APP_DIR/backups/before-$(date -u +%Y%m%dT%H%M%S%NZ).sqlite"
+    else
+      sudo systemctl start mighty-code-backup.service
+    fi
     sudo ls -1t "$APP_DIR/backups" | head -1 | sed 's/^/backup: /'
   else
     echo "backup: DB 가 아직 없습니다"
@@ -131,14 +99,14 @@ remote_backup() { # 서비스와 같은 사용자로 스냅샷 하나
 remote_wait() { # 재시작한 서비스가 /healthz 에 답할 때까지
   local i
   for i in $(seq 1 20); do
-    if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
+    if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" 2>/dev/null | grep -q '"ok":true'; then
       systemctl is-active "$SERVICE"; return
     fi
     sleep 1
   done
   sudo journalctl -u "$SERVICE" -n 30 --no-pager >&2
   echo "! $SERVICE 가 127.0.0.1:$PORT/healthz 에 답하지 않습니다" >&2
-  exit 1
+  return 1
 }
 
 render() { # app.conf 값을 넣은 설치 파일을 $1 폴더에 만든다
@@ -154,7 +122,7 @@ render() { # app.conf 값을 넣은 설치 파일을 $1 폴더에 만든다
 }
 
 release_id() {
-  local inputs=(web auth locales native/windows/web/src mobile/src/api native/contracts scripts/install-web.mjs)
+  local inputs=(web auth locales native/windows/web mobile/src/api mobile/src/lib native/contracts VERSION scripts/install-web.mjs scripts/deploy-web.sh)
   RELEASE="$(git rev-parse --short=12 HEAD)"
   if [ -n "$(git status --porcelain --untracked-files=no -- "${inputs[@]}")" ]; then
     [ "${DEPLOY_DIRTY:-}" = 1 ] || die "커밋 안 된 웹·계정 서버 변경이 있습니다. 커밋하거나 DEPLOY_DIRTY=1 로 실행하세요."
@@ -184,17 +152,37 @@ stage_modes() {
   "${SSH[@]}" "chmod -R u=rwX,go=rX $APP_DIR/stage"
 }
 
+package_auth() {
+  local out="$1" file
+  mkdir -p "$out"
+  if [ -n "${AUTH_BIN_DIR:-}" ]; then
+    for file in mighty-code-auth mighty-code-backup; do
+      [ -f "$AUTH_BIN_DIR/$file" ] || die "$AUTH_BIN_DIR/$file 이 없습니다"
+      install -m 755 "$AUTH_BIN_DIR/$file" "$out/$file"
+    done
+    return
+  fi
+  cp auth/Cargo.toml auth/Cargo.lock "$out/"
+  while IFS= read -r -d '' file; do
+    case "$file" in
+      *.rs|*.sql)
+        mkdir -p "$out/$(dirname "${file#auth/}")"
+        cp "$file" "$out/${file#auth/}" ;;
+    esac
+  done < <(git ls-files -z -- auth/src)
+}
+
 upload() {
-  local kit
-  kit="$(mktemp -d)"
-  render "$kit"
+  local tmp
+  tmp="$(mktemp -d)"
+  render "$tmp/kit"
+  package_auth "$tmp/auth"
   say "업로드"
-  "${SSH[@]}" "mkdir -p $APP_DIR/stage/web $APP_DIR/stage/auth $APP_DIR/stage/scripts $APP_DIR/stage/kit"
+  "${SSH[@]}" "mkdir -p $APP_DIR/stage/web $APP_DIR/stage/auth $APP_DIR/stage/kit"
   "${RSYNC[@]}" web/dist/ "$DEPLOY_HOST:$APP_DIR/stage/web/"
-  "${RSYNC[@]}" --exclude node_modules auth/src auth/package-lock.json "$DEPLOY_HOST:$APP_DIR/stage/auth/"
-  "${RSYNC[@]}" scripts/install-web.mjs "$DEPLOY_HOST:$APP_DIR/stage/scripts/"
-  "${RSYNC[@]}" "$kit/" "$DEPLOY_HOST:$APP_DIR/stage/kit/"
-  rm -rf "$kit"
+  "${RSYNC[@]}" "$tmp/auth/" "$DEPLOY_HOST:$APP_DIR/stage/auth/"
+  "${RSYNC[@]}" "$tmp/kit/" "$DEPLOY_HOST:$APP_DIR/stage/kit/"
+  rm -rf "$tmp"
   stage_modes
 }
 
@@ -209,26 +197,7 @@ cmd_update() {
   upload
   say "계정 서버 설치와 재시작"
   remote <<'EOF'
-cd "$APP_DIR"
-# 계정 서버: lockfile 그대로 운영 의존성만 설치한 뒤 바꾼다
-PATH="$APP_DIR/node/bin:$PATH" node stage/scripts/install-web.mjs auth --omit=dev >/dev/null
-chmod -R a+rX stage/auth
-remote_backup
-rm -rf auth.prev web/dist.prev
-[ -d auth ] && mv auth auth.prev
-cp -a stage/auth auth
-mkdir -p web
-[ -d web/dist ] && mv web/dist web/dist.prev
-cp -a stage/web web/dist
-[ -f release ] && mv release release.prev
-echo "$RELEASE" > release
-remote_units
-sudo systemctl enable -q "$SERVICE" mighty-code-backup.timer
-sudo systemctl start mighty-code-backup.timer
-sudo systemctl restart "$SERVICE"
-remote_wait
-remote_headers
-echo "release $RELEASE"
+remote_update
 EOF
   verify "$RELEASE"
 }
@@ -236,9 +205,7 @@ EOF
 cmd_setup() {
   say "서버 준비 ($APP → $DOMAIN, 127.0.0.1:$PORT)"
   remote <<'EOF'
-need=""
-for p in nginx certbot python3-certbot-nginx rsync curl openssl xz-utils; do dpkg -s "$p" >/dev/null 2>&1 || need+=" $p"; done
-if [ -n "$need" ]; then echo "apt:$need"; sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $need; fi
+remote_packages nginx certbot python3-certbot-nginx rsync curl openssl ca-certificates sqlite3
 
 id -u "$APP_USER" >/dev/null 2>&1 || sudo useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$APP_USER"
 sudo mkdir -p "$APP_DIR" && sudo chown "$(id -un):$(id -gn)" "$APP_DIR" && chmod 755 "$APP_DIR"
@@ -246,7 +213,6 @@ mkdir -p "$APP_DIR/stage" "$APP_DIR/web"
 for d in data backups; do
   sudo install -d -m 700 -o "$APP_USER" -g "$APP_USER" "$APP_DIR/$d"
 done
-remote_node
 
 # 서명 키: 처음에만 만든다. DB 가 있는데 키가 없으면 새 키로 덮지 않는다 (연결된 컴퓨터가 모두 거부한다).
 if ! sudo test -f "$APP_DIR/data/signing.pem"; then
@@ -271,9 +237,10 @@ EOF
   stage_modes
   remote <<'EOF'
 cd "$APP_DIR"
-remote_units
-# nginx: 헤더 조각은 매번, 사이트 파일은 처음에만 (이후에는 certbot 이 고친 파일을 그대로 둔다)
-sudo install -m 644 stage/kit/nginx-headers.conf "/etc/nginx/snippets/$APP.conf"
+# 기존 빌드의 헤더와 서비스는 새 빌드 검사·백업이 끝날 때까지 유지한다.
+if ! sudo test -f "/etc/nginx/snippets/$APP.conf"; then
+  sudo install -m 644 stage/kit/nginx-headers.conf "/etc/nginx/snippets/$APP.conf"
+fi
 site="/etc/nginx/sites-available/$APP"
 if [ ! -f "$site" ]; then
   sudo install -m 644 stage/kit/nginx-site.conf "$site" && sudo ln -sf "$site" "/etc/nginx/sites-enabled/$APP"
@@ -338,19 +305,7 @@ cmd_verify() {
 
 cmd_rollback() { # 한 번 더 실행하면 다시 앞으로 간다 (현재 ↔ 직전)
   remote <<'EOF'
-cd "$APP_DIR"
-[ -d auth.prev ] && [ -d web/dist.prev ] && [ -f release.prev ] || { echo "! 되돌릴 직전 빌드가 없습니다" >&2; exit 1; }
-prev="$(cat release.prev)"
-[[ "$prev" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] || { echo "! release.prev 형식: $prev" >&2; exit 1; }
-remote_backup
-mv auth auth.swap && mv auth.prev auth && mv auth.swap auth.prev
-mv web/dist web/dist.swap && mv web/dist.prev web/dist && mv web/dist.swap web/dist.prev
-mv release release.swap && mv release.prev release && mv release.swap release.prev
-sudo systemctl restart "$SERVICE"
-remote_wait
-sudo sed -i -E "s/X-Mighty-Build \"[^\"]*\"/X-Mighty-Build \"$prev\"/" "/etc/nginx/snippets/$APP.conf"
-sudo nginx -t -q && sudo systemctl reload nginx
-echo "release $prev"
+remote_switch .prev
 EOF
   cmd_verify
 }
@@ -370,17 +325,19 @@ put_data() {
 cmd_google() { # 구글 로그인 (MC-509): 클라이언트 파일 하나를 서버에만 둔다. 저장소에는 넣지 않는다.
   local file="${1:-}" callback="$URL/api/google/callback"
   [ -n "$file" ] && [ -f "$file" ] || die "사용법: scripts/deploy-web.sh google <Google Cloud Console 에서 받은 client_secret_….json>"
-  [ -d auth/node_modules/zod ] || node scripts/install-web.mjs auth
   # 모양과 리디렉션 URI 만 확인한다. 값은 출력하지 않는다.
   # 오류 문구에 파일 내용이 섞이지 않도록 정해진 문장만 출력한다.
   node --input-type=module -e "
     import { readFileSync } from 'node:fs'
-    import { readGoogleClient } from './auth/src/google.ts'
     let uris
     try {
-      const text = readFileSync(process.argv[1], 'utf8')
-      readGoogleClient(text)
-      uris = JSON.parse(text).web?.redirect_uris
+      const parsed = JSON.parse(readFileSync(process.argv[1], 'utf8'))
+      const client = parsed.web ?? parsed
+      for (const field of [client.client_id, client.client_secret]) {
+        if (typeof field !== 'string' || !field.length || field.length > 256) throw new Error()
+      }
+      uris = client.redirect_uris
+      if (uris !== undefined && !Array.isArray(uris)) throw new Error()
     } catch {
       console.error('! client_id·client_secret 이 있는 웹 애플리케이션 유형의 JSON 이 아닙니다')
       process.exit(1)
