@@ -11,6 +11,20 @@ const recovery = z.string().regex(/^[a-zA-Z0-9_-]{32}$/)
 const ok = z.object({ ok: z.literal(true) })
 const machine = computer.extend({ fingerprint: id })
 const preview = machine.omit({ lastSeen: true })
+// MC-510: the computers that began linking from this browser's network client. `expires` and `now` are Unix seconds.
+const nearby = z.object({
+  now: z.number(),
+  computers: z
+    .object({
+      ticket: id,
+      name: computer.shape.name,
+      platform: computer.shape.platform,
+      fingerprint: id,
+      expires: z.number(),
+    })
+    .array()
+    .max(3),
+})
 const profile = z.object({
   account: id,
   device: id.nullable(),
@@ -32,6 +46,7 @@ const ticket = z.object({
   expires: z.number().int(),
 })
 export type Preview = z.infer<typeof preview>
+export type Nearby = z.infer<typeof nearby>
 export type Account = Awaited<ReturnType<typeof activate>>
 /** A Google account the administrator has not approved yet, or one they blocked: it may see only its own profile. */
 export type Standing = { status: 'pending' | 'blocked'; account: string; email: string | null; name: string | null }
@@ -67,7 +82,7 @@ async function request<T>(path: string, result: z.ZodType<T>, input: unknown = {
   if (response.status === 429) throw new Failure('busy')
   if (response.status === 403) throw new Failure(path === 'delete' ? 'signInAgain' : 'revoked')
   if (response.status === 404 || response.status === 409)
-    throw new Failure(path.startsWith('link/') ? 'invalid' : 'gone')
+    throw new Failure(path.startsWith('link/') ? (response.status === 404 ? 'linkExpired' : 'linkConflict') : 'gone')
   if (!response.ok) throw new Failure(response.status >= 500 ? 'authOffline' : 'failed')
   if (!response.headers.get('content-type')?.includes('application/json')) throw new Failure('authOffline')
   return result.parse(await response.json())
@@ -140,6 +155,16 @@ export function takeSignInResult(): SignInResult | undefined {
   if (!match) return
   history.replaceState(history.state, '', location.pathname + location.search)
   return results.find((r) => r === match[1])
+}
+
+/**
+ * `#add-computer`, which the app opens to add itself (MC-510), read once and taken out of the address and history.
+ * It carries no code or token: the account server finds the computer by the network client that began it.
+ */
+export function takeAddComputer() {
+  if (location.hash !== '#add-computer') return false
+  history.replaceState(history.state, '', location.pathname + location.search)
+  return true
 }
 
 const counts = z.number().int().nonnegative()
@@ -223,6 +248,14 @@ async function activate(p: z.infer<typeof profile> & { status: 'active' }) {
     async confirm(code: string, host: Preview) {
       await authenticated('link/confirm', ok, { code, fingerprint: host.fingerprint }, account)
       await pin(account, host, host.fingerprint, true)
+    },
+    nearby: () => authenticated('link/nearby', nearby, {}, account),
+    /** Adds a computer from `nearby` whose pictures the person compared, and pins its key like a confirmed code. */
+    async claim(ticket: string, fingerprint: string) {
+      const host = await authenticated('link/claim', preview, { ticket, fingerprint }, account)
+      if (host.fingerprint !== fingerprint) throw new Failure('keyChanged')
+      await pin(account, host, host.fingerprint, true)
+      return host
     },
     revoke: (id: string) => authenticated('device/revoke', ok, { id }, account),
     unlink: (serverId: string) => authenticated('unlink', ok, { serverId }, account),

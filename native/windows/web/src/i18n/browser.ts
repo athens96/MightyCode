@@ -240,6 +240,24 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     updateReady: t('web.client.updateReady'),
     updateNow: t('web.client.updateNow'),
     updateHint: t('web.client.updateHint'),
+    // MC-510: the add-a-computer card. The app's button and the fallback use the app's own words.
+    addComputer: t('web.client.addComputer'),
+    stepStart: t('web.client.stepStart'),
+    stepStartHelp: t('web.client.stepStartHelp'),
+    appButton: t('settings.web.account'),
+    stepAdd: t('web.client.stepAdd'),
+    stepAllow: t('web.client.stepAllow'),
+    waitingRequest: t('web.client.waitingRequest'),
+    samePictures: t('web.client.samePictures'),
+    addThis: t('web.client.addThis'),
+    timeLeft: t('web.client.timeLeft'),
+    allowWait: t('web.client.allowWait'),
+    pictures: t('web.client.pictures'),
+    linkExpired: t('web.client.linkExpired'),
+    linkConflict: t('web.client.linkConflict'),
+    codeWay: t('settings.web.codeFallback'),
+    codeHelp: t('web.client.codeHelp'),
+    otherWays: t('settings.web.otherWays'),
   };
 }
 

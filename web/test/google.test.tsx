@@ -37,6 +37,8 @@ const active = (change: Partial<Account> = {}): Account => ({
   unlink: vi.fn(),
   remove: vi.fn(),
   proof: vi.fn(),
+  nearby: vi.fn(async () => ({ now: Date.now() / 1000, computers: [] })),
+  claim: vi.fn(),
   ...change,
 })
 async function open() {

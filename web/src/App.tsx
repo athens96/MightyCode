@@ -9,11 +9,19 @@ import { Failure, reason, type Computer, type Problem } from './protocol'
 import { openTunnel, parseInvitation, type Proof } from './relay'
 import { t, w } from './i18n'
 
-function Pair({ known, add }: { known: Computer[]; add: (host: Computer, proof: Proof) => void }) {
+function Pair({
+  summary,
+  known,
+  add,
+}: {
+  summary: string
+  known: () => Computer[]
+  add: (host: Computer, proof: Proof) => void
+}) {
   const [invalid, setInvalid] = useState<Problem>()
   return (
     <details>
-      <summary>{w('oneTime')}</summary>
+      <summary>{summary}</summary>
       <form
         className="stack"
         autoComplete="off"
@@ -23,7 +31,7 @@ function Pair({ known, add }: { known: Computer[]; add: (host: Computer, proof: 
           const values = new FormData(form)
           form.reset()
           try {
-            const { host, proof } = parseInvitation(String(values.get('details')), String(values.get('name')), known)
+            const { host, proof } = parseInvitation(String(values.get('details')), String(values.get('name')), known())
             setInvalid(undefined)
             add(host, proof)
           } catch (error) {
@@ -64,11 +72,27 @@ export function App() {
         return openTunnel({ host, events, signal, proof })
       }),
   )
-  const { account, panel } = useAccount(desk, () => {
-    proofs.clear()
-    desk.forget()
-    setHosts([])
-  })
+  // The one-time paste: under the add-a-computer card when signed in, on its own otherwise (MC-510).
+  const pair = (summary: string) => (
+    <Pair
+      summary={summary}
+      known={() => [...hosts, ...(current.current?.computers ?? [])]}
+      add={(host, proof) => {
+        proofs.set(host.serverId, proof)
+        setHosts((old) => [host, ...old.filter((c) => c.serverId !== host.serverId)])
+        void desk.select(host)
+      }}
+    />
+  )
+  const { account, panel } = useAccount(
+    desk,
+    () => {
+      proofs.clear()
+      desk.forget()
+      setHosts([])
+    },
+    pair,
+  )
   current.current = account
   const id = account?.admin ? account.account : undefined
   const admin = useMemo(() => id && administer(id), [id])
@@ -101,14 +125,7 @@ export function App() {
       start={
         <>
           {panel}
-          <Pair
-            known={[...hosts, ...(account?.computers ?? [])]}
-            add={(host, proof) => {
-              proofs.set(host.serverId, proof)
-              setHosts((old) => [host, ...old.filter((c) => c.serverId !== host.serverId)])
-              void desk.select(host)
-            }}
-          />
+          {!account && pair(w('oneTime'))}
           {hosts.map((host) => (
             <button className="plain" key={host.serverId} onClick={() => forget(host.serverId)}>
               {w('forgetTemporary')} · {host.name} · {host.serverId.slice(0, 6)}

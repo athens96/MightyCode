@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import {
   google,
   loadAccount,
   signIn,
   signOut,
+  takeAddComputer,
   takeSignInResult,
   type Account,
   type Preview,
@@ -13,7 +14,8 @@ import {
   Unauthorized,
 } from './account'
 import { type Desk } from './desk'
-import { date, w, type Word } from './i18n'
+import { CodeForm, Countdown, Pictures, useNearby } from './AddComputer'
+import { date, t, w, type Word } from './i18n'
 import { label, reason } from './protocol'
 
 type Confirm = { title: Word; item: string; run: () => Promise<unknown>; exit?: boolean }
@@ -26,7 +28,11 @@ const signInWords = {
   failed: 'signinFailed',
 } as const satisfies Record<Exclude<SignInResult, 'ok' | 'pending'>, Word>
 
-export function useAccount(desk: Desk, onClear: () => void) {
+/**
+ * The account panel. `other` draws the one-time paste form under a given title, inside the add-a-computer card
+ * for a signed-in account (MC-510).
+ */
+export function useAccount(desk: Desk, onClear: () => void, other: (summary: string) => ReactNode = () => null) {
   const [account, setAccount] = useState<Account | Standing>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState<ReturnType<typeof reason> | 'linkSlow'>()
@@ -34,6 +40,10 @@ export function useAccount(desk: Desk, onClear: () => void) {
   const [candidate, setCandidate] = useState<{ host: Preview; code: string }>()
   const [linked, setLinked] = useState<{ serverId: string; until: number }>()
   const [confirm, setConfirm] = useState<Confirm>()
+  // The add-a-computer card: open or closed by the person, or else open while the account has no computer (MC-510).
+  const [adding, setAdding] = useState<boolean>()
+  // A computer just linked from this page, to open once the profile lists it, so the app asks to allow this browser.
+  const [select, setSelect] = useState<string>()
   const channel = useRef<BroadcastChannel | null>(null)
   const generation = useRef(0)
 
@@ -46,6 +56,8 @@ export function useAccount(desk: Desk, onClear: () => void) {
     setError(undefined)
     setResult(undefined)
     setLinked(undefined)
+    setAdding(undefined)
+    setSelect(undefined)
     desk.disconnect()
     onClear()
   }
@@ -71,7 +83,10 @@ export function useAccount(desk: Desk, onClear: () => void) {
       if (current !== generation.current) return
       if (account && next.account !== account.account) clear()
       setAccount(next)
-      if (next.status === 'active' && next.computers.some((c) => c.serverId === linked?.serverId)) setLinked(undefined)
+      if (linked && next.status === 'active' && next.computers.some((c) => c.serverId === linked.serverId)) {
+        setLinked(undefined)
+        setSelect(linked.serverId)
+      }
     } catch (error) {
       if (initial && error instanceof Unauthorized) return
       throw error
@@ -81,6 +96,8 @@ export function useAccount(desk: Desk, onClear: () => void) {
     // Read before the profile loads, so the address bar and history lose `#signin=…` at once.
     const back = takeSignInResult()
     if (back) setResult(back)
+    // The app opened this page to add itself (MC-510).
+    if (takeAddComputer()) setAdding(true)
     void run(() => refresh(true))
     if (typeof BroadcastChannel !== 'undefined') {
       channel.current = new BroadcastChannel('mighty-account')
@@ -108,6 +125,24 @@ export function useAccount(desk: Desk, onClear: () => void) {
     }, 3000)
     return () => clearInterval(timer)
   }, [linked, busy, account, error, confirm, candidate])
+
+  // Open the computer that was just linked: the app then shows its dialog to allow this browser.
+  useEffect(() => {
+    if (!select || account?.status !== 'active') return
+    const host = account.computers.find((c) => c.serverId === select)
+    if (!host) return
+    setSelect(undefined)
+    setAdding(undefined)
+    void desk.select(host)
+  }, [select, account, desk])
+  const active = account?.status === 'active' ? account : undefined
+  const open = !!active && (!!linked || !!candidate || (adding ?? active.computers.length === 0))
+  const near = useNearby(active, open && !linked && !confirm, (failure) => {
+    if (failure instanceof Unauthorized) clear()
+  })
+  const now = Date.now() / 1000 + near.skew
+  const found = linked ? [] : near.list.filter((c) => c.expires > now)
+  const step = linked ? 3 : candidate || found.length > 0 ? 2 : 1
 
   // The passkey is only for accounts made before Google sign-in (MC-509).
   function login() {
@@ -141,6 +176,156 @@ export function useAccount(desk: Desk, onClear: () => void) {
     >
       {w('signOut')}
     </button>
+  )
+  const errorView = error && (
+    <small role="alert">
+      {w(error)} <code>account / {error}</code>
+    </small>
+  )
+  const stepClass = (n: number) => 'step ' + (n < step ? 'done' : n === step ? 'now' : 'later')
+  const card = active && (
+    <section className="addCard stack" aria-labelledby="add-computer-title">
+      <div className="row spread">
+        <h3 id="add-computer-title">{w('addComputer')}</h3>
+        <span className="row">
+          <span className="chip">{step} / 3</span>
+          {!linked && active.computers.length > 0 && (
+            <button
+              type="button"
+              className="plain iconBtn"
+              aria-label={t('common.close')}
+              title={t('common.close')}
+              onClick={() => {
+                setCandidate(undefined)
+                setAdding(false)
+              }}
+            >
+              <Icon name="x" size={16} />
+            </button>
+          )}
+        </span>
+      </div>
+      <ol className="steps">
+        <li className={stepClass(1)}>
+          <span className="n" aria-hidden="true">
+            {step > 1 ? '✓' : '1'}
+          </span>
+          <div className="stack">
+            <strong>{w('stepStart')}</strong>
+            {step === 1 && (
+              <>
+                <small>{w('stepStartHelp', { button: w('appButton') })}</small>
+                <span className="row pendingLine">
+                  <span className="dot running" />
+                  <small>{w('waitingRequest')}</small>
+                </span>
+              </>
+            )}
+          </div>
+        </li>
+        <li className={stepClass(2)}>
+          <span className="n" aria-hidden="true">
+            {step > 2 ? '✓' : '2'}
+          </span>
+          <div className="stack">
+            <strong>{w('stepAdd')}</strong>
+            {candidate ? (
+              <div className="stack candidate">
+                <strong>{label({ ...candidate.host, lastSeen: 0 })}</strong>
+                <Pictures fingerprint={candidate.host.fingerprint} />
+                <small>{w('match')}</small>
+                <code className="fingerprint">{candidate.host.fingerprint}</code>
+                <div className="actions">
+                  <button
+                    className="primary"
+                    onClick={() =>
+                      void run(async () => {
+                        const current = generation.current
+                        setCandidate(undefined)
+                        await active.confirm(candidate.code, candidate.host)
+                        if (current === generation.current)
+                          setLinked({ serverId: candidate.host.serverId, until: Date.now() + 30000 })
+                      })
+                    }
+                  >
+                    {w('confirmLink')}
+                  </button>
+                  <button onClick={() => setCandidate(undefined)}>{w('cancel')}</button>
+                </div>
+              </div>
+            ) : (
+              found.length > 0 && (
+                <>
+                  <small>{w('samePictures')}</small>
+                  <ul className="nearby">
+                    {found.map((c) => (
+                      <li key={c.ticket} className="stack">
+                        <span className="row spread">
+                          <strong>{c.name}</strong>
+                          <small>{c.platform === 'darwin' ? 'Mac' : 'Windows'}</small>
+                        </span>
+                        <Pictures fingerprint={c.fingerprint} />
+                        <code className="fingerprint">{c.fingerprint}</code>
+                        <span className="row spread">
+                          <Countdown expires={c.expires} skew={near.skew} />
+                          <button
+                            className="primary"
+                            aria-label={w('addThis') + ' · ' + c.name}
+                            onClick={() =>
+                              void run(async () => {
+                                const current = generation.current
+                                const host = await active.claim(c.ticket, c.fingerprint)
+                                if (current === generation.current)
+                                  setLinked({ serverId: host.serverId, until: Date.now() + 30000 })
+                              })
+                            }
+                          >
+                            {w('addThis')}
+                          </button>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )
+            )}
+          </div>
+        </li>
+        <li className={stepClass(3)}>
+          <span className="n" aria-hidden="true">
+            3
+          </span>
+          <div className="stack">
+            <strong>{w('stepAllow')}</strong>
+            {linked && (
+              <>
+                <span className="row pendingLine" role="status">
+                  <span className="dot running" />
+                  {w('allowWait')}
+                </span>
+                <small>{w('linked')}</small>
+              </>
+            )}
+          </div>
+        </li>
+      </ol>
+      {!linked && !candidate && (
+        <details className="codeWay">
+          <summary>{w('codeWay')}</summary>
+          <CodeForm
+            submit={(code) =>
+              void run(async () => {
+                const current = generation.current
+                const host = await active.inspect(code)
+                if (current === generation.current) setCandidate({ host, code })
+              })
+            }
+          />
+        </details>
+      )}
+      {errorView}
+      {other(w('otherWays') + ' · ' + w('oneTime'))}
+    </section>
   )
   const panel = (
     <fieldset disabled={busy} className="stack account">
@@ -226,63 +411,14 @@ export function useAccount(desk: Desk, onClear: () => void) {
             </div>
           ) : (
             <>
-              {candidate ? (
-                <div className="stack">
-                  <strong>{label({ ...candidate.host, lastSeen: 0 })}</strong>
-                  <p>{w('match')}</p>
-                  <code>{candidate.host.fingerprint}</code>
-                  <div className="actions">
-                    <button
-                      className="primary"
-                      onClick={() =>
-                        void run(async () => {
-                          const current = generation.current
-                          setCandidate(undefined)
-                          await account.confirm(candidate.code, candidate.host)
-                          if (current === generation.current)
-                            setLinked({ serverId: candidate.host.serverId, until: Date.now() + 30000 })
-                        })
-                      }
-                    >
-                      {w('confirmLink')}
-                    </button>
-                    <button onClick={() => setCandidate(undefined)}>{w('cancel')}</button>
-                  </div>
-                </div>
+              {open ? (
+                card
               ) : (
-                <form
-                  className="stack"
-                  autoComplete="off"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    const code = String(new FormData(e.currentTarget).get('code')).trim().toUpperCase()
-                    e.currentTarget.reset()
-                    void run(async () => {
-                      const current = generation.current
-                      const host = await account.inspect(code)
-                      if (current === generation.current) setCandidate({ host, code })
-                    })
-                  }}
-                >
-                  <label>
-                    {w('code')}
-                    <input
-                      name="code"
-                      required
-                      autoComplete="off"
-                      spellCheck={false}
-                      type="password"
-                      minLength={12}
-                      maxLength={12}
-                      pattern="[0-9A-Fa-f]{12}"
-                    />
-                  </label>
-                  <button type="submit" className="primary">
-                    {w('inspect')}
-                  </button>
-                </form>
+                <button onClick={() => setAdding(true)}>
+                  <Icon name="plus" size={16} />
+                  {w('addComputer')}
+                </button>
               )}
-              {linked && <small role="status">{w('linked')}</small>}
               <details>
                 <summary>
                   {w('devices')} · {w('account')}
@@ -341,11 +477,7 @@ export function useAccount(desk: Desk, onClear: () => void) {
         </>
       )}
       {busy && <small role="status">{w('loading')}</small>}
-      {error && (
-        <small role="alert">
-          {w(error)} <code>account / {error}</code>
-        </small>
-      )}
+      {(!open || confirm) && errorView}
     </fieldset>
   )
   return { account: account?.status === 'active' ? account : undefined, panel }

@@ -94,6 +94,8 @@ export type Problem =
   | 'googleOff'
   | 'protectedAccount'
   | 'badRequest'
+  | 'linkExpired'
+  | 'linkConflict'
 export class Failure extends Error {
   constructor(
     readonly reason: Problem,

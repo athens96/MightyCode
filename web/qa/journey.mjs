@@ -84,6 +84,8 @@ try {
   await until('login', () => text().includes(label('account')))
   for (const [index, suffix] of ['', '-pc'].entries()) {
     const request = await command('begin' + suffix)
+    // MC-510: the add-a-computer card is open while the account has no computer; open it for the second one.
+    if (index === 1) await press('addComputer')
     const field = await until('pair code', () => find('input[name=code]:enabled'))
     await user.type(field, request.code)
     await press('inspect')
@@ -94,8 +96,12 @@ try {
     assert.equal((await command('poll' + suffix)).linked, true)
     if (index === 1) await press('refresh')
     await until('computer appears', () => find('option[value="' + machines[index].invitation.serverId + '"]'))
-    assert.deepEqual(opened, [])
+    // The page opens the computer it just linked, so the app asks to allow this browser (MC-510).
+    await until('linked computer opens', () => opened.length === index + 1)
+    assert.equal(opened[index], machines[index].invitation.platform)
+    await user.click(await until('disconnect', () => find('button[aria-label="' + label('disconnect') + '"]')))
   }
+  opened.length = 0
   // A computer reopens the screen it left with its unsent draft (MC-501); neither shows on the other one.
   const select = async (index, expected, kept = '') => {
     const { serverId } = machines[index].invitation
