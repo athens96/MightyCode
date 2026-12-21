@@ -1,5 +1,5 @@
-//! Discoverable, user-verified credentials. Existing user handles are 32
-//! bytes, so use WebauthnCore's byte API instead of changing them to UUIDs.
+//! Discoverable credentials with mandatory user verification. Preserve
+//! SimpleWebAuthn's 32-byte user handles and raw COSE public keys.
 mod browser;
 #[cfg(test)]
 mod tests;
@@ -10,19 +10,17 @@ use crate::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use indexmap::IndexMap;
+use passkey_auth::{
+    Attachment, AuthenticationState, CosePublicKey, CredentialId, PasskeyCredential,
+    RegistrationState, Webauthn,
+};
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
-use serde_json::Value;
-use std::time::Duration;
+use serde_json::{json, Value};
 use url::Url;
-use webauthn_rs_core::{
-    internals::AuthenticatorData,
-    proto::{
-        AttestationConveyancePreference, Authentication, AuthenticationState, COSEAlgorithm,
-        COSEKey, Credential, CredentialV3, Registration, RegistrationState, UserVerificationPolicy,
-    },
-    WebauthnCore,
-};
+
+// Match the old Node registration options, including the two optional key types.
+const ALGORITHMS: [i64; 5] = [-48, -35, -8, -7, -257];
 
 const BAD_INPUT: Error = Error::Status(400);
 const DENIED: Error = Error::Status(401);
@@ -46,7 +44,7 @@ struct Flow {
 }
 
 pub struct Passkeys {
-    core: WebauthnCore,
+    core: Webauthn,
     flows: IndexMap<String, Flow>,
 }
 
@@ -66,14 +64,13 @@ impl Passkeys {
         {
             return Err(Error::Internal);
         }
-        let core = WebauthnCore::new_unsafe_experts_only(
-            "Mighty Code",
-            rp_id,
-            vec![url.clone()],
-            Duration::from_secs(60),
-            Some(false), // exact origin, no subdomains
-            Some(false), // exact port
-        );
+        let core = Webauthn::new(rp_id, "Mighty Code", origin)
+            .authenticator_attachment(Attachment::Any)
+            .require_user_verification(true)
+            .require_user_handle(true)
+            .strict_base64(true)
+            .allow_es384(true)
+            .allow_ml_dsa(true);
         Ok(Self {
             core,
             flows: IndexMap::new(),
@@ -123,26 +120,14 @@ impl Passkeys {
         input: Value,
         client: &str,
     ) -> Result<(String, Value)> {
-        if matches!(path, "login/options" | "register/options")
-            && !input.as_object().is_some_and(|v| v.is_empty())
-        {
+        let fields = input.as_object().ok_or(BAD_INPUT)?;
+        if matches!(path, "login/options" | "register/options") && !fields.is_empty() {
             return Err(BAD_INPUT);
         }
         let (account, recovery_hash) = match path {
             "login/options" => {
-                let builder = self
-                    .core
-                    .new_challenge_authenticate_builder(
-                        vec![],
-                        Some(UserVerificationPolicy::Required),
-                    )
-                    .map_err(|_| Error::Internal)?;
-                let (request, state) = self
-                    .core
-                    .generate_challenge_authenticate(builder)
-                    .map_err(|_| Error::Internal)?;
-                let options =
-                    serde_json::to_value(request.public_key).map_err(|_| Error::Internal)?;
+                let (request, state) = self.core.start_authentication(&[]);
+                let options = serde_json::to_value(request).map_err(|_| Error::Internal)?;
                 return Ok((
                     self.issue(Challenge::Login(state), client, store.now()),
                     options,
@@ -169,24 +154,20 @@ impl Passkeys {
         };
         let handle = B64.decode(&account).map_err(|_| DENIED)?;
         let name = format!("Mighty Code {}", &account[..8]);
-        let builder = self
-            .core
-            .new_challenge_register_builder(&handle, &name, &name)
-            .map_err(|_| Error::Internal)?
-            .attestation(AttestationConveyancePreference::None)
-            .credential_algorithms(vec![
-                COSEAlgorithm::EDDSA,
-                COSEAlgorithm::ES256,
-                COSEAlgorithm::RS256,
-            ])
-            .require_resident_key(true)
-            .user_verification_policy(UserVerificationPolicy::Required)
-            .reject_synchronised_authenticators(false);
-        let (request, state) = self
-            .core
-            .generate_challenge_register(builder)
-            .map_err(|_| Error::Internal)?;
-        let options = serde_json::to_value(request.public_key).map_err(|_| Error::Internal)?;
+        let (mut request, state) = self.core.start_registration(&handle, &name, "", &[]);
+        request.authenticator_selection.resident_key = Some("required");
+        request
+            .pub_key_cred_params
+            .retain(|p| ALGORITHMS.contains(&p.alg));
+        request
+            .pub_key_cred_params
+            .sort_by_key(|p| ALGORITHMS.iter().position(|alg| *alg == p.alg));
+        let mut options = serde_json::to_value(request).map_err(|_| Error::Internal)?;
+        // Keep the browser's SimpleWebAuthn option shape even for empty lists.
+        options["authenticatorSelection"]["requireResidentKey"] = Value::Bool(true);
+        options["excludeCredentials"] = json!([]);
+        options["extensions"] = json!({"credProps":true});
+        options["hints"] = json!([]);
         let challenge = Challenge::Register {
             state,
             account,
@@ -212,13 +193,23 @@ impl Passkeys {
         let response = browser::registration(input)?;
         let credential = self
             .core
-            .register_credential(&response, &state, None)
+            .finish_registration(&state, &response)
             .map_err(|_| DENIED)?;
-        if !credential.user_verified || credential.cred_id.as_slice() != response.raw_id.as_slice()
-        {
+        if credential.id.to_b64url() != response.id {
             return Err(DENIED);
         }
-        let key = stored_key(response.response.attestation_object.as_slice())?;
+        let key = credential.public_key_cose.as_bytes();
+        // The library can also accept the larger ML-DSA variants, which the
+        // old service does not advertise. Keep the accepted list identical.
+        let fields: std::collections::BTreeMap<i64, serde_cbor_2::Value> =
+            serde_cbor_2::from_slice(key).map_err(|_| DENIED)?;
+        let Some(serde_cbor_2::Value::Integer(alg)) = fields.get(&3) else {
+            return Err(DENIED);
+        };
+        if !ALGORITHMS.contains(&i64::try_from(*alg).map_err(|_| DENIED)?) {
+            return Err(DENIED);
+        }
+        let key = B64.encode(key);
         let id = response.id;
         let recovery = random(24);
         let tokens = store.transaction(|| {
@@ -259,7 +250,7 @@ impl Passkeys {
     }
 
     pub fn login(&mut self, store: &Store, ticket: &str, input: Value) -> Result<Tokens> {
-        let Challenge::Login(mut state) = self.take(ticket, store.now())? else {
+        let Challenge::Login(state) = self.take(ticket, store.now())? else {
             return Err(DENIED);
         };
         let response = browser::assertion(input)?;
@@ -272,8 +263,8 @@ impl Passkeys {
             )
             .optional()?
             .ok_or(DENIED)?;
-        let handle = response.response.user_handle.as_ref().ok_or(DENIED)?;
-        if !valid_id(&account) || B64.encode(handle) != account {
+        let handle = response.user_handle.as_deref().ok_or(DENIED)?;
+        if !valid_id(&account) || handle != account {
             return Err(DENIED);
         }
         if store.db.query_row(
@@ -283,36 +274,22 @@ impl Passkeys {
         )? {
             return Err(Error::Status(403));
         }
-        let bytes = B64.decode(key).map_err(|_| DENIED)?;
-        let key: serde_cbor_2::Value = serde_cbor_2::from_slice(&bytes).map_err(|_| DENIED)?;
-        let mut credential: Credential = CredentialV3 {
-            cred_id: response.raw_id.to_vec(),
-            cred: COSEKey::try_from(&key).map_err(|_| DENIED)?,
+        let credential = PasskeyCredential::new(
+            CredentialId::from_b64url(&response.id).map_err(|_| DENIED)?,
+            CosePublicKey(B64.decode(key).map_err(|_| DENIED)?),
             counter,
-            verified: true,
-            registration_policy: UserVerificationPolicy::Required,
-        }
-        .into();
-        // Old rows do not record backup eligibility. Support both device-bound
-        // and synced keys. authenticate_credential verifies these flags as
-        // part of the signed authenticator data before we issue any session.
-        credential.backup_eligible = AuthenticatorData::<Authentication>::try_from(
-            response.response.authenticator_data.as_slice(),
-        )
-        .map_err(|_| DENIED)?
-        .backup_eligible;
-        state.set_allowed_credentials(vec![credential]);
+        );
         let checked = self
             .core
-            .authenticate_credential(&response, &state)
+            .finish_authentication(&state, &response, &credential)
             .map_err(|_| DENIED)?;
-        if !checked.user_verified() {
+        if !checked.user_verified {
             return Err(DENIED);
         }
         store.transaction(|| {
             let changed = store.db.execute(
                 "UPDATE accounts SET counter=? WHERE id=? AND passkey=? AND counter=?",
-                params![checked.counter(), account, response.id, counter],
+                params![checked.new_counter, account, response.id, counter],
             )?;
             if changed != 1 {
                 return Err(DENIED);
@@ -320,18 +297,4 @@ impl Passkeys {
             store.start(&account)
         })
     }
-}
-
-// Persist the same base64url COSE_Key as SimpleWebAuthn, so rollback does
-// not require rewriting any credentials. Only called after verification.
-fn stored_key(attestation: &[u8]) -> Result<String> {
-    #[derive(Deserialize)]
-    struct Attestation<'a> {
-        #[serde(rename = "authData")]
-        auth_data: &'a [u8],
-    }
-    let att: Attestation = serde_cbor_2::from_slice(attestation).map_err(|_| DENIED)?;
-    let data = AuthenticatorData::<Registration>::try_from(att.auth_data).map_err(|_| DENIED)?;
-    let key = data.acd.ok_or(DENIED)?.credential_pk;
-    Ok(B64.encode(serde_cbor_2::to_vec(&key).map_err(|_| Error::Internal)?))
 }

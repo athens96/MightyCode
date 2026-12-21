@@ -16,19 +16,38 @@ use std::collections::BTreeMap;
 const ORIGIN: &str = "https://studio.example.test";
 const RP: &str = "studio.example.test";
 
-// The same wire format as the original service's test/passkey.ts. Build
-// COSE keys independently of WebauthnCore, and sign real authenticator data.
+// Same wire format as the original service's test/passkey.ts. Construct
+// COSE keys independently and sign real authenticator data.
+type Sign = Box<dyn Fn(&[u8]) -> Vec<u8>>;
+
 struct Authenticator {
-    key: PKey<Private>,
+    sign: Sign,
     cose: Vec<u8>,
     id: String,
 }
 
+fn signer(key: PKey<Private>, digest: MessageDigest) -> Sign {
+    Box::new(move |data| {
+        let mut signer = if key.id() == Id::ED25519 {
+            Signer::new_without_digest(&key)
+        } else {
+            Signer::new(digest, &key)
+        }
+        .unwrap();
+        signer.sign_oneshot_to_vec(data).unwrap()
+    })
+}
+
 impl Authenticator {
-    fn new(algorithm: COSEAlgorithm) -> Self {
-        let (key, fields) = match algorithm {
-            COSEAlgorithm::ES256 => {
-                let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    fn new(algorithm: i64) -> Self {
+        let (sign, mut fields) = match algorithm {
+            -7 | -35 => {
+                let (nid, curve, len, hash) = if algorithm == -7 {
+                    (Nid::X9_62_PRIME256V1, 1, 32, MessageDigest::sha256())
+                } else {
+                    (Nid::SECP384R1, 2, 48, MessageDigest::sha384())
+                };
+                let group = EcGroup::from_curve_name(nid).unwrap();
                 let key = EcKey::generate(&group).unwrap();
                 let data = key
                     .public_key()
@@ -39,44 +58,48 @@ impl Authenticator {
                     )
                     .unwrap();
                 (
-                    PKey::from_ec_key(key).unwrap(),
+                    signer(PKey::from_ec_key(key).unwrap(), hash),
                     vec![
                         (1, Integer(2)),
-                        (3, Integer(-7)),
-                        (-1, Integer(1)),
-                        (-2, Bytes(data[1..33].to_vec())),
-                        (-3, Bytes(data[33..].to_vec())),
+                        (-1, Integer(curve)),
+                        (-2, Bytes(data[1..=len].to_vec())),
+                        (-3, Bytes(data[1 + len..].to_vec())),
                     ],
                 )
             }
-            COSEAlgorithm::EDDSA => {
+            -8 => {
                 let key = PKey::generate_ed25519().unwrap();
                 let public = key.raw_public_key().unwrap();
                 (
-                    key,
-                    vec![
-                        (1, Integer(1)),
-                        (3, Integer(-8)),
-                        (-1, Integer(6)),
-                        (-2, Bytes(public)),
-                    ],
+                    signer(key, MessageDigest::null()),
+                    vec![(1, Integer(1)), (-1, Integer(6)), (-2, Bytes(public))],
                 )
             }
-            COSEAlgorithm::RS256 => {
+            -257 => {
                 let key = Rsa::generate(2048).unwrap();
                 let fields = vec![
                     (1, Integer(3)),
-                    (3, Integer(-257)),
                     (-1, Bytes(key.n().to_vec())),
                     (-2, Bytes(key.e().to_vec())),
                 ];
-                (PKey::from_rsa(key).unwrap(), fields)
+                (
+                    signer(PKey::from_rsa(key).unwrap(), MessageDigest::sha256()),
+                    fields,
+                )
+            }
+            -48 => {
+                use ml_dsa::{Keypair, MlDsa44, Signer, SigningKey};
+                let key = SigningKey::<MlDsa44>::from_seed(&rand::random::<[u8; 32]>().into());
+                let public = key.verifying_key().encode().to_vec();
+                let sign: Sign = Box::new(move |data| key.sign(data).encode().to_vec());
+                (sign, vec![(1, Integer(7)), (-1, Bytes(public))])
             }
             _ => panic!("unexpected algorithm"),
         };
+        fields.push((3, Integer(algorithm.into())));
         let cose = Map(fields.into_iter().map(|(k, v)| (Integer(k), v)).collect());
         Self {
-            key,
+            sign,
             cose: serde_cbor_2::to_vec(&cose).unwrap(),
             id: random(32),
         }
@@ -130,13 +153,7 @@ impl Authenticator {
         auth.extend(counter.to_be_bytes());
         let mut data = auth.clone();
         data.extend(Sha256::digest(&client));
-        let mut signer = if self.key.id() == Id::ED25519 {
-            Signer::new_without_digest(&self.key)
-        } else {
-            Signer::new(MessageDigest::sha256(), &self.key)
-        }
-        .unwrap();
-        let signature = signer.sign_oneshot_to_vec(&data).unwrap();
+        let signature = (self.sign)(&data);
         json!({
             "id":self.id, "rawId":self.id, "type":"public-key", "clientExtensionResults":{},
             "response":{
@@ -182,7 +199,7 @@ fn begin_login(db: &Store, keys: &mut Passkeys) -> (String, Value) {
 #[test]
 fn registration_preserves_cose_and_login_advances_the_counter_once() {
     let (db, mut keys) = setup();
-    let auth = Authenticator::new(COSEAlgorithm::ES256);
+    let auth = Authenticator::new(-7);
     let (account, _, code) = signup(&db, &mut keys, &auth);
     let (key, hash): (String, String) = db
         .db
@@ -217,13 +234,42 @@ fn registration_preserves_cose_and_login_advances_the_counter_once() {
 }
 
 #[test]
+fn advertises_and_registers_the_original_servers_credential_types() {
+    let (db, mut keys) = setup();
+    let (_, options) = keys
+        .begin(&db, "register/options", json!({}), "owner")
+        .unwrap();
+    assert_eq!(
+        options["authenticatorSelection"]["requireResidentKey"],
+        true
+    );
+    assert_eq!(options["attestation"], "none");
+    assert_eq!(options["user"]["displayName"], "");
+    assert_eq!(options["excludeCredentials"], json!([]));
+    assert_eq!(options["extensions"], json!({"credProps":true}));
+    assert_eq!(options["hints"], json!([]));
+    let algs: Vec<_> = options["pubKeyCredParams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["alg"].as_i64().unwrap())
+        .collect();
+    assert_eq!(algs, [-48, -35, -8, -7, -257]);
+    for algorithm in algs {
+        let auth = Authenticator::new(algorithm);
+        let (account, _, _) = signup(&db, &mut keys, &auth);
+        let (ticket, options) = begin_login(&db, &mut keys);
+        let signed = keys
+            .login(&db, &ticket, auth.login(&options, &account, 1))
+            .unwrap();
+        assert_eq!(db.authenticate(&signed.access).unwrap().account, account);
+    }
+}
+
+#[test]
 fn existing_keys_including_synced_passkeys_need_no_re_registration() {
     let (db, mut keys) = setup();
-    for algorithm in [
-        COSEAlgorithm::ES256,
-        COSEAlgorithm::EDDSA,
-        COSEAlgorithm::RS256,
-    ] {
+    for algorithm in ALGORITHMS {
         let auth = Authenticator::new(algorithm);
         let account = random(32);
         db.db
@@ -244,10 +290,9 @@ fn existing_keys_including_synced_passkeys_need_no_re_registration() {
 #[test]
 fn recovery_replaces_one_key_and_revokes_only_that_accounts_old_access() {
     let (db, mut keys) = setup();
-    let original = Authenticator::new(COSEAlgorithm::ES256);
+    let original = Authenticator::new(-7);
     let (owner, old_tokens, code) = signup(&db, &mut keys, &original);
-    let (other, other_tokens, _) =
-        signup(&db, &mut keys, &Authenticator::new(COSEAlgorithm::ES256));
+    let (other, other_tokens, _) = signup(&db, &mut keys, &Authenticator::new(-7));
     for account in [&owner, &other] {
         db.db
             .execute(
@@ -266,14 +311,14 @@ fn recovery_replaces_one_key_and_revokes_only_that_accounts_old_access() {
     let (ticket, options) = begin(&mut keys).unwrap();
     let (concurrent, pending) = begin(&mut keys).unwrap();
     assert_eq!(options["user"]["id"], owner);
-    let replacement = Authenticator::new(COSEAlgorithm::ES256);
+    let replacement = Authenticator::new(-7);
     let (tokens, next_code) = keys
         .register(&db, &ticket, replacement.registration(&options))
         .unwrap();
     assert_ne!(code, next_code);
     assert_eq!(db.authenticate(&tokens.access).unwrap().account, owner);
     assert!(matches!(begin(&mut keys), Err(DENIED)));
-    let stale = Authenticator::new(COSEAlgorithm::ES256);
+    let stale = Authenticator::new(-7);
     assert!(matches!(
         keys.register(&db, &concurrent, stale.registration(&pending)),
         Err(DENIED)
@@ -310,7 +355,7 @@ fn recovery_replaces_one_key_and_revokes_only_that_accounts_old_access() {
 #[test]
 fn rejects_wrong_origin_rp_flags_signature_owner_challenge_and_google_only_accounts() {
     let (db, mut keys) = setup();
-    let auth = Authenticator::new(COSEAlgorithm::ES256);
+    let auth = Authenticator::new(-7);
     let (account, _, _) = signup(&db, &mut keys, &auth);
     for (flags, origin, rp) in [
         (0x01, ORIGIN, RP), // missing user verification
@@ -358,6 +403,7 @@ fn rejects_wrong_origin_rp_flags_signature_owner_challenge_and_google_only_accou
 fn validates_request_shapes_and_registration_origin_and_binds_the_credential_id() {
     let (db, mut keys) = setup();
     for (path, input) in [
+        ("recover/options", json!([random(24)])),
         ("recover/options", json!({"code":random(32)})),
         ("recover/options", json!({"code":random(24),"id":"extra"})),
         ("register/options", json!({"id":"extra"})),
@@ -368,11 +414,31 @@ fn validates_request_shapes_and_registration_origin_and_binds_the_credential_id(
             Err(BAD_INPUT)
         ));
     }
-    let auth = Authenticator::new(COSEAlgorithm::ES256);
+    let auth = Authenticator::new(-7);
     let begin = |keys: &mut Passkeys| {
         keys.begin(&db, "register/options", json!({}), "owner")
             .unwrap()
     };
+    let (ticket, _) = begin(&mut keys);
+    assert!(matches!(
+        keys.register(
+            &db,
+            &ticket,
+            json!([auth.id, auth.id, "public-key", "platform", {}, {}])
+        ),
+        Err(BAD_INPUT)
+    ));
+    let (ticket, options) = begin(&mut keys);
+    let mut response = auth.registration(&options);
+    response["response"] = json!(["abc", "abc", [], null, null, null]);
+    assert!(matches!(
+        keys.register(&db, &ticket, response),
+        Err(BAD_INPUT)
+    ));
+    let (ticket, options) = begin_login(&db, &mut keys);
+    let mut response = auth.login(&options, &random(32), 1);
+    response["response"] = json!(["abc", "abc", "abc", random(32)]);
+    assert!(matches!(keys.login(&db, &ticket, response), Err(BAD_INPUT)));
     let (ticket, options) = begin(&mut keys);
     let mut response = auth.registration(&options);
     response["response"]["unknown"] = json!("unexpected");
@@ -406,7 +472,7 @@ fn tickets_expire_and_one_busy_client_cannot_evict_others() {
     let now = Arc::clone(&clock);
     let db = Store::with_clock(":memory:", move || now.load(Ordering::Relaxed)).unwrap();
     let mut keys = Passkeys::new(ORIGIN).unwrap();
-    let auth = Authenticator::new(COSEAlgorithm::ES256);
+    let auth = Authenticator::new(-7);
     let (account, _, _) = signup(&db, &mut keys, &auth);
     let (mine, options) = begin_login(&db, &mut keys);
     for _ in 0..150 {
