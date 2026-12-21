@@ -10,11 +10,16 @@ pub(super) use loops::loop_list;
 
 /// While the host signals nothing, a browser's state is still read this often: a bot, loop or approval can change without a run event.
 const QUIET_PASS: Duration = Duration::from_secs(5);
+/// MC-514: while the browser's tab is hidden (it says so in a `visibility` frame), its state is looked at only this often.
+const HIDDEN_PASS: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct Watch {
     seen: u64,
     at: Option<std::time::Instant>,
+    hidden: bool,
+    // The last look while hidden, or the last before the tab was hidden.
+    looked: Option<std::time::Instant>,
 }
 
 #[derive(Clone)]
@@ -139,12 +144,24 @@ impl WebRouter {
         Ok(intent)
     }
 
+    /// The browser's tab was hidden or shown. Hidden, [`Self::observe`] looks at most every [`HIDDEN_PASS`]; shown, at once again.
+    pub fn set_hidden(&self, hidden: bool) {
+        self.watch.lock().unwrap_or_else(|p| p.into_inner()).hidden = hidden;
+    }
+
     /// A scoped state revision, never another device's session id or revision. A full pass (every pane's summary, the bots and
     /// the loops) runs when the host's router saw something move, after this connection's own action, or every [`QUIET_PASS`];
-    /// every time while the host's router sees only some workspaces.
+    /// every time while the host's router sees only some workspaces. A hidden tab's connection looks only every [`HIDDEN_PASS`].
     pub fn observe(&self) -> Option<i64> {
         if !self.scope.read {
             return None;
+        }
+        {
+            let mut watch = self.watch.lock().unwrap_or_else(|p| p.into_inner());
+            if watch.hidden && watch.looked.is_some_and(|at| at.elapsed() < HIDDEN_PASS) {
+                return None;
+            }
+            watch.looked = Some(std::time::Instant::now());
         }
         // The host's own pass is cheap unless its change hook marked something since the last one (its tick may have run it).
         let _ = self.source.observe();

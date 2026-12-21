@@ -35,6 +35,13 @@ impl Connection {
         lock(&self.web).is_some()
     }
 
+    /// MC-514: a browser's `{"type":"visibility","hidden":…}` frame. Its state is looked at less often while its tab is hidden.
+    pub(super) fn web_visibility(&self, hidden: bool) {
+        if let Some(peer) = lock(&self.web).as_ref() {
+            peer.router.set_hidden(hidden);
+        }
+    }
+
     pub(crate) fn web_revoked(&self) -> bool {
         lock(&self.web).as_ref().is_some_and(|p| !p.valid())
     }

@@ -472,6 +472,10 @@ impl Connection {
                 self.send(br#"{"type":"pong"}"#.to_vec()).await;
                 continue;
             }
+            if text("type").as_deref() == Some("visibility") {
+                self.web_visibility(root.get("hidden").is_some_and(|raw| raw.get() == "true"));
+                continue;
+            }
             // Screen share's signals (`screen-*`) are dropped while it is off (`screen::ENABLED`), and any other typed frame ignored.
             if root.contains_key("type") {
                 continue;
