@@ -13,6 +13,7 @@ scripts/deploy-web.sh setup      # 처음 한 번 (여러 번 실행해도 안�
 scripts/deploy-web.sh            # 업데이트: 웹 빌드 → 업로드 → DB 백업 → 재시작 → verify.mjs
 scripts/deploy-web.sh status     # 서비스·백업 타이머·빌드 번호·/healthz
 scripts/deploy-web.sh rollback   # 직전 빌드와 맞바꾼다 (DB는 그대로, 먼저 백업)
+scripts/deploy-web.sh site       # 이 사이트의 nginx 파일만 최신으로 고친다 (여러 번 실행해도 안전)
 scripts/deploy-web.sh google FILE      # 구글 OAuth 클라이언트 JSON을 서버에 넣고 재시작
 scripts/deploy-web.sh admins EMAIL...  # 관리자 이메일 목록을 바꾸고 재시작 (인자 없으면 지금 목록)
 ```
@@ -23,14 +24,19 @@ scripts/deploy-web.sh admins EMAIL...  # 관리자 이메일 목록을 바꾸고
 2. Google Cloud Console → API 및 서비스 → OAuth 동의 화면(외부, 범위 `openid`·`email`·`profile`)을 만들고, 사용자 인증 정보 → OAuth 클라이언트 ID → **웹 애플리케이션**을 만든다. 승인된 JavaScript 원본 `https://mightycode.duckdns.org`, 승인된 리디렉션 URI `https://mightycode.duckdns.org/api/google/callback`. JSON을 내려받는다.
 3. `scripts/deploy-web.sh google ~/Downloads/client_secret_….json` — 이 맥에서 형식과 리디렉션 URI를 먼저 확인한다(파일 내용은 출력하지 않는다). 서버의 `data/google-oauth.json`(600)에 넣고 재시작한 뒤 `google sign-in on` 줄을 보인다. 파일은 저장소에 넣지 않는다.
 4. `scripts/deploy-web.sh admins owner@example.com` — 관리자 이메일은 서버의 `data/admins`에만 둔다.
-5. 예전 패스키 계정의 주인은 패스키로 로그인해 구글을 연결한다. 관리자 이메일의 구글 계정이면 그 계정이 관리자가 된다.
+5. 예전 패스키 계정의 주인은 패스키로 로그인해 5분 안에 구글을 연결한다. 관리자 이메일의 구글 계정이면 그 계정이 관리자가 된다.
+
+관리자는 목록의 이메일로 **처음 로그인한 구글 계정**(`sub`)에 묶인다 (MC-512). 서버의 `admins` 표에 남고, 같은 이메일을 보이는 다른 구글 계정(주소를 다시 배정받은 사람 등)은 관리자가 아니다. 이 묶음이 생기기 전부터 그 이메일로 로그인한 구글 계정이 꼭 하나 있으면 서버가 시작할 때 그 계정에 묶는다. 관리자가 구글 계정을 바꿔야 하면 서버에서 서비스를 멈추고 묶음을 지운 뒤(`sudo -u mighty-code /opt/mighty-code/node/bin/node -e "new (require('node:sqlite').DatabaseSync)('/opt/mighty-code/data/account.sqlite').exec(\"DELETE FROM admins WHERE email='admin@example.com'\")"`) 다시 시작해 새 계정으로 먼저 로그인한다. 목록에서 이메일을 빼도 묶음은 남는다.
 
 파일이 없으면 구글 로그인이 꺼진 채로 돈다(`google sign-in off`). 새 가입은 기본으로 관리자 허락을 기다리고, 관리 화면에서 바꿀 수 있다.
 
 - 접속 정보는 `auth/deploy/vm/.env.deploy`(`DEPLOY_HOST`, `DEPLOY_KEY`, git 제외)에 두고, 없으면 `~/MightyTrade/deploy/.env.deploy`의 두 값만 읽는다. 이 맥의 공인 IP가 VM 보안 목록의 SSH 허용에 있어야 한다.
 - `setup`은 nginx·certbot을 설치하고, Node 24(nodejs.org 공식 tarball, SHA-256 확인)를 `/opt/mighty-code/node`에 둔다. 시스템 node와 다른 앱은 건드리지 않는다. 서비스 전용 사용자 `mighty-code`를 만들고 `data/`·`backups/`(700)만 그 사용자에게 준다.
 - 서명 키 `data/signing.pem`(P-256)은 처음에만 VM에서 만든다. DB가 있는데 키가 없으면 새 키로 덮지 않고 멈춘다. 키는 저장소·로그·백업 폴더에 넣지 않는다.
-- nginx 사이트 파일은 처음에만 놓는다(이후 certbot이 고친 파일을 유지). 보안 헤더와 `X-Mighty-Build`는 `/etc/nginx/snippets/mighty-code-web.conf`에 있고 업데이트마다 다시 쓴다. 헤더와 경로 규칙은 Docker 배포의 Caddyfile과 같고, `verify.mjs`가 같은 기준으로 검사한다.
+- nginx 사이트 파일은 처음에만 놓는다(이후 certbot이 고친 파일을 유지). 보안 헤더, `X-Mighty-Build`, 압축(gzip: JS·CSS·SVG·텍스트. API JSON은 작고 비밀을 담아 BREACH를 피하려고 압축하지 않는다)은 `/etc/nginx/snippets/mighty-code-web.conf`에 있고 업데이트마다 다시 쓴다. 압축은 VM을 함께 쓰는 다른 사이트에 닿지 않도록 `http{}`가 아니라 이 조각에 둔다. 헤더와 경로 규칙은 Docker 배포의 Caddyfile과 같고, `verify.mjs`가 같은 기준으로 검사한다.
+- 사이트 파일이 처음 뒤에 바뀐 내용은 `scripts/deploy-web.sh site`(`setup`도 끝에 실행)가 `auth/deploy/vm/nginx-site-patch.py`로 이 사이트 파일 하나에만 넣는다. 다른 사이트 파일과 `nginx.conf`는 건드리지 않고, 이미 들어 있으면 바꾸지 않으며, `nginx -t`가 실패하면 원래 파일로 되돌린다. 지금 넣는 것 (MC-512): certbot이 만든 80번 리디렉션 server까지 모든 server에 `server_tokens off`(응답에 nginx 버전을 보이지 않음), 32KB를 넘는 요청 본문에 nginx의 HTML 대신 계정 서버와 같은 JSON `{"error":413}`.
+- `verify.mjs`는 80번 리디렉션의 버전 숨김, JS·CSS 압축, 패스키 가입이 닫힌 것(`register/options` 404), JSON 413, 그리고 마지막으로 `X-Real-IP`·`X-Forwarded-For`를 속여도 로그인 횟수 제한(1분 20번)을 벗어나지 못하는 것을 확인한다. 마지막 검사는 이 맥의 로그인 횟수를 1분 동안 다 쓰므로, 그동안 이 맥에서 `verify`를 다시 돌리거나 패스키로 로그인하면 429가 난다.
+- 구글 로그인 중인 흐름은 서버가 시작할 때 만든 키로 봉인한 쿠키에 담기므로, 업데이트·되돌리기·재시작 때 구글에 가 있던 로그인은 실패하고 다시 하면 된다. 세션은 회전해도 마지막 로그인에서 90일이 지나면 끝난다. 거절된 요청(401·429)은 하나씩 기록하지 않고 메모리에서 세어 1분마다 종류별 한 줄로 `refusals` 표에 쓴다 (MC-512).
 - 계정 서버는 `MC_TRUST_PROXY=1`, `HOST=127.0.0.1`로 돈다. nginx가 `X-Real-IP`를 실제 접속 주소로 덮어쓰므로, 외부에서 계정 서버에 직접 닿거나 주소를 속일 수 없다.
 - 백업은 `mighty-code-backup.timer`가 매일 04:30(UTC)에 스냅샷 API로 만들고 7일 뒤 지운다. 업데이트와 되돌리기 직전에도 하나씩 만든다. 복원은 아래 3절과 같다.
 - 업데이트는 커밋된 소스만 올린다. 빌드 번호는 커밋 해시 12자리다. 웹 배포는 데스크톱 앱 릴리스와 따로 한다.

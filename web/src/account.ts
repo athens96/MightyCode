@@ -80,7 +80,9 @@ async function request<T>(path: string, result: z.ZodType<T>, input: unknown = {
   if (response.status === 503 && path === 'google/start') throw new Failure('googleOff')
   if (response.status === 409 && path === 'admin/account') throw new Failure('protectedAccount')
   if (response.status === 429) throw new Failure('busy')
-  if (response.status === 403) throw new Failure(path === 'delete' ? 'signInAgain' : 'revoked')
+  // Deleting the account and linking Google to it need a sign-in within the last 5 minutes (MC-512).
+  if (response.status === 403)
+    throw new Failure(path === 'delete' || path === 'google/start' ? 'signInAgain' : 'revoked')
   if (response.status === 404 || response.status === 409)
     throw new Failure(path.startsWith('link/') ? (response.status === 404 ? 'linkExpired' : 'linkConflict') : 'gone')
   if (!response.ok) throw new Failure(response.status >= 500 ? 'authOffline' : 'failed')

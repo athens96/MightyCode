@@ -4,7 +4,7 @@ import { isIPv4, isIPv6 } from 'node:net'
 import { z } from 'zod'
 import { Admin, type Service } from './admin.ts'
 import { Devices, linkCode } from './devices.ts'
-import { Google, type Exchange, type GoogleClient, type Identity } from './google.ts'
+import { flowLife, Google, type Exchange, type GoogleClient, type Identity } from './google.ts'
 import { Passkeys } from './passkeys.ts'
 import { accessLife, digest, id, minute, random, refreshLife, Refusal, serverId, Store } from './store.ts'
 
@@ -71,7 +71,7 @@ export class Attempts {
   }
 }
 /**
- * The client a rate limit or a pending-flow cap counts. One IPv6 client usually holds a whole /64, so it counts by its
+ * The client a rate limit counts. One IPv6 client usually holds a whole /64, so it counts by its
  * /64 prefix; an IPv4 address (also when IPv4-mapped) counts by itself. Anything else is kept as it is.
  */
 export function clientKey(address: string) {
@@ -192,7 +192,9 @@ export function accountServer({
   function admit(person: Identity): { result: string; account?: string } {
     return store.transaction(() => {
       const now = store.now()
-      const isAdmin = admin.isAdminEmail(person.email)
+      // A link needs the passkey session that began it to be still signed in (MC-512).
+      if (person.link && !(person.family && store.alive(person.family, person.link))) return { result: 'failed' }
+      const isAdmin = admin.claim(person.email, person.sub)
       let row = store.one('SELECT account,status FROM members WHERE sub=?', person.sub)
       if (row && person.link && row.account !== person.link) return { result: 'taken' }
       if (!row && person.link) {
@@ -262,12 +264,15 @@ export function accountServer({
     try {
       person = await google.finish(query.get('state') ?? '', query.get('code') ?? '', readCookie(req, 'google'))
     } catch {
-      store.log(null, 'denied')
+      store.refuse('denied')
       return finish('failed')
     }
     const { result, account } = admit(person)
     if (!account) return finish(result)
+    // Google's redirect back is cross-site, so the Strict session cookies are rarely here: the flow names the session
+    // this sign-in replaces (MC-512).
     store.logout(readCookie(req, 'access'), readCookie(req, 'refresh'))
+    if (person.family) store.end(person.family)
     const pair = store.start(account)
     finish(result, [cookie('access', pair.access, accessLife), cookie('refresh', pair.refresh, refreshLife)])
   }
@@ -324,15 +329,22 @@ export function accountServer({
         empty.parse(input)
         if (!google) throw new Refusal(503)
         let link: string | null = null
+        let family: string | null
         try {
           const session = store.authenticate(access)
-          if (!store.one('SELECT 1 FROM members WHERE account=? AND sub IS NOT NULL', session.account))
+          family = session.family
+          if (!store.one('SELECT 1 FROM members WHERE account=? AND sub IS NOT NULL', session.account)) {
+            // Linking Google to a passkey account needs a passkey sign-in just before, as deleting it does (MC-512).
+            if (session.fresh + 5 * minute < now) throw new Refusal(403)
             link = session.account
-        } catch {
-          // Not signed in: a new or returning Google account.
+          }
+        } catch (error) {
+          if (error instanceof Refusal && error.status === 403) throw error
+          // Not signed in: a new or returning Google account. A refresh cookie still names the session it replaces.
+          family = store.familyOf(refresh)
         }
-        const { url: to, bind } = google.begin(client, link)
-        res.setHeader('Set-Cookie', cookie('google', bind, 10 * minute, 'Lax'))
+        const { url: to, cookie: sealed } = google.begin(link, family)
+        res.setHeader('Set-Cookie', cookie('google', sealed, flowLife, 'Lax'))
         return { url: to }
       }
       case 'register/options':
@@ -443,7 +455,7 @@ export function accountServer({
         throw new Refusal(404)
     }
   }
-  return createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, (req, res) => {
+  const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, (req, res) => {
     res.setHeader('Content-Type', 'application/json')
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -466,7 +478,7 @@ export function accountServer({
         if (status === 429) res.setHeader('Retry-After', '60')
         if (status === 401 || status === 429) {
           try {
-            store.log(null, status === 429 ? 'rate-limit' : 'denied')
+            store.refuse(status === 429 ? 'rate-limit' : 'denied')
           } catch {
             /* preserve the original status */
           }
@@ -474,4 +486,13 @@ export function accountServer({
         res.end(JSON.stringify({ error: status }))
       })
   })
+  // Refusals counted since the last minute are written when the server stops.
+  server.on('close', () => {
+    try {
+      store.flushRefusals()
+    } catch {
+      /* the database may already be closed */
+    }
+  })
+  return server
 }

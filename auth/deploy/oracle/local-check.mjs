@@ -22,13 +22,12 @@ const server = accountServer({
   origin,
   key: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey,
   behindCaddy: true,
-  passkeySignup: true,
 })
 const current = resolve(process.env.CANDIDATE_WEB || join(import.meta.dirname, '../../../web/dist'))
 const previous = process.env.PREVIOUS_WEB
 const caddy = process.env.CADDY || 'caddy'
 
-async function check(release, folder) {
+async function check(release, folder, last) {
   symlinkSync(resolve(folder), join(home, release), 'dir')
   const env = { ...process.env, XDG_DATA_HOME: home, XDG_CONFIG_HOME: home, WEB_HOST: host, RELEASE: release }
   const proxy = spawn(caddy, ['run', '--config', 'Caddyfile'], { env, cwd: home, stdio: 'ignore' })
@@ -38,7 +37,7 @@ async function check(release, folder) {
     for (let retry = 0; ; retry++) {
       if (proxy.exitCode !== null) throw new Error('Caddy did not start')
       try {
-        const assets = await verify(origin, release, local)
+        const assets = await verify(origin, release, local, { rateLimit: last })
         console.log(release, 'HTTPS, origin, cookies, cache, CSP and account server passed')
         return assets
       } catch (error) {
@@ -87,10 +86,10 @@ try {
   )
   server.listen(backend, '127.0.0.1')
   await once(server, 'listening')
-  const assets = await check('candidate', current)
+  const assets = await check('candidate', current, !previous)
   if (previous) {
-    assert.notDeepEqual(await check('rollback', previous), assets, 'Expected a different web build')
-    assert.deepEqual(await check('restored', current), assets, 'Expected to return to the same candidate')
+    assert.notDeepEqual(await check('rollback', previous, false), assets, 'Expected a different web build')
+    assert.deepEqual(await check('restored', current, true), assets, 'Expected to return to the same candidate')
     console.log('Web rollback and recovery passed with the same account server')
   }
 } finally {
