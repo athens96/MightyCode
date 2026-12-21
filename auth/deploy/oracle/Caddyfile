@@ -7,7 +7,14 @@
 
 {$WEB_HOST} {
 	root * /srv
-	encode gzip
+	# API JSON stays uncompressed: it is small and carries secrets (BREACH, MC-512).
+	encode gzip {
+		match {
+			header Content-Type text/*
+			header Content-Type application/javascript*
+			header Content-Type image/svg+xml*
+		}
+	}
 	header {
 		-Server
 		X-Mighty-Build "{$RELEASE}"
