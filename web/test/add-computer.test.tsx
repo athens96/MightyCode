@@ -2,17 +2,20 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import fixture from '../../native/contracts/fixtures/link-pictures.json'
+import contract from '../../native/contracts/fixtures/web-0.9.json'
 import { App } from '../src/App'
 import { loadAccount, type Account } from '../src/account'
 import { t, w } from '../src/i18n'
 import { pictures } from '../src/linking'
 import { Failure, label } from '../src/protocol'
-import { mac } from './render'
+import { openTunnel, type Proof } from '../src/relay'
+import { mac, pc } from './render'
 
 vi.mock('../src/account', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/account')>()),
   loadAccount: vi.fn(),
 }))
+vi.mock('../src/relay', () => ({ openTunnel: vi.fn() }))
 
 afterEach(() => {
   cleanup()
@@ -138,6 +141,79 @@ test('an account with computers keeps the card closed and asks for nothing until
   await wait(12000)
   expect(user.nearby).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: w('addComputer') })).toBeTruthy()
+})
+
+const existing = { ...pc, fingerprint: vector.fingerprint }
+async function addAnother() {
+  history.replaceState(null, '', '/#add-computer')
+  const proof: Proof = { present: vi.fn(), remember: vi.fn() }
+  const user = account({ computers: [existing], proof: vi.fn(async () => proof) })
+  vi.mocked(user.nearby).mockResolvedValue(pending())
+  const close = vi.fn()
+  vi.mocked(openTunnel).mockResolvedValue({
+    close,
+    async request(_, path) {
+      return path === '/m1/info' ? contract.info : contract.state
+    },
+  })
+  await open(user)
+  return { user, close }
+}
+
+async function chooseExisting() {
+  await act(async () => {
+    fireEvent.change(screen.getByRole('combobox', { name: w('choose') }), { target: { value: pc.serverId } })
+    await vi.dynamicImportSettled()
+  })
+  expect(screen.getByText('Review')).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: w('addComputer') })).toBeNull()
+}
+
+test('nearby polling stops when choosing a computer and resumes on returning to the card', async () => {
+  const { user } = await addAnother()
+  expect(user.nearby).toHaveBeenCalledTimes(1)
+  await chooseExisting()
+  await wait(12000)
+  expect(user.nearby).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: w('disconnect') }))
+  })
+  expect(screen.getByRole('heading', { name: w('addComputer') })).toBeTruthy()
+  expect(user.nearby).toHaveBeenCalledTimes(2)
+})
+
+test('a late approval updates the computer list without replacing the connection chosen since', async () => {
+  const { user, close } = await addAnother()
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: w('addThis') + ' · Studio' }))
+  })
+  expect(screen.getByText(w('allowWait'))).toBeTruthy()
+  await chooseExisting()
+  vi.mocked(loadAccount).mockResolvedValue({ ...user, computers: [existing, machine] })
+  await wait(3000)
+  expect(screen.getByRole('option', { name: label(machine) })).toBeTruthy()
+  expect(close).not.toHaveBeenCalled()
+  expect(user.proof).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole<HTMLSelectElement>('combobox', { name: w('choose') }).value).toBe(pc.serverId)
+})
+
+test('leaving and returning during code confirmation cancels only the automatic connection', async () => {
+  const { user } = await addAnother()
+  const confirmation = Promise.withResolvers<void>()
+  vi.mocked(user.confirm).mockReturnValue(confirmation.promise)
+  fireEvent.change(screen.getByLabelText(w('code')), { target: { value: '04hm-asw9' } })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: w('inspect') }))
+  })
+  fireEvent.click(screen.getByText(w('confirmLink')))
+  await chooseExisting()
+  fireEvent.click(screen.getByRole('button', { name: w('disconnect') }))
+  await act(async () => confirmation.resolve())
+  vi.mocked(loadAccount).mockResolvedValue({ ...user, computers: [existing, machine] })
+  await wait(3000)
+  expect(screen.getByRole('option', { name: label(machine) })).toBeTruthy()
+  expect(screen.getByRole<HTMLSelectElement>('combobox', { name: w('choose') }).value).toBe('')
+  expect(user.proof).toHaveBeenCalledTimes(1)
 })
 
 test('a pasted code is read in either format from a visible field, and the pictures come before linking', async () => {
