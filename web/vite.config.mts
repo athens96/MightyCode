@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig, loadEnv, type Plugin, type UserConfig } from 'vite'
 import { browserLabels } from '../native/windows/web/src/i18n/browser.ts'
-import { deskModules, deskScopeCss, flowAssets, flowCoverage } from './flowBuild.mts'
+import { deskModules, deskScopeCss, flowAssets, flowCoverage, flowPurge } from './flowBuild.mts'
 import { narrowModules } from './narrow.mts'
 import { relayAddress } from './relay-address.mts'
 
@@ -95,6 +95,8 @@ function appLabels(): Plugin {
 
 // The flow view's entry: the desktop components it draws, and the words they use, are found from here (flowBuild.mts).
 const flowEntries = [here('src/Flow.tsx')]
+// The desktop screens' rules the flow never draws stay out of its style sheet (MC-514).
+const purge = flowPurge(flowEntries)
 
 const config: UserConfig = {
   // One tsconfig for every file, also the desktop and phone modules the web imports (whose own extend Expo's).
@@ -105,6 +107,7 @@ const config: UserConfig = {
     deskModules(),
     flowAssets(flowEntries),
     flowCoverage(flowEntries),
+    purge.check,
     {
       name: 'desktop-icon-license',
       generateBundle() {
@@ -122,7 +125,7 @@ const config: UserConfig = {
     // The build ID the server names in X-Mighty-Build; empty in a local build, which then never looks for a newer one.
     __WEB_RELEASE__: JSON.stringify(release ?? ''),
   },
-  css: { postcss: { plugins: [deskScopeCss()] } },
+  css: { postcss: { plugins: [deskScopeCss(purge.dead)] } },
   // The desktop's code-colour worker is bundled with the same stand-ins (it answers without colours).
   worker: { format: 'es', plugins: () => [deskModules()] },
   resolve: {

@@ -147,11 +147,19 @@ const portal = '#root ~ '
 
 interface CssRule {
   selector: string
+  selectors: string[]
   parent?: { type: string; name?: string }
+  remove(): void
+}
+interface CssAtRule {
+  name: string
+  nodes?: unknown[]
+  remove(): void
 }
 interface CssRoot {
   source?: { input?: { file?: string } }
   walkRules(visit: (rule: CssRule) => void): void
+  walkAtRules(visit: (rule: CssAtRule) => void): void
 }
 
 /** Rewrites one desktop selector so it matches only inside the scope. */
@@ -173,8 +181,70 @@ export function scopeSelector(selector: string): string {
     .join(', ')
 }
 
-/** A PostCSS plugin: every rule of a desktop style sheet scoped to the flow (keyframes left as they are). */
-export function deskScopeCss() {
+// ── what the flow never draws ──
+
+/**
+ * MC-514: the desktop screens the flow view does not include. A desktop rule is left out of the flow's style sheet only when each
+ * of its selectors needs a class of one of these screens that no source file of the flow view names (flowSources), so a screen
+ * the flow starts to draw keeps its rules. flowPurge's check then fails the build if the shipped code names a class left out.
+ */
+const unusedScreens = /^(sidebar|dashboard|login|split|context-menu)(-|$)/
+
+/** Whether `text` (source code) names the class: as a word, or by a prefix the code completes (`'sidebar-' + x`, `sidebar-${x}`). */
+export function namesClass(text: string, name: string): boolean {
+  const escape = (part: string) => part.replace(/[-]/g, '\\-')
+  if (new RegExp('(?<![\\w-])' + escape(name) + '(?![\\w-])').test(text)) return true
+  for (let i = name.indexOf('-'); i > 0; i = name.indexOf('-', i + 1)) {
+    if (new RegExp('(?<![\\w-])' + escape(name.slice(0, i + 1)) + '(?:[\'"`]|\\$\\{)').test(text)) return true
+  }
+  return false
+}
+
+/** The classes a selector needs: those outside any `:not()`, `:is()`, `:where()` or `:has()`, which may match without them. */
+export function neededClasses(selector: string): string[] {
+  let bare = selector
+  for (let last = ''; last !== bare; ) {
+    last = bare
+    bare = bare.replace(/:[a-z-]+\([^()]*\)/g, '')
+  }
+  return Array.from(bare.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g), (match) => match[1]!)
+}
+
+export function flowPurge(entries: readonly string[]) {
+  const left = new Set<string>()
+  let text: string | undefined
+  const unused = (name: string) => {
+    text ??= flowSources(entries)
+      .map((file) => readFileSync(file, 'utf8'))
+      .join('\n')
+    return unusedScreens.test(name) && !namesClass(text, name)
+  }
+  /** Whether no element the flow draws can match the selector. */
+  const dead = (selector: string) => {
+    const gone = neededClasses(selector).filter(unused)
+    gone.forEach((name) => left.add(name))
+    return gone.length > 0
+  }
+  /** A build error when the shipped code names a class whose rules were left out. */
+  const check: Plugin = {
+    name: 'mighty-flow-purge-check',
+    apply: 'build',
+    generateBundle(_, bundle) {
+      const code = Object.values(bundle)
+        .map((file) => (file.type === 'chunk' ? file.code : ''))
+        .join('\n')
+      const named = [...left].filter((name) => new RegExp('[\'"` ]' + name.replace(/[-]/g, '\\-') + '[\'"` ]').test(code))
+      if (named.length) this.error('Flow style rules left out for classes the code names: ' + named.join(', '))
+    },
+  }
+  return { dead, check }
+}
+
+/**
+ * A PostCSS plugin: every rule of a desktop style sheet scoped to the flow (keyframes left as they are). With `dead`, a selector
+ * no element of the flow can match is left out first (flowPurge).
+ */
+export function deskScopeCss(dead?: (selector: string) => boolean) {
   return {
     postcssPlugin: 'mighty-desk-scope',
     Once(root: CssRoot) {
@@ -182,8 +252,14 @@ export function deskScopeCss() {
       if (!file.startsWith(deskSource + sep)) return
       root.walkRules((rule) => {
         if (rule.parent?.type === 'atrule' && /keyframes$/.test(rule.parent.name ?? '')) return
+        if (dead) {
+          const kept = rule.selectors.filter((selector) => !dead(selector))
+          if (!kept.length) return rule.remove()
+          if (kept.length < rule.selectors.length) rule.selectors = kept
+        }
         rule.selector = scopeSelector(rule.selector)
       })
+      if (dead) root.walkAtRules((rule) => void (/^(media|supports|container|layer)$/.test(rule.name) && rule.nodes?.length === 0 && rule.remove()))
     },
   }
 }
