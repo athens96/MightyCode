@@ -23,16 +23,25 @@ if (!language) {
     assert.ok(readFileSync(new URL(own[0], assets), 'utf8').includes(words.authOffline), code)
     assert.ok(!entry.includes(words.authOffline), code + ' words in the first file')
   }
+  // What the first page loads holds no relay cipher, Edwards curve or JSON Schema output: those load later or never.
+  const page = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8')
+  const first = Array.from(page.matchAll(/(?:src|href)="\/assets\/([\w.-]+\.js)"/g), (match) =>
+    readFileSync(new URL(match[1], assets), 'utf8'),
+  ).join('\n')
+  for (const text of ['expand 32-byte k', 'mightyclaude-relay', 'bad point: equation', 'draft-2020-12'])
+    assert.ok(!first.includes(text), text + ' in the first page')
   for (const code of locales) execFileSync(process.execPath, [import.meta.filename, code], { stdio: 'inherit' })
 } else {
   assert.ok(locales.includes(language))
   const words = catalogueOf(language)
-  // Which language files the page loads: its own only.
+  // Which files the page loads: its own language's words only, and the relay only once it is needed.
   const loaded = []
+  const chunks = []
   registerHooks({
     resolve(specifier, context, next) {
       const resolved = next(specifier, context)
       const name = resolved.url.split('/').pop()
+      if (resolved.url.startsWith(assets.href)) chunks.push(name)
       if (resolved.url.startsWith(assets.href) && name.startsWith('words-')) loaded.push(name.split('-')[1])
       return resolved
     },
@@ -48,7 +57,8 @@ if (!language) {
       }
     },
     async fetch(path, args) {
-      if (preloads.includes(path)) return new Response(null, { status: 200 })
+      // The page's own files: the first page's preloads, and those of a file it loads later (the relay).
+      if (preloads.includes(path) || /\/assets\/[\w.-]+\.js$/.test(path)) return new Response(null, { status: 200 })
       attempts.push([path, args.method, args.credentials])
       return new Response(null, { status: 503 })
     },
@@ -68,6 +78,7 @@ if (!language) {
     const buttons = Array.from(document.querySelectorAll('button'), (b) => b.textContent)
     assert.ok(buttons.includes(words.signup))
     assert.ok(buttons.includes(words.login))
+    assert.ok(!chunks.some((name) => name.startsWith('relay')), 'the relay loaded with the first page')
     const toggle = Array.from(document.querySelectorAll('summary')).find((el) => el.textContent === words.oneTime)
     assert.ok(toggle)
     toggle.click()

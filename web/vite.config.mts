@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { defineConfig, loadEnv, type Plugin, type UserConfig } from 'vite'
 import { browserLabels } from '../native/windows/web/src/i18n/browser.ts'
 import { deskModules, deskScopeCss, flowAssets, flowCoverage } from './flowBuild.mts'
+import { narrowModules } from './narrow.mts'
 import metadata from './package-lock.json' with { type: 'json' }
 import { relayAddress } from './relay-address.mts'
 const { version } = metadata
@@ -98,6 +99,7 @@ const config: UserConfig = {
   // One tsconfig for every file, also the desktop and phone modules the web imports (whose own extend Expo's).
   tsconfig: './tsconfig.json',
   plugins: [
+    narrowModules(),
     appLabels(),
     deskModules(),
     flowAssets(flowEntries),
@@ -147,7 +149,17 @@ const config: UserConfig = {
     target: 'es2022',
     assetsInlineLimit: 0,
     license: { fileName: 'licenses.txt' },
-    rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'vendor', test: /node_modules/ }] } } },
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            // The relay's ciphers load with the relay (App.tsx), after the first page (MC-514).
+            { name: 'relay-vendor', test: /node_modules[\\/]@noble[\\/]/, priority: 1 },
+            { name: 'vendor', test: /node_modules/ },
+          ],
+        },
+      },
+    },
   },
 }
 

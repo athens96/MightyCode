@@ -1,6 +1,14 @@
 import { z } from 'zod'
-import { fromBase64, toBase64Url } from '../../mobile/src/api/relay/crypto'
 import { Failure, type Computer } from './protocol'
+
+// Base64 as the relay crypto (mobile/src/api/relay/crypto.ts) writes keys and digests, so the first page does not load that
+// module and its ciphers (MC-514). `fromBase64` reads the padded standard alphabet a computer's key comes in.
+export const toBase64Url = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+export const fromBase64 = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0))
 
 // Only non-exportable browser keys and the first public key seen for each host are durable.
 async function cache() {

@@ -5,7 +5,7 @@ import { content } from './Dashboard'
 import { Desk } from './desk'
 import { Shell } from './Shell'
 import { Failure, reason, type Computer, type Problem } from './protocol'
-import { openTunnel, parseInvitation, type Proof } from './relay'
+import type { Proof } from './relay'
 import { t, w } from './i18n'
 
 function Pair({ known, add }: { known: Computer[]; add: (host: Computer, proof: Proof) => void }) {
@@ -21,13 +21,19 @@ function Pair({ known, add }: { known: Computer[]; add: (host: Computer, proof: 
           const form = event.currentTarget
           const values = new FormData(form)
           form.reset()
-          try {
-            const { host, proof } = parseInvitation(String(values.get('details')), String(values.get('name')), known)
-            setInvalid(undefined)
-            add(host, proof)
-          } catch (error) {
-            setInvalid(reason(error))
-          }
+          // The relay and its ciphers load when first needed, not with the first page (MC-514).
+          import('./relay').then(
+            ({ parseInvitation }) => {
+              try {
+                const { host, proof } = parseInvitation(String(values.get('details')), String(values.get('name')), known)
+                setInvalid(undefined)
+                add(host, proof)
+              } catch (error) {
+                setInvalid(reason(error))
+              }
+            },
+            () => setInvalid('offline'),
+          )
         }}
       >
         <label>
@@ -60,6 +66,8 @@ export function App() {
         const proof = proofs.get(host.serverId) ?? (await account?.proof(host))
         if (signal.aborted) throw new Failure('offline')
         if (!proof) throw new Failure('revoked')
+        const { openTunnel } = await import('./relay')
+        if (signal.aborted) throw new Failure('offline')
         return openTunnel({ host, events, signal, proof })
       }),
   )
