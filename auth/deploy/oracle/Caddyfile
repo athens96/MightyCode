@@ -7,6 +7,14 @@
 
 {$WEB_HOST} {
 	root * /srv
+	# API JSON stays uncompressed: it is small and carries secrets (BREACH, MC-512).
+	encode gzip {
+		match {
+			header Content-Type text/*
+			header Content-Type application/javascript*
+			header Content-Type image/svg+xml*
+		}
+	}
 	header {
 		-Server
 		X-Mighty-Build "{$RELEASE}"
@@ -39,5 +47,11 @@
 	}
 	handle {
 		respond 404
+	}
+	# A body over 32KB: JSON, as the account server answers it (MC-512).
+	handle_errors 413 {
+		header Content-Type application/json
+		header Cache-Control no-store
+		respond `{"error":413}` 413
 	}
 }

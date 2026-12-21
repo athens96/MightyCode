@@ -156,6 +156,9 @@ test('Google sign-in goes to the address the account server gives, and says when
   await expect(google()).rejects.toMatchObject({ reason: 'protocol' })
   server(() => Response.json({ error: 503 }, { status: 503 }))
   await expect(google()).rejects.toMatchObject({ reason: 'googleOff' })
+  // Linking Google long after the passkey sign-in: the account server asks for a new sign-in (MC-512).
+  server(() => Response.json({ error: 403 }, { status: 403 }))
+  await expect(google(account)).rejects.toMatchObject({ reason: 'signInAgain' })
   expect(assign).toHaveBeenCalledTimes(2)
 })
 
