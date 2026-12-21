@@ -193,22 +193,60 @@ async fn receipts_last_thirty_days_and_refusals_only_briefly() {
     assert!(desk.key(&recent).exists());
 }
 
+/// MC-511 S8 / MC-513: a browser at its 4096 receipts drops its oldest finished ones to make room, so it is never locked out for
+/// 30 days, restarts included. Receipts still pending or of unknown outcome are kept: only when every slot is one of those is it
+/// refused, and then other browsers still have room.
 #[tokio::test]
-async fn one_browser_cannot_take_every_receipt_slot() {
+async fn a_full_browser_makes_room_with_its_oldest_finished_receipts() {
     let mut desk = Subject::new().await;
     std::fs::create_dir_all(desk.folder()).unwrap();
     let device = hash(&format!("server\n{}", desk.lease.id));
-    let saved = json!({"created":now(),"grant":device,"digest":"d","intent":{"target":{"Pane":"pane"},"decision":null},
-        "completed":{"status":202,"fields":{}}})
-    .to_string();
-    for n in 0..4096 {
-        std::fs::write(desk.folder().join(format!("{}.json", hash(&n.to_string()))), &saved).unwrap();
+    let write = |name: &str, created: i64, decision: Value, completed: Value| {
+        let saved = json!({"created":created,"grant":device,"digest":"d","intent":{"target":{"Pane":"pane"},"decision":decision},
+            "completed":completed});
+        let path = desk.folder().join(format!("{}.json", hash(name)));
+        std::fs::write(&path, saved.to_string()).unwrap();
+        path
+    };
+    let done = json!({"status":202,"fields":{}});
+    // 4092 of unknown outcome (a crash before completion), the newest; then a 5xx outcome and three finished ones, older.
+    for n in 0..4092 {
+        write(&format!("unknown{n}"), now() - 60, Value::Null, Value::Null);
+    }
+    let crashed = write("crashed", now() - 25 * DAY, Value::Null, json!({"status":500,"fields":{}}));
+    let decided = write("decided", now() - 20 * DAY, json!("decision"), done.clone());
+    let oldest = write("oldest", now() - 10 * DAY, Value::Null, done.clone());
+    let newer = write("newer", now() - DAY, Value::Null, done);
+    assert_eq!(desk.files().len(), 4096, "the browser is at its limit");
+    desk.restart();
+    let send = || command(&Uuid::new_v4().to_string(), json!({"text":"hi"}));
+    assert_eq!(desk.post(SEND, send()).await.status, 202);
+    assert!(!decided.exists() && oldest.exists() && newer.exists(), "the oldest finished one went first");
+    assert_eq!(desk.post(SEND, send()).await.status, 202);
+    assert!(!oldest.exists() && newer.exists());
+    // After a restart the browser's own finished receipts keep making room.
+    desk.restart();
+    assert_eq!(desk.post(SEND, send()).await.status, 202);
+    assert!(!newer.exists());
+    assert!(crashed.exists(), "a 5xx outcome reads as unknown and stays");
+    assert_eq!(desk.files().len(), 4096);
+    // Now every slot but the three new ones is unknown, and those three are finished: they make room for each other.
+    for _ in 0..4 {
+        assert_eq!(desk.post(SEND, send()).await.status, 202);
+    }
+    assert_eq!(desk.files().len(), 4096);
+    // Every slot pending or unknown: refused, and another browser still has room.
+    let before = desk.files();
+    for path in &before {
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        saved["completed"] = Value::Null;
+        std::fs::write(path, saved.to_string()).unwrap();
     }
     desk.restart();
-    assert_eq!(desk.post(SEND, command(&Uuid::new_v4().to_string(), json!({"text":"hi"}))).await.status, 429);
+    assert_eq!(desk.post(SEND, send()).await.status, 429);
+    assert_eq!(desk.files().len(), 4096);
     let (other, _) = grant(&desk.store).await;
-    let body = command(&Uuid::new_v4().to_string(), json!({"text":"hi"}));
-    assert_eq!(desk.store.request(&other, &desk.router, "POST", SEND, body).await.status, 202);
+    assert_eq!(desk.store.request(&other, &desk.router, "POST", SEND, send()).await.status, 202);
 }
 
 #[tokio::test]
