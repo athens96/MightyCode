@@ -114,6 +114,12 @@ fn reuse_revokes_only_the_affected_family_and_pruning_removes_its_consumed_token
         |r| r.get(0),
     )?;
     assert!(index);
+    let plan: String = db.db.query_row(
+        "EXPLAIN QUERY PLAN DELETE FROM consumed WHERE family=?",
+        ["test"],
+        |r| r.get("detail"),
+    )?;
+    assert!(plan.contains("consumed_family"));
     Ok(())
 }
 

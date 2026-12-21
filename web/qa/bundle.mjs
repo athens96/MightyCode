@@ -46,7 +46,12 @@ if (!language) {
       return resolved
     },
   })
-  const { window, document, preloads, load } = productionPage(language)
+  const { window, document, preload, load } = productionPage(language)
+  const script = document.querySelector('script').getAttribute('src')
+  assert.ok(preload('file://' + script))
+  assert.ok(preload('file:///C:' + script))
+  assert.equal(preload('file:///C:/elsewhere' + script), undefined)
+  assert.equal(preload('file://' + script, { method: 'POST' }), undefined)
   const attempts = []
   let opened = 0
   Object.assign(globalThis, {
@@ -57,9 +62,9 @@ if (!language) {
       }
     },
     async fetch(path, args) {
-      // The page's own files: the first page's preloads, and those of a file it loads later (the relay).
-      if (preloads.includes(path) || /\/assets\/[\w.-]+\.js$/.test(path)) return new Response(null, { status: 200 })
-      attempts.push([path, args.method, args.credentials])
+      const asset = preload(path, args)
+      if (asset) return asset
+      attempts.push([path, args?.method, args?.credentials])
       return new Response(null, { status: 503 })
     },
   })

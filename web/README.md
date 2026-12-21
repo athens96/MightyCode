@@ -7,16 +7,19 @@
 화면 검사에는 Node 24.15 이상인 24.x 또는 Node 26 이상과 npm, Rust가 필요하다. 저장소 루트에서 실행한다. 웹이 데스크톱 아이콘, 번역과 모바일 암호화 모듈을 직접 읽으므로 저장소의 디렉터리 구조를 유지한다.
 
 ```sh
+(cd native/windows/web && npm ci --ignore-scripts --no-audit --no-fund)
 node scripts/install-web.mjs web
 node scripts/install-web.mjs auth
 (cd web && node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build && node_modules/.bin/vitest run)
-(cd auth && node_modules/.bin/tsc --noEmit && node --test test/*.test.ts)
+(cd auth && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings \
+  && cargo build --locked --bins && cargo test --locked \
+  && node_modules/.bin/tsc --noEmit && node --test test/*.test.ts)
 node web/qa/bundle.mjs
 node web/qa/loopback.mjs
 node web/qa/journey.mjs
 ```
 
-설치 도구는 웹과 계정 서버의 `package-lock.json`에 기록된 의존성을 임시 폴더에서 `npm ci`로 검증한 뒤 해당 프로젝트의 `node_modules`만 교체한다. 배포용 서버에는 `node scripts/install-web.mjs auth --omit=dev`로 실행에 필요한 패키지만 설치한다.
+서버와 백업 도구는 [Rust로 빌드](../auth/README.md)한다. 설치 도구는 브라우저와 계정 테스트에 필요한 패키지를 각 폴더의 `package-lock.json`으로 확인한다. 배포 서버에는 Rust 실행 파일 두 개만 설치한다.
 
 번들 검사는 빌드한 웹 화면의 첫 진입과 인증 장애 안내를 네 언어로 확인한다. 마지막 두 검사는 임시 계정 서버, 두 개의 임시 호스트와 로컬 릴레이를 사용한다. 연결 검사는 요청과 응답을 직접 대조하고 화면 검사는 빌드된 UI에서 같은 이름의 두 컴퓨터를 번갈아 선택한다. 테스트용 키와 코드가 오가는 내부 파이프의 내용을 출력하지 않는다.
 

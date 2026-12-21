@@ -1,30 +1,16 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
 import { sign, verify } from 'node:crypto'
 import { z } from 'zod'
-import { accountServer } from '../src/server.ts'
-import { accessLife, certificateLife, day, digest, random, Store } from '../src/store.ts'
+import { digest, random, startServer } from './runtime.ts'
 import { answer, computer } from './host.ts'
 import { authenticator, signingPair } from './passkey.ts'
 
 const origin = 'https://desk.example.test'
 const { machine, privateKey: machineKey } = computer('Test Mac')
 async function fixture(t: TestContext) {
-  let seconds = 1_800_000_000
-  const db = new Store(':memory:', () => seconds)
-  const signing = signingPair()
-  const api = accountServer({ store: db, origin, key: signing.privateKey, passkeySignup: true })
-  api.listen(0, '127.0.0.1')
-  await once(api, 'listening')
-  t.after(() => {
-    api.closeAllConnections()
-    api.close()
-    db.db.close()
-  })
-  const addr = api.address()
-  assert.ok(addr && typeof addr === 'object')
-  const url = 'http://127.0.0.1:' + addr.port
+  const { db, url, signing, close } = await startServer(origin)
+  t.after(close)
   function client(bearer?: string) {
     const cookies = new Map<string, string>()
     async function post(path: string, body: unknown = {}, status = 200, extra: Record<string, string> = {}) {
@@ -54,15 +40,7 @@ async function fixture(t: TestContext) {
     }
     return { post, passkey, register, cookies }
   }
-  return {
-    db,
-    signing,
-    client,
-    url,
-    advance: (delta: number) => {
-      seconds += delta
-    },
-  }
+  return { db, signing, client, url }
 }
 
 test('passkeys check user, challenge and origin. Recovery is one-use and replaces the old key', async (t) => {
@@ -70,7 +48,7 @@ test('passkeys check user, challenge and origin. Recovery is one-use and replace
   const user = client()
   const recovery = await user.register()
   const account = z.object({ account: z.string() }).parse(await user.post('profile')).account
-  assert.equal(db.one('SELECT recovery FROM accounts')?.recovery, digest(recovery))
+  assert.equal(db.prepare('SELECT recovery FROM accounts').get()?.recovery, digest(recovery))
   await user.post('logout')
   await user.post('profile', {}, 401)
   const signed = user.passkey.login(await user.post('login/options'))
@@ -88,14 +66,14 @@ test('passkeys check user, challenge and origin. Recovery is one-use and replace
 })
 
 test('refresh rotates, reuse revokes the entire family and another login stays valid', async (t) => {
-  const { client, advance } = await fixture(t)
+  const { client, db } = await fixture(t)
   const first = client(),
     second = client()
   await first.register()
   await second.post('login', first.passkey.login(await second.post('login/options')))
   const previous = first.cookies.get('__Host-mc-refresh')
   assert.ok(previous)
-  advance(accessLife + 1)
+  db.exec('UPDATE sessions SET accessEnd = 0')
   await first.post('profile', {}, 401)
   await first.post('refresh')
   await first.post('profile')
@@ -107,7 +85,7 @@ test('refresh rotates, reuse revokes the entire family and another login stays v
   await first.post('refresh', {}, 401)
   await second.post('refresh')
   await second.post('profile')
-  advance(31 * day)
+  db.exec('UPDATE sessions SET expires = 0')
   await second.post('refresh', {}, 401)
 })
 
@@ -160,7 +138,7 @@ test('a linked computer and a proven device get a short signed certificate. Revo
     ),
   )
   const claims = JSON.parse(Buffer.from(payload, 'base64url').toString())
-  assert.equal(claims.exp - claims.iat, certificateLife)
+  assert.equal(claims.exp - claims.iat, 12 * 3600)
   assert.equal(claims.serverId, machine.serverId)
   assert.equal(claims.device, id)
   const second = client()
@@ -175,9 +153,9 @@ test('a linked computer and a proven device get a short signed certificate. Revo
   await second.post('delete', { confirm: true })
   await host.post('host/sync', target, 401)
   for (const table of ['sessions', 'hosts', 'devices', 'linking', 'audit']) {
-    assert.equal(db.all('SELECT * FROM ' + table + ' WHERE account=?', claims.account).length, 0)
+    assert.equal(db.prepare('SELECT * FROM ' + table + ' WHERE account=?').all(claims.account).length, 0)
   }
-  assert.equal(db.all('SELECT * FROM accounts WHERE id=?', claims.account).length, 0)
+  assert.equal(db.prepare('SELECT * FROM accounts WHERE id=?').all(claims.account).length, 0)
   await other.post('profile')
 })
 test('deny cross-site requests, work payloads and excess login attempts. No body or IP in audit', async (t) => {
@@ -192,6 +170,6 @@ test('deny cross-site requests, work payloads and excess login attempts. No body
   await user.post('certificate', { serverId: machine.serverId, file: 'notes' }, 400)
   for (let i = 0; i < 18; i++) await user.post('login/options')
   await user.post('login/options', {}, 429)
-  const audit = JSON.stringify(db.all('SELECT * FROM audit'))
+  const audit = JSON.stringify(db.prepare('SELECT * FROM audit').all())
   assert.doesNotMatch(audit, /private task|notes|127\.0\.0\.1|Cookie|publicKey/)
 })

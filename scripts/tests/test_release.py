@@ -1656,12 +1656,18 @@ class PreflightTests(unittest.TestCase):
             self.assertIn("node web/qa/bundle.mjs", self.commands(), changed)
             self.assertNotIn("auth", {cwd for _, cwd, _ in self.ran}, changed)
 
-        self.ran.clear()
-        self.run_preflight(("preflight", "--skip-tests"), changed=["auth/src/server.ts"])
-        auth = [" ".join(args) for args, cwd, _ in self.ran if cwd == "auth"]
-        self.assertEqual(auth, ["node node_modules/typescript/bin/tsc --noEmit", "node --test test/*.test.ts"])
-        self.assertTrue(any("-B -m unittest discover -s auth/deploy/oracle/tests" in c for c in self.commands()))
-        self.assertNotIn("web", {cwd for _, cwd, _ in self.ran})
+        for changed in (["auth/src/server.rs"], ["scripts/deploy-web.sh"]):
+            self.ran.clear()
+            self.run_preflight(("preflight", "--skip-tests"), changed=changed)
+            auth = [" ".join(args) for args, cwd, _ in self.ran if cwd == "auth"]
+            self.assertEqual(auth, [
+                "cargo fmt --all --check", "cargo clippy --locked --all-targets -- -D warnings",
+                "cargo build --locked --bins", "cargo test --locked",
+                "node node_modules/typescript/bin/tsc --noEmit", "node --test test/*.test.ts",
+            ])
+            self.assertIn("node auth/deploy/oracle/runtime-check.mjs", self.commands())
+            self.assertTrue(any("-B -m unittest discover -s auth/deploy/oracle/tests" in c for c in self.commands()))
+            self.assertNotIn("web", {cwd for _, cwd, _ in self.ran})
 
         self.ran.clear()
         self.run_preflight(("preflight", "--skip-tests"), changed=["scripts/install-web.mjs"])
@@ -1673,7 +1679,7 @@ class PreflightTests(unittest.TestCase):
         os.utime(os.path.join(self.root, "auth", "node_modules", ".package-lock.json"), (1000, 1000))
         os.utime(os.path.join(self.root, "auth", "package-lock.json"), (2000, 2000))
         self.failing = {"vite.js"}
-        self.assertEqual(self.run_preflight(("preflight", "--skip-tests"), changed=["web/src/App.tsx", "auth/src/server.ts"]), 1)
+        self.assertEqual(self.run_preflight(("preflight", "--skip-tests"), changed=["web/src/App.tsx", "auth/src/server.rs"]), 1)
         installs = [(" ".join(args), cwd) for args, cwd, _ in self.ran if "scripts/install-web.mjs" in args]
         self.assertEqual(installs, [("node scripts/install-web.mjs web", "."), ("node scripts/install-web.mjs auth", ".")])
         self.assertFalse(any(args[:2] == ["npm", "ci"] and cwd in ("web", "auth") for args, cwd, _ in self.ran))

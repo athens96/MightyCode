@@ -47,7 +47,7 @@ const NONCE: &str = "1800000120.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBBBB
 fn exchange() -> x25519_dalek::StaticSecret {
     x25519_dalek::StaticSecret::from([5u8; 32])
 }
-/// What the account server checks in `host/begin` (auth/src/devices.ts): the proof is made with the key the body lists,
+/// What the account server checks in `host/begin` (auth/src/devices/proof.rs): the proof is made with the key the body lists,
 /// for this service, this bearer and this nonce.
 fn proven(body: &Value, bearer: &str) -> bool {
     let listed: [u8; 32] =

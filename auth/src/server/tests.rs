@@ -392,3 +392,39 @@ async fn account_routes_keep_browser_and_host_headers_separate() {
             .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
     }
 }
+
+#[tokio::test]
+async fn refused_calls_are_counted_in_memory_then_persisted_in_batches() {
+    let app = local();
+    let mut client = Client::default();
+    for i in 0..1000 {
+        client
+            .post(
+                &app,
+                "login/options",
+                json!({}),
+                if i < 20 { 200 } else { 429 },
+            )
+            .await;
+    }
+    for _ in 0..50 {
+        client.post(&app, "profile", json!({}), 401).await;
+    }
+    {
+        let accounts = app.accounts.lock().await;
+        let stats = accounts.admin.overview(&accounts.store).unwrap();
+        assert_eq!(stats["events"]["denied"], 50);
+        assert_eq!(stats["events"]["rateLimit"], 980);
+    }
+    app.flush().await.unwrap();
+    let accounts = app.accounts.lock().await;
+    let (rows, total): (u32, u32) = accounts
+        .store
+        .db
+        .query_row("SELECT count(*),sum(n) FROM refusals", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(rows < 10);
+    assert_eq!(total, 1030);
+}

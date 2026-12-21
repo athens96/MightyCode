@@ -19,8 +19,7 @@ for (const project of ['web', 'auth']) {
     const source = join(repo, project, 'package-lock.json')
     const lock = join(dest, 'package-lock.json')
     copyFileSync(source, lock)
-    const production = project === 'auth'
-    execFileSync(process.execPath, [install, project, ...(production ? ['--omit=dev'] : [])], {
+    execFileSync(process.execPath, [install, project], {
       cwd: sandbox,
       env: { ...process.env, npm_config_prefer_offline: 'true' },
     })
@@ -28,11 +27,11 @@ for (const project of ['web', 'auth']) {
     assert.deepEqual(readFileSync(lock), readFileSync(source))
     const { packages } = JSON.parse(readFileSync(lock, 'utf8'))
     const { dependencies, devDependencies } = packages['']
+    if (project === 'auth') assert.equal(Object.keys(dependencies ?? {}).length, 0)
     for (const name of Object.keys({ ...dependencies, ...devDependencies })) {
       const path = 'node_modules/' + name
       const installed = join(dest, path, 'package.json')
-      if (production && name in devDependencies) assert.equal(existsSync(installed), false, name)
-      else assert.equal(JSON.parse(readFileSync(installed, 'utf8')).version, packages[path].version, name)
+      assert.equal(JSON.parse(readFileSync(installed, 'utf8')).version, packages[path].version, name)
     }
   })
 }

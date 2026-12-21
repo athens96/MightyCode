@@ -16,6 +16,7 @@ on:
       - 'native/contracts/fixtures/**'
       - 'mobile/src/api/**'
       - 'scripts/install-web.mjs'
+      - 'scripts/deploy-web.sh'
       - '.github/workflows/web.yml'
   pull_request:
     paths:
@@ -29,6 +30,7 @@ on:
       - 'native/contracts/fixtures/**'
       - 'mobile/src/api/**'
       - 'scripts/install-web.mjs'
+      - 'scripts/deploy-web.sh'
       - '.github/workflows/web.yml'
   workflow_dispatch:
 permissions:
@@ -70,25 +72,54 @@ jobs:
         run: node web/qa/bundle.mjs
 
   auth:
-    name: Account server
+    name: Rust account server
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: auth
+      - name: Build and test the account service and backup CLI
+        working-directory: auth
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo build --locked --bins
+          cargo test --locked
+      - uses: taiki-e/install-action@cargo-audit
+      - name: Check Rust dependency advisories
+        run: cargo audit --file auth/Cargo.lock
       - uses: actions/setup-node@v4
         with:
-          # The account server runs its .ts files directly (Node 24.12+).
+          # Only the interoperability tests and local release checks use Node.
           node-version: '24'
           cache: npm
           cache-dependency-path: auth/package-lock.json
-      - name: Install account server dependencies
+      - name: Install account test dependencies
         run: node scripts/install-web.mjs auth
-      - name: Typecheck and test account server
+      - name: Check browser and desktop clients against the Rust service
         working-directory: auth
         run: |
           node_modules/.bin/tsc --noEmit
           node --test test/*.test.ts
+      - name: Restart, back up and restore a temporary account
+        run: node auth/deploy/oracle/runtime-check.mjs
+      - name: Validate deployment and rollback configurations
+        working-directory: auth/deploy/oracle
+        env:
+          WEB_HOST: web.example.test
+          RELEASE: candidate
+        run: |
+          bash -n ../../../scripts/deploy-web.sh
+          bash -n ../vm/runtime.sh
+          bash -n setup.sh
+          docker compose -f compose.yaml config --quiet
+          docker compose -f compose.yaml -f compose.legacy.yaml config --quiet
       - name: Deployment script tests
         run: python3 -B -m unittest discover -s auth/deploy/oracle/tests

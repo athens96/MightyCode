@@ -177,7 +177,7 @@ try {
     'Browser ↔ Rust passed for two simulated hosts, one decision, one marker, reconnect and both-tab revocation',
   )
 } finally {
-  api?.close()
+  await api?.close()
   desk?.disconnect()
   other?.disconnect()
   await Promise.all([close(), vite.close()])

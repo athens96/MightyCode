@@ -7,7 +7,7 @@ import { hosts } from './hosts.mjs'
 import { browserLabels } from '../../native/windows/web/src/i18n/browser.ts'
 import korean from '../../locales/ko.json' with { type: 'json' }
 
-const { window, document, preloads, load } = productionPage('ko-KR')
+const { window, document, preload, load } = productionPage('ko-KR')
 const { default: events } = await import('@testing-library/user-event')
 const user = events.setup({ document, delay: null })
 const auth = await startAccounts()
@@ -44,8 +44,9 @@ try {
   const accounts = globalThis.fetch
   let leaked = false
   globalThis.fetch = (path, args) => {
-    if (preloads.includes(path)) return Promise.resolve(new Response(null, { status: 200 }))
-    if (args.body?.includes(work) || args.body?.includes(draft)) leaked = true
+    const asset = preload(path, args)
+    if (asset) return Promise.resolve(asset)
+    if (args?.body?.includes(work) || args?.body?.includes(draft)) leaked = true
     return accounts(path, args)
   }
   globalThis.WebSocket = class extends globalThis.WebSocket {
@@ -106,6 +107,11 @@ try {
   const select = async (index, expected, kept = '') => {
     const { serverId } = machines[index].invitation
     await user.selectOptions(find('.hosts select'), serverId)
+    await until('computer navigation', () => find('main.frame nav .label'))
+    assert.deepEqual(
+      Array.from(document.querySelectorAll('main.frame nav .label'), (item) => item.textContent).slice(0, 4),
+      [korean['sidebar.workspacesHeader'], korean['phone.tabs.bots'], korean['loop.ui.tab'], label('inbox')],
+    )
     await press('sidebar.workspacesHeader')
     const pane = await until('workspace window', () => find('.listing button.window'))
     assert.equal(find('.hosts select').value, serverId)
@@ -146,7 +152,7 @@ try {
     'Release UI passed: passkey, two account links, host switching, action, approval, reconnect, revocation and logout',
   )
 } finally {
-  auth.close()
+  await auth.close()
   window.close()
   await close()
 }

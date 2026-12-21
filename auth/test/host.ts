@@ -1,5 +1,4 @@
-import { diffieHellman, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto'
-import { hostProof, x25519Key, type Devices } from '../src/devices.ts'
+import { createPublicKey, diffieHellman, hkdfSync, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto'
 
 /** A computer with a real X25519 key, as the Rust host has one. */
 export function computer(name = 'Computer', platform = 'darwin') {
@@ -17,19 +16,9 @@ export function answer(
   secretHash: string,
   challenge: { nonce: string; key: string },
 ) {
-  const shared = diffieHellman({ privateKey, publicKey: x25519Key(Buffer.from(challenge.key, 'base64url')) })
-  const proof = hostProof(shared, origin, machine.serverId, machine.publicKey, secretHash, challenge.nonce)
+  const publicKey = createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: challenge.key }, format: 'jwk' })
+  const shared = diffieHellman({ privateKey, publicKey })
+  const info = ['mighty-account-host-proof-v1', origin, machine.serverId, machine.publicKey, secretHash, challenge.nonce]
+  const proof = Buffer.from(hkdfSync('sha256', shared, Buffer.alloc(0), info.join('\n'), 32)).toString('base64url')
   return { ...machine, nonce: challenge.nonce, proof }
-}
-
-/** `begin` through the service object, with the proof a genuine host makes. */
-export function begin(
-  devices: Devices,
-  host: { machine: { serverId: string; publicKey: string }; privateKey: KeyObject },
-  secretHash: string,
-  { client = null, short = false }: { client?: string | null; short?: boolean } = {},
-) {
-  const challenge = devices.challenge(secretHash)
-  const body = answer(devices.origin, host.machine, host.privateKey, secretHash, challenge)
-  return devices.begin(short ? { ...body, short: true } : body, secretHash, client)
 }

@@ -1,11 +1,9 @@
 // Test process only. An ephemeral SQLite store, a software authenticator and
 // in-memory cookies keep the test independent of any browser or OS accounts.
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
 import { IDBFactory } from 'fake-indexeddb'
-import { accountServer } from '../../auth/src/server.ts'
-import { Store } from '../../auth/src/store.ts'
-import { authenticator, signingPair } from '../../auth/test/passkey.ts'
+import { startServer } from '../../auth/test/runtime.ts'
+import { authenticator } from '../../auth/test/passkey.ts'
 
 const origin = 'https://studio.example.test'
 const encoded = (buffer) => Buffer.from(buffer).toString('base64url')
@@ -23,13 +21,7 @@ function credential(credential) {
 }
 
 export async function startAccounts() {
-  const store = new Store(':memory:')
-  const key = signingPair().privateKey
-  // The QA journeys make their account with a software passkey; the service itself signs in with Google (MC-509).
-  const auth = accountServer({ store, origin, key, passkeySignup: true })
-  auth.listen(0, '127.0.0.1')
-  await once(auth, 'listening')
-  const url = 'http://127.0.0.1:' + auth.address().port
+  const { url, close } = await startServer(origin)
   const passkey = authenticator(origin)
   let counter = 0
   const jar = new Map()
@@ -75,11 +67,9 @@ export async function startAccounts() {
     outage(on) {
       offline = on
     },
-    close() {
+    async close() {
       globalThis.fetch = send
-      auth.closeAllConnections()
-      auth.close()
-      store.db.close()
+      await close()
     },
   }
 }

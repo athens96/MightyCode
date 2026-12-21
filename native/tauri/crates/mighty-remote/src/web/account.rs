@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(display_code("0123456789AB"), "0123-4567-89AB");
     }
 
-    /// The same inputs as the account server's check in auth/test/hijack.test.ts: the host's proof must match it byte for byte.
+    /// The same inputs as the account server's check in auth/src/devices/proof.rs: the host's proof must match it byte for byte.
     #[test]
     fn the_begin_proof_matches_the_account_servers_vector() {
         let secret = [1u8; 32];

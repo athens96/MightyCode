@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { z } from 'zod'
-import { Devices, linkCode, shortCode } from '../src/devices.ts'
-import { accountServer } from '../src/server.ts'
-import { digest, minute, random, Store } from '../src/store.ts'
-import { answer, begin, computer } from './host.ts'
-import { authenticator, signingPair } from './passkey.ts'
+import { digest, random, startServer } from './runtime.ts'
+import { answer, computer } from './host.ts'
+import { authenticator } from './passkey.ts'
 
 const origin = 'https://desk.example.test'
 const home = '192.0.2.10',
@@ -29,49 +26,9 @@ const nearby = z.strictObject({
 })
 const begun = z.object({ code: z.string(), attempt: z.string() })
 
-test('a short code is 8 Crockford base32 characters, most significant bits first (MC-510)', () => {
-  assert.equal(shortCode(Buffer.alloc(5)), '00000000')
-  assert.equal(shortCode(Buffer.alloc(5, 0xff)), 'ZZZZZZZZ')
-  assert.equal(shortCode(Buffer.from('0123456789', 'hex')), '04HMASW9')
-  for (let i = 0; i < 200; i++) assert.match(shortCode(), /^[0-9A-HJKMNP-TV-Z]{8}$/)
-  for (const code of ['04HMASW9', '0123456789AB']) assert.ok(linkCode.safeParse(code).success, code)
-  for (const code of ['04HM-ASW9', '04hmasw9', '04HMASWO', '04HMASWI', '04HMASWL', '04HMASWU', '0123456789A', 'G123456789AB'])
-    assert.equal(linkCode.safeParse(code).success, false, code)
-})
-
-test('an app that asks for a short code gets one that inspects and confirms; others keep 12 hex digits', (t) => {
-  const db = new Store(':memory:')
-  t.after(() => db.db.close())
-  const devices = new Devices(db, signingPair().privateKey, origin)
-  db.run('INSERT INTO accounts VALUES(?,?,?,?,?)', 'a'.repeat(43), random(), random(), random(), 0)
-  const session = db.authenticate(db.start('a'.repeat(43)).access)
-  const secret = digest(random())
-  const old = begin(devices, computer(), digest(random()))
-  assert.match(old.code, /^[0-9A-F]{12}$/)
-  const short = begin(devices, computer('Short'), secret, { short: true })
-  assert.match(short.code, /^[0-9A-HJKMNP-TV-Z]{8}$/)
-  assert.equal(db.one('SELECT codeHash FROM linking WHERE attempt=?', short.attempt)?.codeHash, digest(short.code))
-  const host = devices.inspect(short.code)
-  assert.equal(host.name, 'Short')
-  devices.confirm(session, short.code, host.fingerprint)
-  assert.equal(devices.poll(short.attempt, secret).pending, false)
-  devices.confirm(session, old.code, devices.inspect(old.code).fingerprint)
-})
-
 async function serve(t: TestContext) {
-  let seconds = 1_800_000_000
-  const db = new Store(':memory:', () => seconds)
-  const api = accountServer({ store: db, origin, key: signingPair().privateKey, trustProxy: true, passkeySignup: true })
-  api.listen(0, '127.0.0.1')
-  await once(api, 'listening')
-  t.after(() => {
-    api.closeAllConnections()
-    api.close()
-    db.db.close()
-  })
-  const address = api.address()
-  assert.ok(address && typeof address === 'object')
-  const url = 'http://127.0.0.1:' + address.port
+  const { url, db, close } = await startServer(origin, { trustProxy: true })
+  t.after(close)
   /** A browser or, with a bearer, a computer, asking from the network client `ip`. */
   function client(ip: string, bearer?: string) {
     const cookies = new Map<string, string>()
@@ -105,12 +62,14 @@ async function serve(t: TestContext) {
     const bearer = random()
     const host = client(ip, bearer)
     const { machine, privateKey } = computer(name)
-    const challenge = z.object({ nonce: z.string(), key: z.string() }).parse(await host.post('host/challenge'))
-    const body = answer(origin, machine, privateKey, digest(bearer), challenge)
-    const { code, attempt } = begun.parse(await host.post('host/begin', short ? { ...body, short: true } : body))
-    return { host, machine, code, attempt }
+    async function begin() {
+      const challenge = z.object({ nonce: z.string(), key: z.string() }).parse(await host.post('host/challenge'))
+      const body = answer(origin, machine, privateKey, digest(bearer), challenge)
+      return begun.parse(await host.post('host/begin', short ? { ...body, short: true } : body))
+    }
+    return { host, machine, begin, ...(await begin()) }
   }
-  return { db, client, start, advance: (delta: number) => (seconds += delta) }
+  return { db, client, start, advance: (delta: number) => db.prepare('UPDATE linking SET expires = expires - ?').run(delta) }
 }
 
 test('a browser sees only the computers its own network client began, unexpired and untaken, 3 newest first', async (t) => {
@@ -130,8 +89,8 @@ test('a browser sees only the computers its own network client began, unexpired 
     mine.computers.map((c) => c.name),
     ['Four', 'Three', 'Two'],
   )
-  assert.equal(mine.now, 1_800_000_004)
-  assert.equal(mine.computers[0]?.expires, 1_800_000_003 + 5 * minute)
+  const remaining = (mine.computers[0]?.expires ?? 0) - mine.now
+  assert.ok(remaining > 280 && remaining < 300)
   assert.doesNotMatch(JSON.stringify(mine), /serverId|publicKey|code|attempt/)
   assert.deepEqual(
     nearby.parse(await stranger.post('link/nearby')).computers.map((c) => c.name),
@@ -140,7 +99,7 @@ test('a browser sees only the computers its own network client began, unexpired 
   // The body must be empty, and the route needs a session.
   await me.post('link/nearby', { client: away }, 400)
   await client(home).post('link/nearby', {}, 401)
-  advance(5 * minute)
+  advance(300)
   assert.deepEqual(nearby.parse(await me.post('link/nearby')).computers, [])
   // An IPv6 client counts by its /64, as the rate limits do.
   await start('2001:db8:1:2::5', 'Six')
@@ -186,6 +145,31 @@ test('a computer is claimed only from the client that began it, with its fingerp
   )
 })
 
+test('a browser unlink also retires this account’s pending approval before the computer can poll', async (t) => {
+  const { client, start } = await serve(t)
+  const me = client(home)
+  await me.register()
+  const pc = await start(home, 'Office')
+  const other = await start(home, 'Laptop')
+  async function approve(code: string) {
+    const { fingerprint } = z.object({ fingerprint: z.string() }).parse(await me.post('link/inspect', { code }))
+    await me.post('link/confirm', { code, fingerprint })
+  }
+  await approve(pc.code)
+  await pc.host.post('host/poll', { attempt: pc.attempt })
+  const retry = await pc.begin()
+  await approve(retry.code)
+  await approve(other.code)
+  const target = { serverId: pc.machine.serverId }
+  await me.post('unlink', target)
+  await pc.host.post('host/poll', { attempt: retry.attempt }, 404)
+  await pc.host.post('host/sync', target, 401)
+  await other.host.post('host/poll', { attempt: other.attempt })
+  const fresh = await pc.begin()
+  await approve(fresh.code)
+  await pc.host.post('host/poll', { attempt: fresh.attempt })
+})
+
 test('a claim refuses a computer this account has under another key (MC-469)', async (t) => {
   const { client, start } = await serve(t)
   const me = client(home)
@@ -214,29 +198,32 @@ test('an account waiting for approval may not see or claim nearby computers (MC-
   await start(home, 'Studio')
   const [found] = nearby.parse(await me.post('link/nearby')).computers
   assert.ok(found)
-  db.run("UPDATE members SET status='pending' WHERE account=?", account)
+  db.prepare("UPDATE members SET status='pending' WHERE account=?").run(account)
   await me.post('link/nearby', {}, 403)
   await me.post('link/claim', { ticket: found.ticket, fingerprint: found.fingerprint }, 403)
 })
 
 test('a short code works through the routes, and a 12-hex code from an older app still does', async (t) => {
-  const { client, start } = await serve(t)
+  const { client, start, db } = await serve(t)
   const me = client(away)
   await me.register()
   for (const short of [true, false]) {
     const { host, code, attempt } = await start(home, short ? 'New' : 'Old', short)
     assert.match(code, short ? /^[0-9A-HJKMNP-TV-Z]{8}$/ : /^[0-9A-F]{12}$/)
-    await me.post('link/inspect', { code: code.toLowerCase() }, 400)
+    assert.equal(db.prepare('SELECT codeHash FROM linking WHERE attempt=?').get(attempt)?.codeHash, digest(code))
+    // An all-digit random code has no lower-case variant.
+    await me.post('link/inspect', { code: 'a' + code.slice(1) }, 400)
     const { fingerprint } = z.object({ fingerprint: z.string() }).parse(await me.post('link/inspect', { code }))
     await me.post('link/confirm', { code, fingerprint })
     assert.equal(z.object({ pending: z.boolean() }).parse(await host.post('host/poll', { attempt })).pending, false)
   }
 })
 
-test('a database from before 0.8.10 gets the client and ticket of a code, and keeps its codes', (t) => {
+test('a database from before 0.8.10 gets the client and ticket of a code, and keeps its codes', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'mighty-linking-'))
   t.after(() => rmSync(folder, { recursive: true, force: true }))
   const file = join(folder, 'old.sqlite')
+  writeFileSync(file, '', { mode: 0o600, flag: 'wx' })
   const old = new DatabaseSync(file)
   old.exec(`CREATE TABLE accounts(
      id TEXT PRIMARY KEY, recovery TEXT UNIQUE NOT NULL,
@@ -248,20 +235,15 @@ test('a database from before 0.8.10 gets the client and ticket of a code, and ke
     INSERT INTO linking VALUES('hash','attempt','${'c'.repeat(64)}','Mac','darwin','key','secret',4000000000,NULL);`)
   old.close()
   for (let open = 0; open < 2; open++) {
-    const db = new Store(file)
+    const { db, close } = await startServer(origin, { database: file })
     try {
-      const columns = db.all('PRAGMA table_info(linking)').map((c) => c.name)
+      const columns = db.prepare('PRAGMA table_info(linking)').all().map((c) => c.name)
       assert.deepEqual(columns.slice(-2), ['client', 'ticket'])
       assert.equal(columns.length, 11)
-      assert.ok(db.one("SELECT 1 FROM sqlite_master WHERE type='index' AND name='linking_ticket'"))
-      assert.equal(db.all('SELECT * FROM linking WHERE attempt=? AND client IS NULL', 'attempt').length, 1)
-      const devices = new Devices(db, signingPair().privateKey, origin)
-      assert.deepEqual(devices.nearby(digest('anyone')).computers, [])
-      begin(devices, computer(), digest(random()), { client: digest('here'), short: true })
-      assert.equal(devices.nearby(digest('here')).computers.length, 1)
-      db.run('DELETE FROM linking WHERE client IS NOT NULL')
+      assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='linking_ticket'").get())
+      assert.ok(db.prepare('SELECT * FROM linking WHERE attempt=? AND client IS NULL').get('attempt'))
     } finally {
-      db.db.close()
+      await close()
     }
   }
 })

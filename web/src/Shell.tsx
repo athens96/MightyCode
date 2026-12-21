@@ -11,11 +11,12 @@ import { pageUpdates, startScreen } from './update'
 
 declare const __WEB_BUILD__: string
 declare const __WEB_VERSION__: string
+// Language files load after this module. Read the titles when the connected view renders.
 export const sections = {
-  workspaces: { title: t('sidebar.workspacesHeader'), icon: 'folder' },
-  bots: { title: t('phone.tabs.bots'), icon: 'bot' },
-  loops: { title: t('loop.ui.tab'), icon: 'refresh-cw' },
-  inbox: { title: w('inbox'), icon: 'bell' },
+  workspaces: { title: () => t('sidebar.workspacesHeader'), icon: 'folder' },
+  bots: { title: () => t('phone.tabs.bots'), icon: 'bot' },
+  loops: { title: () => t('loop.ui.tab'), icon: 'refresh-cw' },
+  inbox: { title: () => w('inbox'), icon: 'bell' },
 } as const
 export type Section = keyof typeof sections
 /** The page's name in the tab and history, after the screen's own (MC-515). */
@@ -237,7 +238,7 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
   const waiting = view.data.sessions.reduce((sum, s) => sum + needsYou(s), 0)
   const hostName = label(view.host)
   useEffect(() => {
-    document.title = [sections[section].title, hostName, pageName()].join(' · ')
+    document.title = [sections[section].title(), hostName, pageName()].join(' · ')
   }, [section, hostName])
   return (
     <main className={'frame' + (menu ? ' menu-folded' : '') + (list ? ' list-folded' : '')}>
@@ -253,7 +254,8 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
         </button>
         {Object.entries(sections).map(([key, item]) => {
           const count = key === 'inbox' ? waiting : 0
-          const name = count ? item.title + ', ' + w('inboxCount', { count: String(count) }) : item.title
+          const title = item.title()
+          const name = count ? title + ', ' + w('inboxCount', { count: String(count) }) : title
           return (
             <button
               key={key}
@@ -266,7 +268,7 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
               }}
             >
               <Icon name={item.icon} size={18} />
-              <span className="label">{item.title}</span>
+              <span className="label">{title}</span>
               {count > 0 && (
                 <span className="navCount" aria-hidden="true">
                   <span className="dot" />
@@ -290,7 +292,7 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
         </button>
       </nav>
       <div className="page">
-        <h1 className="sr-only">{sections[section].title + ' · ' + hostName}</h1>
+        <h1 className="sr-only">{sections[section].title() + ' · ' + hostName}</h1>
         <ReceiptList view={view} desk={desk} go={go} />
         <section key={section} className="screen">
           <ListFold.Provider value={fold}>{content({ view, desk, route, go })}</ListFold.Provider>

@@ -30,11 +30,14 @@
 
 ```sh
 export MIGHTY_WEB_BUILD="$(git rev-parse --short=12 HEAD)"
+(cd native/windows/web && npm ci --ignore-scripts --no-audit --no-fund)
 node scripts/install-web.mjs web
 node scripts/install-web.mjs auth
 node --test scripts/tests/install-web.test.mjs
 (cd web && node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build && node_modules/.bin/vitest run)
-(cd auth && node_modules/.bin/tsc --noEmit && node --test test/*.test.ts)
+(cd auth && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings \
+  && cargo build --locked --bins && cargo test --locked \
+  && node_modules/.bin/tsc --noEmit && node --test test/*.test.ts)
 node web/qa/bundle.mjs
 node web/qa/loopback.mjs
 node web/qa/journey.mjs
@@ -42,6 +45,8 @@ node auth/deploy/oracle/runtime-check.mjs
 (cd native/tauri && cargo test)
 python3 -B -m unittest discover -s auth/deploy/oracle/tests
 ```
+
+MC-516부터 계정 API 검사와 화면 연결 검사는 [Rust 서버](../auth/README.md)를 임시 폴더에서 실행한다. `legacy.test.ts`는 기존 패스키와 세션이 유지되는지, 새로 등록한 패스키를 이전 라이브러리도 읽는지 확인한다. `runtime-check.mjs`는 실행 중 백업과 재시작을 시험하고, 백업을 새 파일에 복원한 뒤 이전 쿠키가 거부되는지 확인한다. 운영 DB와 계정은 쓰지 않는다.
 
 [번들 검사기](../web/qa/bundle.mjs)는 빌드한 진입점을 네 언어로 실행한다. 로그인 화면과 인증 장애 안내, 잘못된 연결 정보 제출 후 입력란, 주소, 방문 기록과 저장소를 검사한다. [화면 연결 검사](../web/qa/journey.mjs)는 한국어 배포 화면에서 패스키 등록, 로그아웃과 로그인, 두 컴퓨터의 지문 확인, 전환, 작업 전송, 권한 승인, 재접속과 해제까지 확인한다. 이 검사는 브라우저 실기 판정에 포함하지 않았다.
 

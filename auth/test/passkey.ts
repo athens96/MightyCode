@@ -30,7 +30,7 @@ export function authenticator(origin: string) {
   )
   const raw = randomBytes(32)
   const id = raw.toString('base64url')
-  const base = { id, rawId: id, type: 'public-key', clientExtensionResults: {} }
+  const base = { id, rawId: id, type: 'public-key' as const, clientExtensionResults: {} }
   let account = ''
   const rp = hash(new URL(origin).hostname)
   const client = (challenge: string, type: string) =>

@@ -1536,7 +1536,7 @@ MOBILE_PATHS = ("mobile/", "native/contracts/", "native/tauri/crates/mighty-remo
 WEB_PATHS = ("web/", "locales/", "native/windows/web/src/", "native/windows/web/package-lock.json",
              "native/licenses/lucide-LICENSE", "native/contracts/fixtures/", "mobile/src/api/", "scripts/install-web.mjs",
              ".github/workflows/web.yml")
-AUTH_PATHS = ("auth/", "scripts/install-web.mjs", ".github/workflows/web.yml")
+AUTH_PATHS = ("auth/", "scripts/deploy-web.sh", "scripts/install-web.mjs", ".github/workflows/web.yml")
 PREFLIGHT_LOG_LINES = 30
 
 
@@ -1631,7 +1631,7 @@ def npm_check(folder, scripts):
 
 def web_check(project, steps):
     """web/ or auth/: `node scripts/install-web.mjs <project>` (npm ci of its lockfile in a scratch folder, as CI does) when its
-    node_modules is missing or stale, then each step in its folder. The tools run through node, so no .bin shim (or .cmd) is needed."""
+    node_modules is missing or stale, then each step in its folder. Node drives only the client and interoperability tests."""
     cwd = os.path.join(ROOT, project)
     install = [(["node", "scripts/install-web.mjs", project], ROOT)] if npm_stale(cwd) else []
     # The web's flow view builds the desktop page's own components, so their packages come from that page's lockfile (MC-503).
@@ -1697,10 +1697,15 @@ def preflight_checks(a, changed, log_dir):
                                            ["node", "node_modules/vite/bin/vite.js", "build"],
                                            ["node", "node_modules/vitest/vitest.mjs", "run"]])
          + [(["node", "web/qa/bundle.mjs"], ROOT)]},
-        {"name": "계정 서버", "ci": "web.yml auth", "paths": AUTH_PATHS, "hint": "Node 24.12 이상이 필요합니다 (.ts를 바로 실행)",
-         "cmds": lambda: web_check("auth", [["node", "node_modules/typescript/bin/tsc", "--noEmit"],
+        {"name": "계정 서버", "ci": "web.yml auth", "paths": AUTH_PATHS, "hint": "Rust stable과 테스트용 Node 24.15 이상 설치를 확인하세요.",
+         "cmds": lambda: web_check("auth", [["cargo", "fmt", "--all", "--check"],
+                                            ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"],
+                                            ["cargo", "build", "--locked", "--bins"],
+                                            ["cargo", "test", "--locked"],
+                                            ["node", "node_modules/typescript/bin/tsc", "--noEmit"],
                                             ["node", "--test", "test/*.test.ts"]])
-         + [([sys.executable, "-B", "-m", "unittest", "discover", "-s", "auth/deploy/oracle/tests"], ROOT)]},
+         + [(["node", "auth/deploy/oracle/runtime-check.mjs"], ROOT),
+            ([sys.executable, "-B", "-m", "unittest", "discover", "-s", "auth/deploy/oracle/tests"], ROOT)]},
         {"name": "Tauri 소스 가드", "ci": "native-tauri.yml guards", "cmds": lambda: guard_cmds(log_dir)},
     ]
     if not shutil.which("pwsh"):
