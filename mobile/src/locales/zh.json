@@ -7055,5 +7055,9 @@
   "web.client.theme": "主题",
   "web.client.themeSystem": "系统",
   "web.client.themeLight": "浅色",
-  "web.client.themeDark": "深色"
+  "web.client.themeDark": "深色",
+  "web.client.version": "版本",
+  "web.client.updateReady": "网页有新版本。",
+  "web.client.updateNow": "重新加载",
+  "web.client.updateHint": "重新加载后，未发送的文字会丢失。"
 }

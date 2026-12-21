@@ -15,7 +15,7 @@ Mac이나 Windows 컴퓨터 두 대의 Mighty Code를 이으면, 한쪽에서 �
 
 ## 웹에서 내 컴퓨터 사용하기 {#web}
 
-웹 서비스 주소는 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)입니다. 작업을 실행할 Mac이나 Windows PC에 Mighty Code 0.8.9 이상이 필요합니다. Mac에서는 Claude와 Codex, Windows에서는 Claude를 쓸 수 있습니다. 먼저 컴퓨터에서 사용할 에이전트에 로그인하세요.
+웹 서비스 주소는 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)입니다. 작업을 실행할 Mac이나 Windows PC에 Mighty Code 0.8.9 이상이 필요합니다. 공유한 워크스페이스의 에이전트 창은 에이전트 종류와 권한 모드(전체 권한 포함)에 상관없이 모두 웹에 보이고, 허락한 권한대로 쓸 수 있습니다(0.8.10부터. 0.8.9에서는 Mac에서 Claude와 Codex, Windows에서 Claude만 보이고 전체 권한 창은 숨겨졌습니다). 먼저 컴퓨터에서 사용할 에이전트에 로그인하세요.
 
 1. 앱에서 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}} 탭을 열고 {{ui:settings.web.toggle}} 스위치를 켭니다.
 2. {{ui:settings.web.new}} 아래에서 공개할 워크스페이스와 독립 봇을 고릅니다. 처음에는 {{ui:settings.web.read}} 권한만 있습니다. 필요한 경우에만 {{ui:settings.web.execute}} 또는 {{ui:settings.web.respond}} 권한을 추가하세요.

@@ -171,6 +171,26 @@ img {
   margin-right: auto;
   white-space: nowrap;
 }
+/* MC-508: a newer web build is on the server; the strip stays until the page reloads. Uniform border, no accent stripe. */
+.update {
+  padding: 0.55rem clamp(0.85rem, 3vw, 3rem);
+  border-bottom: 1px solid var(--line);
+  background: var(--hover);
+  gap: 0.75rem;
+}
+.update > span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  color: var(--accent);
+}
+.update small {
+  color: var(--muted);
+}
+.brand .version {
+  font-variant-numeric: tabular-nums;
+}
 .brand small {
   color: var(--accent);
   font-size: 0.72rem;

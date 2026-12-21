@@ -7055,5 +7055,9 @@
   "web.client.theme": "テーマ",
   "web.client.themeSystem": "システム",
   "web.client.themeLight": "ライト",
-  "web.client.themeDark": "ダーク"
+  "web.client.themeDark": "ダーク",
+  "web.client.version": "バージョン",
+  "web.client.updateReady": "ウェブの新しいバージョンがあります。",
+  "web.client.updateNow": "再読み込み",
+  "web.client.updateHint": "再読み込みすると、送信していない文章は消えます。"
 }

@@ -1410,7 +1410,6 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
     let pane = mobile_pane(&host, &id)?;
     if request_.action == "web-submit"
         && (!mighty_remote::web::Scope::allows_agent(pane.provider(), m1_platform())
-            || pane.settings.as_ref().is_some_and(|s| s.permission_mode == "fullAccess")
             || pane.mirror.is_some()
             || pane.ask_target.is_some()
             || !host.view().snapshot.workspace(pane.workspace_id()).is_some_and(|w| w.is_local()))

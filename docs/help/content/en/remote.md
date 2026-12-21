@@ -15,7 +15,7 @@ Everything happens in {{ui:menu.settings}} → the {{ui:settings.remote.navTitle
 
 ## Use your computer from a browser {#web}
 
-The web service is at [https://mightycode.duckdns.org](https://mightycode.duckdns.org). Install Mighty Code 0.8.9 or later on the Mac or Windows PC that will run the work. Web access supports Claude and Codex on Mac and Claude on Windows. Sign in to the agent on that computer first.
+The web service is at [https://mightycode.duckdns.org](https://mightycode.duckdns.org). Install Mighty Code 0.8.9 or later on the Mac or Windows PC that will run the work. Every agent pane in a shared workspace shows on the web, whatever its agent and permission mode (full access included), and works as the grants allow (from 0.8.10; 0.8.9 showed only Claude and Codex on Mac and Claude on Windows, and hid full-access panes). Sign in to the agent on that computer first.
 
 1. In the app, open {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}}. Turn on {{ui:settings.web.toggle}}.
 2. Under {{ui:settings.web.new}}, choose the workspaces and independent bots to share. The default is {{ui:settings.web.read}}. Add {{ui:settings.web.execute}} or {{ui:settings.web.respond}} only if needed.

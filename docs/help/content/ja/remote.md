@@ -15,7 +15,7 @@ Mac または Windows のコンピュータ 2 台の Mighty Code をつなぐと
 
 ## ブラウザーから自分のコンピューターを使う {#web}
 
-ウェブサービスのアドレスは [https://mightycode.duckdns.org](https://mightycode.duckdns.org) です。作業を実行する Mac または Windows PC に Mighty Code 0.8.9 以降が必要です。Mac では Claude と Codex、Windows では Claude を使えます。最初にそのコンピューターでエージェントにログインします。
+ウェブサービスのアドレスは [https://mightycode.duckdns.org](https://mightycode.duckdns.org) です。作業を実行する Mac または Windows PC に Mighty Code 0.8.9 以降が必要です。共有したワークスペースのエージェントペインは、エージェントの種類や権限モード（フルアクセスを含む）にかかわらずすべてウェブに表示され、許可した権限どおりに使えます（0.8.10 から。0.8.9 では Mac で Claude と Codex、Windows で Claude だけが表示され、フルアクセスのペインは隠れていました）。最初にそのコンピューターでエージェントにログインします。
 
 1. アプリの {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}} で {{ui:settings.web.toggle}} をオンにします。
 2. {{ui:settings.web.new}} で共有するワークスペースと独立したボットを選びます。初期設定は {{ui:settings.web.read}} だけです。必要な場合だけ {{ui:settings.web.execute}} または {{ui:settings.web.respond}} を追加します。

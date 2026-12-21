@@ -86,7 +86,6 @@ fn choices(host: &Host, snapshot: &AppSnapshot) -> Vec<(Choice, String)> {
     for pane in snapshot.bots().filter(|p| snapshot.workspace(p.workspace_id()).is_some_and(|w| w.is_local() && w.is_bot_home())) {
         if let Some(bot) = &pane.bot
             && Scope::allows_agent(pane.provider(), crate::platform::profile().m1_platform)
-            && !pane.settings.as_ref().is_some_and(|s| s.permission_mode == "fullAccess")
         {
             choices.push((Choice::Bot(pane.id().into()), format!("@{}", bot.handle)));
         }
