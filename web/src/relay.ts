@@ -124,6 +124,11 @@ function problem(status: number): Problem {
 }
 
 type Call = { resolve: (v: unknown) => void; reject: (e: Failure) => void; timer: ReturnType<typeof setTimeout> }
+type Waiting = { start: () => void; reject: (e: Failure) => void; timer: ReturnType<typeof setTimeout> }
+// The computer answers a ninth request in flight with 429. A baseline read (`/m1/state`, `/m1/info`) may take the last place;
+// any other waits in this tab for a free one, so a slow flow or detail read never refuses the read that keeps the link.
+const MAXIMUM_IN_FLIGHT = 8
+const isBaseline = (method: string, path: string) => method === 'GET' && (path === '/m1/state' || path === '/m1/info')
 
 // One socket, one handshake, no downgrade, offline queue or request replay.
 export function openTunnel({
@@ -153,6 +158,8 @@ export function openTunnel({
     let ended = false
     let awaitingProof = false
     const pending = new Map<string, Call>()
+    const urgent: Waiting[] = []
+    const waiting: Waiting[] = []
     let deadline = setTimeout(() => finish('offline'), 20_000)
     let last = Date.now()
     let heartbeat: ReturnType<typeof setInterval> | undefined
@@ -171,13 +178,27 @@ export function openTunnel({
       ws.onmessage = ws.onopen = ws.onerror = ws.onclose = null
       ws.close()
       const error = new Failure(why)
-      pending.forEach((call) => {
+      for (const call of [...pending.values(), ...urgent.splice(0), ...waiting.splice(0)]) {
         clearTimeout(call.timer)
         call.reject(error)
-      })
+      }
       pending.clear()
       if (!online) reject(error)
       else if (report) events.closed(error)
+    }
+    // Start the requests that wait, baseline reads first, as places free up.
+    function pump() {
+      for (;;) {
+        if (ended) return
+        const next =
+          urgent.length && pending.size < MAXIMUM_IN_FLIGHT
+            ? urgent.shift()
+            : waiting.length && pending.size < MAXIMUM_IN_FLIGHT - 1
+              ? waiting.shift()
+              : undefined
+        if (!next) return
+        next.start()
+      }
     }
     function send(value: unknown) {
       if (ended || !cipher || ws.readyState !== 1) throw new Failure('offline')
@@ -194,26 +215,52 @@ export function openTunnel({
       request(method, path, body) {
         return new Promise((resolve, reject) => {
           if (ended || !online) return reject(new Failure('offline'))
-          if (pending.size >= 8) return reject(new Failure('busy', 429))
           const id = crypto.randomUUID()
+          const baseline = isBaseline(method, path)
+          const queue = baseline ? urgent : waiting
+          let queued: Waiting | undefined
+          // One deadline from the call: time spent waiting for a place counts.
           const timer = setTimeout(() => {
+            if (queued) {
+              queue.splice(queue.indexOf(queued), 1)
+              // Never sent: the computer did not see it, so it is refused like the computer's own 429.
+              reject(new Failure('busy', 429))
+              return
+            }
             pending.delete(id)
             // A late reply is not an expired approval: the link stays and Retry can use it.
             reject(new Failure('slow'))
+            pump()
           }, 30_000)
-          pending.set(id, { resolve, reject, timer })
-          try {
-            send({ id, method, path, body })
-          } catch (error) {
-            if (error instanceof Failure && error.reason === 'large') {
-              clearTimeout(timer)
-              pending.delete(id)
-              reject(new Failure('large', 413))
-              return
+          const start = () => {
+            queued = undefined
+            pending.set(id, { resolve, reject, timer })
+            try {
+              send({ id, method, path, body })
+            } catch (error) {
+              if (error instanceof Failure && error.reason === 'large') {
+                clearTimeout(timer)
+                pending.delete(id)
+                reject(new Failure('large', 413))
+                pump()
+                return
+              }
+              finish('offline')
             }
-            finish('offline')
           }
+          if (pending.size < MAXIMUM_IN_FLIGHT - (baseline ? 0 : 1) && !queue.length) start()
+          else queue.push((queued = { start, reject, timer }))
         })
+      },
+      hidden(hidden) {
+        // A typed frame: a computer that does not know it ignores it (relay/connection.rs).
+        if (online && !ended) {
+          try {
+            send({ type: 'visibility', hidden })
+          } catch {
+            /* The socket's own error ends the link. */
+          }
+        }
       },
     }
 
@@ -287,6 +334,7 @@ export function openTunnel({
       clearTimeout(call.timer)
       if (response.status >= 200 && response.status < 300) call.resolve(response.body)
       else call.reject(new Failure(problem(response.status), response.status))
+      pump()
     }
 
     signal.addEventListener('abort', abort, { once: true })

@@ -16,6 +16,8 @@ import {
 import { receipt, Receipts, type Result } from './receipts'
 import type { Route } from './ui'
 
+const hiddenPage = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+
 export type Connected = {
   kind: 'online'
   host: Computer
@@ -45,6 +47,10 @@ export class Desk {
   private queued: 'full' | 'changes' | undefined
   private checking?: Promise<void>
   private early?: Notice
+  // A state read the computer refused as busy is tried again after a pause, never ends the link (MC-514).
+  private later?: ReturnType<typeof setTimeout>
+  // What this link last told the computer about the tab, so it is told only of a change.
+  private told?: boolean
   // Unsent text, the request a form waits for and the open screen outlive a disconnect, per computer.
   // Memory only: they end with the tab or the account.
   readonly drafts = new Map<string, Draft>()
@@ -81,6 +87,9 @@ export class Desk {
     this.checking = undefined
     this.queued = undefined
     this.early = undefined
+    clearTimeout(this.later)
+    this.later = undefined
+    this.told = undefined
     this.show({ kind: 'start' })
   }
   private fail(host: Computer, error: unknown, stage: Stage = 'session') {
@@ -123,6 +132,7 @@ export class Desk {
       )
       if (!live()) return pipe.close()
       this.pipe = pipe
+      this.tell()
       stage = 'capabilities'
       const header = await this.header(pipe)
       if (!live()) return
@@ -167,7 +177,17 @@ export class Desk {
       this.early = notice
       return
     }
-    if (notice.revision !== this.view.data.revision) void this.refresh(notice.revision < this.view.data.revision)
+    if (notice.revision === this.view.data.revision) return
+    // A hidden tab reads nothing; showing it reads the state again (watch).
+    if (hiddenPage()) return
+    void this.refresh(notice.revision < this.view.data.revision)
+  }
+  // MC-514: a computer that knows the frame looks for changes less often while the tab is hidden. An older one ignores it.
+  private tell() {
+    const hidden = hiddenPage()
+    if (!this.pipe || this.told === hidden) return
+    this.told = hidden
+    this.pipe.hidden?.(hidden)
   }
   refresh = (full = true): Promise<void> => {
     if (this.view.kind !== 'online' || !this.pipe) return Promise.resolve()
@@ -184,9 +204,10 @@ export class Desk {
     return this.updating
   }
   private async update(epoch: number, pipe: Pipe) {
+    let full = false
     try {
       while (this.queued && this.active(epoch)) {
-        const full = this.queued === 'full'
+        full = this.queued === 'full'
         this.queued = undefined
         let header = full ? await this.header(pipe) : undefined
         if (!this.active(epoch)) return
@@ -208,7 +229,19 @@ export class Desk {
       }
     } catch (error) {
       const view = this.active(epoch)
-      if (view) this.fail(view.host, error, 'state')
+      if (!view) return
+      if (error instanceof Failure && error.reason === 'busy') {
+        // The computer has too much to answer just now. The link stays; the state is read again in a moment.
+        const again = full || this.queued === 'full'
+        this.queued = undefined
+        clearTimeout(this.later)
+        this.later = setTimeout(() => {
+          this.later = undefined
+          if (this.active(epoch)) void this.refresh(again)
+        }, 2000)
+        return
+      }
+      this.fail(view.host, error, 'state')
     }
   }
   read = async <T>(view: Connected, path: string, schema: z.ZodType<T>) => {
@@ -300,6 +333,7 @@ export class Desk {
   // Resume reads for this computer only. A pending or declined pairing is never retried.
   watch = () => {
     const resume = () => {
+      this.tell()
       if (document.visibilityState === 'hidden') return
       const view = this.view
       if (view.kind === 'online') void this.refresh()

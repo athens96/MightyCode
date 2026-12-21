@@ -63,6 +63,12 @@ async function local(mode: 'ok' | 'unsupported' | 'keyChanged' | 'denied') {
   if (typeof address !== 'object' || !address) throw new Error('no address')
   const wire: string[] = []
   const kinds: string[] = []
+  // Requests to `/hold…` are answered only on `release()`; every frame after the handshake is noted in `seen`.
+  const seen: unknown[] = []
+  const held: (() => void)[] = []
+  let open = 0
+  let most = 0
+  const release = () => held.splice(0).forEach((reply) => reply())
   server.on('connection', (socket) => {
     let host: RelayCipher | undefined
     socket.on('message', (raw, binary) => {
@@ -118,8 +124,20 @@ async function local(mode: 'ok' | 'unsupported' | 'keyChanged' | 'denied') {
               expires: Math.floor(Date.now() / 1000) + 300,
             }),
           )
-        } else if (value.path !== '/silent')
+        } else if (value.type) seen.push(value)
+        else if (value.path?.startsWith('/hold')) {
+          seen.push(value.path)
+          most = Math.max(most, ++open)
+          const cipher = host
+          held.push(() => {
+            open--
+            socket.send(cipher.sealJson({ id: value.id, status: 200, body: value.path }))
+          })
+        } else if (value.path !== '/silent') {
+          seen.push(value.path)
+          most = Math.max(most, open + 1)
           socket.send(host.sealJson({ id: value.id, status: 200, body: { received: value.body } }))
+        }
       }
     })
   })
@@ -142,7 +160,7 @@ async function local(mode: 'ok' | 'unsupported' | 'keyChanged' | 'denied') {
         return new WebSocket(url.replace(relay, 'ws://127.0.0.1:' + address.port))
       },
     })
-  return { connect, wire, kinds, events }
+  return { connect, wire, kinds, events, seen, release, most: () => most }
 }
 
 test('only ciphertext crosses the relay, reconnect presents a web token', async () => {
@@ -176,4 +194,56 @@ test.each(['keyChanged', 'unsupported', 'denied'] as const)('stops on %s without
   const { connect, kinds } = await local(mode)
   await expect(connect()).rejects.toThrow(mode)
   expect(kinds).toEqual(mode === 'denied' ? ['web.pair'] : [])
+})
+
+test('a ninth request waits in the tab instead of failing, and a baseline read always has a place (MC-514)', async () => {
+  const { connect, seen, release, most } = await local('ok')
+  const pipe = await connect()
+  const settle = () => new Promise((done) => setTimeout(done, 50))
+  try {
+    const reads = Array.from({ length: 10 }, (_, i) => pipe.request('GET', '/hold/' + i))
+    await settle()
+    // Seven at the computer, three waiting: the eighth place stays free for the state.
+    expect(seen.filter((path) => String(path).startsWith('/hold'))).toHaveLength(7)
+    expect(await pipe.request('GET', '/m1/state')).toEqual({ received: undefined })
+    expect(seen.at(-1)).toBe('/m1/state')
+    release()
+    await settle()
+    release()
+    await settle()
+    expect(await Promise.all(reads)).toEqual(Array.from({ length: 10 }, (_, i) => '/hold/' + i))
+    expect(most()).toBeLessThanOrEqual(8)
+  } finally {
+    pipe.close()
+  }
+})
+test('a read that waits for a place past its deadline is refused as busy, and the link stays (MC-514)', async () => {
+  const { connect, seen, release } = await local('ok')
+  const pipe = await connect()
+  try {
+    for (let i = 0; i < 7; i++) void pipe.request('GET', '/hold/' + i).catch(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const late = pipe.request('GET', '/hold/late')
+    const result = expect(late).rejects.toMatchObject({ reason: 'busy', status: 429 })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await result
+  } finally {
+    vi.useRealTimers()
+  }
+  release()
+  expect(await pipe.request('GET', '/m1/state')).toEqual({ received: undefined })
+  expect(seen).not.toContain('/hold/late')
+  pipe.close()
+})
+test('the tab tells the computer when it is hidden or shown, in a typed frame (MC-514)', async () => {
+  const { connect, seen } = await local('ok')
+  const pipe = await connect()
+  pipe.hidden?.(true)
+  pipe.hidden?.(false)
+  await new Promise((done) => setTimeout(done, 50))
+  expect(seen).toEqual([
+    { type: 'visibility', hidden: true },
+    { type: 'visibility', hidden: false },
+  ])
+  pipe.close()
 })

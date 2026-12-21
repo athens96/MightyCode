@@ -110,6 +110,8 @@ export interface Pipe {
   readonly device?: string
   request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown>
   close(): void
+  // MC-514: tells the computer the tab was hidden or shown, so it looks for changes less often meanwhile.
+  hidden?(hidden: boolean): void
 }
 export type Stage = 'account' | 'relay' | 'handshake' | 'approval' | 'capabilities' | 'state' | 'session'
 export interface ConnectionEvents {

@@ -8,6 +8,7 @@ import { Back, Loading, Status, Text, literal, bytes, useDraft, useRead, useTask
 
 // The desktop's Mighty view, loaded the first time a flow is shown.
 const FlowView = lazy(() => import('./Flow'))
+export const FLOW_EVERY = 3000
 
 /**
  * The flow's code comes in its own file. When that file cannot be fetched (an update replaced it, or the network dropped) or the
@@ -37,7 +38,8 @@ export function Conversation({ screen, session, source, back }: Props) {
   const [noFlow, setNoFlow] = useState<string>()
   const [broken, setBroken] = useState(false)
   const offered = view.info.capabilities.includes('flow') && noFlow !== session.id && !broken
-  const flowRead = useRead(screen, offered && mode === 'flow' ? path + '/mighty' : undefined, session.revision, flow)
+  // The whole diagram comes again for each read: while the pane keeps moving, at most one every few seconds (MC-514).
+  const flowRead = useRead(screen, offered && mode === 'flow' ? path + '/mighty' : undefined, session.revision, flow, FLOW_EVERY)
   const gone = flowRead.error === 'gone'
   useEffect(() => {
     if (gone) setNoFlow(session.id)

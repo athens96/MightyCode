@@ -27,35 +27,70 @@ export function Listing({ children }: { children: ReactNode }) {
   )
 }
 
-type Loaded<T> = { key: string; version: string; data?: T; error?: Problem }
-// Reads are scoped to the selected computer, the requested resource, and its revision.
-// A different path loses the old data synchronously, before React runs the next effect.
+const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+function onVisibility(listener: () => void) {
+  document.addEventListener('visibilitychange', listener)
+  return () => document.removeEventListener('visibilitychange', listener)
+}
+/** Whether this tab is hidden (another tab, a minimised window, a locked phone). */
+export const useHidden = () => useSyncExternalStore(onVisibility, pageHidden, () => false)
+
+type Loaded<T> = { key: string; version: string; forced: string; data?: T; error?: Problem }
+type Reading = { key: string; busy: boolean; started: number }
+/**
+ * Reads are scoped to the selected computer, the requested resource, and its revision.
+ * A different path loses the old data synchronously, before React runs the next effect.
+ *
+ * MC-514: one read of a resource at a time. A revision that moves meanwhile is read when that read returns, and the revisions
+ * between are skipped. With `every`, a resource whose revision alone moved is read at most once in that many milliseconds, the
+ * last revision always read at the end. Nothing is read while the tab is hidden; showing it reads what moved.
+ */
 export function useRead<T>(
   { desk, view }: Pick<Screen, 'desk' | 'view'>,
   path: string | undefined,
   rev: number | undefined,
   schema: z.ZodType<T>,
+  every = 0,
 ) {
   const [loaded, setLoaded] = useState<Loaded<T>>()
   const [attempt, retry] = useState(0)
+  const [wake, setWake] = useState(0)
+  const hidden = useHidden()
   const key = [view.epoch, path].join('/')
-  const version = [rev, view.refresh, attempt].join('/')
-  useEffect(() => {
-    if (!path) return
-    let live = true
-    void desk.read(view, path, schema).then(
-      (data) => {
-        if (live) setLoaded({ data, key, version })
-      },
-      (error) => {
-        if (live) setLoaded({ error: reason(error), key, version })
-      },
-    )
-    return () => {
-      live = false
-    }
-  }, [desk, key, version, schema])
+  // A reconnect, a full refresh or Retry is read at once; a revision that moved waits for `every`.
+  const forced = [view.refresh, attempt].join('/')
+  const version = [rev, forced].join('/')
+  const reading = useRef<Reading>(undefined)
+  const latest = useRef({ view, schema })
+  latest.current = { view, schema }
+  useEffect(
+    () => () => {
+      reading.current = undefined
+    },
+    [],
+  )
   const match = path && loaded?.key === key ? loaded : undefined
+  useEffect(() => {
+    if (!path || hidden || match?.version === version) return
+    let run = reading.current
+    if (run?.key !== key) run = reading.current = { key, busy: false, started: -Infinity }
+    if (run.busy) return
+    const wait = match?.forced === forced ? run.started + every - Date.now() : 0
+    if (wait > 0) {
+      const timer = setTimeout(() => setWake((n) => n + 1), wait)
+      return () => clearTimeout(timer)
+    }
+    run.busy = true
+    run.started = Date.now()
+    const done = (next: Loaded<T>) => {
+      run.busy = false
+      if (reading.current === run) setLoaded(next)
+    }
+    void desk.read(latest.current.view, path, latest.current.schema).then(
+      (data) => done({ data, key, version, forced }),
+      (error) => done({ error: reason(error), key, version, forced }),
+    )
+  }, [desk, path, key, version, forced, hidden, match, wake, every])
   return {
     data: match?.data,
     error: match?.error,
