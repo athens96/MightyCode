@@ -1,4 +1,15 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import type { z } from 'zod'
 import { Icon, type IconName } from '../../native/windows/web/src/icons/Icon'
 import { t, w, type Word } from './i18n'
@@ -178,7 +189,8 @@ export function useDraft({ desk, view }: Pick<Screen, 'desk' | 'view'>, path: st
         save(rest)
       }
     },
-    notice: checking && <small role="status">{w('sendLocked')}</small>,
+    // How to get out: the receipt bar's check or, once the person knows it did not run, its dismiss (MC-515).
+    notice: checking && <small role="status">{w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') })}</small>,
   }
 }
 
@@ -189,7 +201,7 @@ export function Loading({ error, retry }: { error?: Problem; retry?: () => void 
     <div className="empty">
       <Icon name={error ? 'triangle-alert' : 'loader-circle'} size={24} />
       <p role={error ? 'alert' : 'status'}>{w(error ?? 'loading')}</p>
-      {error && retry && <button onClick={retry}>{t('automation.history.retry')}</button>}
+      {error && retry && <button onClick={retry}>{w('tryAgain')}</button>}
     </div>
   )
 }
@@ -202,6 +214,74 @@ export function Empty({ icon, title, children }: { icon: IconName; title: string
     </div>
   )
 }
+const lost = () => !document.activeElement || document.activeElement === document.body
+const usable = (element: HTMLElement) =>
+  element.isConnected && !(element as HTMLButtonElement).disabled && !element.closest('fieldset:disabled')
+
+/**
+ * MC-515: puts focus back where it was once `ready`, when it fell to the page meanwhile because the control it was on went
+ * away or was disabled. `remember` takes the element to return to (by default the focused one); `fallback` is asked when that
+ * element is gone.
+ */
+export function useFocusReturn(ready: boolean, fallback?: () => HTMLElement | null | undefined) {
+  const target = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!ready || !target.current) return
+    const element = target.current
+    target.current = null
+    if (!lost()) return
+    const next = usable(element) ? element : fallback?.()
+    if (next && usable(next)) next.focus()
+  })
+  return useCallback((element: Element | null = document.activeElement) => {
+    target.current = element instanceof HTMLElement && element !== document.body ? element : null
+  }, [])
+}
+
+/**
+ * MC-515: a confirmation the way the composer's stop works. Its Cancel takes focus (`autoFocus`), Escape closes it, and focus
+ * returns to the button that opened it once `ready` (not busy).
+ */
+export function useConfirm<T>(ready = true, fallback?: () => HTMLElement | null | undefined) {
+  const [pending, set] = useState<T>()
+  const back = useFocusReturn(ready && pending === undefined, fallback)
+  return {
+    pending,
+    open(value: T, opener?: Element | null) {
+      back(opener ?? document.activeElement)
+      set(() => value)
+    },
+    close: () => set(undefined),
+    onKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      set(undefined)
+    },
+  }
+}
+
+/**
+ * MC-515: the detail beside a list. On a narrow screen the list hides while a detail is open, so opening one moves focus into
+ * it and closing it returns focus to the row it came from, as `Workspaces` does. `key` names what the detail shows.
+ */
+export function useDetailFocus(key: string | undefined) {
+  const split = useRef<HTMLDivElement>(null)
+  const detail = useRef<HTMLDivElement>(null)
+  const returnTo = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (key) {
+      returnTo.current = split.current?.querySelector<HTMLElement>('.listing [aria-current="true"]') ?? returnTo.current
+      detail.current?.focus()
+    } else if (returnTo.current) {
+      const target = returnTo.current
+      returnTo.current = null
+      if (usable(target)) target.focus()
+    }
+  }, [key])
+  return { split, detail: { ref: detail, tabIndex: key ? -1 : undefined, role: key ? 'region' : undefined } }
+}
+
 export function Back({ onClick }: { onClick: () => void }) {
   return (
     <button className="plain iconBtn" aria-label={w('goBack')} onClick={onClick}>
@@ -209,6 +289,8 @@ export function Back({ onClick }: { onClick: () => void }) {
     </button>
   )
 }
+/** What waits on a person in a window: its questions and permissions, and a step only the computer can show. */
+export const needsYou = (s: Session) => s.pendingPermissions + s.pendingQuestions + Number(s.hostOnly ?? false)
 export function Status({ session }: { session: Session }) {
   const pending = session.pendingPermissions + session.pendingQuestions
   const name = pending ? 'waiting' : session.status
@@ -229,6 +311,10 @@ export function Text({ children }: { children: string }) {
       {literal(children)}
     </div>
   )
+}
+/** Characters as people count them, for a counter beside a field (the limit itself stays in bytes). */
+export function characters(text: string) {
+  return [...text].length
 }
 export function bytes(text: string) {
   return new TextEncoder().encode(text).length

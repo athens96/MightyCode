@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import {
   google,
@@ -17,8 +17,9 @@ import { type Desk } from './desk'
 import { CodeForm, Countdown, Pictures, useNearby } from './AddComputer'
 import { date, t, w, type Word } from './i18n'
 import { label, reason } from './protocol'
+import { useConfirm, useFocusReturn } from './ui'
 
-type Confirm = { title: Word; item: string; run: () => Promise<unknown>; exit?: boolean }
+type Confirm = { key: string; title: Word; item: string; run: () => Promise<unknown>; exit?: boolean }
 // What the page says when Google sends the browser back without a usable sign-in (MC-509).
 const signInWords = {
   closed: 'signinClosed',
@@ -39,7 +40,20 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   const [result, setResult] = useState<SignInResult>()
   const [candidate, setCandidate] = useState<{ host: Preview; code: string }>()
   const [linked, setLinked] = useState<{ serverId: string; until: number }>()
-  const [confirm, setConfirm] = useState<Confirm>()
+  // MC-515: the panel is disabled while busy, so focus goes back to the pressed button after, or to the list's summary.
+  const summary = useRef<HTMLElement>(null)
+  const ask = useConfirm<Confirm>(!busy, () => summary.current)
+  const confirm = ask.pending
+  const back = useFocusReturn(!busy)
+  // Focus follows the card to what it asks next: the pictures to compare, then the wait for the computer.
+  const candidateBox = useRef<HTMLDivElement>(null)
+  const allowBox = useRef<HTMLDivElement>(null)
+  const cardBox = useRef<HTMLElement>(null)
+  // The app opened this page to add itself: bring the card into view once it shows (MC-515).
+  const reveal = useRef(false)
+  // A nearby computer whose request ran out while it was shown (MC-515).
+  const [expired, setExpired] = useState(false)
+  const shown = useRef(new Map<string, number>())
   // The add-a-computer card: open or closed by the person, or else open while the account has no computer (MC-510).
   const [adding, setAdding] = useState<boolean>()
   // A computer just linked from this page, to open once the profile lists it, so the app asks to allow this browser.
@@ -52,7 +66,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
     setBusy(false)
     setAccount(undefined)
     setCandidate(undefined)
-    setConfirm(undefined)
+    ask.close()
     setError(undefined)
     setResult(undefined)
     setLinked(undefined)
@@ -63,6 +77,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   }
   async function run(task: () => Promise<void>, login = false) {
     const current = ++generation.current
+    back()
     setBusy(true)
     setError(undefined)
     try {
@@ -97,7 +112,10 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
     const back = takeSignInResult()
     if (back) setResult(back)
     // The app opened this page to add itself (MC-510).
-    if (takeAddComputer()) setAdding(true)
+    if (takeAddComputer()) {
+      setAdding(true)
+      reveal.current = true
+    }
     void run(() => refresh(true))
     if (typeof BroadcastChannel !== 'undefined') {
       channel.current = new BroadcastChannel('mighty-account')
@@ -119,9 +137,14 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
         return
       }
       checking = true
-      void run(() => refresh()).finally(() => {
-        checking = false
-      })
+      // In the background: no busy panel, no loading line, focus stays where it is (MC-515).
+      void refresh()
+        .catch((failure: unknown) => {
+          if (failure instanceof Unauthorized) clear()
+        })
+        .finally(() => {
+          checking = false
+        })
     }, 3000)
     return () => clearInterval(timer)
   }, [linked, busy, account, error, confirm, candidate])
@@ -143,6 +166,27 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   const now = Date.now() / 1000 + near.skew
   const found = linked ? [] : near.list.filter((c) => c.expires > now)
   const step = linked ? 3 : candidate || found.length > 0 ? 2 : 1
+  const shownKey = found.map((c) => c.ticket).join(' ')
+  useEffect(() => {
+    // A request that left the list after its time ran out, not one this page added.
+    const gone = [...shown.current].some(([ticket, expires]) => !found.some((c) => c.ticket === ticket) && expires <= now + 1)
+    const fresh = found.some((c) => !shown.current.has(c.ticket))
+    shown.current = new Map(found.map((c) => [c.ticket, c.expires]))
+    if (linked || candidate || fresh) setExpired(false)
+    if (gone && !linked && !candidate) setExpired(true)
+  }, [shownKey, !!linked, !!candidate])
+  useEffect(() => {
+    if (candidate) candidateBox.current?.focus()
+  }, [candidate])
+  useEffect(() => {
+    if (linked) allowBox.current?.focus()
+  }, [!!linked])
+  useEffect(() => {
+    if (!open || !reveal.current || !cardBox.current) return
+    reveal.current = false
+    cardBox.current.scrollIntoView?.({ block: 'start' })
+    cardBox.current.focus({ preventScroll: true })
+  }, [open])
 
   // The passkey is only for accounts made before Google sign-in (MC-509).
   function login() {
@@ -177,6 +221,40 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
       {w('signOut')}
     </button>
   )
+  // MC-515: asked under the row it is about; Cancel takes focus, Escape closes, focus returns to the button that asked.
+  const confirmation = (asked: Confirm) => (
+    <div
+      className="notice stack"
+      role="group"
+      aria-label={w(asked.title) + ' · ' + asked.item}
+      onKeyDown={ask.onKeyDown}
+    >
+      <strong>
+        {w(asked.title)} · {asked.item}
+      </strong>
+      <p>{w(asked.title === 'deleteAccount' ? 'deleteHelp' : 'removeHelp')}</p>
+      <div className="actions">
+        <button
+          className="danger"
+          onClick={() =>
+            void run(async () => {
+              const current = generation.current
+              ask.close()
+              await asked.run()
+              if (current !== generation.current) return
+              if (asked.exit) exit()
+              else await refresh()
+            })
+          }
+        >
+          {w('confirm')}
+        </button>
+        <button autoFocus onClick={ask.close}>
+          {w('cancel')}
+        </button>
+      </div>
+    </div>
+  )
   const errorView = error && (
     <small role="alert">
       {w(error)} <code>account / {error}</code>
@@ -184,7 +262,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   )
   const stepClass = (n: number) => 'step ' + (n < step ? 'done' : n === step ? 'now' : 'later')
   const card = active && (
-    <section className="addCard stack" aria-labelledby="add-computer-title">
+    <section ref={cardBox} tabIndex={-1} className="addCard stack" aria-labelledby="add-computer-title">
       <div className="row spread">
         <h3 id="add-computer-title">{w('addComputer')}</h3>
         <span className="row">
@@ -230,10 +308,11 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
           <div className="stack">
             <strong>{w('stepAdd')}</strong>
             {candidate ? (
-              <div className="stack candidate">
+              <div className="stack candidate" ref={candidateBox} tabIndex={-1} aria-label={w('stepAdd')}>
                 <strong>{label({ ...candidate.host, lastSeen: 0 })}</strong>
                 <Pictures fingerprint={candidate.host.fingerprint} />
                 <small>{w('match')}</small>
+                <small>{w('codeLife')}</small>
                 <code className="fingerprint">{candidate.host.fingerprint}</code>
                 <div className="actions">
                   <button
@@ -298,17 +377,18 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
           <div className="stack">
             <strong>{w('stepAllow')}</strong>
             {linked && (
-              <>
+              <div className="stack" ref={allowBox} tabIndex={-1}>
                 <span className="row pendingLine" role="status">
                   <span className="dot running" />
                   {w('allowWait')}
                 </span>
                 <small>{w('linked')}</small>
-              </>
+              </div>
             )}
           </div>
         </li>
       </ol>
+      {expired && <small role="status">{w('nearbyExpired')}</small>}
       {!linked && !candidate && (
         <details className="codeWay">
           <summary>{w('codeWay')}</summary>
@@ -338,7 +418,8 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
             <Icon name="globe" size={18} />
             {w('googleLogin')}
           </button>
-          <small>{w('googleHelp')}</small>
+          {/* Closed sign-up takes no new accounts, so the page does not invite one (MC-515). */}
+          <small>{w(result === 'closed' ? 'googleHelpClosed' : 'googleHelp')}</small>
           <button className="plain quiet" onClick={login}>
             <Icon name="shield" size={15} />
             {w('login')}
@@ -384,99 +465,92 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
               </button>
             </div>
           )}
-          {confirm ? (
+          {!confirm &&
+            (open ? (
+              card
+            ) : (
+              <button onClick={() => setAdding(true)}>
+                <Icon name="plus" size={16} />
+                {w('addComputer')}
+              </button>
+            ))}
+          <details>
+            <summary ref={summary}>{w('devicesAndAccount')}</summary>
             <div className="stack">
-              <strong>
-                {w(confirm.title)} · {confirm.item}
-              </strong>
-              <p>{w(confirm.title === 'deleteAccount' ? 'deleteHelp' : 'removeHelp')}</p>
-              <div className="actions">
-                <button
-                  className="danger"
-                  onClick={() =>
-                    void run(async () => {
-                      const current = generation.current
-                      setConfirm(undefined)
-                      await confirm.run()
-                      if (current !== generation.current) return
-                      if (confirm.exit) exit()
-                      else await refresh()
-                    })
-                  }
-                >
-                  {w('confirm')}
-                </button>
-                <button onClick={() => setConfirm(undefined)}>{w('cancel')}</button>
-              </div>
-            </div>
-          ) : (
-            <>
-              {open ? (
-                card
-              ) : (
-                <button onClick={() => setAdding(true)}>
-                  <Icon name="plus" size={16} />
-                  {w('addComputer')}
-                </button>
-              )}
-              <details>
-                <summary>
-                  {w('devices')} · {w('account')}
-                </summary>
-                <div className="stack">
-                  {account.devices.map((d) => (
-                    <div className="row spread" key={d.id}>
-                      <span>
-                        {d.name}
-                        <small>{d.id === account.device ? w('thisDevice') : date(d.seen)}</small>
-                      </span>
-                      <button
-                        onClick={() =>
-                          setConfirm({
+              {account.devices.map((d) => (
+                <Fragment key={d.id}>
+                  <div className="row spread">
+                    <span>
+                      {d.name}
+                      <small>{d.id === account.device ? w('thisDevice') : date(d.seen)}</small>
+                    </span>
+                    <button
+                      onClick={(e) =>
+                        ask.open(
+                          {
+                            key: 'device ' + d.id,
                             title: 'revoke',
                             item: d.name,
                             run: () => account.revoke(d.id),
                             exit: d.id === account.device,
-                          })
-                        }
-                      >
-                        {w('revoke')}
-                      </button>
-                    </div>
-                  ))}
-                  {account.computers.map((c) => (
-                    <div className="row spread" key={c.serverId}>
-                      <span>{label(c)}</span>
-                      <button
-                        onClick={() =>
-                          setConfirm({ title: 'unlink', item: label(c), run: () => account.unlink(c.serverId) })
-                        }
-                      >
-                        {w('unlink')}
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    className="danger"
-                    onClick={() =>
-                      setConfirm({
-                        title: 'deleteAccount',
-                        item: account.email ?? account.account.slice(0, 8),
-                        run: account.remove,
-                        exit: true,
-                      })
-                    }
-                  >
-                    {w('deleteAccount')}
-                  </button>
-                </div>
-              </details>
-              {logout}
-            </>
-          )}
+                          },
+                          e.currentTarget,
+                        )
+                      }
+                    >
+                      {w('revoke')}
+                    </button>
+                  </div>
+                  {confirm?.key === 'device ' + d.id && confirmation(confirm)}
+                </Fragment>
+              ))}
+              {account.computers.map((c) => (
+                <Fragment key={c.serverId}>
+                  <div className="row spread">
+                    <span>{label(c)}</span>
+                    <button
+                      onClick={(e) =>
+                        ask.open(
+                          {
+                            key: 'computer ' + c.serverId,
+                            title: 'unlink',
+                            item: label(c),
+                            run: () => account.unlink(c.serverId),
+                          },
+                          e.currentTarget,
+                        )
+                      }
+                    >
+                      {w('unlink')}
+                    </button>
+                  </div>
+                  {confirm?.key === 'computer ' + c.serverId && confirmation(confirm)}
+                </Fragment>
+              ))}
+              <button
+                className="danger"
+                onClick={(e) =>
+                  ask.open(
+                    {
+                      key: 'account',
+                      title: 'deleteAccount',
+                      item: account.email ?? account.account.slice(0, 8),
+                      run: account.remove,
+                      exit: true,
+                    },
+                    e.currentTarget,
+                  )
+                }
+              >
+                {w('deleteAccount')}
+              </button>
+              {confirm?.key === 'account' && confirmation(confirm)}
+            </div>
+          </details>
+          {!confirm && logout}
         </>
       )}
-      {busy && <small role="status">{w('loading')}</small>}
+      {busy && <small role="status">{w('accountBusy')}</small>}
       {(!open || confirm) && errorView}
     </fieldset>
   )

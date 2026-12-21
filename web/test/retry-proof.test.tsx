@@ -61,7 +61,7 @@ test.each([
   await pair()
   expect(screen.getByText(w(problem))).toBeTruthy()
   await act(async () => {
-    fireEvent.click(screen.getByText(t('automation.history.retry')))
+    fireEvent.click(screen.getByText(w('reconnect')))
   })
   expect(screen.queryByText(w('revoked'))).toBeNull()
   expect(screen.getByText('Review')).toBeTruthy()
@@ -74,6 +74,6 @@ test('a declined or revoked one-time link is still forgotten', async () => {
   vi.mocked(openTunnel).mockRejectedValueOnce(new Failure('denied'))
   await pair()
   expect(screen.getByText(w('denied'))).toBeTruthy()
-  expect(screen.queryByText(t('automation.history.retry'))).toBeNull()
+  expect(screen.queryByText(w('reconnect'))).toBeNull()
   expect(screen.queryByText(new RegExp(w('forgetTemporary')))).toBeNull()
 })

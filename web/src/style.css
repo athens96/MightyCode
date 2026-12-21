@@ -74,7 +74,7 @@ button {
 }
 button:hover:not(:disabled),
 nav [aria-current],
-.item[aria-pressed='true'] {
+.item[aria-current='true'] {
   background: var(--hover);
   color: var(--accent);
 }
@@ -82,9 +82,22 @@ button:disabled {
   cursor: default;
   opacity: 0.52;
 }
-textarea:disabled {
+textarea:disabled,
+textarea[readonly] {
   cursor: default;
   opacity: 0.7;
+}
+/* MC-515: a heading or name only a screen reader needs. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 button:focus-visible,
 :focus-visible {
@@ -154,6 +167,12 @@ h3 {
 }
 .icon,
 img {
+  flex: none;
+}
+/* MC-515: in the narrow layout #root is a column of fixed height; the header and the update strip keep their height there
+   instead of shrinking to min-height and letting the computer select spill over the page. */
+.top,
+.update {
   flex: none;
 }
 .top {
@@ -393,22 +412,14 @@ nav button {
     padding: 0.6rem 0.75rem;
     max-height: 24vh;
   }
+  /* MC-515: the receipt's words wrap rather than cut off; they say what happened and what to do. */
   .receipts > .row {
-    flex-wrap: nowrap;
     min-width: 0;
+    gap: 0.4rem;
   }
   .receipts [role='status'] {
-    flex: 1;
+    flex: 1 1 12rem;
     min-width: 0;
-  }
-  .receipts .actions {
-    flex-wrap: nowrap;
-  }
-  .receipts [role='status'] :is(strong, small) {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .transcript {
     min-height: 4rem;
@@ -1023,8 +1034,13 @@ legend {
   color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 }
-.step.later {
-  opacity: 0.6;
+/* MC-515: a step not reached yet reads as muted text, at least 4.5:1, not faded. */
+.step.later strong {
+  color: var(--muted);
+  font-weight: 550;
+}
+.step.later .n {
+  color: var(--muted);
 }
 .pendingLine {
   gap: 0.5rem;
@@ -1117,6 +1133,37 @@ legend {
   text-transform: uppercase;
 }
 .codeForm .code::placeholder {
-  color: var(--line);
+  color: var(--muted);
   font-weight: 400;
+}
+/* MC-515: requests waiting on the person, on the menu: a dot and a number, no coloured edge. */
+.navCount {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-left: auto;
+  font-size: 0.78rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: light-dark(#915308, #ffcc71);
+}
+.navCount .dot {
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+}
+@media (min-width: 841px) {
+  .menu-folded nav .navCount {
+    margin-left: 0;
+  }
+}
+@media (max-width: 840px) {
+  nav .navCount {
+    margin-left: 0;
+  }
+}
+.empty h1,
+.pageTitle {
+  font-size: 1.22rem;
+  letter-spacing: -0.02em;
 }

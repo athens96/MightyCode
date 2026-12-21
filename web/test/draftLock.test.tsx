@@ -44,7 +44,7 @@ test('Send stays locked when the reply is lost after the user looked at another 
   expect(screen.getByText(w('unknown'))).toBeTruthy() // the receipt row says the result is unknown
   const send = screen.getByText(w('enqueue')).closest('button')!
   await user.click(send)
-  expect(screen.queryByText(w('sendLocked'))).toBeTruthy()
+  expect(screen.queryByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))).toBeTruthy()
   expect(send.disabled).toBe(true)
   expect(posts).toHaveLength(1)
 })

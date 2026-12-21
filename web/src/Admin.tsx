@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import type { Action, Administer, Member, Overview, SignUp } from './account'
 import { date, language, t, w, type Word } from './i18n'
 import { reason } from './protocol'
+import { useConfirm, useFocusReturn } from './ui'
 
 const modes = { open: 'signupOpen', approval: 'signupApproval', closed: 'signupClosed' } as const
 const standing = {
@@ -28,6 +29,9 @@ const megabytes = (bytes: number) =>
   new Intl.NumberFormat(language, { style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 }).format(bytes / 1e6)
 const seconds = (time: number | null) => (time ? date(time * 1000) : '—')
 const who = (m: Member) => m.email ?? m.name ?? m.id.slice(0, 8)
+// MC-515: what the administrator confirms first: deleting, blocking and signing out an account, and closing sign-up.
+type Ask = { member: Member; action: 'delete' | 'block' | 'signout' } | { signup: 'closed' }
+const asks = { delete: ['deleteAccount', 'memberDeleteHelp'], block: ['block', 'blockHelp'], signout: ['signOutEverywhere', 'signOutHelp'] } as const
 
 /** MC-509: the administrator's screen. The service's state, its accounts and who may sign up. */
 export function Admin({ admin, close }: { admin: Administer; close: () => void }) {
@@ -35,11 +39,14 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
   const [members, setMembers] = useState<Member[]>([])
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState<ReturnType<typeof reason>>()
-  const [doomed, setDoomed] = useState<Member>()
   const alive = useRef(true)
+  // The whole screen is disabled while busy; focus goes back to the button that was pressed (MC-515).
+  const back = useFocusReturn(!busy)
+  const ask = useConfirm<Ask>(!busy)
 
   const run = useCallback(
     async (task?: () => Promise<unknown>) => {
+      back()
       setBusy(true)
       setError(undefined)
       try {
@@ -54,7 +61,7 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
         if (alive.current) setBusy(false)
       }
     },
-    [admin],
+    [admin, back],
   )
   useEffect(() => {
     alive.current = true
@@ -67,7 +74,7 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
   return (
     <fieldset disabled={busy} className="manage stack">
       <div className="row spread">
-        <h2>{w('manage')}</h2>
+        <h1 className="pageTitle">{w('manage')}</h1>
         <div className="actions">
           <button className="plain" onClick={() => void run()}>
             <Icon name="rotate-ccw" size={15} />
@@ -79,7 +86,7 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
           </button>
         </div>
       </div>
-      {busy && <small role="status">{w('loading')}</small>}
+      {busy && <small role="status">{w('accountBusy')}</small>}
       {error && (
         <p role="alert">
           {w(error)} <code>admin / {error}</code>
@@ -118,8 +125,10 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
               <button
                 key={mode}
                 aria-pressed={overview.signup === mode}
-                onClick={() => {
-                  if (overview.signup !== mode) void run(() => admin.signup(mode))
+                onClick={(e) => {
+                  if (overview.signup === mode) return
+                  if (mode === 'closed') ask.open({ signup: mode }, e.currentTarget)
+                  else void run(() => admin.signup(mode))
                 }}
               >
                 {w(modes[mode])}
@@ -127,6 +136,18 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
             ))}
           </div>
           <small>{w('signupHelp')}</small>
+          {ask.pending && 'signup' in ask.pending && (
+            <Confirmation
+              title={w('signupMode') + ' · ' + w('signupClosed')}
+              help={w('closeSignupHelp')}
+              onKeyDown={ask.onKeyDown}
+              cancel={ask.close}
+              confirm={() => {
+                ask.close()
+                void run(() => admin.signup('closed'))
+              }}
+            />
+          )}
         </section>
       )}
       {overview && (
@@ -134,26 +155,19 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
           <h3>
             {w('members')} · {count(members.length)}
           </h3>
-          {doomed && (
-            <div className="notice stack">
-              <strong>
-                {w('deleteAccount')} · {who(doomed)}
-              </strong>
-              <p>{w('memberDeleteHelp')}</p>
-              <div className="actions">
-                <button
-                  className="danger"
-                  onClick={() => {
-                    const id = doomed.id
-                    setDoomed(undefined)
-                    void run(() => admin.act(id, 'delete'))
-                  }}
-                >
-                  {w('confirm')}
-                </button>
-                <button onClick={() => setDoomed(undefined)}>{w('cancel')}</button>
-              </div>
-            </div>
+          {ask.pending && 'member' in ask.pending && (
+            <Confirmation
+              title={w(asks[ask.pending.action][0]) + ' · ' + who(ask.pending.member)}
+              help={w(asks[ask.pending.action][1])}
+              onKeyDown={ask.onKeyDown}
+              cancel={ask.close}
+              confirm={() => {
+                if (!ask.pending || !('member' in ask.pending)) return
+                const { member, action } = ask.pending
+                ask.close()
+                void run(() => admin.act(member.id, action))
+              }}
+            />
           )}
           <ul className="members">
             {members.map((m) => (
@@ -179,11 +193,19 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
                 ) : (
                   <div className="actions">
                     {actions[m.status].map(([action, word, look]) => (
-                      <button key={action} className={look} onClick={() => void run(() => admin.act(m.id, action))}>
+                      <button
+                        key={action}
+                        className={look}
+                        onClick={(e) =>
+                          action === 'block' || action === 'signout'
+                            ? ask.open({ member: m, action }, e.currentTarget)
+                            : void run(() => admin.act(m.id, action))
+                        }
+                      >
                         {w(word)}
                       </button>
                     ))}
-                    <button className="danger" onClick={() => setDoomed(m)}>
+                    <button className="danger" onClick={(e) => ask.open({ member: m, action: 'delete' }, e.currentTarget)}>
                       {w('deleteAccount')}
                     </button>
                   </div>
@@ -194,6 +216,36 @@ export function Admin({ admin, close }: { admin: Administer; close: () => void }
         </section>
       )}
     </fieldset>
+  )
+}
+
+/** A confirmation inside the screen: its Cancel takes focus and Escape closes it (MC-515). */
+function Confirmation({
+  title,
+  help,
+  confirm,
+  cancel,
+  onKeyDown,
+}: {
+  title: string
+  help: string
+  confirm: () => void
+  cancel: () => void
+  onKeyDown: (event: KeyboardEvent) => void
+}) {
+  return (
+    <div className="notice stack" role="group" aria-label={title} onKeyDown={onKeyDown}>
+      <strong>{title}</strong>
+      <p>{help}</p>
+      <div className="actions">
+        <button className="danger" onClick={confirm}>
+          {w('confirm')}
+        </button>
+        <button autoFocus onClick={cancel}>
+          {w('cancel')}
+        </button>
+      </div>
+    </div>
   )
 }
 

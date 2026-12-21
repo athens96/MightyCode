@@ -6,10 +6,22 @@ import { date, t, w } from './i18n'
 import { loopReason, loopStatus, useLoops, type Loop } from './loopData'
 import { pathId, type Session } from './protocol'
 import { detail } from './sessions'
-import { Back, Empty, Listing, Loading, Status, Text, useRead, type Route, type Screen } from './ui'
+import {
+  Back,
+  Empty,
+  Listing,
+  Loading,
+  needsYou,
+  Status,
+  Text,
+  useDetailFocus,
+  useRead,
+  type Route,
+  type Screen,
+} from './ui'
 
 type Result = { key: string; at: string; title: string; source: string; summary?: string; route: Route }
-const pending = (s: Session) => s.pendingPermissions + s.pendingQuestions + Number(s.hostOnly ?? false)
+const pending = needsYou
 
 export function Inbox({ screen }: { screen: Screen }) {
   const { view, route, go } = screen
@@ -17,6 +29,7 @@ export function Inbox({ screen }: { screen: Screen }) {
   const loops = useLoops(screen)
   const { sessionId, requestId, approvalId, reportId } = route.section === 'inbox' ? route : {}
   const active = !!(sessionId || approvalId || reportId)
+  const focus = useDetailFocus(sessionId ?? approvalId ?? reportId)
   const approvals = bots.data?.approvals ?? []
   const approval = approvals.find((item) => item.id === approvalId)
   const report = bots.data?.reports.find((item) => item.id === reportId)
@@ -72,7 +85,7 @@ export function Inbox({ screen }: { screen: Screen }) {
   results.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0))
   const count = waiting.reduce((n, s) => n + pending(s), approvals.length)
   return (
-    <div className={'split' + (active ? ' active' : '')}>
+    <div ref={focus.split} className={'split' + (active ? ' active' : '')}>
       <Listing>
         <h2>
           {w('inboxPending')} · {count}
@@ -81,7 +94,7 @@ export function Inbox({ screen }: { screen: Screen }) {
           <button
             className="item window plain"
             key={'session/' + s.id}
-            aria-pressed={s.id === sessionId}
+            aria-current={s.id === sessionId ? 'true' : undefined}
             onClick={() => go({ section: 'inbox', sessionId: s.id })}
           >
             <span className="itemLabel">
@@ -95,7 +108,7 @@ export function Inbox({ screen }: { screen: Screen }) {
         {approvals.map((item) => (
           <button
             className="item window plain"
-            aria-pressed={item.id === approvalId}
+            aria-current={item.id === approvalId ? 'true' : undefined}
             key={'approval/' + item.id}
             onClick={() => go({ section: 'inbox', approvalId: item.id })}
           >
@@ -116,7 +129,7 @@ export function Inbox({ screen }: { screen: Screen }) {
           <button
             className="item window plain"
             key={row.key}
-            aria-pressed={row.route.section === 'inbox' && row.route.reportId === reportId}
+            aria-current={row.route.section === 'inbox' && row.route.reportId === reportId ? 'true' : undefined}
             onClick={() => go(row.route)}
           >
             <span className="itemLabel">
@@ -130,7 +143,7 @@ export function Inbox({ screen }: { screen: Screen }) {
         ))}
         {!results.length && <small>{w('noResults')}</small>}
       </Listing>
-      <div className="detail">
+      <div className="detail" {...focus.detail} aria-label={active ? w(reportId ? 'results' : 'asking') : undefined}>
         {!active ? (
           <Empty icon="bell" title={w('inboxPick')}>
             <p>{w('reviewPrompt')}</p>

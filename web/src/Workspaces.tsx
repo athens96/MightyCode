@@ -167,7 +167,7 @@ export function Workspaces({ screen }: { screen: Screen }) {
                 ref={sessionId === pane.id ? activeButton : undefined}
                 className="item plain window"
                 key={pane.id}
-                aria-pressed={pane.id === sessionId}
+                aria-current={pane.id === sessionId ? 'true' : undefined}
                 onClick={() => go({ section: 'workspaces', sessionId: pane.id })}
               >
                 <span className="itemLabel">

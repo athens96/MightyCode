@@ -33,7 +33,7 @@ test('a failed detail refresh hides the composer and retry restores the unsent d
   expect(screen.queryByRole('textbox')).toBeNull()
   expect(screen.queryByText(w('enqueue'))).toBeNull()
   unavailable = false
-  await user.click(screen.getByText(t('automation.history.retry')))
+  await user.click(screen.getByText(w('tryAgain')))
   expect(await screen.findByRole('textbox')).toHaveProperty('value', 'keep this draft')
   await user.click(screen.getByText('Check'))
   expect(await screen.findByRole('textbox')).toHaveProperty('value', '')
@@ -57,9 +57,10 @@ test('retrying a failed read during submission keeps the draft locked until its 
   await user.type(await screen.findByRole('textbox'), 'send once')
   await user.click(screen.getByText(w('enqueue')))
   await user.click(screen.getByLabelText(w('refresh')))
-  await user.click(await screen.findByText(t('automation.history.retry')))
+  await user.click(await screen.findByText(w('tryAgain')))
   const composer = await screen.findByRole('textbox')
-  expect(composer).toHaveProperty('disabled', true)
+  // The text only reads while locked, so it keeps focus (MC-515).
+  expect(composer).toHaveProperty('readOnly', true)
   expect(composer).toHaveProperty('value', 'send once')
   await user.click(screen.getByText(w('enqueue')))
   reply.resolve({ accepted: 'queued' })
