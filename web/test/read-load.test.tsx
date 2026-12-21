@@ -184,3 +184,31 @@ test('a state read the computer refuses as busy keeps the link and is read again
   expect(view.kind === 'online' && view.data.revision).toBe(5)
   desk.disconnect()
 })
+
+test.each([500, 6010])('hiding during a busy retry for %i ms leaves just one refresh on return', async (duration) => {
+  let busy = false
+  const { desk, log, push } = computerWith((path) => {
+    if (busy && path === '/m1/state') throw new Failure('busy', 429)
+    return 0
+  })
+  await desk.select(mac)
+  const unwatch = desk.watch()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    busy = true
+    push()
+    await vi.advanceTimersByTimeAsync(0)
+    log.length = 0
+    hide(true)
+    await vi.advanceTimersByTimeAsync(duration)
+    expect(log).toEqual([])
+    busy = false
+    hide(false)
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(log).toEqual(['/m1/info', '/m1/state'])
+    expect(desk.snapshot()).toMatchObject({ kind: 'online', refresh: 1, data: { revision: 5 } })
+  } finally {
+    unwatch()
+    desk.disconnect()
+  }
+})

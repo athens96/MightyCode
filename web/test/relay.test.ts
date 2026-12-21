@@ -68,7 +68,7 @@ async function local(mode: 'ok' | 'unsupported' | 'keyChanged' | 'denied') {
   const held: (() => void)[] = []
   let open = 0
   let most = 0
-  const release = () => held.splice(0).forEach((reply) => reply())
+  const release = (count = held.length) => held.splice(0, count).forEach((reply) => reply())
   server.on('connection', (socket) => {
     let host: RelayCipher | undefined
     socket.on('message', (raw, binary) => {
@@ -133,8 +133,9 @@ async function local(mode: 'ok' | 'unsupported' | 'keyChanged' | 'denied') {
             open--
             socket.send(cipher.sealJson({ id: value.id, status: 200, body: value.path }))
           })
-        } else if (value.path !== '/silent') {
+        } else {
           seen.push(value.path)
+          if (value.path === '/silent') return
           most = Math.max(most, open + 1)
           socket.send(host.sealJson({ id: value.id, status: 200, body: { received: value.body } }))
         }
@@ -176,19 +177,30 @@ test('only ciphertext crosses the relay, reconnect presents a web token', async 
   for (const sensitive of [token, invitation.code, body.text, '/m1/sessions', 'Web test'])
     expect(wire.join('')).not.toContain(sensitive)
 })
-test('a request without a reply reports a slow computer, not an expired approval', async () => {
-  const { connect } = await local('ok')
+test('a silent request reports slow, then a permanently stuck link can be reconnected without replay', async () => {
+  const { connect, events, kinds, seen } = await local('ok')
+  const closed = vi.spyOn(events, 'closed')
   const pipe = await connect()
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldClearNativeTimers: true })
   try {
-    const silent = pipe.request('GET', '/silent')
+    const silent = pipe.request('POST', '/silent')
     const result = expect(silent).rejects.toMatchObject({ reason: 'slow' })
     await vi.advanceTimersByTimeAsync(30_000)
     await result
+    expect(closed).not.toHaveBeenCalled()
+    expect(await pipe.request('GET', '/m1/info')).toEqual({ received: undefined })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(closed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: 'offline' }))
+    await expect(pipe.request('GET', '/m1/info')).rejects.toMatchObject({ reason: 'offline' })
   } finally {
     vi.useRealTimers()
     pipe.close()
   }
+  const second = await connect()
+  expect(kinds).toEqual(['web.pair', 'web.token'])
+  expect(await second.request('GET', '/m1/state')).toEqual({ received: undefined })
+  expect(seen).toEqual(['/silent', '/m1/info', '/m1/state'])
+  second.close()
 })
 test.each(['keyChanged', 'unsupported', 'denied'] as const)('stops on %s without a role fallback', async (mode) => {
   const { connect, kinds } = await local(mode)
@@ -214,6 +226,33 @@ test('a ninth request waits in the tab instead of failing, and a baseline read a
     expect(await Promise.all(reads)).toEqual(Array.from({ length: 10 }, (_, i) => '/hold/' + i))
     expect(most()).toBeLessThanOrEqual(8)
   } finally {
+    pipe.close()
+  }
+})
+test('a timed-out write still occupies its place until the late reply, reserving the eighth for state', async () => {
+  const { connect, seen, release, most } = await local('ok')
+  const pipe = await connect()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const write = expect(pipe.request('POST', '/hold/write')).rejects.toMatchObject({ reason: 'slow' })
+    await vi.advanceTimersByTimeAsync(5000)
+    const reads = Promise.allSettled(Array.from({ length: 6 }, (_, i) => pipe.request('GET', '/hold/' + i)))
+    const next = pipe.request('GET', '/hold/next').catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(25_000)
+    await write
+    expect(await pipe.request('GET', '/m1/state')).toEqual({ received: undefined })
+    expect(most()).toBe(8)
+    expect(seen).not.toContain('/hold/next')
+    release(1)
+    await vi.waitFor(() => expect(seen).toContain('/hold/next'))
+    release()
+    expect(await next).toBe('/hold/next')
+    expect((await reads).every((read) => read.status === 'fulfilled')).toBe(true)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(await pipe.request('GET', '/m1/info')).toEqual({ received: undefined })
+    expect(seen.filter((path) => path === '/hold/write')).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
     pipe.close()
   }
 })

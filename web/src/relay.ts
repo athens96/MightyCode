@@ -123,8 +123,10 @@ function problem(status: number): Problem {
   }
 }
 
-type Call = { resolve: (v: unknown) => void; reject: (e: Failure) => void; timer: ReturnType<typeof setTimeout> }
+// After the caller times out, only the host's occupied place and its cleanup timer remain.
+type Call = { resolve?: (v: unknown) => void; reject?: (e: Failure) => void; timer: ReturnType<typeof setTimeout> }
 type Waiting = { start: () => void; reject: (e: Failure) => void; timer: ReturnType<typeof setTimeout> }
+const REQUEST_TIMEOUT = 30_000
 // The computer answers a ninth request in flight with 429. A baseline read (`/m1/state`, `/m1/info`) may take the last place;
 // any other waits in this tab for a free one, so a slow flow or detail read never refuses the read that keeps the link.
 const MAXIMUM_IN_FLIGHT = 8
@@ -180,7 +182,7 @@ export function openTunnel({
       const error = new Failure(why)
       for (const call of [...pending.values(), ...urgent.splice(0), ...waiting.splice(0)]) {
         clearTimeout(call.timer)
-        call.reject(error)
+        call.reject?.(error)
       }
       pending.clear()
       if (!online) reject(error)
@@ -227,11 +229,11 @@ export function openTunnel({
               reject(new Failure('busy', 429))
               return
             }
-            pending.delete(id)
-            // A late reply is not an expired approval: the link stays and Retry can use it.
+            // The host still counts this ID. A late reply frees it normally. If it never arrives,
+            // end the tunnel after another deadline instead of reusing a place that may still be busy.
+            pending.set(id, { timer: setTimeout(() => finish('offline'), REQUEST_TIMEOUT) })
             reject(new Failure('slow'))
-            pump()
-          }, 30_000)
+          }, REQUEST_TIMEOUT)
           const start = () => {
             queued = undefined
             pending.set(id, { resolve, reject, timer })
@@ -332,8 +334,8 @@ export function openTunnel({
       if (!call) return
       pending.delete(response.id)
       clearTimeout(call.timer)
-      if (response.status >= 200 && response.status < 300) call.resolve(response.body)
-      else call.reject(new Failure(problem(response.status), response.status))
+      if (response.status >= 200 && response.status < 300) call.resolve?.(response.body)
+      else call.reject?.(new Failure(problem(response.status), response.status))
       pump()
     }
 

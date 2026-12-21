@@ -78,6 +78,10 @@ export class Desk {
     this.view = view
     this.listeners.forEach((listener) => listener())
   }
+  private cancelRetry() {
+    clearTimeout(this.later)
+    this.later = undefined
+  }
   disconnect = () => {
     ++this.epoch
     this.current?.abort()
@@ -87,8 +91,7 @@ export class Desk {
     this.checking = undefined
     this.queued = undefined
     this.early = undefined
-    clearTimeout(this.later)
-    this.later = undefined
+    this.cancelRetry()
     this.told = undefined
     this.show({ kind: 'start' })
   }
@@ -191,6 +194,7 @@ export class Desk {
   }
   refresh = (full = true): Promise<void> => {
     if (this.view.kind !== 'online' || !this.pipe) return Promise.resolve()
+    if (full) this.cancelRetry()
     this.queued = full || this.queued === 'full' ? 'full' : 'changes'
     if (!this.updating) {
       const epoch = this.epoch
@@ -234,10 +238,12 @@ export class Desk {
         // The computer has too much to answer just now. The link stays; the state is read again in a moment.
         const again = full || this.queued === 'full'
         this.queued = undefined
-        clearTimeout(this.later)
+        this.cancelRetry()
+        // A refusal can arrive after the tab was hidden. Showing it already requests a full refresh.
+        if (hiddenPage()) return
         this.later = setTimeout(() => {
           this.later = undefined
-          if (this.active(epoch)) void this.refresh(again)
+          if (this.active(epoch) && !hiddenPage()) void this.refresh(again)
         }, 2000)
         return
       }
@@ -334,7 +340,7 @@ export class Desk {
   watch = () => {
     const resume = () => {
       this.tell()
-      if (document.visibilityState === 'hidden') return
+      if (hiddenPage()) return this.cancelRetry()
       const view = this.view
       if (view.kind === 'online') void this.refresh()
       if (view.kind === 'error' && view.reconnect && navigator.onLine) void this.select(view.host)
