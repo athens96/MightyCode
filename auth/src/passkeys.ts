@@ -172,6 +172,8 @@ export class Passkeys {
     if (!row) throw new Refusal()
     const account = id.parse(row.id)
     if (response.response.userHandle !== account) throw new Refusal()
+    // An account with a Google account signs in with Google only (MC-509).
+    if (this.store.one('SELECT 1 FROM members WHERE account=? AND sub IS NOT NULL', account)) throw new Refusal(403)
     const counter = z.number().int().parse(row.counter)
     const result = await verifyAuthenticationResponse({
       response,

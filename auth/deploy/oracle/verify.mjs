@@ -101,11 +101,16 @@ export async function verify(origin, release, local = {}) {
     cookie.startsWith('__Host-mc-flow=') &&
       ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/'].every((k) => cookie.includes(k)),
   )
+  // Google's return address (MC-509): a top-level GET that ends in a redirect to the page, never a JSON answer.
+  const back = await read('/api/google/callback?error=access_denied')
+  assert.equal(back.code, 303)
+  assert.match(back.headers.location ?? '', /^\/#signin=(cancelled|failed)$/)
+  assert.equal(back.headers['cache-control'], 'no-store')
   return assets.sort()
 }
 if (import.meta.main) {
   const [origin, release] = process.argv.slice(2)
   if (!origin || !release) throw new Error('Use verify.mjs https://host release')
   await verify(origin, release)
-  console.log('HTTPS, assets, CSP, origin, health and passkey checks passed')
+  console.log('HTTPS, assets, CSP, origin, health, passkey and Google return checks passed')
 }

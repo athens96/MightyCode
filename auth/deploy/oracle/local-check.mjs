@@ -22,6 +22,7 @@ const server = accountServer({
   origin,
   key: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey,
   behindCaddy: true,
+  passkeySignup: true,
 })
 const current = resolve(process.env.CANDIDATE_WEB || join(import.meta.dirname, '../../../web/dist'))
 const previous = process.env.PREVIOUS_WEB

@@ -67,10 +67,21 @@ CREATE TABLE IF NOT EXISTS linking(
  name TEXT NOT NULL, platform TEXT NOT NULL, publicKey TEXT NOT NULL, secretHash TEXT NOT NULL,
  expires INTEGER NOT NULL, account TEXT REFERENCES accounts(id) ON DELETE CASCADE
 ) STRICT;
+-- Google sign-in, approval and admin (MC-509). Accounts made before it have no row here and count as active.
+CREATE TABLE IF NOT EXISTS members(
+ account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, sub TEXT UNIQUE, email TEXT, name TEXT,
+ status TEXT NOT NULL CHECK(status IN ('active','pending','blocked')), created INTEGER, seen INTEGER
+) STRICT;
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS audit(
  account TEXT REFERENCES accounts(id) ON DELETE CASCADE, event TEXT NOT NULL, at INTEGER NOT NULL
 ) STRICT;
 `
+
+export const statuses = ['active', 'pending', 'blocked'] as const
+export type Status = (typeof statuses)[number]
+export const signupModes = ['open', 'approval', 'closed'] as const
+export type SignupMode = (typeof signupModes)[number]
 
 export class Store {
   readonly db: DatabaseSync
@@ -118,8 +129,28 @@ export class Store {
     this.run('DELETE FROM sessions WHERE expires<=? OR revoked<=?', now, now - certificateLife)
     this.run('DELETE FROM audit WHERE at<=?', now - 30 * day)
   }
+  status(account: string): Status {
+    const row = this.one('SELECT status FROM members WHERE account=?', account)
+    return row ? z.enum(statuses).parse(row.status) : 'active'
+  }
+  signup(): SignupMode {
+    const row = this.one("SELECT value FROM settings WHERE key='signup'")
+    const mode = z.enum(signupModes).safeParse(row?.value)
+    return mode.success ? mode.data : 'approval'
+  }
+  setSignup(mode: SignupMode) {
+    this.run("INSERT INTO settings VALUES('signup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", mode)
+  }
   start(account: string) {
     const now = this.now()
+    // A blocked account gets no session, whichever way it signs in.
+    if (this.status(account) === 'blocked') throw new Refusal(403)
+    this.run(
+      `INSERT INTO members(account,status,seen) VALUES(?,'active',?)
+      ON CONFLICT(account) DO UPDATE SET seen=excluded.seen`,
+      account,
+      now,
+    )
     const access = random(),
       refresh = random(),
       family = random()
@@ -170,6 +201,7 @@ export class Store {
       const access = random(),
         refresh = random()
       const family = id.parse(row.family)
+      this.run('UPDATE members SET seen=? WHERE account=?', now, id.parse(row.account))
       this.run('INSERT INTO consumed VALUES(?,?)', old, family)
       this.run(
         'UPDATE sessions SET accessHash=?, accessEnd=?, refreshHash=?, expires=? WHERE family=?',
