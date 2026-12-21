@@ -19,12 +19,14 @@ The web service is at [https://mightycode.duckdns.org](https://mightycode.duckdn
 
 1. In the app, open {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}}. Turn on {{ui:settings.web.toggle}}.
 2. Under {{ui:settings.web.new}}, choose the workspaces and independent bots to share. The default is {{ui:settings.web.read}}. Add {{ui:settings.web.execute}} or {{ui:settings.web.respond}} only if needed.
-3. Check that {{ui:settings.web.origin}} shows `https://mightycode.duckdns.org`, then select {{ui:settings.web.account}}. This links the computer to your account at that address. If the field is empty or shows another address, enter this address again.
-4. Open [https://mightycode.duckdns.org](https://mightycode.duckdns.org) in your browser. Sign in with a passkey. When you create an account, keep the recovery code in a safe place.
-5. Enter the 12 characters from the app in the browser within five minutes. Confirm only if the computer name and public key fingerprint match the app.
-6. Choose the computer in the browser. Check the browser name and shared items in the app. Approve within 60 seconds. Repeat this approval once for each new browser.
+3. Select {{ui:settings.web.account}}. Your default browser opens the web service at “Add a computer”. The address carries no code. To use another service address, open {{ui:settings.web.origin}} below the button and change it.
+4. Sign in on the web with your Google account. A new account works once an administrator approves it.
+5. When this computer shows under “Add a computer”, check that the app and the web show the same six pictures, then select Add. Add it within five minutes. If the pictures differ, do not add it.
+6. The web selects the computer you added. Check the browser name and shared items in the app. Approve within 60 seconds. Repeat this approval once for each new browser.
 
-For one tab only, select {{ui:settings.web.copy}} in the app. Paste the details into the one-time connection field within five minutes. Approve in the app. Reloading or closing the tab clears these details.
+To connect from a browser on another computer, or when this computer does not show under “Add a computer”, open {{ui:settings.web.codeFallback}} in the app to see a code like `XXXX-XXXX`. On the web, choose Connect with a code under “Add a computer” and enter it within five minutes. The web finds a computer without a code only when both connect from the same network.
+
+For one tab only, open {{ui:settings.web.otherWays}} in the app and select {{ui:settings.web.copy}}. Paste the details into the one-time connection field within five minutes. Approve in the app. Reloading or closing the tab clears these details.
 
 ### Reconnect or end access {#web-reconnect}
 

@@ -1,5 +1,5 @@
 //! Local-only approval and grant management for browser connections.
-use super::{caption, sub_heading};
+use super::{caption, folded, sub_heading};
 use crate::host::Host;
 use mighty_core::model::AppSnapshot;
 use mighty_native::kit::{ControlSize, TextStyle};
@@ -172,6 +172,8 @@ pub fn page(host: &Arc<Host>, ui: &mut Ui) -> El {
     let initial = web.access.initial();
     rows.add(sub_heading(ui, l.get("settings.web.new")));
     rows.add(permissions(host, ui, &relay, None, &initial));
+    // The one-time paste is the other way in (MC-510): the account link above is the usual one.
+    let mut other = ui.settings_rows();
     let copied: Local<Option<bool>> = ui.local("web-pair-copy", || None);
     let (target, to, note) = (relay.clone(), host.clone(), copied.clone());
     let copy = ui
@@ -193,11 +195,13 @@ pub fn page(host: &Arc<Host>, ui: &mut Ui) -> El {
         })
         .enabled(supported && initial.read)
         .aid("settings-web-copy");
-    rows.add(ui.settings_push(copy, ControlSize::Small, false, false));
-    rows.add(caption(ui, l.get("settings.web.copyNote")));
+    other.add(ui.settings_push(copy, ControlSize::Small, false, false));
+    other.add(caption(ui, l.get("settings.web.copyNote")));
     if let Some(ok) = copied.get() {
-        rows.add(caption(ui, l.get(if ok { "settings.remote.pairLinkCopied" } else { "settings.remote.pairLinkCopyFailed" })));
+        other.add(caption(ui, l.get(if ok { "settings.remote.pairLinkCopied" } else { "settings.remote.pairLinkCopyFailed" })));
     }
+    let copied_once = copied.get().is_some();
+    rows.add(folded(ui, "settings-web-other", copied_once, l.get("settings.web.otherWays"), other.finish()));
     for browser in web.access.browsers() {
         let id = browser.id.clone();
         rows.add(sub_heading(ui, format!("{} · {}", browser.name, id.chars().take(6).collect::<String>())));
@@ -223,8 +227,10 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
     let mut rows = ui.settings_rows();
     let l = host.locale;
     let (to, account) = (host.clone(), client.clone());
+    let pictures = pictures_text(&client.fingerprint());
     if let Some((origin, blocked)) = client.linked() {
         rows.add(sub_heading(ui, l.get("settings.web.linked")));
+        rows.add(ui.settings_text(pictures, TextStyle::size(20.0)).aid("settings-web-pictures"));
         rows.add(caption(ui, format!("{} · {}", origin, client.fingerprint())));
         if blocked {
             rows.add(caption(ui, l.get("settings.web.issuer")));
@@ -245,10 +251,24 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
             .aid("settings-web-unlink");
         rows.add(ui.settings_push(unlink, ControlSize::Small, false, true));
     } else if let Some((origin, code)) = client.code() {
-        rows.add(sub_heading(ui, origin));
-        rows.add(ui.settings_text(code, TextStyle::size(18.0).mono()).aid("settings-web-account-code"));
-        rows.add(caption(ui, format!("{} · {}", crate::mobile::machine_name(), client.fingerprint())));
-        rows.add(caption(ui, l.get("settings.web.accountHint")));
+        // Step 3 of the web's 컴퓨터 추가 card: the person compares these pictures with the ones the browser shows.
+        rows.add(sub_heading(ui, l.get("settings.web.waiting")));
+        rows.add(ui.settings_text(pictures, TextStyle::size(28.0)).aid("settings-web-pictures"));
+        rows.add(caption(ui, l.get("settings.web.picturesHint")));
+        rows.add(caption(ui, format!("{} · {}", crate::mobile::machine_name(), origin)));
+        let address = add_computer(&origin);
+        let reopen = ui
+            .button(l.get("settings.web.reopen"), move || {
+                let _ = crate::platform::open_url(&address);
+            })
+            .aid("settings-web-reopen");
+        rows.add(ui.settings_push(reopen, ControlSize::Small, false, false));
+        let mut fallback = ui.settings_rows();
+        fallback
+            .add(ui.settings_text(mighty_remote::web::display_code(&code), TextStyle::size(18.0).mono()).aid("settings-web-account-code"));
+        fallback.add(caption(ui, l.get("settings.web.codeHint")));
+        fallback.add(caption(ui, client.fingerprint()));
+        rows.add(folded(ui, "settings-web-code", false, l.get("settings.web.codeFallback"), fallback.finish()));
     } else {
         if let Some(error) = client.link_error() {
             let key = match error {
@@ -260,13 +280,6 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
         }
         let entry = ui.local("web-origin", || default_origin(option_env!("MIGHTY_WEB_ORIGIN")).to_owned());
         let writing = entry.clone();
-        rows.add(
-            ui.settings_field(El::text_box(entry.get()), 12.0)
-                .placeholder("https://")
-                .named(l.get("settings.web.origin"))
-                .aid("settings-web-origin")
-                .on_text(move |text| writing.set(text)),
-        );
         let begin = ui
             .button(l.get("settings.web.account"), move || {
                 let (host, account, origin) = (to.clone(), account.clone(), entry.get());
@@ -284,6 +297,10 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
                         },
                     )?;
                     crate::mobile::touch(&host);
+                    // The web's 컴퓨터 추가 card finds this computer by its network, so the address carries no code (MC-510).
+                    if let Some((origin, _)) = account.code() {
+                        let _ = crate::platform::open_url(&add_computer(&origin));
+                    }
                     Ok(())
                 });
             })
@@ -291,13 +308,46 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
             .aid("settings-web-link");
         rows.add(ui.settings_push(begin, ControlSize::Small, true, false));
         rows.add(caption(ui, l.get("settings.web.accountHint")));
+        let changed = writing_changed(&writing);
+        let mut address = ui.settings_rows();
+        address.add(
+            ui.settings_field(El::text_box(writing.get()), 12.0)
+                .placeholder("https://")
+                .named(l.get("settings.web.origin"))
+                .aid("settings-web-origin")
+                .on_text(move |text| writing.set(text)),
+        );
+        rows.add(folded(ui, "settings-web-address", changed, l.get("settings.web.origin"), address.finish()));
     }
     rows.finish()
+}
+
+/// The web's 컴퓨터 추가 card (MC-510). Only the fragment names it: no code or token goes in the address.
+fn add_computer(origin: &str) -> String {
+    format!("{}/#add-computer", origin.trim_end_matches('/'))
+}
+
+/// The six pictures of a key fingerprint, spaced for reading aloud.
+fn pictures_text(fingerprint: &str) -> String {
+    mighty_remote::web::link_pictures(fingerprint).map(|p| p.join(" ")).unwrap_or_default()
+}
+
+/// Whether the address differs from the one the build starts with, so its fold opens for a person who changed it.
+fn writing_changed(entry: &Local<String>) -> bool {
+    entry.get().trim() != default_origin(option_env!("MIGHTY_WEB_ORIGIN"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browser_opens_at_add_computer_with_no_secret() {
+        assert_eq!(add_computer("https://mightycode.duckdns.org"), "https://mightycode.duckdns.org/#add-computer");
+        assert_eq!(add_computer("https://example.org/"), "https://example.org/#add-computer");
+        assert_eq!(pictures_text("cs1uhCLEB_ttCYaQ8RMLfe1-wvf14dML2dUh8BU2N5M"), "🐍 🥝 🌙 🌽 🦈 🐭");
+        assert_eq!(pictures_text("bad"), "");
+    }
     use mighty_core::locale::Locale;
 
     /// MC-497: a build that names no service, or an empty one, links to the service Mighty Code runs; a named one wins.
