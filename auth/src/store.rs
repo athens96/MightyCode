@@ -217,3 +217,142 @@ impl Store {
         ).optional()?.ok_or(Error::Status(401))
     }
 }
+impl Store {
+    pub fn family_of(&self, refresh: &str) -> Result<Option<String>> {
+        if refresh.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .db
+            .query_row(
+                "SELECT family FROM sessions WHERE refreshHash=? AND revoked IS NULL",
+                [digest(refresh)],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    pub fn alive(&self, family: &str, account: &str) -> Result<bool> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE family=? AND account=? AND revoked IS NULL AND expires>?)",
+            params![family,account,self.now()],|r|r.get(0))?)
+    }
+    pub fn end(&self, family: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE sessions SET revoked=? WHERE family=? AND revoked IS NULL",
+            params![self.now(), family],
+        )?;
+        Ok(())
+    }
+    pub fn logout(&self, access: &str, refresh: &str) -> Result<()> {
+        // A different tab may have rotated the refresh cookie since logout was sent.
+        self.db.execute(
+            "UPDATE sessions SET revoked=?1 WHERE revoked IS NULL AND
+          (accessHash=?2 OR refreshHash=?3 OR family=(SELECT family FROM consumed WHERE hash=?3))",
+            params![self.now(), digest(access), digest(refresh)],
+        )?;
+        Ok(())
+    }
+    pub fn revoke(&self, account: &str, device: &str) -> Result<()> {
+        self.transaction(|| {
+            let now = self.now();
+            self.db.execute(
+                "UPDATE devices SET revoked=? WHERE account=? AND id=? AND revoked IS NULL",
+                params![now, account, device],
+            )?;
+            self.db.execute(
+                "UPDATE sessions SET revoked=? WHERE account=? AND device=? AND revoked IS NULL",
+                params![now, account, device],
+            )?;
+            self.log(Some(account), "revoke-device")
+        })
+    }
+    /// Replay and expiry change the database even when the caller gets a 401.
+    pub fn rotate(&self, previous: &str) -> Result<Tokens> {
+        let hash = digest(previous);
+        self.transaction(||{
+            let now=self.now();
+            let row: Option<(String,String,i64)> = self.db.query_row(
+                "SELECT family,account,fresh FROM sessions WHERE refreshHash=? AND expires>? AND revoked IS NULL",
+                params![hash,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+            let Some((family,account,fresh))=row else{
+                let used: Option<(String,String)>=self.db.query_row(
+                    "SELECT s.family,s.account FROM consumed c JOIN sessions s ON s.family=c.family WHERE c.hash=?",
+                    [&hash],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+                if let Some((family,owner))=used{
+                    self.end(&family)?;
+                    self.log(Some(&owner),"refresh-replay")?;
+                }
+                return Ok(None);
+            };
+            let end=(now+REFRESH_LIFE).min(fresh+SESSION_LIFE);
+            if end<=now{
+                self.db.execute("UPDATE sessions SET expires=? WHERE family=?",params![now,family])?;
+                return Ok(None);
+            }
+            let pair=Tokens{access:random(32),refresh:random(32)};
+            self.db.execute("UPDATE members SET seen=? WHERE account=?",params![now,account])?;
+            self.db.execute("INSERT INTO consumed(hash,family) VALUES(?,?)",params![hash,family])?;
+            self.db.execute("UPDATE sessions SET accessHash=?,accessEnd=?,refreshHash=?,expires=? WHERE family=?",
+                params![digest(&pair.access),(now+ACCESS_LIFE).min(end),digest(&pair.refresh),end,family])?;
+            Ok(Some(pair))
+        })?.ok_or(Error::Status(401))
+    }
+
+    // Bound database writes regardless of the number of unsuccessful requests.
+    pub fn refuse(&self, kind: Refusal) -> Result<()> {
+        let mut counts = self.refused.get();
+        counts[kind as usize] += 1;
+        self.refused.set(counts);
+        if self.now() - self.flushed.get() >= MINUTE {
+            self.flush_refusals()?;
+        }
+        Ok(())
+    }
+    pub fn flush_refusals(&self) -> Result<()> {
+        let now = self.now();
+        let counts = self.refused.get();
+        if counts != [0, 0] {
+            self.transaction(|| {
+                for event in Refusal::ALL {
+                    let n = counts[event as usize];
+                    if n != 0 {
+                        self.db.execute(
+                            "INSERT INTO refusals(event,at,n) VALUES(?,?,?)",
+                            params![event.name(), now, n],
+                        )?;
+                    }
+                }
+                Ok(())
+            })?;
+            self.refused.set([0, 0]);
+        }
+        self.flushed.set(now);
+        Ok(())
+    }
+    pub fn refusals(&self, event: Refusal, since: i64) -> Result<i64> {
+        // Earlier versions wrote individual audit rows.
+        let saved: i64 = self.db.query_row(
+            "SELECT (SELECT coalesce(sum(n),0) FROM refusals WHERE event=?1 AND at>?2)
+             + (SELECT count(*) FROM audit WHERE event=?1 AND at>?2)",
+            params![event.name(), since],
+            |r| r.get(0),
+        )?;
+        Ok(saved + self.refused.get()[event as usize])
+    }
+    pub fn prune(&self) -> Result<()> {
+        self.flush_refusals()?;
+        let now = self.now();
+        self.transaction(|| {
+            self.db
+                .execute("DELETE FROM linking WHERE expires<=?", [now])?;
+            self.db.execute(
+                "DELETE FROM sessions WHERE expires<=? OR revoked<=?",
+                params![now, now - CERTIFICATE_LIFE],
+            )?;
+            self.db
+                .execute("DELETE FROM audit WHERE at<=?", [now - 30 * DAY])?;
+            self.db
+                .execute("DELETE FROM refusals WHERE at<=?", [now - 30 * DAY])?;
+            Ok(())
+        })
+    }
+}
