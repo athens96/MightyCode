@@ -141,7 +141,7 @@ async fn link_requires_an_https_origin_and_the_pinned_issuer_even_after_a_lost_p
         data.as_object_mut().unwrap().remove("proof");
         assert_eq!(
             data,
-            json!({"serverId":h.id.server_id(),"name":"Computer","platform":platform,"publicKey":h.id.public_key(),"nonce":NONCE})
+            json!({"serverId":h.id.server_id(),"name":"Computer","platform":platform,"publicKey":h.id.public_key(),"nonce":NONCE,"short":true})
         );
         h.server.respond(200, json!({"pending":true}));
         assert!(!h.client.poll().await.unwrap());
