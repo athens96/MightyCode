@@ -15,7 +15,7 @@ section: remote
 
 ## 在浏览器中使用自己的电脑 {#web}
 
-网页服务地址为 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)。执行任务的 Mac 或 Windows 电脑需要安装 Mighty Code 0.8.9 或更高版本。Mac 支持 Claude 和 Codex，Windows 支持 Claude。请先在这台电脑上登录所用的智能体。
+网页服务地址为 [https://mightycode.duckdns.org](https://mightycode.duckdns.org)。执行任务的 Mac 或 Windows 电脑需要安装 Mighty Code 0.8.9 或更高版本。共享工作区中的所有智能体窗格都会显示在网页上，不论智能体种类和权限模式（包括完全访问），并按授予的权限使用（从 0.8.10 起；0.8.9 在 Mac 上只显示 Claude 和 Codex，在 Windows 上只显示 Claude，并隐藏完全访问的窗格）。请先在这台电脑上登录所用的智能体。
 
 1. 在应用中打开 {{ui:menu.settings}} → {{ui:settings.remote.navTitle}} → {{ui:settings.web.tab}}，开启 {{ui:settings.web.toggle}}。
 2. 在 {{ui:settings.web.new}} 下选择要共享的工作区和独立机器人。默认只有 {{ui:settings.web.read}} 权限。按需添加 {{ui:settings.web.execute}} 或 {{ui:settings.web.respond}} 权限。

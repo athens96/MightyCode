@@ -109,9 +109,11 @@ async fn browser_lists_details_actions_and_notifications_share_the_same_scope() 
     assert_eq!(data["workspaces"].as_array().unwrap().len(), 1);
     assert!(data["workspaces"][0].get("path").is_none());
     let ids: Vec<_> = data["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["visible", "one"]);
+    // MC-507: a pane in full access shows like any other in a shared workspace.
+    assert_eq!(ids, ["visible", "full", "one"]);
     assert_eq!(request(&web, "GET", "/m1/sessions/visible", json!({})).await.0, 200);
-    for id in ["secret", "terminal", "two", "full"] {
+    assert_eq!(request(&web, "GET", "/m1/sessions/full", json!({})).await.0, 200);
+    for id in ["secret", "terminal", "two"] {
         assert_eq!(request(&web, "GET", &format!("/m1/sessions/{id}"), json!({})).await.0, 404);
     }
     assert_eq!(request(&web, "POST", "/m1/sessions/visible/submit", json!({"text":"x"})).await.0, 403);
