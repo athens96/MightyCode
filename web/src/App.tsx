@@ -143,6 +143,7 @@ export function App() {
       }
       content={content}
       manage={admin ? (close) => <Admin admin={admin} close={close} /> : undefined}
+      device={(host) => (proofs.has(host.serverId) ? undefined : account?.device)}
     />
   )
 }

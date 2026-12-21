@@ -101,7 +101,22 @@ pub(crate) fn approval_text(host: &Host, approval: &Approval) -> (String, String
         .map(|(_, words)| format!("• {words}"))
         .collect::<Vec<_>>()
         .join("\n");
-    (title, format!("{}\n\n{}\n\n{}", approval.name, selected, host.locale.get("settings.web.verify")))
+    (title, approval_body(host.locale, approval, &selected))
+}
+
+/// MC-513: the browser's pictures come first, computed here from the key its certificate proved, the same pictures its waiting
+/// screen shows. The name is only what the browser called itself, so another browser can copy it. A one-time code has no key.
+fn approval_body(l: mighty_core::locale::Locale, approval: &Approval, selected: &str) -> String {
+    let name = l.get_with("settings.web.approveName", &[("name", &approval.name)]);
+    let who = match approval.device.as_deref().map(pictures_text).filter(|p| !p.is_empty()) {
+        Some(pictures) => format!(
+            "{}\n{}\n\n{name}",
+            l.get_with("settings.web.approvePictures", &[("pictures", &pictures)]),
+            l.get("settings.web.approvePicturesHint")
+        ),
+        None => name,
+    };
+    format!("{who}\n\n{selected}\n\n{}", l.get("settings.web.verify"))
 }
 
 fn permissions(host: &Arc<Host>, ui: &Ui, relay: &Arc<RelayHost>, id: Option<&str>, scope: &Scope) -> El {
@@ -347,6 +362,30 @@ mod tests {
         assert_eq!(add_computer("https://example.org/"), "https://example.org/#add-computer");
         assert_eq!(pictures_text("cs1uhCLEB_ttCYaQ8RMLfe1-wvf14dML2dUh8BU2N5M"), "🐍 🥝 🌙 🌽 🦈 🐭");
         assert_eq!(pictures_text("bad"), "");
+    }
+
+    /// MC-513: two browsers with one copied name get prompts that differ in the pictures of their keys.
+    #[test]
+    fn the_approval_shows_the_pictures_of_the_browsers_key_before_its_own_name() {
+        let l = Locale::new("ko");
+        let ask =
+            |device: Option<&str>| Approval { name: "Web · cs1uhC".into(), scope: Scope::read_only(), device: device.map(String::from) };
+        let owner = approval_body(l, &ask(Some("cs1uhCLEB_ttCYaQ8RMLfe1-wvf14dML2dUh8BU2N5M")), "• read");
+        assert!(owner.starts_with(&l.get_with("settings.web.approvePictures", &[("pictures", "🐍 🥝 🌙 🌽 🦈 🐭")])), "{owner}");
+        assert!(owner.contains(&l.get_with("settings.web.approveName", &[("name", "Web · cs1uhC")])));
+        let copied = approval_body(l, &ask(Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")), "• read");
+        assert_ne!(owner, copied);
+        assert!(copied.contains("🐶 🐶 🐶 🐶 🐶 🐶"));
+        // A one-time code has no key: the name alone, still marked as the browser's own.
+        let code = approval_body(l, &ask(None), "• read");
+        assert!(code.starts_with(&l.get_with("settings.web.approveName", &[("name", "Web · cs1uhC")])), "{code}");
+        assert!(!code.contains(&l.get("settings.web.approvePicturesHint")));
+        for language in ["en", "ko", "ja", "zh"] {
+            let l = Locale::new(language);
+            for key in ["settings.web.approveName", "settings.web.approvePictures", "settings.web.approvePicturesHint"] {
+                assert_ne!(l.get(key), key, "{language} {key}");
+            }
+        }
     }
     use mighty_core::locale::Locale;
 

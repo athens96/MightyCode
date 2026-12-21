@@ -6828,6 +6828,9 @@
   "settings.web.unavailable": "Web connections require the default relay and local storage.",
   "settings.web.approve": "Allow this browser on {computer}?",
   "settings.web.verify": "Check the browser name, shared items and permissions. Only allow requests you initiated.",
+  "settings.web.approveName": "Name the browser gave: {name}",
+  "settings.web.approvePictures": "Matching pictures: {pictures}",
+  "settings.web.approvePicturesHint": "Allow only if the browser's waiting screen shows the same pictures. Another browser can copy the name.",
   "settings.web.revoke": "Revoke browser",
   "settings.web.empty": "No items selected",
   "settings.web.saveFailed": "Could not save web access. Check the relay and local storage.",
@@ -7077,6 +7080,7 @@
   "web.client.timeLeft": "{time} left",
   "web.client.allowWait": "Waiting for the computer to allow this browser",
   "web.client.pictures": "Matching pictures",
+  "web.client.matchPictures": "Allow it on the computer only if its prompt shows these same pictures. If they differ, do not allow it.",
   "web.client.linkExpired": "No such request, or it has expired. Check the code, or start again in the app.",
   "web.client.linkConflict": "Cannot add this computer. Your account has it under another key, or the request was already handled.",
   "web.client.codeHelp": "You can paste it. Case and spaces are fixed for you."
