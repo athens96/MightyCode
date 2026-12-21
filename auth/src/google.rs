@@ -47,6 +47,7 @@ struct Client {
 struct Claims {
     iss: String,
     aud: String,
+    #[serde(default, deserialize_with = "claim_string")]
     azp: Option<String>,
     sub: String,
     email: String,
@@ -54,7 +55,15 @@ struct Claims {
     nonce: String,
     exp: i64,
     iat: i64,
+    #[serde(default, deserialize_with = "claim_string")]
     name: Option<String>,
+}
+
+// An optional claim can be absent. If present it must be a string.
+fn claim_string<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,7 +109,16 @@ fn display_name(name: String) -> Option<String> {
     static CONTROLS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[\p{Cc}\p{Cf}]").expect("control and format characters"));
     let clean = CONTROLS.replace_all(&name, "");
-    let text: String = clean.trim().chars().take(64).collect();
+    // Keep the original 64 UTF-16 unit limit without splitting a character.
+    let mut units = 0;
+    let text: String = clean
+        .trim()
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 64
+        })
+        .collect();
     (!text.is_empty()).then_some(text)
 }
 
@@ -109,6 +127,9 @@ impl Google {
     pub fn new(client_json: &str, origin: &str) -> Result<Self> {
         let mut doc: Value = serde_json::from_str(client_json).map_err(|_| Error::Internal)?;
         let inner = doc.get_mut("web").map(Value::take).unwrap_or(doc);
+        if !inner.is_object() {
+            return Err(Error::Internal);
+        }
         let client: Client = serde_json::from_value(inner).map_err(|_| Error::Internal)?;
         if [&client.client_id, &client.client_secret]
             .iter()
@@ -292,6 +313,9 @@ impl Google {
             return Err(DENIED);
         }
         let bytes = B64.decode(payload).map_err(|_| DENIED)?;
+        if bytes.trim_ascii_start().first() != Some(&b'{') {
+            return Err(DENIED);
+        }
         let claims: Claims = serde_json::from_slice(&bytes).map_err(|_| DENIED)?;
         if !matches!(
             claims.iss.as_str(),

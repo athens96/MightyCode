@@ -50,6 +50,8 @@ fn reads_cloud_download_and_web_client_but_rejects_missing_credentials() {
     for invalid in [
         "",
         "{}",
+        r#"["id","secret"]"#,
+        r#"{"web":["id","secret"]}"#,
         r#"{"web":{"client_id":"id","client_secret":""}}"#,
         r#"{"installed":{"client_id":"id","client_secret":"secret"}}"#,
     ] {
@@ -149,6 +151,8 @@ async fn rejects_missing_or_invalid_provider_claims_and_malformed_responses() {
         json!({"iss":"https://example.test"}),
         json!({"aud":"different"}),
         json!({"azp":"different"}),
+        json!({"azp":null}),
+        json!({"name":null}),
         json!({"sub":"incorrect sub"}),
         json!({"nonce":"no"}),
         json!({"email_verified":false}),
@@ -180,6 +184,32 @@ async fn rejects_missing_or_invalid_provider_claims_and_malformed_responses() {
             .await
             .is_err());
     }
+}
+
+#[tokio::test]
+async fn invalid_code_and_provider_failure_both_consume_the_state() {
+    let google = local();
+    let (url, cookie) = google.begin(None, None, NOW).unwrap();
+    let state = &query(&url)["state"];
+    assert!(matches!(
+        google.finish(state, "bad code", &cookie, NOW).await,
+        Err(Error::Status(400))
+    ));
+    assert!(matches!(
+        google.finish(state, "retry", &cookie, NOW).await,
+        Err(DENIED)
+    ));
+    let (url, cookie) = google.begin(None, None, NOW).unwrap();
+    let state = &query(&url)["state"];
+    let google = google.with_exchange(|_| Err(BAD_GATEWAY));
+    assert!(matches!(
+        google.finish(state, "code", &cookie, NOW).await,
+        Err(BAD_GATEWAY)
+    ));
+    assert!(matches!(
+        google.finish(state, "retry", &cookie, NOW).await,
+        Err(DENIED)
+    ));
 }
 
 #[tokio::test]
