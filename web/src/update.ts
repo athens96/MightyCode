@@ -2,6 +2,8 @@
 // (auth/deploy/vm/nginx-headers.conf); the page asks for `/` headers only, now and then and when the tab comes back, and compares.
 // Nothing is stored and nothing is sent but the request itself.
 
+import type { Desk } from './desk'
+
 declare const __WEB_RELEASE__: string
 
 const build = /^[a-z0-9][a-z0-9._-]{0,62}$/
@@ -77,12 +79,22 @@ export function updates(
   }
 }
 
-/** Set by the shell: true while the page shows the start screen, where a reload loses no connection. */
-export const startScreen = { shown: false }
-/** Text typed into any field (an invitation being pasted) would be lost too. */
+// Read the desk at reload time. Disconnecting returns to the start screen but keeps drafts in memory.
+export const startScreen = {
+  desk: undefined as Desk | undefined,
+  get shown() {
+    return this.desk?.snapshot().kind === 'start'
+  },
+}
+
 function typed() {
+  // Only the browser name starts prefilled. React also writes a controlled field's current code to defaultValue.
   return Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')).some(
-    (field) => field.value !== field.defaultValue,
+    (field) => field.value !== (field.name === 'name' ? field.defaultValue : ''),
   )
 }
-export const pageUpdates = updates(__WEB_RELEASE__, undefined, () => startScreen.shown && !typed())
+
+export function updatesForPage(release: string) {
+  return updates(release, undefined, () => startScreen.shown && startScreen.desk?.drafts.size === 0 && !typed())
+}
+export const pageUpdates = updatesForPage(__WEB_RELEASE__)

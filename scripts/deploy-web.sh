@@ -107,7 +107,7 @@ remote_backup() { # 서비스와 같은 사용자로 스냅샷 하나
     else
       sudo systemctl start mighty-code-backup.service
     fi
-    sudo ls -1t "$APP_DIR/backups" | head -1 | sed 's/^/backup: /'
+    sudo ls -1t "$APP_DIR/backups" | sed -n '1s/^/backup: /p'
   else
     echo "! 기존 계정 DB가 없습니다" >&2; return 1
   fi
@@ -205,7 +205,7 @@ upload() {
 
 verify() {
   say "공개 주소 검사 ($URL, $1)"
-  node auth/deploy/oracle/verify.mjs "$URL" "$1"
+  node auth/deploy/oracle/verify.mjs "$URL" "$@"
 }
 
 cmd_update() {
@@ -286,10 +286,11 @@ EOF
 
 cmd_status() {
   remote <<'EOF'
-systemctl --no-pager --lines=0 status "$SERVICE" | head -5
-systemctl --no-pager list-timers mighty-code-backup.timer | head -2
+# Drain the streams. Under pipefail an early reader exit can turn a successful command into SIGPIPE (141).
+systemctl --no-pager --lines=0 status "$SERVICE" | sed -n '1,5p'
+systemctl --no-pager list-timers mighty-code-backup.timer | sed -n '1,2p'
 grep -o 'X-Mighty-Build "[^"]*"' "/etc/nginx/snippets/$APP.conf" || true
-sudo ls -1t "$APP_DIR/backups" 2>/dev/null | head -3 | sed 's/^/backup: /'
+sudo ls -1t "$APP_DIR/backups" 2>/dev/null | sed -n '1,3s/^/backup: /p'
 sudo journalctl -u "$SERVICE" -n 200 --no-pager -o cat | grep 'google sign-in' | tail -1 || true
 EOF
   local code
@@ -318,11 +319,20 @@ cmd_verify() {
 }
 
 cmd_rollback() { # 한 번 더 실행하면 다시 앞으로 간다 (현재 ↔ 직전)
+  local restored
   acquire_deploy_lock
-  remote <<'EOF'
-remote_switch .prev
+  # Compare the public page with the restored VM files, never with the public page itself.
+  restored="$(remote <<'EOF'
+remote_switch .prev >&2
+if [ -f "$APP_DIR/auth/src/main.ts" ]; then printf 'node '; else printf 'rust '; fi
+cat "$APP_DIR/release"
 EOF
-  cmd_verify
+)"
+  [[ "$restored" =~ ^(rust|node)\ [a-z0-9][a-z0-9._-]{0,62}$ ]] || die "복귀한 서버와 빌드 번호를 확인하지 못했습니다"
+  case "$restored" in
+    "node "*) verify "${restored#node }" --legacy-node ;;
+    "rust "*) verify "${restored#rust }" ;;
+  esac
 }
 
 remote_restart() { # 새 unit(MC-509 환경 변수)이 깔린 뒤에만: 아니면 업데이트를 먼저

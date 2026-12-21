@@ -13,13 +13,14 @@ import {
   type Standing,
   Unauthorized,
 } from './account'
-import { type Desk } from './desk'
+import type { Desk, View } from './desk'
 import { CodeForm, Countdown, Pictures, useNearby } from './AddComputer'
 import { date, t, w, type Word } from './i18n'
 import { label, reason } from './protocol'
 import { useConfirm, useFocusReturn } from './ui'
 
 type Confirm = { key: string; title: Word; item: string; run: () => Promise<unknown>; exit?: boolean }
+type Link = { serverId: string; until: number; start: View }
 // What the page says when Google sends the browser back without a usable sign-in (MC-509).
 const signInWords = {
   closed: 'signinClosed',
@@ -39,7 +40,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   const [error, setError] = useState<ReturnType<typeof reason> | 'linkSlow'>()
   const [result, setResult] = useState<SignInResult>()
   const [candidate, setCandidate] = useState<{ host: Preview; code: string }>()
-  const [linked, setLinked] = useState<{ serverId: string; until: number }>()
+  const [linked, setLinked] = useState<Link>()
   // MC-515: the panel is disabled while busy, so focus goes back to the pressed button after, or to the list's summary.
   const summary = useRef<HTMLElement>(null)
   const ask = useConfirm<Confirm>(!busy, () => summary.current)
@@ -48,7 +49,8 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   // Focus follows the card to what it asks next: the pictures to compare, then the wait for the computer.
   const candidateBox = useRef<HTMLDivElement>(null)
   const allowBox = useRef<HTMLDivElement>(null)
-  const cardBox = useRef<HTMLElement>(null)
+  // Shell can leave the start screen while this hook and the open-card preference stay alive.
+  const [cardBox, setCardBox] = useState<HTMLElement | null>(null)
   // The app opened this page to add itself: bring the card into view once it shows (MC-515).
   const reveal = useRef(false)
   // A nearby computer whose request ran out while it was shown (MC-515).
@@ -57,7 +59,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   // The add-a-computer card: open or closed by the person, or else open while the account has no computer (MC-510).
   const [adding, setAdding] = useState<boolean>()
   // A computer just linked from this page, to open once the profile lists it, so the app asks to allow this browser.
-  const [select, setSelect] = useState<string>()
+  const [select, setSelect] = useState<Link>()
   const channel = useRef<BroadcastChannel | null>(null)
   const generation = useRef(0)
 
@@ -91,6 +93,14 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
       if (generation.current === current) setBusy(false)
     }
   }
+  function link(request: () => Promise<Preview>) {
+    void run(async () => {
+      const current = generation.current
+      const start = desk.snapshot()
+      const host = await request()
+      if (current === generation.current) setLinked({ serverId: host.serverId, until: Date.now() + 30000, start })
+    })
+  }
   async function refresh(initial = false) {
     const current = generation.current
     try {
@@ -100,7 +110,8 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
       setAccount(next)
       if (linked && next.status === 'active' && next.computers.some((c) => c.serverId === linked.serverId)) {
         setLinked(undefined)
-        setSelect(linked.serverId)
+        setAdding(undefined)
+        setSelect(linked)
       }
     } catch (error) {
       if (initial && error instanceof Unauthorized) return
@@ -152,15 +163,15 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   // Open the computer that was just linked: the app then shows its dialog to allow this browser.
   useEffect(() => {
     if (!select || account?.status !== 'active') return
-    const host = account.computers.find((c) => c.serverId === select)
-    if (!host) return
     setSelect(undefined)
-    setAdding(undefined)
-    void desk.select(host)
+    // A later choice wins, even if the person has since returned to the start screen.
+    if (desk.snapshot() !== select.start) return
+    const host = account.computers.find((c) => c.serverId === select.serverId)
+    if (host) void desk.select(host)
   }, [select, account, desk])
   const active = account?.status === 'active' ? account : undefined
   const open = !!active && (!!linked || !!candidate || (adding ?? active.computers.length === 0))
-  const near = useNearby(active, open && !linked && !confirm, (failure) => {
+  const near = useNearby(active, !!cardBox && open && !linked && !confirm, (failure) => {
     if (failure instanceof Unauthorized) clear()
   })
   const now = Date.now() / 1000 + near.skew
@@ -182,11 +193,11 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
     if (linked) allowBox.current?.focus()
   }, [!!linked])
   useEffect(() => {
-    if (!open || !reveal.current || !cardBox.current) return
+    if (!cardBox || !reveal.current) return
     reveal.current = false
-    cardBox.current.scrollIntoView?.({ block: 'start' })
-    cardBox.current.focus({ preventScroll: true })
-  }, [open])
+    cardBox.scrollIntoView?.({ block: 'start' })
+    cardBox.focus({ preventScroll: true })
+  }, [cardBox])
 
   // The passkey is only for accounts made before Google sign-in (MC-509).
   function login() {
@@ -262,7 +273,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   )
   const stepClass = (n: number) => 'step ' + (n < step ? 'done' : n === step ? 'now' : 'later')
   const card = active && (
-    <section ref={cardBox} tabIndex={-1} className="addCard stack" aria-labelledby="add-computer-title">
+    <section ref={setCardBox} tabIndex={-1} className="addCard stack" aria-labelledby="add-computer-title">
       <div className="row spread">
         <h3 id="add-computer-title">{w('addComputer')}</h3>
         <span className="row">
@@ -318,12 +329,10 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
                   <button
                     className="primary"
                     onClick={() =>
-                      void run(async () => {
-                        const current = generation.current
+                      link(async () => {
                         setCandidate(undefined)
                         await active.confirm(candidate.code, candidate.host)
-                        if (current === generation.current)
-                          setLinked({ serverId: candidate.host.serverId, until: Date.now() + 30000 })
+                        return candidate.host
                       })
                     }
                   >
@@ -350,14 +359,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
                           <button
                             className="primary"
                             aria-label={w('addThis') + ' · ' + c.name}
-                            onClick={() =>
-                              void run(async () => {
-                                const current = generation.current
-                                const host = await active.claim(c.ticket, c.fingerprint)
-                                if (current === generation.current)
-                                  setLinked({ serverId: host.serverId, until: Date.now() + 30000 })
-                              })
-                            }
+                            onClick={() => link(() => active.claim(c.ticket, c.fingerprint))}
                           >
                             {w('addThis')}
                           </button>
