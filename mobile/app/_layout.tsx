@@ -15,6 +15,7 @@ import { GlanceRoot } from '@/components/glance-root';
 import { Icon } from '@/components/icons';
 import { PushRoot } from '@/components/push-root';
 import { ToastHost } from '@/components/toast-host';
+import { WebApprovalRoot } from '@/components/web-approval';
 import { installCryptoPolyfill } from '@/api/relay/random';
 import { useHostsStore } from '@/store/hosts';
 import { t } from '@/lib/i18n';
@@ -144,6 +145,7 @@ export default function RootLayout() {
             <Stack.Screen name="host/[hostId]/bot/[botId]" options={{ title: t('phone.bots.title') }} />
             <Stack.Screen name="host/[hostId]/loop/[loopId]" options={{ title: t('loop.ui.tab') }} />
             <Stack.Screen name="host/[hostId]/loop/create" options={{ title: t('loop.ui.create.title') }} />
+            <Stack.Screen name="host/[hostId]/web-approval" options={{ title: t('phone.webApproval.title') }} />
             {/* The only screen that may turn sideways; it unlocks landscape itself. */}
             <Stack.Screen
               name="host/[hostId]/screen"
@@ -164,6 +166,7 @@ export default function RootLayout() {
           </Stack>
           <GlanceRoot />
           <PushRoot />
+          <WebApprovalRoot />
           <ToastHost />
         </GestureHandlerRootView>
       </ThemeProvider>

@@ -5,6 +5,7 @@ import { openSession } from '@/components/host-workspaces';
 import { ROW_GAP, ROW_GLYPH, ROW_PADDING, ROW_TEXT_INSET, ageText } from '@/components/session-card';
 import { StatusGlyph } from '@/components/status-glyph';
 import { EmptyState, ScreenTitle } from '@/components/ui';
+import { WebApprovalRow } from '@/components/web-approval';
 import { useNow } from '@/hooks/use-now';
 import {
   buildAttentionList,
@@ -110,7 +111,15 @@ export default function AlertsTab() {
         </Text>
       )}
       stickySectionHeadersEnabled={false}
-      ListHeaderComponent={<ScreenTitle title={t('phone.tabs.alerts')} style={styles.title} />}
+      ListHeaderComponent={
+        <>
+          <ScreenTitle title={t('phone.tabs.alerts')} style={styles.title} />
+          {/* A new browser's card closed without an answer is still here while it waits (MC-393). */}
+          {hosts.map((host) => (
+            <WebApprovalRow key={host.id} hostId={host.id} />
+          ))}
+        </>
+      }
       ListEmptyComponent={
         <EmptyState
           title={t('phone.alerts.empty.title')}

@@ -49,6 +49,8 @@ import {
   type MobileBotAnswer,
   type MobileBots,
   type BotApprovalVerb,
+  type MobileWebApprovals,
+  type WebApprovalVerb,
   type BotReportVerb,
   type BotVerb,
   type BotOnceAct,
@@ -447,6 +449,10 @@ export interface MobileClient {
   botReport(reportId: string, verb: BotReportVerb, signal?: AbortSignal, version?: string): Promise<MobileBotAnswer>;
   /** MC-107: 실행 or 건너뛰기 on an approval waiting. */
   botApproval(approvalId: string, verb: BotApprovalVerb, signal?: AbortSignal): Promise<MobileBotAnswer>;
+  /** MC-393 ("webApproval"): the new browser waiting to be allowed, if any. */
+  webApprovals(signal?: AbortSignal): Promise<MobileWebApprovals>;
+  /** MC-393: 허용 or 거절. A yes or no only: what the browser may do is the computer's setting. */
+  answerWebApproval(approvalId: string, verb: WebApprovalVerb, signal?: AbortSignal): Promise<{ ok: boolean }>;
   /** MC-158 ("loops"): the host's loops and whether the feature switch is on. */
   loops(signal?: AbortSignal): Promise<MobileLoops>;
   /** MC-158: per-turn plan, work, checks, answer and changed files for one loop. */
@@ -960,6 +966,11 @@ export function createClient(channel: RelayChannel): MobileClient {
 
     botApproval: (approvalId, verb, signal) =>
       request<MobileBotAnswer>('POST', `/m1/bot-approvals/${encodeURIComponent(approvalId)}/${verb}`, {}, signal),
+
+    webApprovals: (signal) => request<MobileWebApprovals>('GET', '/m1/web-approvals', undefined, signal),
+
+    answerWebApproval: (approvalId, verb, signal) =>
+      request<{ ok: boolean }>('POST', `/m1/web-approvals/${encodeURIComponent(approvalId)}/${verb}`, {}, signal),
 
     loops: (signal) => request<MobileLoops>('GET', '/m1/loops', undefined, signal),
 

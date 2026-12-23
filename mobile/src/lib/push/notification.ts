@@ -160,6 +160,9 @@ export const BOT_REPORT_PUSH = 'bot-report';
 /** GitHub #101: the desktop's disk is low: the push opens its disk cleanup screen. */
 export const DISK_CLEANUP_PUSH = 'disk-cleanup';
 
+/** MC-393: a new browser waits to be allowed: the push opens its card, with the pictures to compare. */
+export const WEB_APPROVAL_PUSH = 'web-approval';
+
 export function notificationPath(data: PushNotificationData): string {
   if (data.kind === 'budget' || data.sessionId === 'budget') {
     return `/host/${encodeURIComponent(data.storageId)}`;
@@ -168,6 +171,7 @@ export function notificationPath(data: PushNotificationData): string {
   if (data.sessionId === BOT_APPROVAL_PUSH) return '/bots?view=bots';
   if (data.sessionId === BOT_REPORT_PUSH) return '/bots?view=reports';
   if (data.sessionId === DISK_CLEANUP_PUSH) return `/host/${encodeURIComponent(data.storageId)}/disk-cleanup`;
+  if (data.sessionId === WEB_APPROVAL_PUSH) return `/host/${encodeURIComponent(data.storageId)}/web-approval`;
   return `/host/${encodeURIComponent(data.storageId)}/session/${encodeURIComponent(data.sessionId)}`;
 }
 

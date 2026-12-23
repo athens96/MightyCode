@@ -147,7 +147,12 @@ export type Capability =
   /** MC-444: `submit` takes a `sendId`; the same send sent again answers with the first one and runs nothing again. */
   | 'sendOnce'
   /** MC-441: `POST /m1/bot-reports/{id}/rerun-preview` says what a 다시 실행 would start before it does. */
-  | 'rerunPreview';
+  | 'rerunPreview'
+  /**
+   * MC-393: a paired phone lets a new browser use the computer, or refuses it (`GET /m1/web-approvals`, `POST …/{id}/allow|deny`,
+   * `/m1/state`'s `webApprovalsRevision`).
+   */
+  | 'webApproval';
 
 export const CAPABILITIES: readonly Capability[] = [
   'submit-mode',
@@ -183,6 +188,7 @@ export const CAPABILITIES: readonly Capability[] = [
   'glance',
   'sendOnce',
   'rerunPreview',
+  'webApproval',
 ] as const;
 
 export interface HostInfo {
@@ -547,6 +553,8 @@ export interface MobileState {
   loopsRevision?: number;
   /** MC-418: advances on a change to the visible workspaces or to quota sharing. */
   glanceRevision?: number;
+  /** MC-393: moves when a browser starts or stops waiting to be allowed; absent on a host whose web is off. */
+  webApprovalsRevision?: number;
 }
 
 /** MC-107: where a bot stands, as the desktop's 봇 tab says it. */
@@ -756,6 +764,29 @@ export type BotOnceAct =
   | { verb: 'once-cancel'; key: string };
 export type BotReportVerb = 'read' | 'rerun' | 'rerun-preview';
 export type BotApprovalVerb = 'approve' | 'skip';
+
+// ── MC-393: a new browser waiting to be allowed ─────────────────────────────
+
+export interface MobileWebApproval {
+  /** Names this one ask, and nothing about the browser. */
+  id: string;
+  /** What the browser calls itself: another can use the same name. */
+  name: string;
+  /** The six pictures of the browser's own key, as its waiting screen shows them. */
+  pictures: string[];
+  secondsLeft: number;
+  access: { read: boolean; execute: boolean; respond: boolean; settings: boolean };
+  workspaces: { name: string; path: string }[];
+  /** The shared bots' handles. */
+  bots: string[];
+}
+
+export interface MobileWebApprovals {
+  protocol: number;
+  computer: string;
+  approvals: MobileWebApproval[];
+}
+export type WebApprovalVerb = 'allow' | 'deny';
 
 // ── MC-158: loops ───────────────────────────────────────────────────────────
 
