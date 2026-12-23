@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{store::digest, Error, Result};
 use std::net::IpAddr;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -53,6 +53,36 @@ pub fn client_key(address: &str) -> String {
             format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
         }
         Err(_) => address.to_owned(),
+    }
+}
+
+/// Many homes and offices hold a /56 or a /48, and can pick a new /64 for every request.
+fn block_key(address: &str) -> String {
+    let bare = address.split('%').next().unwrap_or_default();
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) if v6.to_ipv4_mapped().is_none() => {
+            let [a, b, c, ..] = v6.segments();
+            format!("{a:x}:{b:x}:{c:x}::/48")
+        }
+        _ => client_key(address),
+    }
+}
+
+/// Where a request came from, as digests: the address itself is not kept.
+#[derive(Clone)]
+pub struct Client {
+    /// One IPv4 address or IPv6 /64, for the rate limits and nearby computers.
+    pub key: String,
+    /// The IPv6 /48 around it. An IPv4 address stands alone.
+    pub block: String,
+}
+
+impl Client {
+    pub fn new(address: &str) -> Self {
+        Self {
+            key: digest(client_key(address)),
+            block: digest(block_key(address)),
+        }
     }
 }
 
@@ -122,5 +152,17 @@ mod tests {
         assert_eq!(client_key("::1"), client_key("::2"));
         assert_eq!(client_key("::ffff:192.0.2.1"), client_key("192.0.2.1"));
         assert_ne!(client_key("192.0.2.1"), client_key("192.0.2.2"));
+    }
+    #[test]
+    fn a_block_joins_an_ipv6_48_and_leaves_ipv4_addresses_apart() {
+        let client = Client::new("2001:db8:1:2::1");
+        assert_eq!(client.key, digest("2001:db8:1:2::/64"));
+        assert_eq!(client.block, Client::new("2001:DB8:1:ffff::9%en0").block);
+        assert_ne!(client.block, Client::new("2001:db8:2:2::1").block);
+        for address in ["192.0.2.1", "::ffff:192.0.2.1"] {
+            let client = Client::new(address);
+            assert_eq!(client.key, digest("192.0.2.1"));
+            assert_eq!(client.block, client.key);
+        }
     }
 }

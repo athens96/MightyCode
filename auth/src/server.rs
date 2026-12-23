@@ -1,7 +1,7 @@
 //! Keep the browser's same-origin API separate from the host's bearer API.
 use crate::{
     api::{Accounts, Browser, Reply, SignIn},
-    config::client_key,
+    config::Client,
     google::Google,
     limits::Attempts,
     store::{digest, unix_time, valid_id, Refusal, Tokens, ACCESS_LIFE, REFRESH_LIFE},
@@ -75,18 +75,17 @@ impl App {
         };
         let _ = self.run(move |a| a.store.refuse(kind)).await;
     }
-    fn client(&self, headers: &HeaderMap, peer: SocketAddr, path: &str) -> Result<String> {
-        let key = if self.trust_proxy {
+    fn client(&self, headers: &HeaderMap, peer: SocketAddr, path: &str) -> Result<Client> {
+        let client = if self.trust_proxy {
             let address = single(headers, "x-real-ip")?.ok_or(Error::Status(400))?;
-            client_key(address)
+            Client::new(address)
         } else {
-            client_key(&peer.ip().to_string())
+            Client::new(&peer.ip().to_string())
         };
-        let client = digest(key);
         self.attempts
             .lock()
             .map_err(|_| Error::Internal)?
-            .take(&client, path, unix_time())?;
+            .take(&client.key, path, unix_time())?;
         Ok(client)
     }
     async fn callback(&self, req: Request, peer: SocketAddr) -> Result<SignIn> {
@@ -182,7 +181,7 @@ impl App {
             self.run(move |a| {
                 a.prune()?;
                 a.devices
-                    .host(&a.store, &path, input, &hash, &client)
+                    .host(&a.store, &path, input, &hash, &client.key)
                     .map(Reply::Json)
             })
             .await

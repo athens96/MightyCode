@@ -2,6 +2,7 @@
 //! code exchange involves a remote service and runs outside this lock.
 use crate::{
     admin::Admin,
+    config::Client,
     devices::Devices,
     google::{Google, Identity},
     passkeys::Passkeys,
@@ -172,7 +173,7 @@ impl Accounts {
         &mut self,
         path: &str,
         input: Value,
-        client: &str,
+        client: &Client,
         browser: Browser,
     ) -> Result<Reply> {
         let db = &self.store;
@@ -245,7 +246,7 @@ impl Accounts {
             return Ok(Reply::Json(value));
         }
         let data = match path {
-            "profile" => self.profile(&session, input, client, &status)?,
+            "profile" => self.profile(&session, input, &client.key, &status)?,
             "device/revoke" => {
                 db.revoke(&session.account, field(&input, "id", valid_id)?)?;
                 json!({"ok":true})
@@ -278,7 +279,9 @@ impl Accounts {
                     .execute("DELETE FROM accounts WHERE id=?", [session.account])?;
                 return Ok(Reply::SignedOut);
             }
-            _ => self.devices.browser(db, &session, path, input, client)?,
+            _ => self
+                .devices
+                .browser(db, &session, path, input, &client.key)?,
         };
         Ok(Reply::Json(data))
     }

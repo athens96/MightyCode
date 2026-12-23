@@ -11,7 +11,10 @@ pub struct Attempts {
 
 impl Attempts {
     /// Each client has separate limits for signing in and ordinary operations.
-    /// When the table is full, make room for new clients in creation order.
+    /// When the table is full, make room for new clients in creation order. Unlike a passkey
+    /// flow (MC-505), a lost entry denies nobody: its client only counts from one again. It
+    /// also gains an attacker nothing, as evicting one entry takes thousands of other clients
+    /// that each had a fresh allowance of their own.
     pub fn take(&mut self, client: &str, path: &str, now: i64) -> Result<()> {
         let login = matches!(
             path,
