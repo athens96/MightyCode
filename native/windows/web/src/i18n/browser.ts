@@ -284,6 +284,7 @@ export function browserLabels(catalogue: Readonly<Record<string, unknown>>) {
     pictures: t('web.client.pictures'),
     // MC-513: the waiting screen shows this browser's own pictures to compare with the computer's prompt.
     matchPictures: t('web.client.matchPictures'),
+    pendingPhone: t('web.client.pendingPhone'),
     linkExpired: t('web.client.linkExpired'),
     linkConflict: t('web.client.linkConflict'),
     codeWay: t('settings.web.codeFallback'),

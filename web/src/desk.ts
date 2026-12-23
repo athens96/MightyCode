@@ -31,7 +31,8 @@ export type Connected = {
 export type Draft = { text: string; actionId?: string; sending?: boolean }
 export type View =
   | { kind: 'start' }
-  | { kind: 'loading' | 'pending'; host: Computer }
+  | { kind: 'loading'; host: Computer }
+  | { kind: 'pending'; host: Computer; phone: boolean }
   | { kind: 'error'; host: Computer; problem: Problem; stage: Stage; unconfirmed: boolean; reconnect: boolean }
   | Connected
 
@@ -118,10 +119,10 @@ export class Desk {
           stage: (step) => {
             stage = step
           },
-          pending: () => {
+          pending: (phone = false) => {
             if (live()) {
               stage = 'approval'
-              this.show({ kind: 'pending', host })
+              this.show({ kind: 'pending', host, phone })
             }
           },
           closed: (error) => {

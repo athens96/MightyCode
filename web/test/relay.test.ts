@@ -114,7 +114,7 @@ async function local(mode: 'ok' | 'unsupported' | 'keyChanged' | 'denied') {
         if (value.type === 'auth') {
           kinds.push(value.role + '.' + value.credentials.kind)
           if (mode === 'denied') return socket.send(host.sealJson({ type: 'auth_error', reason: 'denied' }))
-          if (value.credentials.code === invitation.code) socket.send(host.sealJson({ type: 'auth_pending' }))
+          if (value.credentials.code === invitation.code) socket.send(host.sealJson({ type: 'auth_pending', phone: true }))
           socket.send(
             host.sealJson({
               type: 'auth_ok',
@@ -144,8 +144,10 @@ async function local(mode: 'ok' | 'unsupported' | 'keyChanged' | 'denied') {
   })
   const events = {
     pendingCount: 0,
-    pending() {
+    phone: undefined as boolean | undefined,
+    pending(phone?: boolean) {
       this.pendingCount++
+      this.phone = phone
     },
     closed() {},
     notify() {},
@@ -173,6 +175,7 @@ test('only ciphertext crosses the relay, reconnect presents a web token', async 
   const second = await connect()
   second.close()
   expect(events.pendingCount).toBe(1)
+  expect(events.phone).toBe(true)
   expect(kinds).toEqual(['web.pair', 'web.token'])
   for (const sensitive of [token, invitation.code, body.text, '/m1/sessions', 'Web test'])
     expect(wire.join('')).not.toContain(sensitive)

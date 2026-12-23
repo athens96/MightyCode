@@ -120,7 +120,8 @@ export interface Pipe {
 export type Stage = 'account' | 'relay' | 'handshake' | 'approval' | 'capabilities' | 'state' | 'session'
 export interface ConnectionEvents {
   stage?(step: Stage): void
-  pending(): void
+  /** `phone`: a phone paired with the computer can allow this browser too (MC-393); an older app never says so. */
+  pending(phone?: boolean): void
   notify(event: Notice): void
   closed(error: Failure): void
 }

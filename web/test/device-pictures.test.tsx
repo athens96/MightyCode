@@ -56,9 +56,9 @@ function account(): Account {
 }
 
 // The computer puts the browser to its owner and has not answered yet.
-function waiting() {
+function waiting(phone?: boolean) {
   vi.mocked(openTunnel).mockImplementation(async ({ events }) => {
-    events.pending()
+    events.pending(phone)
     return new Promise<Pipe>(() => {})
   })
 }
@@ -75,6 +75,23 @@ test("while the computer asks about it, the browser shows its own key's pictures
   expect(screen.getByText(w('pending'), { selector: 'p' })).toBeTruthy()
   expect(shown()).toBeTruthy()
   expect(screen.getByText(w('matchPictures'))).toBeTruthy()
+})
+
+test('only when the computer says a phone can allow it too does the page say so (MC-393)', async () => {
+  for (const phone of [true, false, undefined]) {
+    waiting(phone)
+    vi.mocked(loadAccount).mockResolvedValue(account())
+    await act(async () => {
+      render(<App />)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button').find((b) => b.textContent?.includes(label(mac)))!)
+    })
+    expect(screen.getByText(w(phone ? 'pendingPhone' : 'pending'), { selector: 'p' })).toBeTruthy()
+    expect(screen.queryByText(w(phone ? 'pending' : 'pendingPhone'))).toBeNull()
+    expect(shown()).toBeTruthy()
+    cleanup()
+  }
 })
 
 test('a one-time code has no key, so its waiting screen shows no pictures', async () => {

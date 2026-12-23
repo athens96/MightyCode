@@ -192,7 +192,9 @@ export function Shell({ desk, computers, start, content, manage, device }: Props
           <Icon name={view.kind === 'error' ? 'monitor-x' : 'hourglass'} size={35} />
           <h1>{label(view.host)}</h1>
           {/* The header's status already announces waiting and connecting; a problem is an alert here (MC-515). */}
-          <p role={view.kind === 'error' ? 'alert' : undefined}>{view.kind === 'error' ? w(view.problem) : w(view.kind)}</p>
+          <p role={view.kind === 'error' ? 'alert' : undefined}>
+            {view.kind === 'error' ? w(view.problem) : w(view.kind === 'pending' && view.phone ? 'pendingPhone' : view.kind)}
+          </p>
           {view.kind === 'pending' && <DevicePictures device={device?.(view.host)} />}
           <small>
             {w('lastSeen')} · {date(view.host.lastSeen)}

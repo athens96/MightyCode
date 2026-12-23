@@ -298,7 +298,7 @@ export function openTunnel({
       last = Date.now()
       if (!online) {
         if (value.type === 'auth_pending') {
-          events.pending()
+          events.pending(value.phone === true)
           clearTimeout(deadline)
           deadline = setTimeout(() => finish('timeout'), 65_000)
           return
