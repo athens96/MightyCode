@@ -2,6 +2,7 @@
 // verification matrix, consolidated outcome summary, and interactive turn-by-turn journey.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { useOffers } from '../app/offers';
 import type { Bridge } from '../bridge/bridge';
 import { ReferenceContext } from '../conversation/referenceClick';
 import type { ReferenceTarget } from '../conversation/references';
@@ -216,6 +217,7 @@ export const LoopAgentNotesCard = memo(function LoopAgentNotesCard({
 
 export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; initialRounds?: LoopRoundsAnswer | null }) {
   const { t, bridge, store } = useServices();
+  const offers = useOffers();
   const [busy, setBusy] = useState<'pause' | 'resume' | 'stop' | 'forget' | 'delete' | 'merge' | 'resolve' | 'pr' | 'fallback' | 'release' | null>(null);
   // MC-467: whether the main project has a release task to run after the merge (null: not known yet), and what the release handoff said.
   const [releaseTask, setReleaseTask] = useState<boolean | null>(null);
@@ -306,14 +308,15 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   }, [bridge, loop.id, loop.paneId]);
   // MC-352: read again as the merge step moves on (the bot resolved the conflict, the criteria were checked, it merged), and every 20 s
   // while the report waits for a merge, as the pane's bar does: a status read before the step ended no longer holds the merge back.
+  const merges = offers.has('loopMerge');
   const stepKey = `${loop.mergeStep?.stage ?? ''}:${loop.mergeStep?.attempt ?? ''}:${loop.mergeStep?.note ?? ''}:${loop.mergedCommit ?? ''}`;
   useEffect(() => {
-    if (report.review !== 'open') {
+    if (report.review !== 'open' || !merges) {
       setWorktreeStatus(null);
       return undefined;
     }
     return startVisibleInterval(20_000, refreshWorktree, { immediate: true, runOnResume: true });
-  }, [refreshWorktree, report.review, botWorking, stepKey]);
+  }, [refreshWorktree, report.review, merges, botWorking, stepKey]);
 
   const runAction = async (kind: 'pause' | 'resume' | 'stop' | 'forget' | 'delete', method: string) => {
     if (busy) return;
@@ -464,7 +467,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   };
 
   // MC-191: beside merging: the host says what would be lost and asks, then the loop, its bot and its pane go.
-  const discards = offersDiscard(loop, paneOpen);
+  const discards = offers.has('loopComplete') && offersDiscard(loop, paneOpen);
   const discardButton = (
     <button type="button" className="loop-btn danger" data-testid="loop-discard" disabled={busy !== null}
       title={t('loop.ui.action.discardHelp')} onClick={onForget}>
@@ -475,7 +478,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const elapsed = drivenMinutes(loop, now);
   const long = ranLong(loop, now);
   const finished = isFinished(loop);
-  const localWorkspace = hasWorkspace && !loopWorkspaceRemote;
+  const localWorkspace = hasWorkspace && !loopWorkspaceRemote && offers.has('paneWorktreeAction');
   // MC-467: after the merge, the main project's tasks are read once: 메인 프로젝트 작업 실행 is offered only when one releases.
   const mergedHere = localWorkspace && report.review === 'merged';
   useEffect(() => {
@@ -638,11 +641,11 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
   const safeTitle = sanitizeDisplayText(loop.title);
 
   return (
-    <ReferenceContext.Provider value={loopWorkspaceRemote ? null : openReference}>
+    <ReferenceContext.Provider value={loopWorkspaceRemote || !offers.has('openInEditor') ? null : openReference}>
       <section className="loop-detail" data-testid="loop-detail" data-loop-id={loop.id}>
         <header className="loop-detail-header">
           <div className="loop-detail-title-row">
-            <SidebarToggle />
+            {offers.has('setSidebarCollapsed') && <SidebarToggle />}
             {loop.state === 'running'
               ? <StatusGlyph tone="run" size={14} />
               : <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />}
@@ -652,7 +655,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             </span>
             <span className="spacer" />
             <div className="loop-detail-actions">
-              <button
+              {offers.has('auditCopy') && <button
                 type="button"
                 className={'loop-btn' + (copied ? ' copied' : '')}
                 data-testid="loop-copy-report"
@@ -662,21 +665,21 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               >
                 <Icon name={copied ? 'check' : 'copy'} size={12} weight={2} />
                 <span aria-live="polite">{t(copied ? 'loop.ui.report.copied' : 'loop.ui.report.copy')}</span>
-              </button>
+              </button>}
               {loop.state === 'running' && (
                 <>
                   {loop.pausing ? (
-                    <button type="button" className="loop-btn primary" data-testid="loop-resume" disabled={busy !== null}
+                    <button type="button" className="loop-btn primary" data-testid="loop-resume" disabled={busy !== null || offers.off('loopResume', loop.id)}
                       title={t('loop.ui.action.resumeHelp')} onClick={() => void runAction('resume', 'loopResume')}>
                       {t('loop.ui.action.resume')}
                     </button>
                   ) : (
-                    <button type="button" className="loop-btn" data-testid="loop-pause" disabled={busy !== null}
+                    <button type="button" className="loop-btn" data-testid="loop-pause" disabled={busy !== null || offers.off('loopPause', loop.id)}
                       title={t('loop.ui.action.pauseHelp')} onClick={() => void runAction('pause', 'loopPause')}>
                       {t('loop.ui.action.pause')}
                     </button>
                   )}
-                  <button type="button" className="loop-btn danger" data-testid="loop-stop" disabled={busy !== null}
+                  <button type="button" className="loop-btn danger" data-testid="loop-stop" disabled={busy !== null || offers.off('loopStop', loop.id)}
                     title={t('loop.ui.action.stopHelp')} onClick={() => void runAction('stop', 'loopStop')}>
                     {t('loop.ui.action.stop')}
                   </button>
@@ -684,11 +687,11 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               )}
               {loop.state === 'paused' && (
                 <>
-                  <button type="button" className="loop-btn primary" data-testid="loop-resume" disabled={busy !== null}
+                  <button type="button" className="loop-btn primary" data-testid="loop-resume" disabled={busy !== null || offers.off('loopResume', loop.id)}
                     title={t('loop.ui.action.resumeHelp')} onClick={() => void runAction('resume', 'loopResume')}>
                     {t('loop.ui.action.resume')}
                   </button>
-                  <button type="button" className="loop-btn danger" data-testid="loop-stop" disabled={busy !== null}
+                  <button type="button" className="loop-btn danger" data-testid="loop-stop" disabled={busy !== null || offers.off('loopStop', loop.id)}
                     title={t('loop.ui.action.stopHelp')} onClick={() => void runAction('stop', 'loopStop')}>
                     {t('loop.ui.action.stop')}
                   </button>
@@ -697,7 +700,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               {discards && loop.state !== 'passed' && discardButton}
               {/* MC-208: stopped by the person (or a turn that ended badly), fixed in the bot's pane: the loop goes on from here. */}
               {/* MC-456: one that used all its rounds runs again on the same bot and worktree, with as many rounds again. */}
-              {loopContinues(loop, paneOpen) && (
+              {loopContinues(loop, paneOpen) && offers.has('loopResume', loop.id) && (
                 <button type="button" className="loop-btn primary" data-testid="loop-continue" disabled={busy !== null || botWorking}
                   title={botWorking ? t('loop.ui.action.continueBusy')
                     : loopRunsAgain(loop, paneOpen) ? t('loop.ui.action.rerunHelp', { n: roundsPerRun(loop) }) : t('loop.ui.action.continueHelp')}
@@ -707,14 +710,14 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                 </button>
               )}
               {/* MC-231: a loop that passed is finished from the bar under its report; when discard already handles loop+bot deletion, avoid showing duplicate delete buttons. */}
-              {finished && loop.state !== 'passed' && !discards && !loop.completedAt && (
+              {finished && loop.state !== 'passed' && !discards && !loop.completedAt && offers.has('loopComplete') && (
                 <button type="button" className="loop-btn" data-testid="loop-forget" disabled={busy !== null}
                   title={t('loop.ui.action.completeHelp')} onClick={() => void runAction('forget', 'loopComplete')}>
                   {t('loop.ui.action.complete')}
                 </button>
               )}
               {/* MC-249: 병합 → 완료 → 삭제: only a completed loop is deleted. */}
-              {loop.completedAt && (
+              {loop.completedAt && offers.has('loopDelete') && (
                 <button type="button" className="loop-btn danger" data-testid="loop-delete" disabled={busy !== null}
                   onClick={() => void runAction('delete', 'loopDelete')}>
                   {t('loop.ui.action.forget')}
@@ -812,7 +815,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             {error && <div className="loop-detail-error" role="alert" data-testid="loop-detail-error">{error}</div>}
 
             {/* MC-274: a loop that failed or was stopped says why, with the criterion, command and output, and what to do. */}
-            <LoopWhyStopped loop={loop} canRestart={hasWorkspace} />
+            <LoopWhyStopped loop={loop} canRestart={hasWorkspace && !offers.off('loopStart')} />
 
             <LoopProgressCard loop={loop} liveRound={rounds?.live ?? null} whyNow={whyNow} onOpenBot={handleViewPane} />
 
@@ -820,7 +823,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               loopId={loop.id}
               notes={agentNotes}
               finished={finished}
-              disabled={busy !== null}
+              disabled={busy !== null || offers.off('loopAddNote', loop.id)}
               onError={setError}
             />
 
@@ -1001,7 +1004,8 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             </section>
           </div>
         </div>
-        {loop.state === 'passed' && (
+        {/* A web client's loop from an app that does not tell its bot or guard cannot say how it is finished (MC-522). */}
+        {loop.state === 'passed' && loop.guard && (
           <LoopFinishBar
             loop={loop}
             report={report}
@@ -1019,10 +1023,10 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
             onRequestRelease={localWorkspace && report.review === 'merged' ? () => { void onRequestRelease(); } : undefined}
             releaseNote={releaseSaid ?? (releaseTask === false ? t('loop.ui.finish.noReleaseTask') : null)}
             merging={busy === 'merge'}
-            onOpenWorkMap={hasWorkspace ? onOpenWorkMap : undefined}
+            onOpenWorkMap={hasWorkspace && offers.has('openWorkMap') ? onOpenWorkMap : undefined}
             mergeBlocked={botWorking || stepping}
             mergeNote={mergeNote}
-            onCloseLoop={onForget}
+            onCloseLoop={offers.has('loopComplete') ? onForget : undefined}
           />
         )}
       </section>

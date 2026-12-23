@@ -6,7 +6,7 @@ import { Markdown } from '../conversation/MarkdownView';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { providerLabel } from '../conversation/format';
 import type { ContinuationLink, ForkedFrom, OpinionCard } from '../store/models';
-import { useChoosePane } from '../shell/Sidebar';
+import { useChoosePane } from '../shell/choosePane';
 import { opinionFigures, opinionGroups, opinionInsertText } from './opinionCards';
 import './opinionCards.css';
 

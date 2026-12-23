@@ -3,6 +3,7 @@
 // 완료 group (loops the person completed) has a 선택 mode that deletes the chosen ones together.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
+import { useOffers } from '../app/offers';
 import { useVirtualList } from '../conversation/virtualList';
 import { Icon } from '../icons/Icon';
 import { StatusGlyph, useCall, useMenu, type MenuItem } from '../shell/parts';
@@ -96,6 +97,7 @@ export function LoopTab({ search, selectedLoopId, virtualize = true }: { search:
   const { t, store } = useServices();
   const call = useCall();
   const menu = useMenu();
+  const offers = useOffers();
   const loops = useStoreSelector((state) => state.loops.loops);
   // MC-135: a loop starts in a workspace (the active one first; the sheet lets the person pick another).
   const startWorkspaceId = useStoreSelector((state) => {
@@ -140,16 +142,17 @@ export function LoopTab({ search, selectedLoopId, virtualize = true }: { search:
 
   const rowMenu = (loop: LoopRecord): MenuItem[] => {
     const items: MenuItem[] = [];
+    const steer = (method: string, label: string) => items.push({ label: t(label), action: () => call(method, { id: loop.id }), disabled: offers.off(method, loop.id) });
     if (loop.state === 'running') {
-      items.push(loop.pausing
-        ? { label: t('loop.ui.action.resume'), action: () => call('loopResume', { id: loop.id }) }
-        : { label: t('loop.ui.action.pause'), action: () => call('loopPause', { id: loop.id }) });
-      items.push({ label: t('loop.ui.action.stop'), action: () => call('loopStop', { id: loop.id }) });
+      if (loop.pausing) steer('loopResume', 'loop.ui.action.resume');
+      else steer('loopPause', 'loop.ui.action.pause');
+      steer('loopStop', 'loop.ui.action.stop');
     } else if (loop.state === 'paused') {
-      items.push({ label: t('loop.ui.action.resume'), action: () => call('loopResume', { id: loop.id }) });
-      items.push({ label: t('loop.ui.action.stop'), action: () => call('loopStop', { id: loop.id }) });
+      steer('loopResume', 'loop.ui.action.resume');
+      steer('loopStop', 'loop.ui.action.stop');
     }
-    items.push({ label: t('loop.ui.action.viewInPane'), action: () => openPane(loop.paneId) });
+    items.push({ label: t('loop.ui.action.viewInPane'), action: () => openPane(loop.paneId), disabled: offers.off('selectSession', loop.paneId) });
+    if (!offers.has('loopComplete')) return items;
     // MC-249: 병합 → 완료 → 삭제: a finished loop is completed first; only a completed one is deleted.
     if (isFinished(loop) && !loop.completedAt) {
       items.push({ separator: true }, { label: t('loop.ui.action.complete'), action: () => call('loopComplete', { id: loop.id }) });
@@ -236,7 +239,7 @@ export function LoopTab({ search, selectedLoopId, virtualize = true }: { search:
         type="button"
         className="sidebar-list-add"
         data-testid="sidebar-start-loop"
-        disabled={!startWorkspaceId}
+        disabled={!startWorkspaceId || offers.off('loopStart')}
         title={startWorkspaceId ? t('loop.ui.startButton') : t('loop.ui.noWorkspaceToStart')}
         onClick={() => { if (startWorkspaceId) openLoopCreateIn(startWorkspaceId); }}
       >
@@ -262,7 +265,7 @@ export function LoopTab({ search, selectedLoopId, virtualize = true }: { search:
                 <span className="sidebar-section-count">{items.length}</span>
               </button>
               {/* MC-249: 완료 → 삭제: pick completed loops and delete them together. */}
-              {completed && !isFolded && !picking && (
+              {completed && !isFolded && !picking && offers.has('loopDelete') && (
                 <button type="button" className="sidebar-loop-group-action" data-testid="sidebar-loops-select"
                   title={t('loop.ui.completed.selectHelp')} onClick={() => setPicking(true)}>
                   {t('loop.ui.completed.select')}

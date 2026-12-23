@@ -29,13 +29,8 @@ import {
 import type { DryRunResult } from './botHomeRules';
 import { DryRunResultCard } from './botSafetyParts';
 import { scheduleWords } from './botTime';
+import { openBotWizardEvent } from './botOpen';
 import './botWizard.css';
-
-/** The event that opens the wizard (the 봇 tab's 봇 추가, its empty list's button). */
-export const openBotWizardEvent = 'mighty:open-bot-wizard';
-export function openBotWizard() {
-  window.dispatchEvent(new Event(openBotWizardEvent));
-}
 
 /** Each step's name in the rail and its heading. */
 const stepTitles: Record<Step, string> = {

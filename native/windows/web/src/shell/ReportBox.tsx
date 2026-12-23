@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
+import { useOffers } from '../app/offers';
 import { VIRTUAL_LIST_THRESHOLD, useVirtualList } from '../conversation/virtualList';
 import { safeExternalHttpUrl } from '../git/gitWorkbenchModel';
 import { Markdown } from '../conversation/MarkdownView';
@@ -110,6 +111,8 @@ function ReportReader({ report }: { report: BotReport }) {
 
 export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, onRerun, onThumb, onOpenUrl, onReason, onRevert, reverting = false }: ReportCardProps) {
   const { t } = useServices();
+  const offers = useOffers();
+  const away = offers.off('selectSession', r.pane ?? undefined);
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState(r.thumbReason ?? '');
   const thumb = (up: boolean) => {
@@ -120,7 +123,7 @@ export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, on
   };
   return (
     <article className={'report-card status-' + r.status + (r.read ? '' : ' unread')} data-testid="report-card"
-      title={r.pane ? t('notice.goHelp') : undefined} onDoubleClick={r.pane ? onGo : undefined}>
+      title={r.pane && !away ? t('notice.goHelp') : undefined} onDoubleClick={r.pane && !away ? onGo : undefined}>
       <button type="button" className="report-card-head" aria-expanded={expanded} onClick={onToggle}>
         {!r.read && <span className="report-card-unread" title={t('bot.report.unread')} aria-label={t('bot.report.unread')} data-testid="report-card-unread" />}
         <b>@{r.handle}</b>
@@ -157,13 +160,15 @@ export function ReportCard({ report: r, expanded, onToggle, onOpenPane, onGo, on
         </div>
       )}
       <div className="report-actions">
-        {r.pane && <button type="button" className="btn" data-testid="report-card-go" title={t('notice.goHelp')} onClick={onGo}>{t('notice.go')}</button>}
-        {r.pane && <button type="button" className={'btn' + (r.status === 'needs' ? ' primary' : '')} onClick={() => onOpenPane(r.status === 'needs')}>{t(r.status === 'needs' ? 'bot.report.answer' : 'bot.report.open')}</button>}
-        {r.pane && r.status !== 'needs' && <button type="button" className="btn" onClick={() => onOpenPane(true)}>{t('bot.report.followUp')}</button>}
+        {r.pane && <button type="button" className="btn" disabled={away} data-testid="report-card-go" title={t('notice.goHelp')} onClick={onGo}>{t('notice.go')}</button>}
+        {r.pane && <button type="button" className={'btn' + (r.status === 'needs' ? ' primary' : '')} disabled={away} onClick={() => onOpenPane(r.status === 'needs')}>{t(r.status === 'needs' ? 'bot.report.answer' : 'bot.report.open')}</button>}
+        {r.pane && r.status !== 'needs' && <button type="button" className="btn" disabled={away} onClick={() => onOpenPane(true)}>{t('bot.report.followUp')}</button>}
         {r.record && <button type="button" className={'btn' + (r.status === 'failed' ? ' primary' : '')} onClick={onRerun}>{t('bot.report.rerun')}</button>}
         <span className="spacer" />
+        {offers.has('botReportThumb') && <>
         <button type="button" className={'report-thumb' + (r.thumb === true ? ' on' : '')} aria-pressed={r.thumb === true} title={t('bot.report.useful')} onClick={() => thumb(true)}>👍</button>
         <button type="button" className={'report-thumb' + (r.thumb === false ? ' on' : '')} aria-pressed={r.thumb === false} title={t('bot.report.notUseful')} onClick={() => thumb(false)}>👎</button>
+        </>}
       </div>
       {asking && onReason && typeof r.thumb === 'boolean' && (
         <form className="report-reason-form" data-testid="report-reason" onSubmit={(e) => { e.preventDefault(); onReason(reasonLine(reason)); setAsking(false); }}>

@@ -3,7 +3,7 @@ import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { isDictating, isReadingAloud, isReadingAloudIn, speakAnswer, stopReadAloud, subscribeReadAloud } from '../composer/readAloud';
 import { resolveVoiceLanguage } from '../composer/voiceModel';
 import { Icon } from '../icons/Icon';
-import { useChoosePane } from '../shell/Sidebar';
+import { useChoosePane } from '../shell/choosePane';
 import { openBotHome } from '../shell/BotHome';
 import { Banners } from '../shell/Chrome';
 import { openNotices } from '../shell/ReportBox';

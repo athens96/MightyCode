@@ -5,13 +5,8 @@ import { useServices } from '../app/context';
 import { attachmentRefusal, toBase64 } from '../composer/attachments';
 import { usePageOverlay } from './overlay';
 import type { SidebarBot } from './types';
+import { openQuickBot, quickBotEvent as quickEvent, type QuickBotDraft as Draft } from './botOpen';
 import './quickBot.css';
-
-const quickEvent = 'mighty:quick-bot';
-interface Draft { paneId: string; files: File[]; text: string; immediate?: boolean }
-export function openQuickBot(paneId: string, files: File[] = [], text = '', immediate = false) {
-  window.dispatchEvent(new CustomEvent<Draft>(quickEvent, { detail: { paneId, files, text, immediate } }));
-}
 
 export function QuickBot({ bots }: { bots: readonly SidebarBot[] }) {
   const { bridge, t } = useServices();

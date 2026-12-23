@@ -9,7 +9,7 @@ import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
 import { Icon } from '../icons/Icon';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { usePageOverlay } from '../shell/overlay';
-import { useChoosePane } from '../shell/Sidebar';
+import { useChoosePane } from '../shell/choosePane';
 import { elapsedWords, phaseKey, phaseTone, testWords, usd, type CompareColumn, type CompareView } from './compare';
 import './compare.css';
 

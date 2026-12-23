@@ -241,7 +241,8 @@ export const LoopMetricCards = memo(function LoopMetricCards({
         <span className="loop-stat-sub mono">{t('loop.ui.stat.cost')} · {formatUsd(loop.costUsd)}</span>
       </div>
 
-      <div className="loop-stat-card" data-testid="loop-stat-guard">
+      {/* The web client's loop from an app that tells no guard has none (MC-522): no card rather than a clean one. */}
+      {loop.guard && <div className="loop-stat-card" data-testid="loop-stat-guard">
         <span className="loop-stat-label">{t('loop.ui.stat.guard')}</span>
         <div className="loop-stat-value">
           <span
@@ -266,7 +267,7 @@ export const LoopMetricCards = memo(function LoopMetricCards({
               : t('loop.ui.guard.protectedFiles', { count: guard.protectedFiles })}
           </span>
         )}
-      </div>
+      </div>}
     </div>
   );
 });

@@ -10,7 +10,7 @@ import { ProviderMark } from '../conversation/ProviderMark';
 import { PaneView } from '../pane/PaneView';
 import { PaneShownContext } from '../pane/shown';
 import { BetaBadge, StatusGlyph, useCall, useMenu, usePaneInfoById, type MenuItem } from '../shell/parts';
-import { useChoosePane } from '../shell/Sidebar';
+import { useChoosePane } from '../shell/choosePane';
 import type { LayoutModel, PaneInfo } from '../shell/types';
 import { activeSessionId } from '../store/store';
 import { chooseKeyboard } from '../panes/terminal/focus';

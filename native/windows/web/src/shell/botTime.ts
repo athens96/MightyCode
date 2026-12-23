@@ -1,7 +1,17 @@
 // MC-64: how the sidebar 봇 group words a bot's next scheduled run.
 
+let clock: () => Date = () => new Date();
+/** MC-522: another clock to say times by: the web client's, set to the computer it shows. */
+export function setBotClock(now: () => Date) {
+  clock = now;
+}
+/** Now, on the clock the bots' times are said by. */
+export function botNow(): Date {
+  return clock();
+}
+
 /** MC-64: a bot's next run as its row shows it: the time today, else the month-day and time; none when not set or unreadable. */
-export function nextRunWords(at: string | undefined, now: Date = new Date()): string | undefined {
+export function nextRunWords(at: string | undefined, now: Date = botNow()): string | undefined {
   if (!at) return undefined;
   const when = new Date(at);
   if (Number.isNaN(when.getTime())) return undefined;
@@ -23,7 +33,7 @@ function daysFrom(now: Date, when: Date): number {
  * MC-183: a time as a person would say it: `today 09:00`, `tomorrow 09:00`, the weekday and time within the week (`Monday 09:00`),
  * else the month-day and time. The weekday is written in the page's language. None when not set or unreadable.
  */
-export function naturalWhen(at: string | null | undefined, t: Say, now: Date = new Date(), language?: string): string | undefined {
+export function naturalWhen(at: string | null | undefined, t: Say, now: Date = botNow(), language?: string): string | undefined {
   if (!at) return undefined;
   const when = new Date(at);
   if (Number.isNaN(when.getTime())) return undefined;

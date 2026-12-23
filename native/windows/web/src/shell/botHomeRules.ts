@@ -2,7 +2,7 @@
 // job's one line, a run's one line.
 import type { OnceWaitingCard } from './onceRequestRules';
 import type { JobChecks } from './botChecks';
-import { naturalWhen, nextRunWords, scheduleWords } from './botTime';
+import { botNow, naturalWhen, nextRunWords, scheduleWords } from './botTime';
 
 export interface BotHomeJob {
   key: string;
@@ -152,6 +152,9 @@ export interface BotHomeApproval {
   subject: string;
   title: string;
   at: string;
+  /** What would be written, and the event's page: the web client's, which has no approvals tab beside it (MC-522). */
+  preview?: string | null;
+  url?: string | null;
 }
 
 export interface BotHomeModel {
@@ -166,11 +169,13 @@ export interface BotHomeModel {
   asleep: boolean;
   muted: boolean;
   paused: boolean;
-  spent: number;
+  /** None when the page may not know it (the web client, MC-522). */
+  spent?: number | null;
   budget?: number | null;
   approvals: BotHomeApproval[];
   jobs: BotHomeJob[];
-  runs: BotHomeRun[];
+  /** Its last runs; none at all when the app is too old to tell the web client (MC-522). */
+  runs?: BotHomeRun[];
   metrics?: BotMetrics[];
   onboarding?: BotOnboarding | null;
   /** MC-447: its one-time requests (bot_once.rs), newest first. */
@@ -195,12 +200,12 @@ const stateKeys: Record<RunState, string> = {
 };
 
 /** What a job's dot says: how its last run went and when. */
-export function lastWords(last: { state: RunState; at: string }, t: Translate, now: Date = new Date()): string {
+export function lastWords(last: { state: RunState; at: string }, t: Translate, now: Date = botNow()): string {
   return [t('botHome.lastRun', { state: t(stateKeys[last.state]) }), nextRunWords(last.at, now)].filter(Boolean).join(' · ');
 }
 
 /** What the bot is told by in its head: paused, asleep, its budget spent, else its next run, else that it waits for events or nothing. */
-export function headLine(home: BotHomeModel, t: Translate, now: Date = new Date()): string {
+export function headLine(home: BotHomeModel, t: Translate, now: Date = botNow()): string {
   if (home.paused) return t('automation.paused.short');
   if (home.asleep) return t('bot.sidebar.asleep');
   if (overBudget(home)) return t('botHome.overBudget');
@@ -212,24 +217,25 @@ export function headLine(home: BotHomeModel, t: Translate, now: Date = new Date(
 
 /** MC-492: it spent today's budget or more (the budget only warns: it keeps working). */
 export function overBudget(home: Pick<BotHomeModel, 'spent' | 'budget'>): boolean {
-  return typeof home.budget === 'number' && home.spent >= home.budget;
+  return typeof home.budget === 'number' && (home.spent ?? 0) >= home.budget;
 }
 
 /** What it spent today, of its budget when it has one. */
 export function spentWords(home: BotHomeModel, t: Translate): string {
+  if (typeof home.spent !== 'number') return '';
   const spent = '$' + home.spent.toFixed(2);
   return typeof home.budget === 'number' ? t('botHome.spentOf', { spent, budget: '$' + home.budget.toFixed(2) }) : t('botHome.spent', { spent });
 }
 
 /** A job's line: why it does not run, else its readable schedule and next run, else what starts it. */
-export function jobLine(job: BotHomeJob, t: Translate, now: Date = new Date()): string {
+export function jobLine(job: BotHomeJob, t: Translate, now: Date = botNow()): string {
   const next = naturalWhen(job.next, t, now);
   const when = job.schedule ? scheduleWords(job.what, t) : `${job.kind} · ${job.what}`;
   return [job.why, when, !job.why && next ? t('bot.sidebar.nextRun', { at: next }) : ''].filter(Boolean).join(' · ');
 }
 
 /** A run's line: when, how it went (how many times alike), what it cost, then why it was or what started it. */
-export function runLine(run: BotHomeRun, now: Date = new Date()): string {
+export function runLine(run: BotHomeRun, now: Date = botNow()): string {
   const word = run.times > 1 ? `${run.word} ×${run.times}` : run.word;
   const cost = typeof run.costUsd === 'number' ? '$' + run.costUsd.toFixed(2) : '';
   return [nextRunWords(run.at, now), word, cost, run.why || run.reason].filter(Boolean).join(' · ');
@@ -351,11 +357,12 @@ export function nowCards(home: Pick<BotHomeModel, 'runs' | 'jobs'>): NowCard[] {
   // stands alone: it is never matched to a job by its name, which another bot's job may share.
   const jobOf = (run: BotHomeRun) => run.job ?? `run:${run.id}`;
   // A skip the person chose is no card and offers no 다시 실행; nor does it clear an earlier failure, as it did not run.
-  for (const run of [...home.runs].filter((r) => runPhase(r) !== 'skipped').sort((a, b) => b.at.localeCompare(a.at))) {
+  const runs = home.runs ?? [];
+  for (const run of [...runs].filter((r) => runPhase(r) !== 'skipped').sort((a, b) => b.at.localeCompare(a.at))) {
     if (!newestOfJob.has(jobOf(run))) newestOfJob.set(jobOf(run), run);
   }
   const cards: NowCard[] = [];
-  for (const run of home.runs) {
+  for (const run of runs) {
     const phase = runPhase(run);
     const live = phase === 'needsYou' || phase === 'accepted' || phase === 'waitingTurn' || phase === 'running';
     const broke = (phase === 'startFailed' || phase === 'failed') && newestOfJob.get(jobOf(run)) === run;

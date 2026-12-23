@@ -4,6 +4,7 @@
 // menu. The host's bot_home.rs makes the model and does what is asked.
 import { useCallback, useEffect, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
+import { useOffers } from '../app/offers';
 import { Icon } from '../icons/Icon';
 import {
   exampleKeys, headLine, isHome, jobLine, lastWords, metricsLine, nowCards, overBudget, phaseKeys, runDots, runLine, runPhase, skipOffer, spentWords, stepsLine,
@@ -37,12 +38,12 @@ export interface BotHomeActions {
   onRevert?: (snapshotId: string) => void;
   onTurn: (key: string, on: boolean) => void;
   /** MC-188: turn a just-made bot's jobs on. */
-  onEnable: (keys: string[]) => void;
+  onEnable?: (keys: string[]) => void;
   onDecide: (id: string, run: boolean) => void;
-  onMute: (on: boolean) => void;
+  onMute?: (on: boolean) => void;
   onSleep: (on: boolean) => void;
-  onResume: () => void;
-  onSettings: () => void;
+  onResume?: () => void;
+  onSettings?: () => void;
   /** MC-176: fill the bot's input with a guide sentence to change schedules/rules in plain words. */
   onEditByWords?: () => void;
   /** MC-177: duplicate this bot or export it as a `.mightybot.json` recipe. */
@@ -67,7 +68,7 @@ export interface BotHomeActions {
   onRerunCancel?: () => void;
   /** MC-492: 사용 내역 보기: the usage report (what was spent today, by workspace, model and agent). */
   onUsage?: () => void;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 /** The panel's contents. `busy` is the job or approval an answer is awaited for. */
@@ -77,6 +78,7 @@ export function BotHomeView({
   busy,
   actions,
   thread,
+  reports,
   dryRun = null,
   onDismissDryRun,
   rerun = null,
@@ -86,12 +88,15 @@ export function BotHomeView({
   busy: string | null;
   actions: BotHomeActions;
   thread?: React.ReactNode;
+  /** Its reports under its runs: the web client's, which has no report box (MC-522). */
+  reports?: React.ReactNode;
   dryRun?: DryRunResult | null;
   onDismissDryRun?: () => void;
   /** MC-441: the 다시 실행 asked for (its record) and what the host says it would start. */
   rerun?: { record: string; preview: RerunPreview } | null;
 }) {
   const { t } = useServices();
+  const offers = useOffers();
   const now = nowCards(home);
   // MC-440: the skip asked for and not yet confirmed (a job's key); its words say what it skips and what stays.
   const [confirmSkip, setConfirmSkip] = useState<string | null>(null);
@@ -104,22 +109,22 @@ export function BotHomeView({
         <span className="spacer" />
         {actions.onCopy && <button type="button" className="icon-button" title={t('bot.menu.copy')} aria-label={t('bot.menu.copy')} data-testid="bot-home-copy" onClick={actions.onCopy}><Icon name="copy" size={13} /></button>}
         {actions.onExportRecipe && <button type="button" className="icon-button" title={t('bot.menu.exportRecipe')} aria-label={t('bot.menu.exportRecipe')} data-testid="bot-home-export" onClick={actions.onExportRecipe}><Icon name="share-2" size={13} /></button>}
-        <button type="button" className="icon-button" title={t('bot.menu.edit')} aria-label={t('bot.menu.edit')} data-testid="bot-home-settings" onClick={actions.onSettings}><Icon name="settings" size={13} /></button>
-        <button type="button" className="icon-button" title={t('common.close')} aria-label={t('common.close')} data-testid="bot-home-close" onClick={actions.onClose}><Icon name="x" size={13} /></button>
+        {actions.onSettings && <button type="button" className="icon-button" title={t('bot.menu.edit')} aria-label={t('bot.menu.edit')} data-testid="bot-home-settings" onClick={actions.onSettings}><Icon name="settings" size={13} /></button>}
+        {actions.onClose && <button type="button" className="icon-button" title={t('common.close')} aria-label={t('common.close')} data-testid="bot-home-close" onClick={actions.onClose}><Icon name="x" size={13} /></button>}
       </header>
       <div className="bot-home-facts" data-testid="bot-home-line">
         <span>{headLine(home, t)}</span>
-        <span>{spentWords(home, t)}</span>
+        {typeof home.spent === 'number' && <span>{spentWords(home, t)}</span>}
         {/* MC-492: past today's budget (it only warns): what was spent, in the usage report. */}
         {overBudget(home) && actions.onUsage && (
           <button type="button" className="link-button" data-testid="bot-home-usage" onClick={actions.onUsage}>{t('botHome.usage')}</button>
         )}
-        <span className={home.wide ? 'tone-text-wait' : ''}>{t('bot.dialog.permission')}: {home.permission}</span>
+        {home.permission && <span className={home.wide ? 'tone-text-wait' : ''}>{t('bot.dialog.permission')}: {home.permission}</span>}
       </div>
       {home.paused && (
         <div className="report-box-note bot-home-paused" data-testid="bot-home-paused">
           <span>{t('automation.paused.banner')}</span>
-          <button type="button" className="btn" onClick={actions.onResume}>{t('automation.paused.resume')}</button>
+          {actions.onResume && <button type="button" className="btn" onClick={actions.onResume}>{t('automation.paused.resume')}</button>}
         </div>
       )}
       {note && <p className="report-box-note" role="status" data-testid="bot-home-note">{note}</p>}
@@ -136,9 +141,11 @@ export function BotHomeView({
                 </div>
                 {a.title && <p className="report-summary">{a.title}</p>}
                 <p className="bot-home-line">{a.what}</p>
+                {a.preview && <p className="bot-home-line">{a.preview}</p>}
+                {a.url && <button type="button" className="link-button" title={a.url} onClick={() => actions.onOpenUrl(a.url!)}>{t('bot.report.event')}</button>}
                 <div className="report-actions">
-                  <button type="button" className="btn primary" disabled={busy === a.id || home.paused} onClick={() => actions.onDecide(a.id, true)}>{t('automation.approvals.run')}</button>
-                  <button type="button" className="btn" disabled={busy === a.id} onClick={() => actions.onDecide(a.id, false)}>{t('automation.approvals.skip')}</button>
+                  <button type="button" className="btn primary" disabled={busy === a.id || home.paused || offers.off('automationApprovalDecide', a.id)} onClick={() => actions.onDecide(a.id, true)}>{t('automation.approvals.run')}</button>
+                  <button type="button" className="btn" disabled={busy === a.id || offers.off('automationApprovalDecide', a.id)} onClick={() => actions.onDecide(a.id, false)}>{t('automation.approvals.skip')}</button>
                 </div>
               </article>
             ))}
@@ -166,8 +173,8 @@ export function BotHomeView({
                 )}
                 {(action || (usage && actions.onUsage)) && (
                   <div className="report-actions">
-                    {action === 'answer' && run.pane && <button type="button" className="btn primary" data-testid="bot-home-now-answer" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.answer')}</button>}
-                    {action === 'open' && run.pane && <button type="button" className="btn" data-testid="bot-home-now-open" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.open')}</button>}
+                    {action === 'answer' && run.pane && <button type="button" className="btn primary" disabled={offers.off('selectSession', run.pane)} data-testid="bot-home-now-answer" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.answer')}</button>}
+                    {action === 'open' && run.pane && <button type="button" className="btn" disabled={offers.off('selectSession', run.pane)} data-testid="bot-home-now-open" onClick={() => actions.onOpenPane(run.pane!)}>{t('bot.report.open')}</button>}
                     {action === 'runAgain' && jobKey && actions.onRerun && <button type="button" className="btn" disabled={busy === run.id || home.paused || rerun?.record === run.id} data-testid="bot-home-now-run" onClick={() => actions.onRerun!(run.id)}>{t('bot.report.rerun')}</button>}
                     {/* MC-492: it could not start past the day's budget: what was spent. */}
                     {usage && actions.onUsage && <button type="button" className="btn" data-testid="bot-home-now-usage" onClick={actions.onUsage}>{t('botHome.usage')}</button>}
@@ -196,7 +203,7 @@ export function BotHomeView({
         )}
         {thread}
         {/* MC-442: nothing asked yet: sentences to pick and change before sending. */}
-        {!home.onboarding && home.runs.length === 0 && actions.onExample && (
+        {!home.onboarding && home.runs?.length === 0 && actions.onExample && (
           <section data-testid="bot-home-examples">
             <h3 className="report-day">{t('botHome.examples.title')}</h3>
             <p className="bot-home-line">{t('botHome.examples.hint')}</p>
@@ -208,7 +215,7 @@ export function BotHomeView({
           </section>
         )}
         {/* MC-188: a bot just made (every job off, nothing run yet): what it saw where it works, and whether to turn its jobs on. */}
-        {home.onboarding && (
+        {home.onboarding && actions.onEnable && (
           <section data-testid="bot-home-onboarding">
             <h3 className="report-day">{t('botHome.onboarding.title')}</h3>
             <article className="report-card">
@@ -218,7 +225,7 @@ export function BotHomeView({
               <p className="bot-home-line">{home.onboarding.ask}</p>
               <div className="report-actions">
                 <button type="button" className="btn primary" disabled={busy === 'onboarding'} data-testid="bot-home-onboarding-on"
-                  onClick={() => actions.onEnable(home.onboarding!.jobs.map((job) => job.key))}>{t('botHome.onboarding.on')}</button>
+                  onClick={() => actions.onEnable!(home.onboarding!.jobs.map((job) => job.key))}>{t('botHome.onboarding.on')}</button>
               </div>
             </article>
           </section>
@@ -251,7 +258,7 @@ export function BotHomeView({
                 {job.own
                   ? (
                     <label className="bot-home-switch" title={t('botHome.switchHelp')}>
-                      <input type="checkbox" checked={job.enabled} disabled={busy === job.key} aria-label={job.name} onChange={(event) => actions.onTurn(job.key, event.target.checked)} />
+                      <input type="checkbox" checked={job.enabled} disabled={busy === job.key || offers.off('botHomeJob', job.key)} aria-label={job.name} onChange={(event) => actions.onTurn(job.key, event.target.checked)} />
                       {t(job.enabled ? 'botHome.on' : 'botHome.off')}
                     </label>
                   )
@@ -284,7 +291,7 @@ export function BotHomeView({
                 ) : null;
               })()}
               <div className="report-actions">
-                <button type="button" className="btn" disabled={!job.runnable || busy === job.key} data-testid="bot-home-run" title={t('botHome.runNow.help')} onClick={() => actions.onRun(job.key)}>{t('automation.jobs.runNow')}</button>
+                <button type="button" className="btn" disabled={!job.runnable || busy === job.key || offers.off('botHomeRun', job.key)} data-testid="bot-home-run" title={t('botHome.runNow.help')} onClick={() => actions.onRun(job.key)}>{t('automation.jobs.runNow')}</button>
                 {actions.onSkipOnce && skipOffer(job)?.kind === 'skip' && confirmSkip !== job.key && (
                   <button type="button" className="btn" disabled={busy === job.key} data-testid="bot-home-skip" onClick={() => setConfirmSkip(job.key)}>{t('botHome.skipOnce')}</button>
                 )}
@@ -321,7 +328,7 @@ export function BotHomeView({
             </article>
           ))}
         </section>
-        <section data-testid="bot-home-runs">
+        {home.runs && <section data-testid="bot-home-runs">
           <h3 className="report-day">{t('botHome.runs')}</h3>
           {home.runs.length === 0 && <p className="bot-home-empty">{t('automation.history.empty')}</p>}
           {home.runs.map((run) => (
@@ -332,7 +339,7 @@ export function BotHomeView({
                 <span className="report-card-job" data-testid="bot-home-run-phase">{t(phaseKeys[runPhase(run)])}</span>
                 <span className="spacer" />
                 {run.url && <button type="button" className="link-button" title={run.url} onClick={() => actions.onOpenUrl(run.url!)}>{t('botHome.result')}</button>}
-                {run.pane && <button type="button" className="link-button" onClick={() => actions.onOpenPane(run.pane!)}>{t('notice.go')}</button>}
+                {run.pane && <button type="button" className="link-button" disabled={offers.off('selectSession', run.pane)} onClick={() => actions.onOpenPane(run.pane!)}>{t('notice.go')}</button>}
               </div>
               <p className="bot-home-line">{runLine(run)}</p>
               {run.steps && run.steps.length > 0 && <p className="bot-home-line bot-home-steps" data-testid="bot-home-steps">{stepsLine(run.steps)}</p>}
@@ -346,11 +353,12 @@ export function BotHomeView({
               )}
             </article>
           ))}
-        </section>
+        </section>}
+        {reports}
       </div>
       <footer className="bot-home-foot">
-        <label className="bot-home-switch"><input type="checkbox" checked={home.muted} data-testid="bot-home-mute" onChange={(event) => actions.onMute(event.target.checked)} />{t('botHome.mute')}</label>
-        <label className="bot-home-switch"><input type="checkbox" checked={home.asleep} data-testid="bot-home-sleep" onChange={(event) => actions.onSleep(event.target.checked)} />{t('bot.menu.sleep')}</label>
+        {actions.onMute && <label className="bot-home-switch"><input type="checkbox" checked={home.muted} data-testid="bot-home-mute" onChange={(event) => actions.onMute!(event.target.checked)} />{t('botHome.mute')}</label>}
+        <label className="bot-home-switch"><input type="checkbox" checked={home.asleep} disabled={offers.off('botSleep')} data-testid="bot-home-sleep" onChange={(event) => actions.onSleep(event.target.checked)} />{t('bot.menu.sleep')}</label>
       </footer>
     </>
   );

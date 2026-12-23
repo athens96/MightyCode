@@ -352,7 +352,7 @@ export const LoopFinishBar = memo(function LoopFinishBar({
               {knownBase ? t('loop.ui.finish.mergedNext', { base: knownBase }) : t('loop.ui.finish.mergedNextGeneric')}
             </p>
           )}
-          {!open && <p className="loop-finish-text" data-testid="loop-finish-close-note">{t(completed ? 'loop.ui.finish.completedNote' : 'loop.ui.finish.closeNote')}</p>}
+          {!open && (completed || onCloseLoop) && <p className="loop-finish-text" data-testid="loop-finish-close-note">{t(completed ? 'loop.ui.finish.completedNote' : 'loop.ui.finish.closeNote')}</p>}
           {open && mergeNote && !track && <p className="loop-finish-note" role="status" data-testid="loop-merge-note">{mergeNote}</p>}
           {!open && releaseNote && <p className="loop-finish-text" role="status" data-testid="loop-release-note">{releaseNote}</p>}
         </div>
