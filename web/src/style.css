@@ -1076,22 +1076,6 @@ legend {
   background: var(--bg);
   gap: 0.6rem;
 }
-.pictures {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 0.35rem;
-}
-.pictures > span {
-  display: grid;
-  place-items: center;
-  aspect-ratio: 1;
-  max-height: 3rem;
-  font-size: 1.45rem;
-  line-height: 1;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
-}
 .fingerprint {
   font-size: 0.72rem;
   color: var(--muted);

@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import fixture from '../../native/contracts/fixtures/link-pictures.json'
 import contract from '../../native/contracts/fixtures/web-0.9.json'
 import { App } from '../src/App'
 import { loadAccount, type Account } from '../src/account'
 import { t, w } from '../src/i18n'
-import { pictures } from '../src/linking'
 import { Failure, label } from '../src/protocol'
 import { openTunnel, type Proof } from '../src/relay'
 import { mac, pc } from './render'
@@ -25,7 +23,7 @@ afterEach(() => {
   history.replaceState(null, '', '/')
 })
 
-const vector = fixture.vectors[0]!
+const vector = { fingerprint: 'cs1uhCLEB_ttCYaQ8RMLfe1-wvf14dML2dUh8BU2N5M' }
 const machine = { ...mac, fingerprint: vector.fingerprint }
 const ticket = 't'.repeat(43)
 const now = () => Math.floor(Date.now() / 1000)
@@ -70,15 +68,14 @@ const wait = (ms: number) =>
     await vi.advanceTimersByTimeAsync(ms)
   })
 
-test('the card asks for nearby computers, shows their pictures and time, and adds one that then opens', async () => {
+test('the card asks for nearby computers, shows their names and time, and adds one that then opens', async () => {
   const user = account()
   vi.mocked(user.nearby).mockResolvedValue(pending())
   await open(user)
   expect(screen.getByRole('heading', { name: w('addComputer') })).toBeTruthy()
   expect(user.nearby).toHaveBeenCalledTimes(1)
   expect(screen.getByText('Studio')).toBeTruthy()
-  expect(screen.getByRole('img', { name: w('pictures') + ': ' + pictures(vector.fingerprint).join(' ') })).toBeTruthy()
-  expect(pictures(vector.fingerprint).join('')).toBe(vector.pictures)
+  expect(screen.getByText(vector.fingerprint)).toBeTruthy()
   expect(screen.getByText(w('timeLeft', { time: '4:10' }))).toBeTruthy()
   await wait(1000)
   expect(screen.getByText(w('timeLeft', { time: '4:09' }))).toBeTruthy()
@@ -216,7 +213,7 @@ test('leaving and returning during code confirmation cancels only the automatic 
   expect(user.proof).toHaveBeenCalledTimes(1)
 })
 
-test('a pasted code is read in either format from a visible field, and the pictures come before linking', async () => {
+test('a pasted code is read in either format from a visible field, and the computer is shown before linking', async () => {
   const user = account()
   await open(user)
   const field = screen.getByLabelText<HTMLInputElement>(w('code'))
@@ -232,7 +229,6 @@ test('a pasted code is read in either format from a visible field, and the pictu
   })
   expect(user.inspect).toHaveBeenCalledWith('04HMASW9')
   expect(screen.getByText(machine.fingerprint)).toBeTruthy()
-  expect(screen.getByRole('img', { name: (text) => text.startsWith(w('pictures')) })).toBeTruthy()
   expect(document.body.textContent).not.toContain('04HM')
   await act(async () => {
     fireEvent.click(screen.getByText(w('confirmLink')))

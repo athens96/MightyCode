@@ -253,7 +253,7 @@ async function activate(p: z.infer<typeof profile> & { status: 'active' }) {
       await pin(account, host, host.fingerprint, true)
     },
     nearby: () => authenticated('link/nearby', nearby, {}, account),
-    /** Adds a computer from `nearby` whose pictures the person compared, and pins its key like a confirmed code. */
+    /** Adds a computer from `nearby` that the person chose, and pins its key like a confirmed code. */
     async claim(ticket: string, fingerprint: string) {
       const host = await authenticated('link/claim', preview, { ticket, fingerprint }, account)
       if (host.fingerprint !== fingerprint) throw new Failure('keyChanged')

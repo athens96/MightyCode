@@ -772,8 +772,6 @@ export interface MobileWebApproval {
   id: string;
   /** What the browser calls itself: another can use the same name. */
   name: string;
-  /** The six pictures of the browser's own key, as its waiting screen shows them. */
-  pictures: string[];
   secondsLeft: number;
   access: { read: boolean; execute: boolean; respond: boolean; settings: boolean };
   workspaces: { name: string; path: string }[];

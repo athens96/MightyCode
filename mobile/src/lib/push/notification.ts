@@ -160,7 +160,7 @@ export const BOT_REPORT_PUSH = 'bot-report';
 /** GitHub #101: the desktop's disk is low: the push opens its disk cleanup screen. */
 export const DISK_CLEANUP_PUSH = 'disk-cleanup';
 
-/** MC-393: a new browser waits to be allowed: the push opens its card, with the pictures to compare. */
+/** MC-393: a new browser waits to be allowed: the push opens its card. */
 export const WEB_APPROVAL_PUSH = 'web-approval';
 
 export function notificationPath(data: PushNotificationData): string {

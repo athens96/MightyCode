@@ -22,8 +22,8 @@ import {
 } from '@/store/web-approvals';
 import { radius, spacing, useStyles, type Palette } from '@/theme';
 
-/** How long the pictures are on screen before 허용 works, so a tap meant for something else cannot allow a browser. */
-export const PICTURES_FIRST_MS = 1_000;
+/** How long the card is on screen before 허용 works, so a tap meant for something else cannot allow a browser. */
+export const READ_FIRST_MS = 1_000;
 
 /**
  * MC-393: keeps the browser waiting on one host in the store. The host says when to look (`notify` with the scope
@@ -110,8 +110,8 @@ export function WebApprovalRoot() {
 }
 
 /**
- * The browser asking: its pictures first, then the name it gave itself and what it would get. The pictures and the buttons stay
- * on screen while the rest scrolls, and 허용 works only once the pictures have been there for a moment.
+ * The browser asking: the name it gave itself and what it would get. The buttons stay on screen while the rest scrolls, and
+ * 허용 works only once the card has been there for a moment.
  */
 export function WebApprovalCard({ hostId, browser }: { hostId: string; browser: WaitingBrowser }) {
   const styles = useStyles(makeStyles);
@@ -119,14 +119,14 @@ export function WebApprovalCard({ hostId, browser }: { hostId: string; browser: 
   const drop = useWebApprovalsStore((store) => store.drop);
   const [busy, setBusy] = useState<WebApprovalVerb | null>(null);
   const [laidOut, setLaidOut] = useState(false);
-  const [compared, setCompared] = useState(false);
+  const [ready, setReady] = useState(false);
   const answering = useRef(false);
   const now = useNow(1_000);
   const seconds = Math.max(0, Math.ceil((browser.until - now) / 1_000));
 
   useEffect(() => {
     if (!laidOut) return undefined;
-    const timer = setTimeout(() => setCompared(true), PICTURES_FIRST_MS);
+    const timer = setTimeout(() => setReady(true), READ_FIRST_MS);
     return () => clearTimeout(timer);
   }, [laidOut]);
 
@@ -165,26 +165,11 @@ export function WebApprovalCard({ hostId, browser }: { hostId: string; browser: 
   ];
   const none = [t('settings.web.empty')];
   return (
-    <View style={styles.card} testID="web-approval">
-      <View
-        accessible
-        accessibilityRole="image"
-        accessibilityLabel={t('settings.web.approvePictures', { pictures: browser.pictures.join(' ') })}
-        onLayout={() => setLaidOut(true)}
-        style={styles.pictures}
-        testID="web-approval-pictures"
-      >
-        {browser.pictures.map((picture, index) => (
-          // Two of the six may be the same picture.
-          <Text key={index} maxFontSizeMultiplier={1.2} style={styles.picture}>
-            {picture}
-          </Text>
-        ))}
-      </View>
+    <View style={styles.card} onLayout={() => setLaidOut(true)} testID="web-approval">
       <ScrollView style={styles.rest} contentContainerStyle={styles.lines}>
-        <Text style={styles.strong}>{t('settings.web.approvePicturesHint')}</Text>
-        <Text style={styles.text}>{t('settings.web.approve', { computer: browser.computer })}</Text>
+        <Text style={styles.strong}>{t('settings.web.approve', { computer: browser.computer })}</Text>
         <Text style={styles.text}>{t('settings.web.approveName', { name: browser.name })}</Text>
+        <Text style={styles.text}>{t('settings.web.verify')}</Text>
         <Text style={styles.label}>{t('phone.webApproval.access')}</Text>
         {(access.length ? access : none).map((line) => (
           <Text key={line} style={styles.text}>
@@ -211,7 +196,7 @@ export function WebApprovalCard({ hostId, browser }: { hostId: string; browser: 
           tone="primary"
           label={t('settings.mobileRemote.approval.allow')}
           busy={busy === 'allow'}
-          disabled={!client || busy !== null || !compared || seconds === 0}
+          disabled={!client || busy !== null || !ready || seconds === 0}
           onPress={() => answer('allow')}
           style={styles.action}
         />
@@ -246,16 +231,6 @@ export function WebApprovalRow({ hostId }: { hostId: string }) {
 const makeStyles = (palette: Palette) =>
   StyleSheet.create({
     card: { flexShrink: 1, gap: spacing.md, paddingBottom: spacing.lg },
-    pictures: {
-      backgroundColor: palette.surfaceRaised,
-      borderColor: palette.border,
-      borderRadius: radius.md,
-      borderWidth: StyleSheet.hairlineWidth,
-      flexDirection: 'row',
-      justifyContent: 'space-around',
-      paddingVertical: spacing.md,
-    },
-    picture: { fontSize: 32, lineHeight: 42 },
     rest: { flexGrow: 0, flexShrink: 1 },
     lines: { gap: spacing.sm },
     strong: { color: palette.text, fontSize: 15, fontWeight: '600', lineHeight: 21 },

@@ -104,19 +104,10 @@ pub(crate) fn approval_text(host: &Host, approval: &Approval) -> (String, String
     (title, approval_body(host.locale, approval, &selected))
 }
 
-/// MC-513: the browser's pictures come first, computed here from the key its certificate proved, the same pictures its waiting
-/// screen shows. The name is only what the browser called itself, so another browser can copy it. A one-time code has no key.
+/// The name is only what the browser called itself, so another browser can copy it.
 fn approval_body(l: mighty_core::locale::Locale, approval: &Approval, selected: &str) -> String {
     let name = l.get_with("settings.web.approveName", &[("name", &approval.name)]);
-    let who = match approval.device.as_deref().map(pictures_text).filter(|p| !p.is_empty()) {
-        Some(pictures) => format!(
-            "{}\n{}\n\n{name}",
-            l.get_with("settings.web.approvePictures", &[("pictures", &pictures)]),
-            l.get("settings.web.approvePicturesHint")
-        ),
-        None => name,
-    };
-    format!("{who}\n\n{selected}\n\n{}", l.get("settings.web.verify"))
+    format!("{name}\n\n{selected}\n\n{}", l.get("settings.web.verify"))
 }
 
 fn permissions(host: &Arc<Host>, ui: &Ui, relay: &Arc<RelayHost>, id: Option<&str>, scope: &Scope) -> El {
@@ -186,6 +177,17 @@ pub fn page(host: &Arc<Host>, ui: &mut Ui) -> El {
     }
     let initial = web.access.initial();
     rows.add(sub_heading(ui, l.get("settings.web.new")));
+    let (target, to) = (relay.clone(), host.clone());
+    let auto = ui.settings_switch(l.get("settings.web.auto"), web.access.auto_allow(), Some("settings-web-auto"), move |on| {
+        let (relay, host) = (target.clone(), to.clone());
+        crate::native::act(&to, async move {
+            let fail = || host.locale.get("settings.web.saveFailed");
+            relay.web().ok_or_else(fail)?.access.set_auto_allow(on).map_err(|_| fail())?;
+            crate::mobile::touch(&host);
+            Ok(())
+        });
+    });
+    rows.add(ui.settings_labeled(ui.settings_titled(l.get("settings.web.auto"), l.get("settings.web.autoHint")), auto, true));
     rows.add(permissions(host, ui, &relay, None, &initial));
     // The one-time paste is the other way in (MC-510): the account link above is the usual one.
     let mut other = ui.settings_rows();
@@ -242,10 +244,8 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
     let mut rows = ui.settings_rows();
     let l = host.locale;
     let (to, account) = (host.clone(), client.clone());
-    let pictures = pictures_text(&client.fingerprint());
     if let Some((origin, blocked)) = client.linked() {
         rows.add(sub_heading(ui, l.get("settings.web.linked")));
-        rows.add(ui.settings_text(pictures, TextStyle::size(20.0)).aid("settings-web-pictures"));
         rows.add(caption(ui, format!("{} · {}", origin, client.fingerprint())));
         if blocked {
             rows.add(caption(ui, l.get("settings.web.issuer")));
@@ -266,10 +266,9 @@ fn account(host: &Arc<Host>, ui: &mut Ui, relay: &Arc<RelayHost>, client: &Arc<m
             .aid("settings-web-unlink");
         rows.add(ui.settings_push(unlink, ControlSize::Small, false, true));
     } else if let Some((origin, code)) = client.code() {
-        // Step 3 of the web's 컴퓨터 추가 card: the person compares these pictures with the ones the browser shows.
+        // Step 3 of the web's 컴퓨터 추가 card: the person adds this computer there.
         rows.add(sub_heading(ui, l.get("settings.web.waiting")));
-        rows.add(ui.settings_text(pictures, TextStyle::size(28.0)).aid("settings-web-pictures"));
-        rows.add(caption(ui, l.get("settings.web.picturesHint")));
+        rows.add(caption(ui, l.get("settings.web.waitingHint")));
         rows.add(caption(ui, format!("{} · {}", crate::mobile::machine_name(), origin)));
         let address = add_computer(&origin);
         let reopen = ui
@@ -342,11 +341,6 @@ fn add_computer(origin: &str) -> String {
     format!("{}/#add-computer", origin.trim_end_matches('/'))
 }
 
-/// The six pictures of a key fingerprint, spaced for reading aloud.
-fn pictures_text(fingerprint: &str) -> String {
-    mighty_remote::web::link_pictures(fingerprint).map(|p| p.join(" ")).unwrap_or_default()
-}
-
 /// Whether the address differs from the one the build starts with, so its fold opens for a person who changed it.
 fn writing_changed(entry: &Local<String>) -> bool {
     entry.get().trim() != default_origin(option_env!("MIGHTY_WEB_ORIGIN"))
@@ -360,29 +354,17 @@ mod tests {
     fn the_browser_opens_at_add_computer_with_no_secret() {
         assert_eq!(add_computer("https://mightycode.duckdns.org"), "https://mightycode.duckdns.org/#add-computer");
         assert_eq!(add_computer("https://example.org/"), "https://example.org/#add-computer");
-        assert_eq!(pictures_text("cs1uhCLEB_ttCYaQ8RMLfe1-wvf14dML2dUh8BU2N5M"), "🐍 🥝 🌙 🌽 🦈 🐭");
-        assert_eq!(pictures_text("bad"), "");
     }
 
-    /// MC-513: two browsers with one copied name get prompts that differ in the pictures of their keys.
     #[test]
-    fn the_approval_shows_the_pictures_of_the_browsers_key_before_its_own_name() {
-        let l = Locale::new("ko");
-        let ask =
-            |device: Option<&str>| Approval { name: "Web · cs1uhC".into(), scope: Scope::read_only(), device: device.map(String::from) };
-        let owner = approval_body(l, &ask(Some("cs1uhCLEB_ttCYaQ8RMLfe1-wvf14dML2dUh8BU2N5M")), "• read");
-        assert!(owner.starts_with(&l.get_with("settings.web.approvePictures", &[("pictures", "🐍 🥝 🌙 🌽 🦈 🐭")])), "{owner}");
-        assert!(owner.contains(&l.get_with("settings.web.approveName", &[("name", "Web · cs1uhC")])));
-        let copied = approval_body(l, &ask(Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")), "• read");
-        assert_ne!(owner, copied);
-        assert!(copied.contains("🐶 🐶 🐶 🐶 🐶 🐶"));
-        // A one-time code has no key: the name alone, still marked as the browser's own.
-        let code = approval_body(l, &ask(None), "• read");
-        assert!(code.starts_with(&l.get_with("settings.web.approveName", &[("name", "Web · cs1uhC")])), "{code}");
-        assert!(!code.contains(&l.get("settings.web.approvePicturesHint")));
+    fn the_approval_says_the_name_is_the_browsers_own_and_what_it_gets() {
         for language in ["en", "ko", "ja", "zh"] {
             let l = Locale::new(language);
-            for key in ["settings.web.approveName", "settings.web.approvePictures", "settings.web.approvePicturesHint"] {
+            let approval = Approval { name: "Web · cs1uhC".into(), scope: Scope::read_only(), device: None };
+            let body = approval_body(l, &approval, "• read");
+            assert!(body.starts_with(&l.get_with("settings.web.approveName", &[("name", "Web · cs1uhC")])), "{body}");
+            assert!(body.contains("• read") && body.ends_with(&l.get("settings.web.verify")), "{body}");
+            for key in ["settings.web.approveName", "settings.web.auto", "settings.web.autoHint", "settings.web.joined"] {
                 assert_ne!(l.get(key), key, "{language} {key}");
             }
         }

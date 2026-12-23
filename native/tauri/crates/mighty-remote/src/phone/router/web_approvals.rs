@@ -3,7 +3,7 @@
 //! nor may a paired computer, so neither reaches these ([`Router::route`] and [`super::WebRouter`]). The phone only says yes or no; what
 //! is granted is the computer's, which checks everything again before it grants ([`crate::web::Access::answer`]).
 use super::*;
-use crate::web::{AnswerError, Asking, Scope, link_pictures};
+use crate::web::{AnswerError, Asking, Scope};
 
 /// The host lets a phone answer for a new browser.
 pub const CAPABILITY: &str = "webApproval";
@@ -70,7 +70,7 @@ impl Inner {
         let ask = self.web_ask(&access, &snapshot, allowed.as_deref());
         match (method, rest.as_slice()) {
             ("GET", []) => {
-                let approvals: Vec<Value> = ask.iter().filter_map(|ask| self.web_approval(ask, &snapshot)).collect();
+                let approvals: Vec<Value> = ask.iter().map(|ask| web_approval(ask, &snapshot)).collect();
                 Ok(value_reply(200, &json!({"protocol":1, "computer":self.desk.host_name(), "approvals":approvals})))
             }
             ("POST", [id, verb @ ("allow" | "deny")]) => {
@@ -94,30 +94,29 @@ impl Inner {
             _ => Err(not_found()),
         }
     }
+}
 
-    /// The ask as the phone draws it. The device id stays here: only its pictures go out. None when it has none.
-    fn web_approval(&self, ask: &Asking, snapshot: &AppSnapshot) -> Option<Value> {
-        let pictures = link_pictures(&ask.device)?;
-        let scope = &ask.scope;
-        // The same items the computer's dialog lists: shared workspaces of this computer and independent bots that exist.
-        let workspaces: Vec<Value> = snapshot
-            .workspaces()
-            .iter()
-            .filter(|w| w.is_local() && !w.is_bot_home() && scope.workspaces.iter().any(|id| id == w.id()))
-            .map(|w| json!({"name":w.name(), "path":w.path()}))
-            .collect();
-        let bots: Vec<&str> = snapshot
-            .bots()
-            .filter(|pane| scope.bots.iter().any(|id| id == pane.id()))
-            .filter(|pane| snapshot.workspace(pane.workspace_id()).is_some_and(|w| w.is_local() && w.is_bot_home()))
-            .filter_map(|pane| pane.bot.as_ref().map(|bot| bot.handle.as_str()))
-            .collect();
-        Some(json!({
-            "id":ask.id, "name":ask.name, "pictures":pictures, "secondsLeft":ask.left.as_secs(),
-            "access":{"read":scope.read, "execute":scope.execute, "respond":scope.respond, "settings":scope.settings},
-            "workspaces":workspaces, "bots":bots
-        }))
-    }
+/// The ask as the phone draws it.
+fn web_approval(ask: &Asking, snapshot: &AppSnapshot) -> Value {
+    let scope = &ask.scope;
+    // The same items the computer's dialog lists: shared workspaces of this computer and independent bots that exist.
+    let workspaces: Vec<Value> = snapshot
+        .workspaces()
+        .iter()
+        .filter(|w| w.is_local() && !w.is_bot_home() && scope.workspaces.iter().any(|id| id == w.id()))
+        .map(|w| json!({"name":w.name(), "path":w.path()}))
+        .collect();
+    let bots: Vec<&str> = snapshot
+        .bots()
+        .filter(|pane| scope.bots.iter().any(|id| id == pane.id()))
+        .filter(|pane| snapshot.workspace(pane.workspace_id()).is_some_and(|w| w.is_local() && w.is_bot_home()))
+        .filter_map(|pane| pane.bot.as_ref().map(|bot| bot.handle.as_str()))
+        .collect();
+    json!({
+        "id":ask.id, "name":ask.name, "secondsLeft":ask.left.as_secs(),
+        "access":{"read":scope.read, "execute":scope.execute, "respond":scope.respond, "settings":scope.settings},
+        "workspaces":workspaces, "bots":bots
+    })
 }
 
 fn gone() -> MobileError {

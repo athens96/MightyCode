@@ -1,9 +1,9 @@
-//! MC-393: a paired phone lets a new browser in by the pictures of its key, or refuses it, over the real router and the real grants.
+//! MC-393: a paired phone lets a new browser in, or refuses it, over the real router and the real grants.
 mod support;
 use mighty_core::model::MobileRemoteSettings;
 use mighty_remote::phone::router::WebRouter;
 use mighty_remote::relay::connection::MobileDevice;
-use mighty_remote::web::{AnswerError, Approval, Approve, Credentials, Lease, Pending, Refusal, Scope, link_pictures};
+use mighty_remote::web::{AnswerError, Approval, Approve, Credentials, Lease, Pending, Refusal, Scope};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -91,7 +91,6 @@ async fn a_phone_lets_the_browser_in_and_the_computers_dialog_closes() {
     assert_eq!(body["computer"], "Fixture");
     let ask = &body["approvals"][0];
     assert_eq!(ask["name"], "Web · copied");
-    assert_eq!(ask["pictures"], json!(link_pictures(&device).unwrap()));
     assert_eq!(ask["access"], json!({"read":true, "execute":true, "respond":false, "settings":false}));
     assert_eq!(ask["workspaces"][0]["path"], json!(room.world.folder().to_string_lossy()));
     assert!((58..=60).contains(&ask["secondsLeft"].as_i64().unwrap()));
@@ -220,7 +219,7 @@ async fn the_web_switched_off_or_a_changed_grant_ends_the_phones_card() {
     }
 }
 
-/// Browsers in line come to the phone one after the other, each with its own pictures and id.
+/// Browsers in line come to the phone one after the other, each with its own id.
 #[tokio::test(start_paused = true)]
 async fn the_next_browser_in_line_is_a_new_ask() {
     let room = Room::new().await;
@@ -236,13 +235,12 @@ async fn the_next_browser_in_line_is_a_new_ask() {
     let next = room.shown().await;
     assert_ne!(next, id);
     let ask = room.listed().await.remove(0);
-    assert_eq!(ask["pictures"], json!(link_pictures(&device).unwrap()));
     assert!(ask["secondsLeft"].as_i64().unwrap() <= 57, "the wait in line counts");
     assert_eq!(room.answer(&next, "allow").await, 200);
     assert_eq!(second.await.unwrap().unwrap().id, device);
 }
 
-/// A one-time code has no key, so there is nothing to compare: only the computer is asked.
+/// A one-time code was copied at the computer: only the computer is asked.
 #[tokio::test(start_paused = true)]
 async fn a_one_time_code_is_left_to_the_computer() {
     let room = Room::new().await;

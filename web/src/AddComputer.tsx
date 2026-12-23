@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { Account, Nearby } from './account'
 import { w } from './i18n'
-import { codePattern, formatCode, normalizeCode, pictures } from './linking'
+import { codePattern, formatCode, normalizeCode } from './linking'
 
 /** How often the open card asks for computers that began linking nearby (MC-510). */
 export const nearbyEvery = 4000
@@ -69,25 +69,6 @@ export function Countdown({ expires, skew }: { expires: number; skew: number }) 
       <span className="progress" aria-hidden="true">
         <i style={{ width: Math.min(100, (seconds / codeLife) * 100) + '%' }} />
       </span>
-    </span>
-  )
-}
-
-/** The 6 pictures of a key fingerprint, the same ones the app shows (MC-510). */
-export function Pictures({ fingerprint }: { fingerprint: string }) {
-  let list: string[] = []
-  try {
-    list = pictures(fingerprint)
-  } catch {
-    return null
-  }
-  return (
-    <span className="pictures" role="img" aria-label={w('pictures') + ': ' + list.join(' ')}>
-      {list.map((picture, index) => (
-        <span key={index} aria-hidden="true">
-          {picture}
-        </span>
-      ))}
     </span>
   )
 }

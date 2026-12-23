@@ -104,6 +104,13 @@ async fn web_role_uses_the_encrypted_relay_with_phone_access_off() {
             let (mut third, key) = connect(&relay, &identity).await;
             send(&mut third, &key, again).await;
             assert_eq!(receive(&mut third, &key).await["reason"], "revoked");
+            // MC-521: let in without asking, so the browser never hears `auth_pending`.
+            access.set_auto_allow(true).unwrap();
+            let code = access.issue().unwrap();
+            let (mut fourth, key) = connect(&relay, &identity).await;
+            let auth = json!({"type":"auth","role":"web","credentials":{"kind":"pair","code":code.as_str(),"name":"Web"}});
+            send(&mut fourth, &key, auth).await;
+            assert_eq!(receive(&mut fourth, &key).await["type"], "auth_ok");
             host.dispose().await;
         }
     })

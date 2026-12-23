@@ -23,6 +23,7 @@ const REQUEST_CHARS: usize = 160;
 #[serde(rename_all = "camelCase")]
 pub struct Notice {
     pub id: String,
+    /// Empty for a notice about no pane (MC-521).
     pub pane: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
@@ -173,6 +174,29 @@ pub fn on_run_ended(host: &Arc<Host>, pane: &str, ended: &str) {
         });
         host.schedule();
     });
+}
+
+/// MC-521: keeps a notice about the app itself, with no pane to go to.
+pub fn tell(host: &Arc<Host>, title: &str, text: &str) {
+    let notice = Notice {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        pane: String::new(),
+        workspace_id: None,
+        workspace: String::new(),
+        title: title.to_string(),
+        status: "ok".to_string(),
+        summary: cut(text, SUMMARY_CHARS),
+        request: None,
+        run: None,
+        at: Utc::now().to_rfc3339(),
+        seconds: None,
+        read: false,
+    };
+    with_store(host, |store| {
+        keep(store, notice);
+        ((), true)
+    });
+    host.schedule();
 }
 
 /// The unread count, for the frame model (the bell's badge and the 일반 알림 tab).

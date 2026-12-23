@@ -24,14 +24,13 @@ jest.mock('@/hooks/use-capabilities', () => ({ useCapabilities: () => mockCapabi
 jest.mock('@/components/icons', () => ({ Icon: () => null }));
 jest.mock('@/store/live', () => ({ ...jest.requireActual('@/store/live'), useHostClient: () => mockClient }));
 
-import { PICTURES_FIRST_MS, WebApprovalRoot, WebApprovalRow } from '@/components/web-approval';
+import { READ_FIRST_MS, WebApprovalRoot, WebApprovalRow } from '@/components/web-approval';
 import { useHostsStore, type PairedHost } from '@/store/hosts';
 import { useLiveStore } from '@/store/live';
 import { useToastStore } from '@/store/toast';
 import { parseWaiting, useWebApprovalsStore } from '@/store/web-approvals';
 import WebApprovalScreen from '../../app/host/[hostId]/web-approval';
 
-const pictures = ['🐶', '🍎', '🚗', '🐶', '🌙', '🎈'];
 const answer = (id = 'ask-1', over: Record<string, unknown> = {}): MobileWebApprovals => ({
   protocol: 1,
   computer: 'Studio',
@@ -39,7 +38,6 @@ const answer = (id = 'ask-1', over: Record<string, unknown> = {}): MobileWebAppr
     {
       id,
       name: 'Web test',
-      pictures,
       secondsLeft: 40,
       access: { read: true, execute: true, respond: false, settings: false },
       workspaces: [{ name: 'Site', path: '/w/site' }],
@@ -68,9 +66,9 @@ const button = (label: string) => renderer.root.findAll((n) => n.props.accessibi
 const allow = () => button(t('settings.mobileRemote.approval.allow'));
 const deny = () => button(t('settings.mobileRemote.approval.refuse'));
 const cards = () => renderer.root.findAll((n) => typeof n.type === 'string' && n.props.testID === 'web-approval').length;
-const seePictures = async () => {
-  act(() => renderer.root.findAll((n) => typeof n.type === 'string' && n.props.testID === 'web-approval-pictures')[0]!.props.onLayout());
-  await act(async () => jest.advanceTimersByTime(PICTURES_FIRST_MS));
+const seeCard = async () => {
+  act(() => renderer.root.findAll((n) => typeof n.type === 'string' && n.props.testID === 'web-approval')[0]!.props.onLayout());
+  await act(async () => jest.advanceTimersByTime(READ_FIRST_MS));
 };
 const toasts = () => JSON.stringify(useToastStore.getState());
 
@@ -113,12 +111,9 @@ describe('a new browser allowed on the phone (MC-393)', () => {
     ]);
   });
 
-  it('never shows a browser without its six pictures or with no time left', () => {
-    expect(parseWaiting(answer(), 1_000)).toMatchObject({ id: 'ask-1', computer: 'Studio', until: 41_000, pictures });
+  it('never shows a browser without an id or with no time left', () => {
+    expect(parseWaiting(answer(), 1_000)).toMatchObject({ id: 'ask-1', computer: 'Studio', until: 41_000 });
     for (const over of [
-      { pictures: pictures.slice(1) },
-      { pictures: [...pictures.slice(1), 7] },
-      { pictures: undefined },
       { secondsLeft: 0 },
       { secondsLeft: 'x' },
       { id: '' },
@@ -135,7 +130,7 @@ describe('a new browser allowed on the phone (MC-393)', () => {
     });
   });
 
-  it('opens when the host says so, pictures first, and allows only after they were on screen', async () => {
+  it('opens when the host says so, and allows only after the card was on screen a moment', async () => {
     served = nobody;
     await render();
     expect(cards()).toBe(0);
@@ -145,10 +140,9 @@ describe('a new browser allowed on the phone (MC-393)', () => {
     await act(async () => notify({ scope: 'webApprovals', revision: 2 }));
     expect(cards()).toBe(1);
     const words = JSON.stringify(renderer.toJSON());
-    expect(words.indexOf('🍎')).toBeLessThan(words.indexOf('Web test'));
     for (const shown of [
       t('settings.web.approveName', { name: 'Web test' }),
-      t('settings.web.approvePicturesHint'),
+      t('settings.web.verify'),
       t('settings.web.execute'),
       'Site · /w/site',
       '@kong',
@@ -162,7 +156,7 @@ describe('a new browser allowed on the phone (MC-393)', () => {
     expect(deny().props.disabled).toBe(false);
     await act(async () => jest.advanceTimersByTime(5_000));
     expect(allow().props.disabled).toBe(true);
-    await seePictures();
+    await seeCard();
     expect(allow().props.disabled).toBe(false);
     served = nobody;
     await act(async () => {
@@ -197,9 +191,9 @@ describe('a new browser allowed on the phone (MC-393)', () => {
     expect(toasts()).toContain(t('phone.webApproval.late'));
   });
 
-  it('has to compare the next browser again, and a closed sheet answers nothing and stays on the alerts tab', async () => {
+  it('starts over for the next browser, and a closed sheet answers nothing and stays on the alerts tab', async () => {
     await render();
-    await seePictures();
+    await seeCard();
     served = answer('ask-2');
     await act(async () => notify({ scope: 'webApprovals', revision: 5 }));
     expect(allow().props.disabled).toBe(true);
@@ -230,7 +224,7 @@ describe('a new browser allowed on the phone (MC-393)', () => {
     act(() => useWebApprovalsStore.getState().set('h1', parseWaiting(answer(), Date.now())));
     expect(cards()).toBe(1);
     expect(allow().props.disabled).toBe(true);
-    const card = renderer.root.findAll((n) => typeof n.type === 'string' && n.props.testID === 'web-approval-pictures')[0]!;
+    const card = renderer.root.findAll((n) => typeof n.type === 'string' && n.props.testID === 'web-approval')[0]!;
     expect(StyleSheet.flatten(card.props.style).borderLeftWidth).toBeUndefined();
   });
 });

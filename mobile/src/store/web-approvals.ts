@@ -9,27 +9,20 @@ export interface WaitingBrowser extends Omit<MobileWebApproval, 'secondsLeft'> {
   until: number;
 }
 
-const PICTURES = 6;
-
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
-/**
- * The browser of `GET /m1/web-approvals`, or undefined when none waits. One without its six pictures is not shown: with
- * nothing to compare, the phone must not offer to allow it.
- */
+/** The browser of `GET /m1/web-approvals`, or undefined when none waits. */
 export function parseWaiting(raw: MobileWebApprovals | undefined, receivedAt: number): WaitingBrowser | undefined {
   const item = list(raw?.approvals)[0] as Partial<MobileWebApproval> | null | undefined;
   if (!item || typeof item !== 'object') return undefined;
-  const pictures = list(item.pictures).filter((p): p is string => typeof p === 'string' && p !== '');
   const { id, secondsLeft: left, access } = item;
-  if (typeof id !== 'string' || id === '' || pictures.length !== PICTURES || list(item.pictures).length !== PICTURES) return undefined;
+  if (typeof id !== 'string' || id === '') return undefined;
   if (typeof left !== 'number' || !Number.isFinite(left) || left <= 0) return undefined;
   return {
     id,
     computer: text(raw?.computer),
     name: text(item.name),
-    pictures,
     until: receivedAt + left * 1000,
     access: {
       read: access?.read === true,

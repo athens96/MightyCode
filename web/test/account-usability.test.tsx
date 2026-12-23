@@ -2,7 +2,6 @@
 // MC-515: the account panel and the add-a-computer card stay usable from the keyboard and explain themselves (MC-511 U2, U3, U8, U9).
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import fixture from '../../native/contracts/fixtures/link-pictures.json'
 import { App } from '../src/App'
 import { fromKeyboard } from '../src/AddComputer'
 import { loadAccount, type Account } from '../src/account'
@@ -22,7 +21,7 @@ afterEach(() => {
   history.replaceState(null, '', '/')
 })
 
-const machine = { ...mac, fingerprint: fixture.vectors[0]!.fingerprint }
+const machine = { ...mac, fingerprint: 'cs1uhCLEB_ttCYaQ8RMLfe1-wvf14dML2dUh8BU2N5M' }
 const now = () => Math.floor(Date.now() / 1000)
 function account(change: Partial<Account> = {}): Account {
   return {
@@ -85,7 +84,7 @@ test('waiting for the computer polls in the background: the panel stays enabled,
   expect(vi.mocked(loadAccount).mock.calls.length).toBe(polls + 3)
 })
 
-test('checking a code moves focus to the pictures, and the waiting step takes it after linking', async () => {
+test('checking a code moves focus to the computer found, and the waiting step takes it after linking', async () => {
   const user = account()
   await open(user)
   fireEvent.change(screen.getByLabelText(w('code')), { target: { value: '04hm-asw9' } })

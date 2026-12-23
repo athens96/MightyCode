@@ -7,13 +7,13 @@ use tokio::time::Instant;
 /// The answer a phone gave: whether it allowed, and where it hears what became of it.
 type Taken = (bool, oneshot::Sender<Result<(), Refusal>>);
 
-/// The ask a phone may answer. Only a browser with a key is here: a one-time code has no pictures to compare, so it is the computer's.
+/// The ask a phone may answer. Only a browser with a key is here: a one-time code was copied at the
+/// computer, so it is the computer's.
 pub(super) struct Offer {
     /// Made for this one ask. Never the device id or the name, so an answer cannot reach the next browser in line.
     id: String,
     name: String,
     scope: Scope,
-    device: String,
     until: Instant,
     /// The grants as they stood when the browser asked: once they change, no answer can be granted.
     revision: u64,
@@ -27,8 +27,6 @@ pub struct Asking {
     /// The name the browser gave itself.
     pub name: String,
     pub scope: Scope,
-    /// The browser's device id, for its pictures only.
-    pub device: String,
     pub left: Duration,
 }
 
@@ -77,12 +75,11 @@ impl Access {
     ) -> Result<(bool, Option<oneshot::Sender<Result<(), Refusal>>>), Refusal> {
         let (phone, mut answered) = oneshot::channel::<Taken>();
         let id = request.device.is_some().then(random_token);
-        if let (Some(id), Some(device)) = (&id, &request.device) {
+        if let Some(id) = &id {
             self.lock().offer = Some(Offer {
                 id: id.clone(),
                 name: request.name.clone(),
                 scope: request.scope.clone(),
-                device: device.clone(),
                 until: Instant::now() + left,
                 revision,
                 phone,
@@ -114,7 +111,6 @@ impl Access {
             id: offer.id.clone(),
             name: offer.name.clone(),
             scope: offer.scope.clone(),
-            device: offer.device.clone(),
             left: offer.until.saturating_duration_since(Instant::now()),
         })
     }

@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import fixture from '../../native/contracts/fixtures/link-pictures.json'
 import { App } from '../src/App'
-import { loadAccount, Unauthorized, type Account } from '../src/account'
-import { t, w } from '../src/i18n'
-import { pictures } from '../src/linking'
-import { Failure, label, relay, type Pipe } from '../src/protocol'
+import { loadAccount, type Account } from '../src/account'
+import { w } from '../src/i18n'
+import { Failure, label, type Pipe } from '../src/protocol'
 import { openTunnel, type Proof } from '../src/relay'
 import { mac } from './render'
 
@@ -25,8 +23,7 @@ afterEach(() => {
 })
 
 // The device id is the SHA-256 of the browser's key as base64url, the same shape as a computer's fingerprint.
-const device = fixture.vectors[0]!.fingerprint
-const shown = () => screen.queryByRole('img', { name: w('pictures') + ': ' + pictures(device).join(' ') })
+const device = 'cs1uhCLEB_ttCYaQ8RMLfe1-wvf14dML2dUh8BU2N5M'
 const proof: Proof = { present: async () => ({ kind: 'certificate', certificate: 'c', proof: 'p', name: 'n' }), remember() {} }
 
 function account(): Account {
@@ -63,20 +60,6 @@ function waiting(phone?: boolean) {
   })
 }
 
-test("while the computer asks about it, the browser shows its own key's pictures to compare (MC-513)", async () => {
-  waiting()
-  vi.mocked(loadAccount).mockResolvedValue(account())
-  await act(async () => {
-    render(<App />)
-  })
-  await act(async () => {
-    fireEvent.click(screen.getAllByRole('button').find((b) => b.textContent?.includes(label(mac)))!)
-  })
-  expect(screen.getByText(w('pending'), { selector: 'p' })).toBeTruthy()
-  expect(shown()).toBeTruthy()
-  expect(screen.getByText(w('matchPictures'))).toBeTruthy()
-})
-
 test('only when the computer says a phone can allow it too does the page say so (MC-393)', async () => {
   for (const phone of [true, false, undefined]) {
     waiting(phone)
@@ -89,24 +72,6 @@ test('only when the computer says a phone can allow it too does the page say so 
     })
     expect(screen.getByText(w(phone ? 'pendingPhone' : 'pending'), { selector: 'p' })).toBeTruthy()
     expect(screen.queryByText(w(phone ? 'pending' : 'pendingPhone'))).toBeNull()
-    expect(shown()).toBeTruthy()
     cleanup()
   }
-})
-
-test('a one-time code has no key, so its waiting screen shows no pictures', async () => {
-  waiting()
-  vi.mocked(loadAccount).mockRejectedValue(new Unauthorized())
-  await act(async () => {
-    render(<App />)
-  })
-  const { lastSeen: _, ...host } = mac
-  const invitation = JSON.stringify({ ...host, relay, web: 1, code: 'J'.repeat(43) })
-  fireEvent.change(screen.getByLabelText(w('paste')), { target: { value: invitation } })
-  await act(async () => {
-    fireEvent.click(screen.getByText(t('phone.pair.connect')))
-  })
-  expect(screen.getByText(w('pending'), { selector: 'p' })).toBeTruthy()
-  expect(screen.queryByText(w('matchPictures'))).toBeNull()
-  expect(screen.queryByRole('img', { name: new RegExp(w('pictures')) })).toBeNull()
 })

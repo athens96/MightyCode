@@ -1,8 +1,8 @@
 //! Browser grants are independent of mobile and mirror identities. An untrusted role string never
 //! upgrades a mobile token. The authenticated browser lease is also checked before sending a reply.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use mighty_core::model::{AppSnapshot, RunSession, Workspace};
@@ -18,7 +18,7 @@ use crate::phone::router::Router;
 mod account;
 mod asking;
 mod receipts;
-pub use account::{AccountClient, display_code, link_pictures};
+pub use account::{AccountClient, display_code};
 pub use asking::{AnswerError, Asking};
 pub(crate) use receipts::{Intent, Target};
 
@@ -107,11 +107,23 @@ struct Saved {
     initial: Scope,
     browsers: BTreeMap<String, Browser>,
     link: Option<account::Link>,
+    /// MC-521: a new browser is let in without asking.
+    auto_allow: bool,
+    /// The browsers a person disconnected here: these are asked about even while `auto_allow` is on, or they would be back at once.
+    disconnected: BTreeSet<String>,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { server: String::new(), enabled: false, initial: Scope::read_only(), browsers: BTreeMap::new(), link: None }
+        Self {
+            server: String::new(),
+            enabled: false,
+            initial: Scope::read_only(),
+            browsers: BTreeMap::new(),
+            link: None,
+            auto_allow: false,
+            disconnected: BTreeSet::new(),
+        }
     }
 }
 
@@ -132,12 +144,14 @@ pub struct Approval {
     /// The name the browser gave itself. Anyone can copy it.
     pub name: String,
     pub scope: Scope,
-    /// MC-513: the browser's device id, the SHA-256 of its key as base64url, which this computer derived from the certificate
-    /// ([`link_pictures`] shows it as the pictures the browser's waiting screen shows). None for a one-time code, which has no key.
+    /// MC-513: the browser's device id, the SHA-256 of its key as base64url, which this computer derived from the certificate.
+    /// None for a one-time code, which has no key.
     pub device: Option<String>,
 }
 
 pub type Approve = Arc<dyn Fn(Approval) -> BoxFuture<'static, bool> + Send + Sync>;
+/// Told of a browser that was let in without asking (MC-521).
+pub type Joined = Box<dyn Fn(Approval) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refusal {
@@ -195,6 +209,30 @@ impl Pending {
     pub(crate) fn phone_scope(&self) -> Option<&Scope> {
         self.token.is_none().then_some(&self.browser.scope)
     }
+
+    fn approval(&self) -> Approval {
+        let device = self.token.is_none().then(|| self.browser.id.clone());
+        Approval { name: self.browser.name.clone(), scope: self.browser.scope.clone(), device }
+    }
+
+    fn automatic(&self, state: &State) -> bool {
+        state.saved.auto_allow && !state.saved.disconnected.contains(&self.browser.id)
+    }
+
+    /// The lease of a browser with this key that is in already. An error once the grants changed since this one asked.
+    fn standing(&self, state: &State) -> Result<Option<Lease>, Refusal> {
+        if !state.saved.enabled || state.revision != self.revision || !self.browser.scope.read {
+            return Err(Refusal::Revoked);
+        }
+        let known = state.saved.browsers.get(&self.browser.id).filter(|known| self.token.is_none() && known.token_hash.is_none());
+        let Some(browser) = known else { return Ok(None) };
+        if !browser.scope.read {
+            return Err(Refusal::Revoked);
+        }
+        let mut lease = browser.lease(self.expires);
+        lease.session = self.session.clone();
+        Ok(Some(lease))
+    }
 }
 
 impl Browser {
@@ -216,6 +254,7 @@ pub struct Access {
     journal: receipts::Journal,
     /// One browser is asked about at a time, first come first asked (MC-513).
     asking: tokio::sync::Mutex<()>,
+    joined: OnceLock<Joined>,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +277,7 @@ impl Access {
             journal: receipts::Journal::new(path.with_extension("requests")),
             path,
             asking: tokio::sync::Mutex::new(()),
+            joined: OnceLock::new(),
         })
     }
 
@@ -266,6 +306,22 @@ impl Access {
 
     pub fn initial(&self) -> Scope {
         self.lock().saved.initial.clone()
+    }
+
+    pub fn auto_allow(&self) -> bool {
+        self.lock().saved.auto_allow
+    }
+
+    /// MC-521: whether new browsers are let in without asking. A browser being asked about now keeps its question.
+    pub fn set_auto_allow(&self, on: bool) -> Result<(), Refusal> {
+        let mut state = self.lock();
+        let next = Saved { auto_allow: on, ..state.saved.clone() };
+        self.write(&mut state, next)
+    }
+
+    /// Who hears of the browsers let in without asking. Set once, by the app.
+    pub fn on_joined(&self, joined: Joined) {
+        let _ = self.joined.set(joined);
     }
 
     pub fn browsers(&self) -> Vec<Browser> {
@@ -345,6 +401,7 @@ impl Access {
             && let Some(link) = &mut next.link
         {
             link.withdrawn.insert(id.to_owned(), now());
+            next.disconnected.insert(id.to_owned());
         }
         self.save(&mut state, next)
     }
@@ -411,31 +468,16 @@ impl Access {
         let mut code = Return { access: self, code: pending.code.take(), revision: pending.revision };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(APPROVAL_SECONDS);
         let _turn = tokio::time::timeout_at(deadline, self.asking.lock()).await.map_err(|_| Refusal::Timeout)?;
-        {
-            let state = self.lock();
-            if !state.saved.enabled || state.revision != pending.revision || !pending.browser.scope.read {
-                return Err(Refusal::Revoked);
-            }
-            // Another tab of the same browser key was let in while this one waited: the person already answered.
-            if let Some(browser) = state.saved.browsers.get(&pending.browser.id)
-                && pending.token.is_none()
-                && browser.token_hash.is_none()
-            {
-                if !browser.scope.read {
-                    return Err(Refusal::Revoked);
-                }
-                let mut lease = browser.lease(pending.expires);
-                lease.session = pending.session;
-                return Ok((lease, None));
-            }
+        // Another tab of the same browser key was let in while this one waited: the person already answered.
+        let standing = pending.standing(&self.lock())?;
+        if let Some(lease) = standing {
+            return Ok((lease, None));
         }
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left < SHORTEST_PROMPT {
             return Err(Refusal::Timeout);
         }
-        let device = pending.token.is_none().then(|| pending.browser.id.clone());
-        let request = Approval { name: pending.browser.name.clone(), scope: pending.browser.scope.clone(), device };
-        let (allowed, phone) = self.ask(request, pending.revision, left, ask).await?;
+        let (allowed, phone) = self.ask(pending.approval(), pending.revision, left, ask).await?;
         // Answered: the code is spent either way.
         code.code = None;
         let result = self.grant(pending, allowed);
@@ -450,7 +492,36 @@ impl Access {
         if !allowed {
             return Err(Refusal::Denied);
         }
-        let mut state = self.lock();
+        self.enter(&mut self.lock(), pending)
+    }
+
+    /// MC-521: whether this browser needs no question: the setting is on, and nobody disconnected this browser here.
+    pub fn automatic(&self, pending: &Pending) -> bool {
+        pending.automatic(&self.lock())
+    }
+
+    /// Lets the browser in without asking, by every other check an answer goes through, and tells [`Self::on_joined`]. A setting
+    /// switched off since [`Self::automatic`] wins: the browser hears `timeout` and may try again, and is then asked about.
+    pub fn let_in(&self, pending: Pending) -> Result<(Lease, Option<Zeroizing<String>>), Refusal> {
+        let approval = pending.approval();
+        let entered = {
+            let mut state = self.lock();
+            if !pending.automatic(&state) {
+                return Err(Refusal::Timeout);
+            }
+            // Another tab of the same browser came first: one browser, told of once.
+            if let Some(lease) = pending.standing(&state)? {
+                return Ok((lease, None));
+            }
+            self.enter(&mut state, pending)?
+        };
+        if let Some(joined) = self.joined.get() {
+            joined(approval);
+        }
+        Ok(entered)
+    }
+
+    fn enter(&self, state: &mut State, pending: Pending) -> Result<(Lease, Option<Zeroizing<String>>), Refusal> {
         if !state.saved.enabled || state.revision != pending.revision || !pending.browser.scope.read {
             return Err(Refusal::Revoked);
         }
@@ -463,8 +534,9 @@ impl Access {
         }
         let mut lease = pending.browser.lease(pending.browser.expires.unwrap_or(pending.expires));
         lease.session = pending.session;
+        next.disconnected.remove(&lease.id);
         next.browsers.insert(lease.id.clone(), pending.browser);
-        self.write(&mut state, next)?;
+        self.write(state, next)?;
         Ok((lease, pending.token))
     }
 

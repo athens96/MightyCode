@@ -76,6 +76,8 @@ impl Connection {
         };
         let (lease, token) = match admission {
             Admission::Ready(lease) => (lease, None),
+            // MC-521: new browsers are let in without asking. No `auth_pending`: nobody is asked.
+            Admission::Pending(pending) if service.access.automatic(&pending) => service.access.let_in(pending)?,
             Admission::Pending(pending) => {
                 // MC-393: `phone` only when a paired phone can answer too, so the page's words are true. Older pages ignore it.
                 let mut waiting = json!({"type":"auth_pending","timeout":60});

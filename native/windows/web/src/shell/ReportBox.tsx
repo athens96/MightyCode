@@ -245,7 +245,7 @@ export function NoticeCard({ notice: n, onRead, onGo, onClear }: { notice: Notic
   const { t } = useServices();
   return (
     <article className={'report-card notice-card status-' + n.status + (n.read ? '' : ' unread')} data-testid="notice-card"
-      title={t('notice.goHelp')} onDoubleClick={onGo}>
+      title={n.pane ? t('notice.goHelp') : undefined} onDoubleClick={n.pane ? onGo : undefined}>
       <button type="button" className="report-card-head" onClick={onRead}>
         {!n.read && <span className="report-card-unread" title={t('bot.report.unread')} aria-label={t('bot.report.unread')} />}
         <b>{n.title}</b>
@@ -259,7 +259,7 @@ export function NoticeCard({ notice: n, onRead, onGo, onClear }: { notice: Notic
       <p className="report-summary">{n.summary}</p>
       {n.request && <p className="notice-request"><span>{t('notice.request')}</span>{n.request}</p>}
       <div className="report-actions">
-        <button type="button" className={'btn' + (n.status === 'failed' ? ' primary' : '')} data-testid="notice-card-go" onClick={onGo}>{t('notice.go')}</button>
+        {n.pane && <button type="button" className={'btn' + (n.status === 'failed' ? ' primary' : '')} data-testid="notice-card-go" onClick={onGo}>{t('notice.go')}</button>}
         <span className="spacer" />
         <button type="button" className="icon-button" title={t('notice.clear')} aria-label={t('notice.clear')} onClick={onClear}><Icon name="x" size={12} /></button>
       </div>

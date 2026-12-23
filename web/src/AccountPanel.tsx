@@ -14,7 +14,7 @@ import {
   Unauthorized,
 } from './account'
 import type { Desk, View } from './desk'
-import { CodeForm, Countdown, Pictures, useNearby } from './AddComputer'
+import { CodeForm, Countdown, useNearby } from './AddComputer'
 import { date, t, w, type Word } from './i18n'
 import { label, reason } from './protocol'
 import { useConfirm, useFocusReturn } from './ui'
@@ -46,7 +46,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
   const ask = useConfirm<Confirm>(!busy, () => summary.current)
   const confirm = ask.pending
   const back = useFocusReturn(!busy)
-  // Focus follows the card to what it asks next: the pictures to compare, then the wait for the computer.
+  // Focus follows the card to what it asks next: the computer found, then the wait for the computer.
   const candidateBox = useRef<HTMLDivElement>(null)
   const allowBox = useRef<HTMLDivElement>(null)
   // Shell can leave the start screen while this hook and the open-card preference stay alive.
@@ -321,7 +321,6 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
             {candidate ? (
               <div className="stack candidate" ref={candidateBox} tabIndex={-1} aria-label={w('stepAdd')}>
                 <strong>{label({ ...candidate.host, lastSeen: 0 })}</strong>
-                <Pictures fingerprint={candidate.host.fingerprint} />
                 <small>{w('match')}</small>
                 <small>{w('codeLife')}</small>
                 <code className="fingerprint">{candidate.host.fingerprint}</code>
@@ -344,7 +343,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
             ) : (
               found.length > 0 && (
                 <>
-                  <small>{w('samePictures')}</small>
+                  <small>{w('addCheck')}</small>
                   <ul className="nearby">
                     {found.map((c) => (
                       <li key={c.ticket} className="stack">
@@ -352,7 +351,6 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
                           <strong>{c.name}</strong>
                           <small>{c.platform === 'darwin' ? 'Mac' : 'Windows'}</small>
                         </span>
-                        <Pictures fingerprint={c.fingerprint} />
                         <code className="fingerprint">{c.fingerprint}</code>
                         <span className="row spread">
                           <Countdown expires={c.expires} skew={near.skew} />

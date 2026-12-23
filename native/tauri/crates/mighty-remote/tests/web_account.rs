@@ -1,7 +1,7 @@
 //! The platform JSON transport, real P-256 signatures, device leases and an on-disk profile.
 mod support;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use mighty_remote::web::{Access, Admission, Approval, Approve, Refusal, link_pictures};
+use mighty_remote::web::{Access, Admission, Approval, Approve, Refusal};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use support::web_link::*;
@@ -37,7 +37,7 @@ impl Person {
 
 /// MC-511 S3 / MC-513: a second browser on the account copies the owner's name ("Web · " + the first 6 characters of its device id,
 /// as the web names itself). The prompts open one after the other, and each carries the device id this computer derived from the
-/// browser's own key, so the pictures differ; the owner's "Allow" is no longer thrown away when the other is let in.
+/// browser's own key, so the two are told apart; the owner's "Allow" is no longer thrown away when the other is let in.
 #[tokio::test(start_paused = true)]
 async fn two_browsers_with_one_name_are_asked_one_at_a_time_each_by_its_own_key() {
     let h = Host::new();
@@ -57,7 +57,6 @@ async fn two_browsers_with_one_name_are_asked_one_at_a_time_each_by_its_own_key(
     assert_eq!(seen[0].0.name, seen[1].0.name, "the names are the same");
     assert_eq!(seen[0].0.device.as_deref(), Some(owner_device.as_str()), "first come, first asked");
     assert_eq!(seen[1].0.device.as_deref(), Some(other_device.as_str()));
-    assert_ne!(link_pictures(&owner_device).unwrap(), link_pictures(&other_device).unwrap(), "the pictures tell them apart");
     assert!(seen[1].1 >= person.closed.lock().unwrap()[0], "the second prompt opens once the first is answered");
     // Both were allowed, and neither answer was thrown away.
     let (a, b) = (a.unwrap().0, b.unwrap().0);
@@ -65,9 +64,64 @@ async fn two_browsers_with_one_name_are_asked_one_at_a_time_each_by_its_own_key(
     assert!(h.access.valid(&a) && h.access.valid(&b));
 }
 
-/// The person compares the pictures and refuses the browser that only copied the name.
+/// MC-521: with the setting on, a new browser is let in without a question and the app is told once; one disconnected here is asked
+/// about again until a person allows it. Every other condition still holds, and the setting survives a restart.
 #[tokio::test(start_paused = true)]
-async fn the_person_refuses_the_browser_whose_pictures_differ() {
+async fn new_browsers_are_let_in_without_asking_while_the_setting_is_on() {
+    let h = Host::new();
+    h.link().await;
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hears = told.clone();
+    h.access.on_joined(Box::new(move |approval| hears.lock().unwrap().push(approval.name)));
+    let (input, device) = h.browser(2, 7, "mine");
+    assert!(!h.access.auto_allow() && !h.access.automatic(&h.pending(&input)), "off until a person turns it on");
+    assert_eq!(h.access.let_in(h.pending(&input)).err(), Some(Refusal::Timeout));
+    let waiting = h.pending(&h.browser(3, 9, "asked").0);
+    h.access.set_auto_allow(true).unwrap();
+
+    // Two tabs of one browser at once: one grant, both leases good, told of once.
+    let (tab, other) = (h.pending(&input), h.pending(&input));
+    assert!(h.access.automatic(&tab));
+    let (a, b) = (h.access.let_in(tab).unwrap().0, h.access.let_in(other).unwrap().0);
+    assert_eq!(a.id, device);
+    assert_eq!(a.scope, h.access.initial());
+    assert!(h.access.valid(&a) && h.access.valid(&b));
+    assert_eq!(*told.lock().unwrap(), ["mine"]);
+    // A browser that was being asked about when the setting went on still gets its answer.
+    let person = Arc::new(Person::default());
+    assert!(h.access.approve(waiting, &person.asks(std::time::Duration::from_secs(1), None)).await.is_ok());
+
+    // Disconnected here (its new certificate is later than that), it does not come straight back.
+    h.access.revoke(&device).unwrap();
+    assert!(!h.access.valid(&a));
+    let mut claims = h.claims();
+    claims["iat"] = json!(claims["iat"].as_i64().unwrap() + 1);
+    let again = h.credential(claims, 1, 2);
+    let reopened = Access::open(h.temp.path().join("web.json"), &h.id.server_id()).unwrap();
+    assert!(reopened.auto_allow(), "kept over a restart");
+    for access in [&*h.access, &reopened] {
+        let Admission::Pending(pending) = access.certificate(&again, "nonce", "client").unwrap() else { panic!("let in") };
+        assert!(!access.automatic(&pending));
+        assert_eq!(access.let_in(pending).err(), Some(Refusal::Timeout));
+    }
+    // Once a person allows it, it is an ordinary browser again.
+    let ask = person.asks(std::time::Duration::from_secs(1), None);
+    assert!(h.access.approve(h.pending(&again), &ask).await.is_ok());
+    let saved: Value = serde_json::from_slice(&std::fs::read(h.temp.path().join("web.json")).unwrap()).unwrap();
+    assert_eq!(saved["disconnected"], json!([]));
+    assert_eq!(told.lock().unwrap().len(), 1);
+
+    // The web switched off, or the grants changed since it asked: not let in.
+    let stale = h.pending(&h.browser(4, 9, "late").0);
+    h.access.set_scope(None, mighty_remote::web::Scope::default()).unwrap();
+    assert_eq!(h.access.let_in(stale).err(), Some(Refusal::Revoked));
+    let unread = h.pending(&h.browser(4, 9, "late").0);
+    assert_eq!(h.access.let_in(unread).err(), Some(Refusal::Revoked), "nothing is shared for reading");
+}
+
+/// A refusal of one browser leaves the other of the same name to its own answer.
+#[tokio::test(start_paused = true)]
+async fn the_person_refuses_one_browser_and_allows_the_other() {
     let h = Host::new();
     h.link().await;
     let (owner_input, owner_device) = h.browser(2, 7, "Web · same");

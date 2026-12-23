@@ -228,6 +228,13 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
             let client = Arc::new(mighty_remote::web::AccountClient::new(identity.clone(), access.clone(), ports.https.clone()));
             let _ = state(host).web_account.set(client.clone());
             tauri::async_runtime::spawn(watch_account(Arc::downgrade(host), Arc::downgrade(&relay), client));
+            // MC-521: a browser let in without asking is told of: an OS notification, the 알림 함 and the settings' list.
+            let weak = Arc::downgrade(host);
+            access.on_joined(Box::new(move |approval| {
+                if let Some(host) = weak.upgrade().filter(|h| !h.closing() && h.smoke.is_none()) {
+                    browser_joined(&host, &approval);
+                }
+            }));
             let weak = Arc::downgrade(host);
             let calls = Arc::new(Mutex::new(PhoneCalls::default()));
             relay.install_web(mighty_remote::web::Service {
@@ -307,9 +314,27 @@ impl PhoneCalls {
     }
 }
 
-/// MC-393: the paired phones told that a new browser waits. Only for a browser with a key (a one-time code has no pictures to compare)
-/// and a grant the phones may see. The words name neither the browser nor its pictures: its own name can carry the start of its device
-/// id, and a push is no place to decide from.
+fn browser_joined(host: &Arc<Host>, approval: &mighty_remote::web::Approval) {
+    let (title, body) =
+        (host.locale.get("settings.web.joined"), host.locale.get_with("settings.web.approveName", &[("name", &approval.name)]));
+    host.log.line("web remote: a new browser was let in without asking");
+    crate::notices::tell(host, &title, &body);
+    os_notify(host, title, body);
+    touch(host);
+}
+
+fn os_notify(host: &Arc<Host>, title: String, body: String) {
+    if let Some(ports) = host.app.try_state::<crate::platform::Ports>() {
+        let notifier = ports.notifier.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = notifier.notify(mighty_platform::Notification { title, body, pane_id: None }).await;
+        });
+    }
+}
+
+/// MC-393: the paired phones told that a new browser waits. Only for a browser with a key (a one-time code was copied at this
+/// computer) and a grant the phones may see. The words do not name the browser: its own name can carry the start of its device id,
+/// and a push is no place to decide from.
 fn call_phones(host: &Arc<Host>, approval: &mighty_remote::web::Approval, calls: &Mutex<PhoneCalls>) {
     if approval.device.is_none() || !crate::phone::router(host).offers_web_approval(&approval.scope) {
         return;
@@ -388,13 +413,7 @@ async fn ask(host: &Arc<Host>, request: ApprovalRequest) -> bool {
     let kind = locale.get(if request.desktop { "settings.mobileRemote.approval.computer" } else { "settings.mobileRemote.approval.phone" });
     let line = locale.get_with("settings.mobileRemote.approval.body", &[("name", &request.name), ("kind", &kind)]);
     let title = locale.get("settings.mobileRemote.approval.title");
-    if let Some(ports) = host.app.try_state::<crate::platform::Ports>() {
-        let notifier = ports.notifier.clone();
-        let notification = mighty_platform::Notification { title: title.clone(), body: line.clone(), pane_id: None };
-        tauri::async_runtime::spawn(async move {
-            let _ = notifier.notify(notification).await;
-        });
-    }
+    os_notify(host, title.clone(), line.clone());
     // MC-3: an app running without a window shows it, the person must answer here.
     crate::server::bring_forward(host);
     let mut text = format!("{line}\n\n{}", locale.get("settings.mobileRemote.approval.explanation"));
