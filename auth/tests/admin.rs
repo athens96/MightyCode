@@ -146,3 +146,40 @@ fn overview_keeps_legacy_field_and_summarizes_only_backup_metadata() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn backup_health_reports_only_a_state_and_reads_the_folder_once_a_minute() -> Result<()> {
+    let db = Store::open(":memory:")?;
+    let folder = tempfile::tempdir().unwrap();
+    let service = |backups| Service {
+        started: 0,
+        release_file: None,
+        backups,
+    };
+    let now = db.now();
+    let hour = 3600;
+    assert_eq!(Admin::new(&db, [], service(None))?.backup(now), "none");
+    let missing = folder.path().join("missing");
+    assert_eq!(
+        Admin::new(&db, [], service(Some(missing)))?.backup(now),
+        "none"
+    );
+    let op = Admin::new(&db, [], service(Some(folder.path().to_owned())))?;
+    assert_eq!(op.backup(now), "none");
+    let copy = |name: &str, age: i64| {
+        let file = std::fs::File::create(folder.path().join(name)).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs((now - age) as u64);
+        file.set_modified(at).unwrap();
+    };
+    copy(".partial", 0);
+    copy("old.sqlite", 40 * hour);
+    assert_eq!(op.backup(now + 59), "none"); // still the answer of a minute ago
+    assert_eq!(op.backup(now + 60), "late");
+    copy("new.sqlite", hour);
+    assert_eq!(op.backup(now + 120), "ok"); // the newest one counts
+    assert_eq!(op.backup(now + 25 * hour), "ok");
+    assert_eq!(op.backup(now + 25 * hour + 60), "late");
+    // A clock set back must not keep an old answer.
+    assert_eq!(op.backup(now), "ok");
+    Ok(())
+}

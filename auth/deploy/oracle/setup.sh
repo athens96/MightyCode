@@ -95,6 +95,14 @@ if [[ $action != check ]]; then
             compose config --quiet
             [[ -s $root/rust-image ]] || fail "No Rust backup image recorded. Use the previous release kit."
             image="$(cat "$root/rust-image")"
+            # The recorded Rust release has widened the linking table. A Node build from before MC-510
+            # cannot write it: its health check passes while every new computer fails (MC-520).
+            if [[ $action == rollback ]]; then
+                docker run --rm --pull never --network none --read-only --user 1000:1000 \
+                  --cap-drop ALL --security-opt no-new-privileges "mighty-auth:$RELEASE" \
+                  grep -rqsE 'INSERT INTO linking\([^)]*client[^)]*ticket' src ||
+                  fail "되돌리지 않았습니다. 지금 서비스는 그대로 돌고 있습니다. $RELEASE 는 MC-510 이전 Node 서버라 새 컴퓨터 연결을 쓰지 못합니다. 그 뒤의 릴리스로 되돌리거나 고친 릴리스를 배포하세요."
+            fi
             ;;
         *) fail "Unrecognized account server image." ;;
     esac

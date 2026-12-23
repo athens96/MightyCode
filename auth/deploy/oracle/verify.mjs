@@ -123,7 +123,10 @@ export async function verify(origin, release, local = {}, { rateLimit = true, le
   const health = await read('/healthz')
   assert.equal(health.code, 200)
   assert.equal(health.headers['cache-control'], 'no-store')
-  assert.equal(JSON.parse(health.text).ok, true)
+  const { ok, backup } = JSON.parse(health.text)
+  assert.equal(ok, true)
+  // Servers before MC-394, the Node ones included, do not report their backups.
+  assert.ok([undefined, 'ok', 'late', 'none'].includes(backup), 'healthz backup')
   const wrong = await read('/api/login/options', 'https://foreign.invalid')
   assert.equal(wrong.code, 403)
   assert.equal(wrong.headers['cache-control'], 'no-store')

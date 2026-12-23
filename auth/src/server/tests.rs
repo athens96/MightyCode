@@ -18,6 +18,10 @@ use tower::ServiceExt;
 const ORIGIN: &str = "https://studio.example.test";
 
 fn local() -> App {
+    with_backups(None)
+}
+
+fn with_backups(backups: Option<std::path::PathBuf>) -> App {
     let client = r#"{"web":{"client_id":"fixture","client_secret":"local"}}"#;
     let google = Google::new(client, ORIGIN).unwrap().with_exchange(|form| {
         let code = &form.iter().find(|(k,_)| k=="code").unwrap().1;
@@ -38,7 +42,7 @@ fn local() -> App {
         Service {
             started: store.now(),
             release_file: None,
-            backups: None,
+            backups,
         },
     )
     .unwrap();
@@ -390,6 +394,24 @@ async fn account_routes_keep_browser_and_host_headers_separate() {
         assert!(!response
             .headers()
             .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    }
+}
+
+#[tokio::test]
+async fn health_stays_ok_when_the_backup_is_late_or_missing() {
+    let folder = tempfile::tempdir().unwrap();
+    let copy = std::fs::File::create(folder.path().join("private-name.sqlite")).unwrap();
+    copy.set_modified(std::time::UNIX_EPOCH).unwrap();
+    for (backups, state) in [(None, "none"), (Some(folder.path().to_owned()), "late")] {
+        let request = Request::get("/healthz").body(Body::empty()).unwrap();
+        let app = with_backups(backups);
+        let response = Client::default().call(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), LIMIT).await.unwrap();
+        // The deploy scripts look for this text. Nothing else about the backup is public.
+        assert!(std::str::from_utf8(&body).unwrap().contains(r#""ok":true"#));
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body, json!({"ok":true,"backup":state}));
     }
 }
 

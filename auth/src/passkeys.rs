@@ -5,6 +5,7 @@ mod browser;
 mod tests;
 
 use crate::{
+    config::Client,
     store::{digest, random, valid_id, Store, Tokens, MINUTE},
     Error, Result,
 };
@@ -26,6 +27,8 @@ const BAD_INPUT: Error = Error::Status(400);
 const DENIED: Error = Error::Status(401);
 const FLOW_CAPACITY: usize = 2048;
 const PER_CLIENT: usize = 8;
+// Generous for the many phones behind one /48, yet no block can take more than an eighth.
+const PER_BLOCK: usize = 256;
 pub const FLOW_LIFE: i64 = 5 * MINUTE;
 
 enum Challenge {
@@ -39,13 +42,23 @@ enum Challenge {
 
 struct Flow {
     challenge: Challenge,
-    client: String,
+    client: Client,
     expires: i64,
 }
 
 pub struct Passkeys {
     core: Webauthn,
     flows: IndexMap<String, Flow>,
+}
+
+/// The most frequent name, or on a tie the one that appears first.
+fn busiest<'a>(names: impl Iterator<Item = &'a String>) -> Option<String> {
+    let mut counts = IndexMap::<&String, usize>::new();
+    for name in names {
+        *counts.entry(name).or_default() += 1;
+    }
+    let (name, _) = counts.iter().rev().max_by_key(|(_, n)| **n)?;
+    Some((*name).clone())
 }
 
 #[derive(Deserialize)]
@@ -77,27 +90,40 @@ impl Passkeys {
         })
     }
 
-    // Never let one client's pending challenges crowd out everyone else's.
-    fn issue(&mut self, challenge: Challenge, client: &str, now: i64) -> String {
-        self.flows.retain(|_, flow| flow.expires > now);
-        if let Some((index, _)) = self
-            .flows
-            .values()
-            .enumerate()
-            .rev()
-            .filter(|(_, f)| f.client == client)
-            .nth(PER_CLIENT - 1)
-        {
+    fn drop_oldest(&mut self, of: impl Fn(&Flow) -> bool) {
+        if let Some(index) = self.flows.values().position(of) {
             self.flows.shift_remove_index(index);
         }
+    }
+
+    // Never let one client's or one network's pending challenges crowd out everyone else's.
+    // At capacity this walks the table a few times and removes at most one flow per limit.
+    fn issue(&mut self, challenge: Challenge, client: &Client, now: i64) -> String {
+        self.flows.retain(|_, flow| flow.expires > now);
+        let mine = |f: &Flow| f.client.key == client.key;
+        if self.flows.values().filter(|f| mine(f)).count() >= PER_CLIENT {
+            self.drop_oldest(mine);
+        }
+        let near = || {
+            let flows = self.flows.values().map(|f| &f.client);
+            flows.filter(|c| c.block == client.block).map(|c| &c.key)
+        };
+        if near().count() >= PER_BLOCK {
+            // Neighbours in the block can be strangers: take it from the one holding the most.
+            if let Some(key) = busiest(near()) {
+                self.drop_oldest(|f| f.client.key == key);
+            }
+        }
         if self.flows.len() >= FLOW_CAPACITY {
-            self.flows.shift_remove_index(0);
+            if let Some(block) = busiest(self.flows.values().map(|f| &f.client.block)) {
+                self.drop_oldest(|f| f.client.block == block);
+            }
         }
         let ticket = random(32);
         self.flows.insert(
             ticket.clone(),
             Flow {
-                client: client.to_owned(),
+                client: client.clone(),
                 challenge,
                 expires: now + FLOW_LIFE,
             },
@@ -118,7 +144,7 @@ impl Passkeys {
         store: &Store,
         path: &str,
         input: Value,
-        client: &str,
+        client: &Client,
     ) -> Result<(String, Value)> {
         let fields = input.as_object().ok_or(BAD_INPUT)?;
         if matches!(path, "login/options" | "register/options") && !fields.is_empty() {

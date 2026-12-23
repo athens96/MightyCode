@@ -11,6 +11,7 @@ import {
   verifyAuthenticationResponse, verifyRegistrationResponse,
 } from '@simplewebauthn/server'
 import { z } from 'zod'
+import { answer, computer } from './host.ts'
 import { authenticator } from './passkey.ts'
 import { digest, random, startServer } from './runtime.ts'
 
@@ -99,4 +100,54 @@ test('a Node passkey and live session work after the switch, and a Rust registra
   } finally {
     after.close()
   }
+})
+
+test('computers can still begin linking after a rollback to a Node build with MC-510 and the return (MC-520)', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'mighty-rollback-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const database = join(folder, 'previous.sqlite')
+  writeFileSync(database, '', { mode: 0o600, flag: 'wx' })
+  const before = new DatabaseSync(database)
+  before.exec(`CREATE TABLE linking(
+    codeHash TEXT PRIMARY KEY, attempt TEXT UNIQUE NOT NULL, serverId TEXT NOT NULL,
+    name TEXT NOT NULL, platform TEXT NOT NULL, publicKey TEXT NOT NULL, secretHash TEXT NOT NULL,
+    expires INTEGER NOT NULL, account TEXT) STRICT`)
+  before.close()
+
+  const bearer = random()
+  const { machine, privateKey } = computer()
+  async function begin() {
+    const { url, close } = await startServer(origin, { database })
+    async function post(path: string, body: unknown = {}) {
+      const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + bearer }
+      const res = await fetch(url + '/api/host/' + path, { method: 'POST', headers, body: JSON.stringify(body) })
+      assert.equal(res.status, 200, path)
+      return res.json()
+    }
+    try {
+      const challenge = z.object({ nonce: z.string(), key: z.string() }).parse(await post('challenge'))
+      const link = z.object({ attempt: z.string() })
+        .parse(await post('begin', { ...answer(origin, machine, privateKey, digest(bearer), challenge), short: true }))
+      assert.deepEqual(await post('poll', link), { pending: true })
+    } finally {
+      await close()
+    }
+  }
+  await begin()
+  // The statements of the Node builds, on the table as the Rust server left it.
+  const rolledBack = new DatabaseSync(database)
+  const row = () => [random(), random(), machine.serverId, 'Computer', 'darwin', machine.publicKey, random(), 4_000_000_000]
+  try {
+    // 8e570c494, before MC-510: why auth/deploy/vm/runtime.sh refuses that target.
+    assert.throws(
+      () => rolledBack.prepare('INSERT INTO linking VALUES(?,?,?,?,?,?,?,?,NULL)').run(...row()),
+      /has 11 columns but 9 values/,
+    )
+    // bfb86d0fa54b
+    rolledBack.prepare(`INSERT INTO linking(codeHash,attempt,serverId,name,platform,publicKey,secretHash,expires,account,client,ticket)
+        VALUES(?,?,?,?,?,?,?,?,NULL,?,?)`).run(...row(), random(), random())
+  } finally {
+    rolledBack.close()
+  }
+  await begin()
 })

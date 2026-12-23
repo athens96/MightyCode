@@ -61,7 +61,7 @@ export async function launch({ origin, port, db, signing, proxy, signup }: Setti
     })
     const health = await fetch(url + '/healthz', { signal: AbortSignal.timeout(5000), redirect: 'error' })
     assert.equal(health.status, 200)
-    assert.deepEqual(await health.json(), { ok: true })
+    assert.deepEqual(await health.json(), { ok: true, backup: 'none' })
     if (process.platform !== 'win32') assert.equal(statSync(db).mode & 0o077, 0)
     return { url, stop }
   } catch (err) {

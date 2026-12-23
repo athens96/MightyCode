@@ -164,6 +164,10 @@ impl Authenticator {
     }
 }
 
+fn client(address: &str) -> Client {
+    Client::new(address)
+}
+
 fn setup() -> (Store, Passkeys) {
     (
         Store::open(":memory:").unwrap(),
@@ -173,7 +177,7 @@ fn setup() -> (Store, Passkeys) {
 
 fn signup(db: &Store, keys: &mut Passkeys, auth: &Authenticator) -> (String, Tokens, String) {
     let (ticket, options) = keys
-        .begin(db, "register/options", json!({}), "owner")
+        .begin(db, "register/options", json!({}), &client("owner"))
         .unwrap();
     assert_eq!(options["rp"]["id"], RP);
     assert_eq!(
@@ -190,7 +194,9 @@ fn signup(db: &Store, keys: &mut Passkeys, auth: &Authenticator) -> (String, Tok
 }
 
 fn begin_login(db: &Store, keys: &mut Passkeys) -> (String, Value) {
-    let (ticket, options) = keys.begin(db, "login/options", json!({}), "owner").unwrap();
+    let (ticket, options) = keys
+        .begin(db, "login/options", json!({}), &client("owner"))
+        .unwrap();
     assert_eq!(options["rpId"], RP);
     assert_eq!(options["userVerification"], "required");
     (ticket, options)
@@ -225,7 +231,7 @@ fn registration_preserves_cose_and_login_advances_the_counter_once() {
     keys.login(&db, &ticket, auth.login(&options, &account, 2))
         .unwrap();
     let (ticket, options) = keys
-        .begin(&db, "register/options", json!({}), "other")
+        .begin(&db, "register/options", json!({}), &client("other"))
         .unwrap();
     assert!(matches!(
         keys.register(&db, &ticket, auth.registration(&options)),
@@ -237,7 +243,7 @@ fn registration_preserves_cose_and_login_advances_the_counter_once() {
 fn advertises_and_registers_the_original_servers_credential_types() {
     let (db, mut keys) = setup();
     let (_, options) = keys
-        .begin(&db, "register/options", json!({}), "owner")
+        .begin(&db, "register/options", json!({}), &client("owner"))
         .unwrap();
     assert_eq!(
         options["authenticatorSelection"]["requireResidentKey"],
@@ -306,8 +312,14 @@ fn recovery_replaces_one_key_and_revokes_only_that_accounts_old_access() {
             [account],
         ).unwrap();
     }
-    let begin =
-        |keys: &mut Passkeys| keys.begin(&db, "recover/options", json!({"code":code}), "owner");
+    let begin = |keys: &mut Passkeys| {
+        keys.begin(
+            &db,
+            "recover/options",
+            json!({"code":code}),
+            &client("owner"),
+        )
+    };
     let (ticket, options) = begin(&mut keys).unwrap();
     let (concurrent, pending) = begin(&mut keys).unwrap();
     assert_eq!(options["user"]["id"], owner);
@@ -410,13 +422,13 @@ fn validates_request_shapes_and_registration_origin_and_binds_the_credential_id(
         ("login/options", json!([])),
     ] {
         assert!(matches!(
-            keys.begin(&db, path, input, "owner"),
+            keys.begin(&db, path, input, &client("owner")),
             Err(BAD_INPUT)
         ));
     }
     let auth = Authenticator::new(-7);
     let begin = |keys: &mut Passkeys| {
-        keys.begin(&db, "register/options", json!({}), "owner")
+        keys.begin(&db, "register/options", json!({}), &client("owner"))
             .unwrap()
     };
     let (ticket, _) = begin(&mut keys);
@@ -477,8 +489,13 @@ fn tickets_expire_and_one_busy_client_cannot_evict_others() {
     let (mine, options) = begin_login(&db, &mut keys);
     for _ in 0..150 {
         for n in 0..15 {
-            keys.begin(&db, "login/options", json!({}), &format!("client-{n}"))
-                .unwrap();
+            keys.begin(
+                &db,
+                "login/options",
+                json!({}),
+                &client(&format!("client-{n}")),
+            )
+            .unwrap();
         }
     }
     assert_eq!(keys.flows.len(), 1 + 15 * PER_CLIENT);
@@ -500,4 +517,58 @@ fn tickets_expire_and_one_busy_client_cannot_evict_others() {
     ));
     begin_login(&db, &mut keys);
     assert_eq!(keys.flows.len(), 1);
+}
+
+#[test]
+fn rotating_through_ipv6_networks_cannot_evict_anothers_login() {
+    let (db, mut keys) = setup();
+    let auth = Authenticator::new(-7);
+    let (account, _, _) = signup(&db, &mut keys, &auth);
+    let victims = ["192.0.2.1", "2001:db8:ffff:1::1"];
+    let neighbour = "2001:db8:1:1::1";
+    let mut counter = 0;
+    // (attacking /48s, /64s in each, victims). One /56 fits in a single /48. The many /48s could
+    // fill the table three times. A neighbour in the attacked /48 outlasts a smaller crowd while
+    // the table has room: in a full one, the busiest block gives up its oldest flow.
+    for (blocks, networks, victims) in [
+        (1, 256, &victims[..]),
+        (24, 32, &victims[..]),
+        (1, 64, &[neighbour][..]),
+    ] {
+        keys.flows.clear();
+        let begin = |keys: &mut Passkeys, address: &str| {
+            keys.begin(&db, "login/options", json!({}), &client(address))
+                .unwrap()
+        };
+        // Begun before the flood, so these are the globally oldest flows.
+        let logins: Vec<_> = victims.iter().map(|v| (*v, begin(&mut keys, v))).collect();
+        for block in 1..=blocks {
+            for network in 0..networks {
+                let address = format!("2001:db8:{block:x}:{:x}::1", 0x4200 + network);
+                for _ in 0..PER_CLIENT {
+                    begin(&mut keys, &address);
+                }
+            }
+            let block = client(&format!("2001:db8:{block:x}::")).block;
+            let held = keys.flows.values().filter(|f| f.client.block == block);
+            assert!(held.count() <= PER_BLOCK);
+            assert!(keys.flows.len() <= FLOW_CAPACITY);
+        }
+        for (victim, (ticket, options)) in logins {
+            counter += 1;
+            keys.login(&db, &ticket, auth.login(&options, &account, counter))
+                .unwrap_or_else(|_| panic!("{victim} lost its login to {blocks} block(s)"));
+        }
+    }
+}
+
+#[test]
+fn ipv4_clients_share_no_block_limit() {
+    let (db, mut keys) = setup();
+    for n in 0..=PER_BLOCK {
+        let address = format!("198.51.{}.{}", 100 + n / 256, n % 256);
+        keys.begin(&db, "login/options", json!({}), &client(&address))
+            .unwrap();
+    }
+    assert_eq!(keys.flows.len(), PER_BLOCK + 1);
 }
