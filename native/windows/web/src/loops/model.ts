@@ -732,7 +732,8 @@ export function formFromDraft(draft: Partial<LoopRecord> | null | undefined, com
 /** MC-130: a criterion's detail line, in small grey under its plain title: where it runs and what. */
 export function criterionDetail(criterion: Pick<Criterion, 'check'>, t: Translate): string {
   const { kind, command, cwd, name } = criterion.check;
-  if (kind === 'checklist') return '';
+  // The web client is not told where or how a check runs (MC-522), so it says nothing of it.
+  if (kind === 'checklist' || kind === '') return '';
   const place = cwd && cwd.trim() !== '' ? cwd : t('loop.ui.create.workspaceTop');
   if (command && command.trim() !== '') return `${place} · ${command}`;
   return kind === 'verifyConfig' ? `${t('loop.ui.create.verifyConfig')} · ${name ?? ''}`.trim() : place;

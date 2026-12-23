@@ -2,6 +2,9 @@
 // (flowBuild.mts), with a store filled from the computer's replies and a bridge answered here. A control for something this
 // browser may not do is left out by the desktop's `Offers`; one it may not do now is drawn disabled.
 import './deskStyles'
+// Sheets the desktop's page loads for every screen, not the components drawn here: the status dots, and the marks of a sidebar row.
+import '../../native/windows/web/src/mighty/mighty.css'
+import '../../native/windows/web/src/pane/worktree.css'
 import '../../native/windows/web/src/dialogs/dialog.css'
 import './deskScreen.css'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'

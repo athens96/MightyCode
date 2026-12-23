@@ -78,7 +78,7 @@
   .deskDetail .loop-detail-title:not(#desk) {
     flex: 1 1 60%;
   }
-  .deskDetail .loop-detail-close:not(#desk) {
+  .deskDetail [data-testid='loop-detail-close']:not(#desk) {
     display: none;
   }
   .deskDetail .loop-detail-body:not(#desk) {

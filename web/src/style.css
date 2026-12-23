@@ -182,7 +182,7 @@ img {
   background: var(--surface);
   gap: 1rem;
 }
-.brand {
+button.brand {
   font-weight: 720;
   letter-spacing: -0.03em;
   font-size: 1.12rem;
@@ -207,10 +207,10 @@ img {
 .update small {
   color: var(--muted);
 }
-.brand .version {
+button.brand .version {
   font-variant-numeric: tabular-nums;
 }
-.brand small {
+button.brand small {
   color: var(--accent);
   font-size: 0.72rem;
   font-weight: 600;
@@ -393,7 +393,7 @@ nav button {
   }
 }
 @media (max-width: 450px) {
-  .brand small,
+  button.brand small,
   .manageBtn .label,
   nav small {
     display: none;
