@@ -21,7 +21,7 @@ use mighty_core::attachment::RunAttachment;
 use mighty_core::control::events::WaitingOn;
 use mighty_core::json::JsonOut;
 use mighty_core::locale::Locale;
-use mighty_core::model::{AppSnapshot, LogEntry, RunSession, Workspace};
+use mighty_core::model::{AppSnapshot, LogEntry, RequestSource, RequestSourceKind, RunSession, Workspace};
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_core::shell::DelegationChildRow;
 use mighty_core::wire;
@@ -504,7 +504,8 @@ impl Router {
         }
         // A route that panics answers the host's 500 ("Desktop request failed."), as an exception C# does not map does.
         Box::pin(Unwinding(Box::pin(async move {
-            match inner.route(&device.client_id, &method, &path, body.as_deref()).await {
+            let from = RequestSource::named(RequestSourceKind::Phone, &device.name);
+            match inner.route(&device.client_id, &from, &method, &path, body.as_deref()).await {
                 Ok(reply) => reply,
                 Err(error) => error_reply(error),
             }
@@ -560,7 +561,13 @@ impl Router {
     /// `SubmitInlineAsync(sessionId, text, attachments)` (W9-J): a send into one of this PC's agent panes with its files already here
     /// (the remote mirror's `submit`): the phone's submit after its uploads, through the same desktop action and slots. The desktop's
     /// answer (a receipt). A pane the phone does not see is 404, a pane that is no agent's 409, as the phone's.
-    pub async fn submit_inline(&self, session_id: &str, text: &str, attachments: Vec<RunAttachment>) -> Result<ActionAnswer, MobileError> {
+    pub async fn submit_inline(
+        &self,
+        session_id: &str,
+        text: &str,
+        attachments: Vec<RunAttachment>,
+        source: RequestSource,
+    ) -> Result<ActionAnswer, MobileError> {
         let pane = self.inner.session(session_id)?;
         if pane.kind() != "claude" {
             return Err(request(409, "Use the desktop for this pane."));
@@ -580,6 +587,7 @@ impl Router {
                     action: "submit".into(),
                     body: Value::Object(body),
                     attachments: (!attachments.is_empty()).then_some(attachments),
+                    source: Some(source),
                 })
                 .await;
             inner.changed();
@@ -1178,7 +1186,7 @@ impl Inner {
         reply
     }
 
-    async fn route(self: &Arc<Self>, device: &str, method: &str, path: &str, body: Option<&RawValue>) -> Routed {
+    async fn route(self: &Arc<Self>, device: &str, from: &RequestSource, method: &str, path: &str, body: Option<&RawValue>) -> Routed {
         let l = locale();
         if !path.starts_with("/m1/") || path.contains('#') || path.contains('\\') {
             return Err(not_found());
@@ -1270,7 +1278,7 @@ impl Inner {
             return Ok(answer);
         }
         if route.len() >= 4 && route[1] == "sessions" {
-            return self.pane_route(method, &route, &query, body, device, &l).await;
+            return self.pane_route(method, &route, &query, body, (device, from), &l).await;
         }
         if route.len() >= 2 && BOT_ROUTES.contains(&route[1]) {
             return self.bot_route(method, &route, &query, body, device).await;
@@ -1642,6 +1650,7 @@ impl Inner {
                     action: if self.web.is_some() { "web-create".into() } else { "create".into() },
                     body: Value::Object(value.clone()),
                     attachments: None,
+                    source: None,
                 })
                 .await?;
             self.changed();
@@ -1843,7 +1852,9 @@ impl Inner {
     }
 
     async fn act(&self, session: &str, action: &str, body: Value) -> Result<ActionAnswer, MobileError> {
-        self.desk.action(MobileDesktopAction { session_id: session.into(), action: action.into(), body, attachments: None }).await
+        self.desk
+            .action(MobileDesktopAction { session_id: session.into(), action: action.into(), body, attachments: None, source: None })
+            .await
     }
 
     async fn pane_route(
@@ -1852,7 +1863,7 @@ impl Inner {
         route: &[&str],
         query: &Query,
         body: Option<&RawValue>,
-        device: &str,
+        (device, from): (&str, &RequestSource),
         l: &Locale,
     ) -> Routed {
         let pane = self.session(route[2])?;
@@ -2101,7 +2112,7 @@ impl Inner {
                 // The slot, the claim and the action on a task of their own: a phone that drops the request neither frees the slot
                 // nor leaves the claim's uploads claimable while the action still runs; the claim is spent only once it was accepted.
                 let permit = self.submit_slots.clone().acquire_owned().await.map_err(|_| MobileError::Failed("closed".into()))?;
-                let (inner, device) = (self.clone(), device.to_string());
+                let (inner, device, source) = (self.clone(), device.to_string(), from.clone());
                 let result = tokio::spawn(async move {
                     let _slot = permit;
                     let (uploads, session, owner) = (inner.uploads.clone(), id.clone(), device);
@@ -2113,6 +2124,7 @@ impl Inner {
                             action: if inner.web.is_some() { "web-submit".into() } else { "submit".into() },
                             body: Value::Object(value),
                             attachments: Some(claim.attachments.clone()),
+                            source: Some(source),
                         })
                         .await;
                     inner.uploads.finish(&claim, result.is_ok());
@@ -2137,7 +2149,7 @@ impl Inner {
                     return Err(request(400, "Unknown submit mode."));
                 }
                 let permit = self.submit_slots.clone().acquire_owned().await.map_err(|_| MobileError::Failed("closed".into()))?;
-                let inner = self.clone();
+                let (inner, source) = (self.clone(), from.clone());
                 let answer = tokio::spawn(async move {
                     let _slot = permit;
                     let result = inner
@@ -2147,6 +2159,7 @@ impl Inner {
                             action: "prompt-send".into(),
                             body: Value::Object(value),
                             attachments: None,
+                            source: Some(source),
                         })
                         .await;
                     if result.is_ok() {
@@ -2199,7 +2212,16 @@ impl Inner {
                 if operation == "guided" {
                     mighty::guided_request(&value, l)?;
                 }
-                let result = self.act(&id, operation, Value::Object(value)).await?;
+                let result = self
+                    .desk
+                    .action(MobileDesktopAction {
+                        session_id: id.clone(),
+                        action: operation.into(),
+                        body: Value::Object(value),
+                        attachments: None,
+                        source: (operation == "guided").then(|| from.clone()),
+                    })
+                    .await?;
                 self.changed();
                 if operation == "close" {
                     self.uploads.discard_session(&id);

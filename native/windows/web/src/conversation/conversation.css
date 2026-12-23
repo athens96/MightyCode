@@ -11,7 +11,7 @@
   padding: var(--inset-user-bubble-t) var(--inset-user-bubble-h) var(--inset-user-bubble-b);
 }
 .user-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
-.user-time { text-align: right; font-size: var(--type-small); margin-top: 3px; }
+.user-time { text-align: right; font-size: var(--type-small); margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .reply-card {
   background: var(--card); border: var(--stroke-line) solid var(--line); border-radius: var(--radius-pane);

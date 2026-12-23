@@ -153,7 +153,7 @@ async fn run(
         if carries_reply {
             crate::automation::chain::sent(pane, &prompt, true);
         }
-        crate::phone::directed_send(host, pane, &prompt).await.map_err(|(_, e)| e)?;
+        crate::phone::directed_send(host, pane, &prompt, mighty_core::model::RequestSourceKind::Bot.into()).await.map_err(|(_, e)| e)?;
         lock(&ASKED).insert(pane.clone(), prompt.clone());
         let mut answer = None;
         for _ in 0..3600 {

@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, Weak};
 use mighty_composer::composer::{HeldItem, WorktreeAgent};
 use mighty_composer::queue::{self, ComposerSecondSend, QueuedComposerInput};
 use mighty_core::attachment::RunAttachment;
-use mighty_core::model::{AppSnapshot, RunSession};
+use mighty_core::model::{AppSnapshot, RequestSourceKind, RunSession};
 use mighty_core::shell::SidebarChild;
 use mighty_delegation::app::{DelegationApp, DelegationStart, DelegationWindow};
 use mighty_delegation::cards::{DelegationCardAction, DelegationCardResult, PendingChildDiscard};
@@ -547,6 +547,8 @@ pub fn run_in_new_worktree(
         let launches = view.panes.get(pane).is_some_and(|ui| ui.view.launches_in_plan_mode);
         (provider, queued.as_ref().map_or(launches, |row| row.permission_mode_override.as_deref() == Some("plan")))
     };
+    // A row keeps where it was sent from; a second send comes from this composer.
+    let source = queued.as_ref().map_or_else(|| Some(RequestSourceKind::Desktop.into()), |row| row.source.clone());
     let to_composer = queue::returns_to_composer(agent.as_deref(), &provider);
     let (host, parent) = (host.clone(), pane.to_string());
     let back = Arc::new(Mutex::new(Some((queued, text.clone(), files.clone()))));
@@ -587,7 +589,18 @@ pub fn run_in_new_worktree(
             let failed_back = failed_back.clone();
             Box::pin(async move { failed_back(mighty_run::strings::get("delegation.human.error.startFailed")) })
         });
-        let answer = app.start_human_child(&parent, &text, files, plan_first, failed, agent.as_deref(), false).await;
+        let answer = app
+            .start_human_child_with(
+                &parent,
+                &text,
+                files,
+                plan_first,
+                failed,
+                agent.as_deref(),
+                false,
+                mighty_delegation::app::HumanChildExtras { source, ..Default::default() },
+            )
+            .await;
         let reason = match answer {
             HumanChildStart::Refused(reason) => Some(text::reason(reason, &host.locale)),
             HumanChildStart::Failed(message) => Some(message),
@@ -627,9 +640,12 @@ fn run_after_no_worktree(host: &Arc<Host>, id: &str, text: String, files: Vec<Ru
         let _ = crate::composer::slash_note(&mut view, id, &host.locale.get_with("delegation.human.queued", &[("reason", reason)]));
         let Ok(ui) = panes::ui(&mut view, id) else { return };
         let plan = queue::background::queued_override(ui.view.launches_in_plan_mode);
-        if let Err(error) = ui.queue.add(&text, files, plan, false, false, &host.locale) {
-            view.error = Some(error.to_string());
-            return;
+        match ui.queue.add(&text, files, plan, false, false, &host.locale).map(|item| item.id.clone()) {
+            Ok(item) => ui.queue.sent_from(&item, Some(RequestSourceKind::Desktop.into())),
+            Err(error) => {
+                view.error = Some(error.to_string());
+                return;
+            }
         }
         ui.dirty = true;
         // The run ended meanwhile: it is the next request now.

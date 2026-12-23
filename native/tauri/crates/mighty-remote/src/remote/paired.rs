@@ -140,7 +140,7 @@ impl RequestHandler for DesktopRouter {
             let Some(sharing) = sharing else {
                 return error_reply(503, &mighty_run::strings::get("remote.relay.error.notSharing"));
             };
-            sharing.serve_relay(&device.client_id, &method, &path, body.as_ref().map(|raw| raw.get().as_bytes())).await
+            sharing.serve_relay((&device.client_id, &device.name), &method, &path, body.as_ref().map(|raw| raw.get().as_bytes())).await
         })
     }
 }

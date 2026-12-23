@@ -140,6 +140,7 @@ fn web_composer_state_cs566_a_running_pane_queues_and_offers_a_worktree() {
     let (mut pane, ws, runtime, levels) = (pane("claude", "running"), workspace(), claude_runtime(), efforts());
     pane.resume_id = Some("resume-1".into());
     let queued = QueuedComposerInput {
+        source: None,
         id: "q-1".into(),
         text: "queued 1".into(),
         attachments: vec![],
@@ -300,6 +301,7 @@ fn a_running_pane_offers_the_busy_send_choices_and_runs_now_with_the_chosen_agen
 fn a_menu_only_pane_has_no_worktree_button_but_offers_the_other_agents() {
     let (pane, ws, runtime, levels) = (pane("claude", "running"), workspace(), claude_runtime(), efforts());
     let queued = QueuedComposerInput {
+        source: None,
         id: "q-1".into(),
         text: "queued".into(),
         attachments: vec![],
@@ -842,6 +844,7 @@ fn the_composer_state_has_the_pages_field_names() {
     let types = page_source("composer/types.ts");
     let (pane, ws, runtime, levels) = (pane("claude", "running"), workspace(), claude_runtime(), efforts());
     let queued = QueuedComposerInput {
+        source: None,
         id: "q".into(),
         text: "t".into(),
         attachments: vec![],

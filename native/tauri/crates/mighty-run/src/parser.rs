@@ -907,6 +907,7 @@ impl OutputParser {
             activity: None,
             images: Some(refs.into_iter().map(Some).collect()),
             phase: None,
+            source: None,
         };
         if self.hooks.graph_images.as_ref().is_some_and(|graph| graph(&entry, tool_id, parent_tool_id)) {
             return;

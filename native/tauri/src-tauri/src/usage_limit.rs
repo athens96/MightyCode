@@ -145,6 +145,12 @@ fn now_epoch() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// MC-523: where the pane's newest request was sent from, which going on with it elsewhere keeps.
+fn asked_from(host: &Host, id: &str) -> Option<mighty_core::model::RequestSource> {
+    let view = host.view();
+    view.snapshot.session(id)?.logs().iter().rev().find(|entry| entry.kind() == "user")?.source.clone()
+}
+
 /// Marks a newly queued item as non-human (`phone::control_send`) so `composer::drain_queue` knows not to treat it as human-initiated.
 pub(crate) fn mark_control_queued(queue_item_id: &str) {
     let mut s = state();
@@ -729,7 +735,8 @@ async fn continue_agent_pane(host: &Arc<Host>, orig_id: &str, active: ActiveRequ
     }
 
     host.schedule();
-    if let Err(error) = crate::composer::start_run(host, &new_id, orig_prompt, attachments, None, false, None).await {
+    let source = asked_from(host, orig_id);
+    if let Err(error) = crate::composer::start_run(host, &new_id, orig_prompt, attachments, None, false, None, source).await {
         host.log.line(&format!("usage-limit continuation start failed: {error}"));
         clear_pane(&new_id);
         let new_id_owned = new_id.clone();
@@ -904,7 +911,8 @@ async fn continue_standalone_bot(
     }
 
     host.schedule();
-    if let Err(error) = crate::composer::start_run(host, pane_id, prompt, attachments, None, false, None).await {
+    let source = asked_from(host, pane_id);
+    if let Err(error) = crate::composer::start_run(host, pane_id, prompt, attachments, None, false, None, source).await {
         host.log.line(&format!("usage-limit bot fallback retry failed: {error}"));
         let _ = take_inline_handoff(pane_id);
         report_aborted();

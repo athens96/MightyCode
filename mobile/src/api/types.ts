@@ -1160,6 +1160,14 @@ export interface LogEntry {
   timestamp: string;
   provider?: string;
   activity?: LogActivity;
+  /** MC-523: where a request was sent from; absent on an older host and for a request kept from before it. */
+  source?: RequestSource;
+}
+
+/** MC-523: what sent a request (`desktop`, `phone`, `web`, …) and its device's name. */
+export interface RequestSource {
+  kind: string;
+  name?: string;
 }
 
 export interface PermissionField {
@@ -1527,6 +1535,8 @@ export interface MobileMightyRun {
   id: string;
   /** What was asked; shown as a one-line preview. */
   input: string;
+  /** MC-523: where the request was sent from; absent on an older host. */
+  source?: RequestSource;
   /** The style's own name for the request; for a notice run, its heading ("백그라운드 작업 완료 · lint"), absent from older hosts. */
   title?: string;
   status: string;

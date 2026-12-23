@@ -21,6 +21,7 @@ const PANE: &str = "33333333-3333-4333-8333-333333333333";
 
 fn entry(n: usize) -> LogEntry {
     LogEntry {
+        source: None,
         id: Some(format!("e{n:05}")),
         kind: Some(if n.is_multiple_of(7) { "user" } else { "assistant" }.into()),
         // About 1.5 KB each: 400 of them make a body file of about 600 KB (the measured panes were 2.8 and 5.3 MB, the rest of it

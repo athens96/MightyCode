@@ -143,6 +143,14 @@ export interface LogEntry {
   images?: AgentImageRef[];
   /** MC-326: absent for every other agent, and for a Codex model that does not say. */
   phase?: MessagePhase;
+  /** MC-523: where a request was sent from; absent for a reply and for a request kept from before it. */
+  source?: RequestSource;
+}
+
+/** MC-523: what sent a request (`desktop`, `phone`, `web`, …) and its device's name. */
+export interface RequestSource {
+  kind: string;
+  name?: string;
 }
 
 export interface AgentRunTiming {
@@ -259,6 +267,7 @@ export interface MightyGraphAgent {
 export interface MightyGraphRun {
   id: string;
   input: string;
+  source?: RequestSource;
   status: string;
   rootEntries: LogEntry[];
   agents: MightyGraphAgent[];

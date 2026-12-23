@@ -12,7 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use indexmap::IndexMap;
 use mighty_core::graph::{GraphBlockSize, GraphResponseRecord, MightyGraphAgent, MightyGraphRun};
 use mighty_core::locale::Locale;
-use mighty_core::model::{PlanRecord, RunSession};
+use mighty_core::model::{PlanRecord, RequestSource, RunSession};
 use mighty_core::model_label::ModelOption;
 use mighty_core::shell::Tone;
 use serde_json::Value;
@@ -446,6 +446,7 @@ pub fn project(pane: &RunSession, state: &mut MightyPane, sources: &Sources, loc
             block.title = graph_request_title(&runs[i], ordinals[i], pane.provider(), sources, locale);
         }
         let notice = index.is_some_and(|i| runs[i].is_notice());
+        let source = index.and_then(|i| runs[i].source.as_ref()).map(RequestSource::to_value);
         if block.kind == layout::EXECUTION_KIND {
             let status = block.record_id.as_deref().map_or_else(|| "starting".to_string(), |key| sources.dashboard.block_status(key));
             block = execution_block(block, &status, sources.animations);
@@ -480,6 +481,7 @@ pub fn project(pane: &RunSession, state: &mut MightyPane, sources: &Sources, loc
                 output_tail: held.filter(|a| a.is_task()).and_then(|a| output_tail(tails.get(a.id()).map(Vec::as_slice))),
                 notice_reply: held.and_then(|a| a.notice_reply.clone()).filter(|r| !r.is_empty()),
                 notice: notice.then_some(true),
+                source,
                 awaiting: block.awaiting.map(|awaiting| WebMightyAwaiting {
                     tasks: awaiting
                         .tasks
@@ -517,6 +519,7 @@ pub fn project(pane: &RunSession, state: &mut MightyPane, sources: &Sources, loc
         copies.insert(
             node.id.clone(),
             WebMightyBlock {
+                source: None,
                 kind: node.kind.clone(),
                 title: own.step.as_ref().map_or_else(String::new, |s| s.title.clone()),
                 state: own.step.as_ref().map_or_else(String::new, |s| s.state_word.clone()),

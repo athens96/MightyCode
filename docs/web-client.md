@@ -59,6 +59,8 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 | 응답 | POST sessions/{id}/permission, answers, plan | 응답 · requestId, runId, allow 또는 answers 또는 decision과 feedback | `{ok:true}` | 403 앱 전용, 409 처리됨 |
 | 접수 | GET requests/{actionId} | 원래 기기·대상·권한 재검사 | `{state:"accepted",status:202,runId:"r"}` | 404 미확인, 409 입력 충돌 |
 
+대화의 항목(`entries[]`)과 흐름의 실행(`graphRuns[]`)에는 요청을 보낸 곳 `source: {kind, name?}`가 올 수 있다 (MC-523). `kind`는 `desktop`·`phone`·`web`·`computer`·`cli`·`messenger`·`bot`·`automation`·`loop`·`agent`이고 `name`은 기기나 봇의 이름(한 줄, 64자까지)이다. 웹 요청의 값은 앱이 허용한 브라우저의 이름으로 정하며, 요청 본문에 `source`를 넣으면 400이다. 기기 ID, 주소, 계정은 담지 않는다. 0.8.11 이전 요청에는 없다. 웹은 모르는 값을 표시하지 않는다.
+
 목록·직접 조회·알림·대상 재검사에 같은 범위를 적용한다. 기기별 해제는 그 연결만, 웹 전체 끄기는 모든 웹 연결과 발급한 등록 정보를 무효화한다. 응답이나 승인에 쓰이는 ID를 이름으로 대체하지 않는다. OS 권한과 로그인은 해당 컴퓨터에서 처리한다.
 
 ## 연결 진단

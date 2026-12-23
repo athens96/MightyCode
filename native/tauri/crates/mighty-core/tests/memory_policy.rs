@@ -43,6 +43,7 @@ fn root_path(suffix: &str) -> String {
 
 fn log_entry(id: &str, kind: &str, text: &str, minute: u32) -> LogEntry {
     LogEntry {
+        source: None,
         id: Some(id.into()),
         kind: Some(kind.into()),
         text: Some(text.into()),

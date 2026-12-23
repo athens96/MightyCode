@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import type { MobilePermission, MobileSessionDetail } from '../../mobile/src/api/types'
 import { session } from './protocol'
-const entry = z.object({ id: z.string(), kind: z.string(), text: z.string(), timestamp: z.string() })
+// MC-523: a request's source; a shape this page does not know is left out, never an error.
+const source = z.object({ kind: z.string(), name: z.string().optional() }).optional().catch(undefined)
+const entry = z.object({ id: z.string(), kind: z.string(), text: z.string(), timestamp: z.string(), source })
 const question = z.object({
   header: z.string(),
   question: z.string(),

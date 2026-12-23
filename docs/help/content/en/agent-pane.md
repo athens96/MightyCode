@@ -16,6 +16,8 @@ An {{kbd:Enter}} pressed while an input method is still composing (Korean, for e
 
 On the editor's first line, {{kbd:↑}} brings back the request you sent just before in this pane, and each further press goes one request further back. On its last line, {{kbd:↓}} goes to the next, more recent request, and past the newest the words you were typing come back as they were. Editing a recalled request makes it the words you are typing.
 
+A request you sent shows where it came from beside its time: {{ui:transcript.source.desktop}}, {{ui:transcript.source.phone}}, {{ui:transcript.source.web}}, {{ui:transcript.source.computer}}, {{ui:transcript.source.cli}}, {{ui:transcript.source.messenger}}, {{ui:transcript.source.bot}}, {{ui:transcript.source.automation}}, {{ui:transcript.source.loop}} or {{ui:transcript.source.agent}}, with the device's name when it is known (for example "Phone · Galaxy"). The request block in the Mighty flow, the phone and the web show the same. It is saved with the conversation, so it is still there when you open the app again. Requests sent before 0.8.11 do not show it.
+
 ![[composer]]
 
 ### Keep asking while it runs {#queue}

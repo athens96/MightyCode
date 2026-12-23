@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 use mighty_core::graph::{GraphAgentFigures, GraphAgentIdentity, GraphResponseRecord, GraphTokenUsage, MightyGraphAgent, MightyGraphRun};
 use mighty_core::locale::Locale;
-use mighty_core::model::{AgentActivity, LogEntry};
+use mighty_core::model::{AgentActivity, LogEntry, RequestSource};
 use mighty_core::{normalize, time, wire};
 use serde_json::Value;
 
@@ -189,6 +189,8 @@ pub struct ExecutionGraphTracker {
     main_id: String,
     provider: String,
     configured_model: Option<String>,
+    /// MC-523: where the request was sent from.
+    source: Option<RequestSource>,
     locale: Locale,
     emit: Emit,
     // Codex
@@ -269,6 +271,11 @@ pub struct ExecutionGraphTracker {
 }
 
 impl ExecutionGraphTracker {
+    /// MC-523: where the request was sent from, which its run carries.
+    pub fn sent_from(&mut self, source: Option<RequestSource>) {
+        self.source = source;
+    }
+
     /// `new ExecutionGraphTracker(runID, input, provider, configuredModel, emit, configuredEffort, configuredAdvisor)`
     /// (ExecutionGraphTracker.cs:226): the request's main block goes out at once, titled by the agent's own name.
     #[allow(clippy::too_many_arguments)]
@@ -288,6 +295,7 @@ impl ExecutionGraphTracker {
             main_id: main_id.clone(),
             provider: provider.into(),
             configured_model: configured_model.map(Into::into),
+            source: None,
             locale,
             emit,
             codex_agents: HashMap::new(),
@@ -888,6 +896,7 @@ impl ExecutionGraphTracker {
             configured_effort: self.configured_effort.clone(),
             configured_advisor: self.configured_advisor.clone(),
             advisor: main.advisor.clone(),
+            source: self.source.clone().filter(|_| !notice),
             ..MightyGraphRun::default()
         };
         let mut agents = vec![];

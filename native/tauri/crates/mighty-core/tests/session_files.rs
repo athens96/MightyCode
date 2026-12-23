@@ -435,3 +435,47 @@ fn a_missing_body_file_recovers_from_backup_and_closing_removes_backup_too() {
     assert!(p3_primary.exists(), "save after lazy .bak recovery re-creates primary body file");
     fs::remove_dir_all(lazy_dir).unwrap();
 }
+
+/// MC-523: where a request was sent from is kept with the conversation and its run; an unknown source never keeps a pane from loading.
+#[test]
+fn where_a_request_was_sent_from_survives_a_restart() {
+    use mighty_core::graph::MightyGraphRun;
+    use mighty_core::model::{RequestSource, RequestSourceKind};
+    let dir = temp_dir("sent-from");
+    fs::write(dir.join(store::STATE_FILE), one_file()).unwrap();
+    let (mut store, snapshot) = loaded(&dir);
+    let mut next = with_log(&snapshot, P1, "u1", "asked from the phone");
+    let phone = Some(RequestSource::named(RequestSourceKind::Phone, "Galaxy"));
+    let mut pane = (*next.sessions()[0]).clone();
+    let mut logs = pane.logs().to_vec();
+    let asked = logs.last_mut().unwrap();
+    (asked.kind, asked.source) = (Some("user".into()), phone.clone());
+    pane.logs = Some(logs);
+    pane.graph_runs = Some(vec![MightyGraphRun {
+        id: Some("r1".into()),
+        input: Some("asked from the phone".into()),
+        status: Some("completed".into()),
+        agents: Some(vec![]),
+        root_entries: Some(vec![]),
+        result_entries: Some(vec![]),
+        source: phone.clone(),
+        ..MightyGraphRun::default()
+    }]);
+    next.sessions_mut()[0] = Arc::new(pane);
+    store.save(&next).unwrap();
+    drop(store);
+
+    let (store, read) = loaded(&dir);
+    let pane = read.session(P1).unwrap();
+    assert_eq!(pane.logs().iter().map(|l| l.source.clone()).collect::<Vec<_>>(), [None, None, phone.clone()]);
+    assert_eq!(pane.graph_runs()[0].source, phone);
+    drop(store);
+
+    let file = dir.join(store::SESSIONS_DIR).join(store::body_file_name(P1));
+    let newer = fs::read_to_string(&file).unwrap().replace(r#""kind":"phone""#, r#""kind":"watch""#);
+    assert!(newer.contains("watch"), "the source is in the saved body");
+    fs::write(&file, newer).unwrap();
+    let (_store, read) = loaded(&dir);
+    let pane = read.session(P1).unwrap();
+    assert_eq!((pane.logs().len(), pane.logs()[2].source.clone()), (3, None), "a kind a newer build wrote is left out");
+}

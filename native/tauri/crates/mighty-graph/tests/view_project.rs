@@ -10,7 +10,7 @@ use std::sync::Arc;
 use common::{agent, ko, repo};
 use indexmap::IndexMap;
 use mighty_core::graph::{GraphBlockSize, MightyGraphAgent, MightyGraphRun, WORK_SUFFIX, node_id};
-use mighty_core::model::{LogEntry, RunSession};
+use mighty_core::model::{LogEntry, RequestSource, RequestSourceKind, RunSession};
 use mighty_graph::flow::copy;
 use mighty_graph::images::AgentImageLocation;
 use mighty_graph::result_files::ResultFile;
@@ -113,6 +113,7 @@ fn some(text: &str) -> Option<String> {
 
 fn full_block() -> WebMightyBlock {
     WebMightyBlock {
+        source: Some(json!({"kind": "phone", "name": "Galaxy"})),
         kind: "result".into(),
         title: "t".into(),
         state: "s".into(),
@@ -466,7 +467,8 @@ fn a_pane_projects_as_the_diagram_draws_it() {
     let ko = ko();
     let mut world = World::new();
     let older = vec![run("old", "completed", Some("earlier"), vec![])];
-    let request = run("r", "completed", Some("Started."), vec![agent("fg", None, "completed", None), task("t", "running")]);
+    let mut request = run("r", "completed", Some("Started."), vec![agent("fg", None, "completed", None), task("t", "running")]);
+    request.source = Some(RequestSource::named(RequestSourceKind::Phone, "Galaxy"));
     world.tails.insert("t".into(), (1..=8).map(|i| i.to_string()).collect());
     world.executions = vec![("r".into(), "live".into())];
     let pane = pane("claude", vec![request], "idle");
@@ -495,6 +497,9 @@ fn a_pane_projects_as_the_diagram_draws_it() {
     let request_block = &made.blocks[&node_id("r", "request")];
     assert_eq!(request_block.title, "요청 2 · Claude", "the request's title counts the older one");
     assert_eq!(request_block.provider.as_deref(), Some("claude"), "its provider's mark");
+    assert_eq!(request_block.source, Some(json!({"kind": "phone", "name": "Galaxy"})), "where it was sent from");
+    assert_eq!(made.blocks[&node_id("old", "request")].source, None, "an older request says none");
+    assert_eq!(made.blocks[&node_id("r", "result")].source, None, "only the request's block says so");
     assert!(
         !request_block.from_record && made.blocks[&node_id("old", "request")].from_record,
         "only the older request is read from the record"

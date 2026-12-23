@@ -575,6 +575,7 @@ async fn start(host: &Arc<Host>, args: &Value) -> Value {
         let Some(app) = app.as_ref() else { break };
         let placeholder = placeholders[index].clone();
         let extras = HumanChildExtras {
+            source: Some(mighty_core::model::RequestSourceKind::Desktop.into()),
             base_commit: Some(base.clone()),
             prepare: Some(prepare_child(host, &pane_id, &group, row, port_count)),
             compare_group: Some(group.clone()),
@@ -745,7 +746,18 @@ async fn start_member(
         if host.closing() || host.view().snapshot.session(&child).is_none() {
             return;
         }
-        let failure = match crate::composer::start_run(&host, &child, &request, files, None, false, None).await {
+        let failure = match crate::composer::start_run(
+            &host,
+            &child,
+            &request,
+            files,
+            None,
+            false,
+            None,
+            Some(mighty_core::model::RequestSourceKind::Desktop.into()),
+        )
+        .await
+        {
             Ok(Some(_)) => None,
             Ok(None) => Some(host.locale.get("remote.error.startFailed")),
             Err(error) => Some(error),

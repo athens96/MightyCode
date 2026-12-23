@@ -204,7 +204,7 @@ async fn memory_changes_and_push_roundtrip_scope_isolation_sanitization_and_rela
 
     // 5. Paired Computer Relay (`serve_relay`) carries `/v2/memory/changes` and `/v2/memory/push` when relay switch is enabled!
     fixture.host.set_relay(true);
-    let relay_reply = fixture.host.serve_relay("paired-mac", "GET", &format!("{CHANGES_PATH}?since=0"), None).await;
+    let relay_reply = fixture.host.serve_relay(("paired-mac", "Paired Mac"), "GET", &format!("{CHANGES_PATH}?since=0"), None).await;
     assert_eq!(relay_reply.status, 200);
     let relay_changes: MemoryChangesWire = serde_json::from_str(&relay_reply.body).unwrap();
     assert_eq!(relay_changes.entries.len(), 2, "db-pooling + deploy-notes returned over paired relay");

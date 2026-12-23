@@ -10,7 +10,7 @@
 use serde_json::Value;
 
 use crate::json::{self, JsonOut, Obj, R, Wire};
-use crate::model::{LogEntry, write_nullable_list, write_nullable_strings};
+use crate::model::{LogEntry, RequestSource, write_nullable_list, write_nullable_strings};
 
 /// `GraphBlockPreferences.SplitLayout`.
 pub const SPLIT_LAYOUT: i32 = 1;
@@ -51,6 +51,8 @@ pub struct MightyGraphRun {
     /// What the run's folder held as the request started and as each of its steps, turns and the run itself ended
     /// ([`RunCheckpoint`]): git snapshots the app takes itself, so every agent's changes are seen, however it made them.
     pub checkpoints: Option<Vec<RunCheckpoint>>,
+    /// MC-523: where the request was sent from, as its transcript entry has it; None for a notice run and for older requests.
+    pub source: Option<RequestSource>,
     /// `[JsonIgnore] ShownFanOut`: the background blocks `MightyGraphRun.Shown` took out of `agents`, with the blocks under them, which
     /// the flow diagram alone still draws. Never read or written.
     pub shown_fan_out: Option<Vec<MightyGraphAgent>>,
@@ -142,6 +144,7 @@ impl Wire for MightyGraphRun {
             steps_aside: json::strict_list(o.get("stepsAside"), "flow step")?,
             // A damaged checkpoint is left out; it never keeps the run from loading.
             checkpoints: json::skipping_list(o.get("checkpoints"))?.filter(|list: &Vec<RunCheckpoint>| !list.is_empty()),
+            source: RequestSource::from_json(o.get("source")),
             shown_fan_out: None,
             shown_flow_order: None,
             shown_background_waiting: None,
@@ -193,6 +196,10 @@ impl MightyGraphRun {
         }
         out.prop_strings("stepsCarried", self.steps_carried.as_ref());
         out.prop_list("checkpoints", self.checkpoints.as_ref());
+        if let Some(source) = &self.source {
+            out.name("source");
+            source.write(out);
+        }
         out.end_object();
     }
 

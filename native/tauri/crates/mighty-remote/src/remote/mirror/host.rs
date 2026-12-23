@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use mighty_core::attachment::RunAttachment;
+use mighty_core::model::{RequestSource, RequestSourceKind};
 use mighty_core::wire;
 use mighty_platform::BoxFuture;
 use mighty_run::model::StartRunRequest;
@@ -70,8 +71,14 @@ pub trait MirrorHost: Send + Sync {
     fn detail(&self, session_id: String, workspace_ids: HashSet<String>) -> BoxFuture<'_, Option<MirrorPane>>;
     /// `PaneInfoAsync`: which workspace an agent pane of this app is in; None when there is no such agent pane.
     fn pane_info(&self, session_id: String) -> BoxFuture<'_, Option<MirrorPaneInfo>>;
-    /// `SubmitAsync`: a request into the host pane, as the phone's send: `started`, `steered` or `queued`.
-    fn submit(&self, session_id: String, text: String, attachments: Vec<RunAttachment>) -> BoxFuture<'_, Result<String, Refusal>>;
+    /// `SubmitAsync`: a request into the host pane, as the phone's send: `started`, `steered` or `queued`. `source`: the computer.
+    fn submit(
+        &self,
+        session_id: String,
+        text: String,
+        attachments: Vec<RunAttachment>,
+        source: RequestSource,
+    ) -> BoxFuture<'_, Result<String, Refusal>>;
     fn stop(&self, session_id: String) -> BoxFuture<'_, Result<(), Refusal>>;
     fn permission(
         &self,
@@ -552,8 +559,9 @@ impl RemoteHost {
                 // MC-492: the same send sent again (its answer lost on the way) is answered, never run twice.
                 let words = crate::send_once::with_files(&submit.text, &attachments);
                 let (sending, target, answered) = (host.clone(), format!("pane:{id}"), send_id.clone());
+                let source = RequestSource::named(RequestSourceKind::Computer, request.from.as_deref().unwrap_or_default());
                 let send = async move {
-                    let outcome = sending.submit(id, submit.text, attachments).await.map_err(conflict)?;
+                    let outcome = sending.submit(id, submit.text, attachments, source).await.map_err(conflict)?;
                     let wire = WireMirrorOutcome { protocol: remote_protocol::VERSION, outcome, send_id: answered, repeat: false };
                     Ok(wire.to_value())
                 };

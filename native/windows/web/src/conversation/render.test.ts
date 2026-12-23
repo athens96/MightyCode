@@ -27,6 +27,11 @@ describe('Entry', () => {
     expect(render(byId('u'))).toContain('data-entry-kind="user"');
   });
 
+  it('says on a request where it was sent from, and nothing on an older one', () => {
+    expect(render({ ...byId('u'), source: { kind: 'phone', name: '<b>Galaxy' } })).toMatch(/class="user-from"[^>]*>transcript\.source\.phone · &lt;b&gt;Galaxy</);
+    expect(render(byId('u'))).not.toContain('user-from');
+  });
+
   it('draws a reply as a card with Markdown: heading, table, task list, quote and code', () => {
     const html = render(byId('a'));
     expect(html).toContain('data-entry-kind="assistant"');

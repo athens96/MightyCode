@@ -19,7 +19,7 @@ use mighty_composer::pending::SubmitReceipt;
 use mighty_composer::queue::{self, QueueRunNowPath};
 use mighty_composer::slash::{self, SlashCommandAction};
 use mighty_core::attachment::RunAttachment;
-use mighty_core::model::{LogEntry, RunSession, RunSettings};
+use mighty_core::model::{LogEntry, RequestSource, RequestSourceKind, RunSession, RunSettings};
 use mighty_core::{time, wire};
 use mighty_remote::remote::mirror::desk::QueueAction;
 use mighty_run::model::{RunEvent, RunStartReceipt, StartRunRequest};
@@ -106,6 +106,7 @@ fn with_menu_inputs<T>(host: &Host, view: &View, pane: &RunSession, read: impl F
 
 /// C# `StartFromComposer`: the pane's request with `text` and `files` through the run service. Ok(Some(entry id, graph run id)) when
 /// it started, Ok(None) when it was stopped before it started. `continuation`: a queued Antigravity card's rules and card.
+#[allow(clippy::too_many_arguments, reason = "C# StartFromComposer's arguments and where it was sent from")]
 pub(crate) async fn start_run(
     host: &Arc<Host>,
     id: &str,
@@ -114,9 +115,10 @@ pub(crate) async fn start_run(
     permission_override: Option<String>,
     queued: bool,
     continuation: Option<(mighty_run::antigravity::AllowGrant, mighty_run::antigravity::PermissionRequest)>,
+    source: Option<RequestSource>,
 ) -> Result<Option<(Option<String>, Option<String>)>, String> {
     let origin = if queued { Origin::Queue } else { Origin::Direct };
-    start_from(host, id, text, files, permission_override, origin, continuation).await
+    start_from(host, id, text, files, permission_override, origin, continuation, source).await
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +130,7 @@ enum Origin<'a> {
     Jarvis(&'a jarvis::Target, u64),
 }
 
+#[allow(clippy::too_many_arguments, reason = "start_run's arguments and the origin")]
 async fn start_from(
     host: &Arc<Host>,
     id: &str,
@@ -136,6 +139,7 @@ async fn start_from(
     permission_override: Option<String>,
     origin: Origin<'_>,
     continuation: Option<(mighty_run::antigravity::AllowGrant, mighty_run::antigravity::PermissionRequest)>,
+    source: Option<RequestSource>,
 ) -> Result<Option<(Option<String>, Option<String>)>, String> {
     let engine = host.engine()?;
     let receipt = Arc::new(Mutex::new(RunStartReceipt::default()));
@@ -160,6 +164,7 @@ async fn start_from(
         request.permission_mode_override = permission_override.clone();
         request.receipt = Some(receipt.clone());
         request.handoff_prefix = inline_handoff;
+        request.source = source;
         if let Some((grant, card)) = continuation {
             request.antigravity_grant = Some(grant);
             request.antigravity_card = Some(card);
@@ -347,7 +352,8 @@ async fn submit(host: &Arc<Host>, id: &str, second: bool, origin: Origin<'_>) ->
             }
             let override_mode = queue::background::queued_override(ui.view.launches_in_plan_mode);
             let consumed: HashSet<String> = files.iter().map(|f| f.id.clone()).collect();
-            ui.queue.add(&text, files, override_mode, false, false, &host.locale).map_err(|e| e.to_string())?;
+            let item = ui.queue.add(&text, files, override_mode, false, false, &host.locale).map_err(|e| e.to_string())?.id.clone();
+            ui.queue.sent_from(&item, Some(RequestSourceKind::Desktop.into()));
             ui.view.attachments.retain(|a| !consumed.contains(&a.id));
             ui.view.draft.clear();
             ui.dirty = true;
@@ -397,6 +403,7 @@ async fn finish_submit(
     origin: Origin<'_>,
 ) -> Result<SubmitReceipt, String> {
     let from_editor = !matches!(origin, Origin::Jarvis(..));
+    let here = Some(RequestSource::from(RequestSourceKind::Desktop));
     // The model list as the CLI has it now comes first: the request takes the pane's model and effort after it (models.rs).
     crate::models::prepare(host, id).await;
     let moot = {
@@ -408,11 +415,15 @@ async fn finish_submit(
         None
     } else if let Origin::Computer(target, _) = origin {
         // This form never expands a slash command, starts a style, or queues the request.
-        Some(if target.still_ready(host, submission) { start_from(host, id, &typed, vec![], None, origin, None).await } else { Ok(None) })
+        Some(if target.still_ready(host, submission) {
+            start_from(host, id, &typed, vec![], None, origin, None, here).await
+        } else {
+            Ok(None)
+        })
     } else {
         Some(match crate::styles::prepare_submission(host, id, &typed, !files.is_empty()).await {
             Ok(_) if matches!(origin, Origin::Jarvis(target, _) if !target.still_ready(host, submission)) => Ok(None),
-            Ok(text) => start_from(host, id, &text, files.clone(), None, origin, None).await,
+            Ok(text) => start_from(host, id, &text, files.clone(), None, origin, None, here).await,
             Err(error) => Err(error),
         })
     };
@@ -621,7 +632,17 @@ fn drain_selected(host: Arc<Host>, id: String, selected: Option<String>) {
                     crate::usage_limit::note_run_origin(&id, &text, is_human);
                     // MC-440: the item that starts, so its run is the record's whose item it is (a person's of the same words is not).
                     crate::automation::fire::queue_item_starting(&id, Some(&next.id));
-                    start_run(&host, &id, &text, next.attachments.clone(), next.permission_mode_override.clone(), true, continuation).await
+                    start_run(
+                        &host,
+                        &id,
+                        &text,
+                        next.attachments.clone(),
+                        next.permission_mode_override.clone(),
+                        true,
+                        continuation,
+                        next.source.clone(),
+                    )
+                    .await
                 }
                 Err(error) => Err(error),
             };
@@ -1313,7 +1334,7 @@ pub fn register(methods: &mut Registry) {
                 let row = host.view().panes.get(&id).and_then(|u| u.queue.items().iter().find(|q| q.id == item).cloned());
                 if let Some(row) = row
                     && row.attachments.is_empty()
-                    && host.engine()?.service.try_steer(&id, &row.text)
+                    && host.engine()?.service.try_steer(&id, &row.text, row.source.clone())
                     && let Some(ui) = host.view().panes.get_mut(&id)
                 {
                     crate::send_dedupe::item_began(&id, &row.id);

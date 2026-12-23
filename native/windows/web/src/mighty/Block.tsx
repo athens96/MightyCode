@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../icons/Icon';
 import { providerLabel } from '../conversation/format';
+import { requestSourceLabel } from '../conversation/requestSource';
 import { useServices } from '../app/context';
 import { Entry } from '../conversation/Entry';
 import { HeightCache, estimateHeight, followsAfterScroll, layout, visibleRange, type ScrollPlace } from '../conversation/virtual';
@@ -451,6 +452,7 @@ export const Block = memo(function Block(props: BlockProps) {
   const showsPill = !extra.pending && !!copy?.state && status !== '' && kind !== 'result';
   const buttons = (resizable && !extra.fitted ? 1 : 0) + (props.foldable ? 1 : 0);
   const fit = role ? headerFit(w, copy?.title ?? '', showsPill ? copy?.state ?? null : null, copy?.capsule ?? null, buttons, role) : null;
+  const from = kind === 'request' ? requestSourceLabel(copy?.source, t) : undefined;
   // A result's header menu: 여기서 갈라내기 once its request settled, and its request's 감사 기록 (MC-54) to open or copy as Markdown.
   const resultRun = kind === 'result' ? runOf(id) : null;
   const headMenu = !resultRun ? [] : [
@@ -492,6 +494,8 @@ export const Block = memo(function Block(props: BlockProps) {
           </span>
         )}
         {role && <span className="flow-head-spacer" />}
+        {/* MC-523: where the request was sent from. It gives way before the title and the controls in a narrow block. */}
+        {from && <span className="mighty-from" data-testid={'mighty-from-' + id} title={t('transcript.source.sentFrom', { source: from })}>{from}</span>}
         <span className="mighty-controls">
           {/* A sent request: nothing while it is new, then 전송 중 by the pending rule, its failure at once (MightyStatusMark). */}
           {extra.pending ? <Pending state={extra.pending} /> : <Indicator kind={copy?.indicator ?? 'none'} />}

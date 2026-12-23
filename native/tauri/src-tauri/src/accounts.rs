@@ -827,6 +827,7 @@ pub(crate) async fn start_again(
             request.model = "default".into();
         }
         request.provider = provider.clone();
+        request.source = retry.request.source.clone();
         request.settings = pane.settings.clone();
         request.resume_id = pane.resume_id.clone();
         request.attachments = retry.request.attachments.clone();

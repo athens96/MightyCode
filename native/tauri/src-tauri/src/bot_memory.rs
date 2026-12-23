@@ -362,7 +362,9 @@ fn start_flush(host: &Host, pane: &str, why: FlushWhy) {
     host.log.line(&format!("bot memory: asking {pane} to save what it learned ({why:?})"));
     let pane = pane.to_string();
     tauri::async_runtime::spawn(async move {
-        if let Err((_, words)) = crate::phone::control_send(&host, &pane, &flush_prompt(why)).await {
+        if let Err((_, words)) =
+            crate::phone::control_send(&host, &pane, &flush_prompt(why), mighty_core::model::RequestSourceKind::Bot.into()).await
+        {
             host.log.line(&format!("bot memory: the save did not start ({words})"));
             let reset_after = lock(&FLUSHING).remove(&pane).is_some_and(|f| f.reset_after);
             if reset_after {

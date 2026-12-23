@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use mighty_core::graph::{GRAPH_PROVIDERS, MightyGraphRun};
-use mighty_core::model::{AppSnapshot, PlanRecord, RunSession, Workspace};
+use mighty_core::model::{AppSnapshot, PlanRecord, RequestSource, RunSession, Workspace};
 use mighty_core::normalize;
 use mighty_core::time::DateTimeOffset;
 use mighty_core::wire;
@@ -1029,7 +1029,7 @@ impl RunService {
                 history.push_str(&attachments::summary(request.attachment_list()));
             }
             let named = (request.kind == "claude").then_some(request.provider.as_str());
-            let asked = RunEvent::log(&request.session_id, "user", &history, named);
+            let asked = RunEvent::log(&request.session_id, "user", &history, named).sent_from(request.source.clone());
             // A pane worktree's agent is told once, with its first request that is no slash command, where it works and that it commits
             // its work (C# `PaneWorktreeNote`). The transcript keeps the request as sent; only the CLI gets the note.
             if !remote
@@ -1542,13 +1542,13 @@ impl RunService {
     }
 
     /// `TrySteerAsync`: a notice handed to the pane's running local Claude turn, recorded as the user's line.
-    pub fn try_steer(&self, session_id: &str, text: &str) -> bool {
+    pub fn try_steer(&self, session_id: &str, text: &str, source: Option<RequestSource>) -> bool {
         if self.mirror_of(session_id).is_some() || self.remote_pane(session_id) || !self.manager.try_steer(session_id, text) {
             return false;
         }
         let provider =
             lock(&self.shared.state).snapshot.session(session_id).and_then(|s| s.provider.clone()).unwrap_or_else(|| "claude".to_string());
-        self.shared.receive(RunEvent::log(session_id, "user", text, Some(provider.as_str())));
+        self.shared.receive(RunEvent::log(session_id, "user", text, Some(provider.as_str())).sent_from(source));
         true
     }
 

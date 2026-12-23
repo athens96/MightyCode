@@ -791,11 +791,17 @@ impl RemoteHost {
         Ok(reply(200, &serde_json::json!({ "key": key })))
     }
 
-    /// A paired computer's request through the relay (`remote::paired::DesktopRouter`; `device` its client id, for the rate limit):
+    /// A paired computer's request through the relay (`remote::paired::DesktopRouter`; `device` its client id, for the rate limit, and `name` its own):
     /// sharing on with the relay switch, the same rates as a Tailscale peer's, then `GET /v2/info` and the mirror's routes exactly as over
     /// Tailscale (the shared workspaces only, the full-access switch, the Windows Codex and Antigravity rule), a pane's detail fitted
     /// under one relay frame. The runs are not carried (404): their polls outgrow a frame. Its answer as the relay carries it.
-    pub async fn serve_relay(&self, device: &str, method: &str, path: &str, body: Option<&[u8]>) -> crate::relay::connection::MobileReply {
+    pub async fn serve_relay(
+        &self,
+        (device, name): (&str, &str),
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> crate::relay::connection::MobileReply {
         let host = self.clone();
         let request = HttpRequest {
             method: method.to_string(),
@@ -807,6 +813,7 @@ impl RemoteHost {
             },
             body: body.map(<[u8]>::to_vec).unwrap_or_default(),
             remote_address: String::new(),
+            from: Some(name.to_string()),
         };
         let device = device.to_string();
         let routed = tokio::spawn(async move {

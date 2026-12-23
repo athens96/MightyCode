@@ -84,6 +84,7 @@ async fn compare_run() {
     let extras = || {
         let prepared = prepared.clone();
         HumanChildExtras {
+            source: None,
             base_commit: Some(first.clone()),
             prepare: Some(Arc::new(move |id: String| prepared.lock().unwrap().push(id))),
             compare_group: Some("group-1".into()),

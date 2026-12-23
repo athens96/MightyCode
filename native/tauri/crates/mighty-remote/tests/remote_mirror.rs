@@ -16,8 +16,8 @@ use mighty_core::graph::MightyGraphRun;
 use mighty_core::json::Wire;
 use mighty_core::locale::Locale;
 use mighty_core::model::{
-    AgentImageRef, AgentRunTiming, AppSnapshot, LogEntry, MirrorReference, RemoteWorkspaceReference, RunSession, TodoItem, TodoProgress,
-    Workspace,
+    AgentImageRef, AgentRunTiming, AppSnapshot, LogEntry, MirrorReference, RemoteWorkspaceReference, RequestSource, RunSession, TodoItem,
+    TodoProgress, Workspace,
 };
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_core::store::Store;
@@ -771,7 +771,13 @@ impl MirrorHost for FakeMirrorHost {
         };
         Box::pin(async move { found })
     }
-    fn submit(&self, session_id: String, text: String, attachments: Vec<RunAttachment>) -> BoxFuture<'_, Result<String, Refusal>> {
+    fn submit(
+        &self,
+        session_id: String,
+        text: String,
+        attachments: Vec<RunAttachment>,
+        _: RequestSource,
+    ) -> BoxFuture<'_, Result<String, Refusal>> {
         let done = self.did(format!("submit {session_id} {text} {}", attachments.len())).map(|()| "queued".to_string());
         Box::pin(async move { done })
     }
@@ -1209,6 +1215,7 @@ async fn the_host_serves_only_shared_agent_panes() {
             .collect(),
         body: vec![],
         remote_address: "127.0.0.1".into(),
+        from: None,
     };
     assert_eq!(host::body_limit(&head("/v2/mirror/sessions/pane-1/submit"), &key, true), mighty_run::attachments::MAXIMUM_REQUEST_BYTES);
     assert_eq!(
@@ -1775,7 +1782,7 @@ async fn a_mirrored_pane_never_runs_here_without_its_mirror() {
     assert_eq!(answered.map_err(|e| e.message().to_string()), Err(unavailable.clone()), "an answer is refused");
     let planned = service.answer_plan("mirrored", "perm-2", &PlanDecision::cancel()).await;
     assert_eq!(planned.map_err(|e| e.message().to_string()), Err(unavailable), "a plan answer is refused");
-    assert!(!service.try_steer("mirrored", "note"), "no steer");
+    assert!(!service.try_steer("mirrored", "note", None), "no steer");
 }
 
 /// W9-J review L3: a list read by a poll that is no longer the connection's (the connection removed, or disconnected, while the list was

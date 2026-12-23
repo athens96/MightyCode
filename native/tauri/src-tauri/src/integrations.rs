@@ -422,7 +422,18 @@ pub fn register(methods: &mut Registry) {
 
         let mut started_run = false;
         if auto_send {
-            started_run = crate::composer::start_run(&host, &session_id, &prompt, vec![], None, false, None).await.is_ok();
+            started_run = crate::composer::start_run(
+                &host,
+                &session_id,
+                &prompt,
+                vec![],
+                None,
+                false,
+                None,
+                Some(mighty_core::model::RequestSourceKind::Desktop.into()),
+            )
+            .await
+            .is_ok();
         }
 
         Ok(json!({ "paneId": session_id, "started": started_run }))

@@ -24,6 +24,7 @@ const PANE: &str = "44444444-4444-4444-8444-444444444444";
 /// About 1.8 KB, as the measured panes' blocks are (760 KB for 400 entries, 1.7 KB a diagram block).
 fn entry(id: String, n: usize, words: usize) -> LogEntry {
     LogEntry {
+        source: None,
         id: Some(id),
         kind: Some(if n.is_multiple_of(9) { "user" } else { "assistant" }.into()),
         text: Some(format!("block {n}: {}", "lorem ipsum dolor sit amet ".repeat(words))),

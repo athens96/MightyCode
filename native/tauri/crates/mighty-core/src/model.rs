@@ -3105,6 +3105,119 @@ pub struct LogEntry {
     pub images: Option<Vec<Option<AgentImageRef>>>,
     /// MC-326: an answer's phase, as Codex labels its messages; None for every other agent and for a model that does not say.
     pub phase: Option<MessagePhase>,
+    /// MC-523: where a `user` entry was sent from; None for every other kind, for the app's own prompts and for older requests.
+    pub source: Option<RequestSource>,
+}
+
+/// MC-523: where a request was sent from. The name is what the sending device calls itself, so it is untrusted text: read through
+/// [`RequestSource::named`] alone, which keeps one short line with no control or direction characters.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RequestSource {
+    pub kind: RequestSourceKind,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RequestSourceKind {
+    /// The app's own window on the computer the pane is on.
+    Desktop,
+    Phone,
+    Web,
+    /// Another computer's Mighty Code, connected to this one.
+    Computer,
+    /// `mighty agent send` on this computer.
+    Cli,
+    Messenger,
+    /// A bot's own work, or another agent asking a bot.
+    Bot,
+    /// A schedule or a trigger.
+    Automation,
+    Loop,
+    /// The agent that delegated the work, or a child agent's report to it.
+    Agent,
+}
+
+impl RequestSourceKind {
+    pub const ALL: [RequestSourceKind; 10] = [
+        RequestSourceKind::Desktop,
+        RequestSourceKind::Phone,
+        RequestSourceKind::Web,
+        RequestSourceKind::Computer,
+        RequestSourceKind::Cli,
+        RequestSourceKind::Messenger,
+        RequestSourceKind::Bot,
+        RequestSourceKind::Automation,
+        RequestSourceKind::Loop,
+        RequestSourceKind::Agent,
+    ];
+
+    /// The name the saved transcript, the page, the phone and the web use.
+    pub fn name(self) -> &'static str {
+        match self {
+            RequestSourceKind::Desktop => "desktop",
+            RequestSourceKind::Phone => "phone",
+            RequestSourceKind::Web => "web",
+            RequestSourceKind::Computer => "computer",
+            RequestSourceKind::Cli => "cli",
+            RequestSourceKind::Messenger => "messenger",
+            RequestSourceKind::Bot => "bot",
+            RequestSourceKind::Automation => "automation",
+            RequestSourceKind::Loop => "loop",
+            RequestSourceKind::Agent => "agent",
+        }
+    }
+
+    /// None for a kind this build does not know.
+    pub fn parse(name: &str) -> Option<RequestSourceKind> {
+        RequestSourceKind::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+impl From<RequestSourceKind> for RequestSource {
+    fn from(kind: RequestSourceKind) -> RequestSource {
+        RequestSource { kind, name: None }
+    }
+}
+
+impl RequestSource {
+    /// How many characters of a device's name are kept.
+    pub const MAXIMUM_NAME: usize = 64;
+
+    pub fn named(kind: RequestSourceKind, name: &str) -> RequestSource {
+        // Format characters could hide or reorder what the name says: zero-width and bidi marks, tags, the soft hyphen.
+        let hidden = |c: char| {
+            matches!(c as u32, 0xAD | 0x61C | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB
+                | 0xE0000..=0xE007F)
+        };
+        let line: String =
+            name.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control() && !hidden(*c)).collect();
+        let short: String =
+            line.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars().take(Self::MAXIMUM_NAME).collect();
+        let short = short.trim_end();
+        RequestSource { kind, name: (!short.is_empty()).then(|| short.to_string()) }
+    }
+
+    /// None for anything that is no source this build knows: it never keeps an entry from loading.
+    pub fn from_json(value: Option<&Value>) -> Option<RequestSource> {
+        let value = value?;
+        let kind = RequestSourceKind::parse(value.get("kind")?.as_str()?)?;
+        Some(RequestSource::named(kind, value.get("name").and_then(Value::as_str).unwrap_or("")))
+    }
+
+    pub fn write(&self, out: &mut JsonOut) {
+        out.begin_object();
+        out.prop_str("kind", Some(self.kind.name()));
+        out.prop_str("name", self.name.as_deref());
+        out.end_object();
+    }
+
+    /// `{kind, name?}`, as [`RequestSource::write`] writes it.
+    pub fn to_value(&self) -> Value {
+        match &self.name {
+            Some(name) => serde_json::json!({ "kind": self.kind.name(), "name": name }),
+            None => serde_json::json!({ "kind": self.kind.name() }),
+        }
+    }
 }
 
 /// MC-326: what a Codex message is (Codex's `MessagePhase`): commentary on the way, part of the answer, or the final answer.
@@ -3170,6 +3283,7 @@ impl Wire for LogEntry {
             },
             images: json::list(o.get("images"), AgentImageRef::read)?,
             phase: json::text(value, "phase").and_then(MessagePhase::parse),
+            source: RequestSource::from_json(o.get("source")),
         })
     }
 
@@ -3186,6 +3300,10 @@ impl Wire for LogEntry {
             write_nullable_list(out, images);
         }
         out.prop_str("phase", self.phase.map(MessagePhase::name));
+        if let Some(source) = &self.source {
+            out.name("source");
+            source.write(out);
+        }
         out.end_object();
     }
 }
@@ -3201,6 +3319,7 @@ impl LogEntry {
             activity: None,
             images: None,
             phase: None,
+            source: None,
         }
     }
     pub fn id(&self) -> &str {
@@ -3892,6 +4011,34 @@ mod tests {
             assert_eq!(MessagePhase::parse(name), Some(phase));
             assert_eq!(MessagePhase::parse(phase.name()), Some(phase));
         }
+    }
+
+    /// MC-523: a request keeps where it was sent from; an entry without one, or of a kind this build does not know, reads as None.
+    #[test]
+    fn a_log_entrys_source_is_kept_and_an_unknown_one_is_dropped() {
+        let sent = |source| LogEntry { source, ..LogEntry::new("a".into(), "user", "x".into(), "t".into(), None) };
+        for kind in RequestSourceKind::ALL {
+            let entry = sent(Some(RequestSource::named(kind, "Pixel 9")));
+            let value: Value = serde_json::from_str(&entry.to_json()).unwrap();
+            assert_eq!(value["source"], serde_json::json!({"kind": kind.name(), "name": "Pixel 9"}));
+            assert_eq!(LogEntry::read(&value).unwrap(), entry);
+        }
+        assert!(!sent(None).to_json().contains("source"), "no source, no field");
+        let bare = sent(Some(RequestSourceKind::Desktop.into())).to_json();
+        assert!(bare.contains(r#""source":{"kind":"desktop"}"#), "{bare}");
+        for odd in [serde_json::json!({"kind": "fridge"}), serde_json::json!("phone"), serde_json::json!({"name": "x"}), Value::Null] {
+            let value = serde_json::json!({"id": "a", "kind": "user", "text": "x", "timestamp": "t", "source": odd});
+            assert_eq!(LogEntry::read(&value).unwrap().source, None);
+        }
+    }
+
+    /// MC-523: a device names itself, so its name is one short visible line.
+    #[test]
+    fn a_sources_name_is_one_short_visible_line() {
+        let name = |raw: &str| RequestSource::named(RequestSourceKind::Phone, raw).name;
+        assert_eq!(name("  My\n\tphone \u{202e}\u{200b}x\u{7} ").as_deref(), Some("My phone x"));
+        assert_eq!(name(" \u{200b}\n"), None);
+        assert_eq!(name(&"가".repeat(200)).unwrap().chars().count(), RequestSource::MAXIMUM_NAME);
     }
 
     /// MC-326: the final answer is the answer over commentary before and after it; without phases the last message still is.

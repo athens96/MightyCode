@@ -24,7 +24,7 @@ use mighty_composer::pending::SubmitReceipt;
 use mighty_composer::queue::{self, QueueRunNowPath};
 use mighty_core::app_update_view;
 use mighty_core::attachment::RunAttachment;
-use mighty_core::model::{AppSnapshot, PlanRecord, RunSession, RunSettings, Workspace};
+use mighty_core::model::{AppSnapshot, PlanRecord, RequestSource, RunSession, RunSettings, Workspace};
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_core::{time, wire};
 use mighty_delegation::delivery::{DelegationDeliveryItem, DelegationRelease};
@@ -515,29 +515,45 @@ fn hash_of(write: impl FnOnce(&mut DefaultHasher)) -> i32 {
 /// MC-9: `mighty agent send` (the local control API): the phone's own send — a busy pane queues it, the pane's style and "send to"
 /// choice apply, an idle pane starts through delegation's send — for a local agent pane. Its outcome (`started`, `queued`) or the
 /// refusal's status and words.
-pub(crate) async fn control_send(host: &Arc<Host>, id: &str, text: &str) -> Result<String, (u16, String)> {
-    send_control(host, id, text, Origin::Control).await.map(|receipt| receipt.outcome)
+pub(crate) async fn control_send(host: &Arc<Host>, id: &str, text: &str, source: RequestSource) -> Result<String, (u16, String)> {
+    send_control(host, id, text, Origin::Control, source).await.map(|receipt| receipt.outcome)
 }
 
 /// MC-440: [`control_send`], with the queue item a `queued` request became, so what took it can take out that one alone.
-pub(crate) async fn control_send_item(host: &Arc<Host>, id: &str, text: &str) -> Result<(String, Option<String>), (u16, String)> {
-    send_control(host, id, text, Origin::Control).await.map(|receipt| (receipt.outcome, receipt.queue_item))
+pub(crate) async fn control_send_item(
+    host: &Arc<Host>,
+    id: &str,
+    text: &str,
+    source: RequestSource,
+) -> Result<(String, Option<String>), (u16, String)> {
+    send_control(host, id, text, Origin::Control, source).await.map(|receipt| (receipt.outcome, receipt.queue_item))
 }
 
 /// MC-444: [`control_send`]'s whole receipt: the user entry it started as, or the queue item it waits as, so what asked reads the
 /// answer to its own request.
-pub(crate) async fn control_send_receipt(host: &Arc<Host>, id: &str, text: &str) -> Result<SubmitReceipt, (u16, String)> {
-    send_control(host, id, text, Origin::Control).await
+pub(crate) async fn control_send_receipt(
+    host: &Arc<Host>,
+    id: &str,
+    text: &str,
+    source: RequestSource,
+) -> Result<SubmitReceipt, (u16, String)> {
+    send_control(host, id, text, Origin::Control, source).await
 }
 
 /// A thread or messenger watches the exact task it started. Never let a queued task
 /// run later without that watcher, or wrap it for a different recipient.
-pub(crate) async fn directed_send(host: &Arc<Host>, id: &str, text: &str) -> Result<String, (u16, String)> {
-    send_control(host, id, text, Origin::Directed).await.map(|receipt| receipt.outcome)
+pub(crate) async fn directed_send(host: &Arc<Host>, id: &str, text: &str, source: RequestSource) -> Result<String, (u16, String)> {
+    send_control(host, id, text, Origin::Directed, source).await.map(|receipt| receipt.outcome)
 }
 
-pub(crate) async fn fresh_loop_send(host: &Arc<Host>, id: &str, text: &str, submission: u64) -> Result<String, (u16, String)> {
-    send_control(host, id, text, Origin::FreshLoop(submission)).await.map(|receipt| receipt.outcome)
+pub(crate) async fn fresh_loop_send(
+    host: &Arc<Host>,
+    id: &str,
+    text: &str,
+    submission: u64,
+    source: RequestSource,
+) -> Result<String, (u16, String)> {
+    send_control(host, id, text, Origin::FreshLoop(submission), source).await.map(|receipt| receipt.outcome)
 }
 
 #[derive(Clone, Copy)]
@@ -548,7 +564,13 @@ enum Origin {
     FreshLoop(u64),
 }
 
-async fn send_control(host: &Arc<Host>, id: &str, text: &str, origin: Origin) -> Result<SubmitReceipt, (u16, String)> {
+async fn send_control(
+    host: &Arc<Host>,
+    id: &str,
+    text: &str,
+    origin: Origin,
+    source: RequestSource,
+) -> Result<SubmitReceipt, (u16, String)> {
     let refusal = |error: MobileError| match error {
         MobileError::Request { status, message, .. } => (status, message),
         MobileError::Invalid => (400, "Invalid request.".into()),
@@ -557,7 +579,7 @@ async fn send_control(host: &Arc<Host>, id: &str, text: &str, origin: Origin) ->
         MobileError::Failed(message) => (500, message),
     };
     mobile_pane(host, id).map_err(refusal)?;
-    submit_with_origin(host, id, text, vec![], false, None, origin).await.map_err(refusal)
+    submit_with_origin(host, id, text, vec![], false, None, origin, Some(source)).await.map_err(refusal)
 }
 
 /// MC-9: `mighty agent new`: a new agent pane of `provider` in the local workspace `workspace_id`, as the phone's `create` makes one
@@ -644,8 +666,9 @@ async fn submit(
     files: Vec<RunAttachment>,
     prepared: bool,
     queue_id: Option<&str>,
+    source: Option<RequestSource>,
 ) -> Result<SubmitReceipt, MobileError> {
-    submit_with_origin(host, id, text, files, prepared, queue_id, Origin::Human).await
+    submit_with_origin(host, id, text, files, prepared, queue_id, Origin::Human, source).await
 }
 
 /// MC-444: the sends the phone made lately, by pane and send id, with what each was answered.
@@ -679,9 +702,10 @@ async fn submit_once(
     text: &str,
     files: Vec<RunAttachment>,
     send_id: Option<&str>,
+    source: Option<RequestSource>,
 ) -> Result<SubmitReceipt, MobileError> {
     use crate::send_dedupe::Claim;
-    let Some(send_id) = send_id else { return submit(host, id, text, files, false, None).await };
+    let Some(send_id) = send_id else { return submit(host, id, text, files, false, None, source).await };
     let claim = lock(&SENDS).claim(id, send_id, send_fingerprint(text, &files), std::time::Instant::now());
     match claim {
         Claim::Repeat(answer) => answer.map(|r| r.repeated()),
@@ -698,7 +722,7 @@ async fn submit_once(
                 }
             }
             let mut dropped = Abandon(id, send_id, true);
-            let answer = submit(host, id, text, files, false, None).await.map(|r| r.for_send(Some(send_id)));
+            let answer = submit(host, id, text, files, false, None, source).await.map(|r| r.for_send(Some(send_id)));
             dropped.2 = false;
             lock(&SENDS).finish(id, send_id, answer.clone(), answer.is_ok(), std::time::Instant::now());
             answer
@@ -706,6 +730,7 @@ async fn submit_once(
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "submit's arguments and the origin")]
 async fn submit_with_origin(
     host: &Arc<Host>,
     id: &str,
@@ -714,6 +739,7 @@ async fn submit_with_origin(
     prepared: bool,
     queue_id: Option<&str>,
     origin: Origin,
+    source: Option<RequestSource>,
 ) -> Result<SubmitReceipt, MobileError> {
     let human = matches!(origin, Origin::Human);
     let l = host.locale;
@@ -780,12 +806,14 @@ async fn submit_with_origin(
                 return Err(request(409, l.get("remote.error.queueFull")));
             }
             let override_mode = queue::background::queued_override(ui.view.launches_in_plan_mode);
-            let added = ui.queue.add(&text, files.clone(), override_mode, prepared, false, &l).map_err(|e| request(409, e.to_string()))?;
+            let added =
+                ui.queue.add(&text, files.clone(), override_mode, prepared, false, &l).map_err(|e| request(409, e.to_string()))?.id.clone();
+            ui.queue.sent_from(&added, source.clone());
             if !human {
-                crate::usage_limit::mark_control_queued(&added.id);
+                crate::usage_limit::mark_control_queued(&added);
             }
             ui.dirty = true;
-            Decision::Queued(added.id.clone())
+            Decision::Queued(added)
         } else {
             let ui = panes::ui(&mut view, id).map_err(|_| not_found_session())?;
             ui.submission += 1;
@@ -804,7 +832,7 @@ async fn submit_with_origin(
         Decision::Start(submission) => submission,
     };
     crate::usage_limit::note_run_origin(id, &text, human);
-    let outcome = start(host, id, &text, files, prepared, queue_id, submission).await;
+    let outcome = start(host, id, &text, files, prepared, queue_id, submission, source).await;
     // Whatever came of it: a stop meanwhile moved `submission` on and left `starting` to this.
     if let Some(ui) = host.view().panes.get_mut(id) {
         ui.view.starting = false;
@@ -815,6 +843,7 @@ async fn submit_with_origin(
 }
 
 /// The start of [`submit`] once the pane is marked starting.
+#[allow(clippy::too_many_arguments, reason = "submit's arguments and the submission")]
 async fn start(
     host: &Arc<Host>,
     id: &str,
@@ -823,6 +852,7 @@ async fn start(
     prepared: bool,
     queue_id: Option<&str>,
     submission: u64,
+    source: Option<RequestSource>,
 ) -> Result<SubmitReceipt, MobileError> {
     let l = host.locale;
     // The model list as the CLI has it now comes first; the request takes the pane's model and effort after it.
@@ -857,7 +887,7 @@ async fn start(
     let card = continuation.as_ref().map(|(_, card)| card.clone());
     // MC-440: the queue's item that starts, so the run is the record's whose item it is and nobody else's.
     crate::automation::fire::queue_item_starting(id, queue_id);
-    let started = start_request(host, id, text, files, override_mode, queue_id.is_some(), continuation).await;
+    let started = start_request(host, id, text, files, override_mode, queue_id.is_some(), continuation, source).await;
     // MC-444: the user entry the queue item became, so what asked for that item reads its own answer.
     match (queue_id, &started) {
         (Some(item), Started::Now(Some(entry), _)) => crate::send_dedupe::item_started(id, item, entry),
@@ -914,6 +944,7 @@ fn revoke_queued(ui: &mut panes::PaneUi, item: &str) {
 
 /// C# `StartFromComposer` for the phone: the pane's request through delegation's send (held items first, in one run), the release it
 /// answered telling whether the run was the request's own.
+#[allow(clippy::too_many_arguments, reason = "C# StartFromComposer's arguments and where it was sent from")]
 async fn start_request(
     host: &Arc<Host>,
     id: &str,
@@ -922,6 +953,7 @@ async fn start_request(
     permission_override: Option<String>,
     queued: bool,
     continuation: Option<(mighty_run::antigravity::AllowGrant, PermissionRequest)>,
+    source: Option<RequestSource>,
 ) -> Started {
     let Ok(engine) = host.engine() else { return Started::Failed("the run engine is not ready".into()) };
     let inline_handoff = crate::usage_limit::take_inline_handoff(id);
@@ -946,6 +978,7 @@ async fn start_request(
         request.permission_mode_override = permission_override.clone();
         request.receipt = Some(receipt.clone());
         request.handoff_prefix = inline_handoff;
+        request.source = source;
         if let Some((grant, card)) = continuation {
             request.antigravity_grant = Some(grant);
             request.antigravity_card = Some(card);
@@ -1026,7 +1059,7 @@ fn steer_queued(host: &Host, id: &str, row: Option<&str>) -> bool {
         next
     };
     let Some(runs) = host.runs() else { return false };
-    if !runs.service.try_steer(id, &next.text) {
+    if !runs.service.try_steer(id, &next.text, next.source.clone()) {
         return false;
     }
     crate::send_dedupe::item_began(id, &next.id);
@@ -1070,7 +1103,7 @@ async fn run_next(host: &Arc<Host>, id: &str) -> Result<ActionAnswer, MobileErro
     }
     let next =
         host.view().panes.get(id).and_then(|u| u.queue.items().first().cloned()).ok_or_else(|| request(409, "The queue is empty."))?;
-    submit(host, id, &next.text, next.attachments.clone(), next.prepared, Some(&next.id)).await?;
+    submit(host, id, &next.text, next.attachments.clone(), next.prepared, Some(&next.id), next.source.clone()).await?;
     if let Some(ui) = host.view().panes.get_mut(id) {
         ui.queue.remove(&next.id);
         ui.forget_unqueued();
@@ -1108,7 +1141,7 @@ async fn run_queued_now(host: &Arc<Host>, id: &str, item: &str) -> Result<Action
             if let Some(ui) = host.view().panes.get_mut(id) {
                 ui.queue.move_to_front(item);
             }
-            submit(host, id, &row.text, row.attachments.clone(), row.prepared, Some(item)).await?;
+            submit(host, id, &row.text, row.attachments.clone(), row.prepared, Some(item), row.source.clone()).await?;
             if let Some(ui) = host.view().panes.get_mut(id) {
                 ui.queue.remove(item);
                 ui.forget_unqueued();
@@ -1429,7 +1462,7 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
         "submit" | "web-submit" => {
             let send_id = send_id_of(&body)?;
             let (words, files) = (text("text").unwrap_or_default(), request_.attachments.unwrap_or_default());
-            ActionAnswer::Receipt(Box::pin(submit_once(&host, &id, &words, files, send_id.as_deref())).await?)
+            ActionAnswer::Receipt(Box::pin(submit_once(&host, &id, &words, files, send_id.as_deref(), request_.source.clone())).await?)
         }
         "prompt-send" => {
             let prompt_id = text("promptId").unwrap_or_default();
@@ -1438,7 +1471,7 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
             let expanded = Box::pin(crate::saved_prompts::expand_for_pane(&host, Some(&id), Some(&prompt_id), None))
                 .await
                 .map_err(|e| request(404, e))?;
-            let receipt = Box::pin(submit_once(&host, &id, &expanded, vec![], send_id.as_deref())).await?;
+            let receipt = Box::pin(submit_once(&host, &id, &expanded, vec![], send_id.as_deref(), request_.source.clone())).await?;
             ActionAnswer::Value(json!({
                 "outcome": receipt.outcome,
                 "text": expanded,
@@ -1545,7 +1578,7 @@ async fn action(host: Arc<Host>, request_: MobileDesktopAction) -> Result<Action
             let guided = mighty::guided_request(&body, &l)?;
             let prompt =
                 Box::pin(crate::styles::phone_guided(&host, &pane, &guided)).await.map_err(|(status, message)| request(status, message))?;
-            ActionAnswer::Receipt(Box::pin(submit(&host, &id, &prompt, vec![], true, None)).await?)
+            ActionAnswer::Receipt(Box::pin(submit(&host, &id, &prompt, vec![], true, None, request_.source.clone())).await?)
         }
         // The answer to the pane's waiting terminal command, typed as its card types it; whether it was.
         "terminal-prompt" => {

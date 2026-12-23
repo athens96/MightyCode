@@ -714,7 +714,7 @@ fn only_a_keyed_run_request_gets_the_attachment_body() {
         for (name, value) in extra {
             headers.insert(name.to_string(), value.to_string());
         }
-        HttpRequest { method: "POST".into(), target: target.into(), headers, body: vec![], remote_address: peer.into() }
+        HttpRequest { method: "POST".into(), target: target.into(), headers, body: vec![], remote_address: peer.into(), from: None }
     };
     let attachments = mighty_run::attachments::MAXIMUM_REQUEST_BYTES;
     assert_eq!(

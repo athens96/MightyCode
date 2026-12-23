@@ -1,6 +1,6 @@
 // What the host pushes for a pane's Mighty view (MainWindow.WebShell.Mighty.cs): the copy is the host's (Locale, model
 // names, Core's catalogues); the frames are the page's own layout (layout.ts).
-import type { MightyGraphRun } from '../store/models';
+import type { MightyGraphRun, RequestSource } from '../store/models';
 
 /** One diagram block's copy (MightyGraphBlockModel.Blocks): no frame, no transcript. */
 export interface MightyBlockCopy {
@@ -25,6 +25,8 @@ export interface MightyBlockCopy {
   noticeReply?: string;
   /** A notice run's request block (notice.ts): titled 백그라운드 작업 완료, with the task's terminal symbol and no provider mark. */
   notice?: boolean;
+  /** MC-523: a request block's: where the request was sent from. */
+  source?: RequestSource;
   /** A result whose request awaits its background work's notices (Core MightyGraphBlock.Awaiting): the 알림 대기 block, its rows under the answer so far. */
   awaiting?: MightyAwaiting;
   /** A result that is the result so far (Core MightyGraphBlock.SoFar): its dot and title are neutral, its tone stays the request's. */

@@ -995,9 +995,9 @@ impl LoopHost for AppLoopHost {
         let host = self.host.clone();
         let pane = self.ctx.pane.clone();
         let sent = if self.fresh_context {
-            crate::phone::fresh_loop_send(&host, &pane, &prompt, self.submission).await
+            crate::phone::fresh_loop_send(&host, &pane, &prompt, self.submission, mighty_core::model::RequestSourceKind::Loop.into()).await
         } else {
-            crate::phone::control_send(&host, &pane, &prompt).await
+            crate::phone::control_send(&host, &pane, &prompt, mighty_core::model::RequestSourceKind::Loop.into()).await
         };
         if sent.is_err() {
             if let Some(live) = lock(&LIVE).get_mut(&self.id) {

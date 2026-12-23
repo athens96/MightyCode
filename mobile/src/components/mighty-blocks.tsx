@@ -22,6 +22,7 @@ import type { EndScrollable, FollowBottomProps } from '@/hooks/use-follow-bottom
 import { FOLDED_REPLY_LINES, backgroundLabel, shownTail } from '@/lib/background-output';
 import { identityLine, progressRunIndex, stillRunning } from '@/lib/flow-roles';
 import { t } from '@/lib/i18n';
+import { requestSourceLabel } from '@/lib/request-source';
 import { toneOf } from '@/lib/status-tone';
 import { runTally, timelineNode, type TimelineNode } from '@/lib/timeline';
 import {
@@ -474,6 +475,7 @@ function RunGroup({ run, ordinal, newest, workspacePath, onOpenFile, focus, copi
   const open = openChoice ?? fold.open;
   const stepsOpen = stepsChoice ?? fold.stepsOpen;
   const preview = runPreview(run.input);
+  const from = requestSourceLabel(run.source);
   const result = runResult(run);
   const openFile = useMemo(
     () => onOpenFile ? (file: MobileResultFile) => onOpenFile(file, run.id) : undefined,
@@ -511,6 +513,7 @@ function RunGroup({ run, ordinal, newest, workspacePath, onOpenFile, focus, copi
         ) : null}
         <Text style={styles.runCount}>
           {t('phone.blocks.tally', { total: tally.total, settled: tally.settled })}
+          {from ? ` · ${from}` : ''}
         </Text>
       </Pressable>
       {open ? (

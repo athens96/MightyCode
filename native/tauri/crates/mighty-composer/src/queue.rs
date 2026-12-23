@@ -239,6 +239,8 @@ pub struct QueuedComposerInput {
     pub permission_mode_override: Option<String>,
     pub prepared: bool,
     pub continuation: bool,
+    /// MC-523: where the request was sent from, kept for when it runs.
+    pub source: Option<mighty_core::model::RequestSource>,
 }
 
 /// C# `QueuedInputBuffer` (QueuedInputBuffer.cs:11): requests behind a running turn. Errors pause; an explicit stop cancels.
@@ -302,9 +304,17 @@ impl QueuedInputBuffer {
             permission_mode_override: permission_mode_override.map(str::to_string),
             prepared,
             continuation,
+            source: None,
         };
         self.items.push(item.clone());
         Ok(item)
+    }
+
+    /// MC-523: says where the queued request was sent from.
+    pub fn sent_from(&mut self, id: &str, source: Option<mighty_core::model::RequestSource>) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.source = source;
+        }
     }
 
     pub fn remove(&mut self, id: &str) -> bool {
