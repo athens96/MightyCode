@@ -1,0 +1,28 @@
+name: Web service watch
+# MC-394: looks at https://mightycode.duckdns.org from outside twice an hour: /healthz (with the age of the newest backup), the page's
+# build and the certificate's end. A failed run is the alert: GitHub mails the owner. It holds no secret and changes nothing.
+# GitHub stops schedules after 60 days without a commit, and may start one late: this is a reminder, not a pager.
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: web-watch
+  cancel-in-progress: false
+jobs:
+  watch:
+    name: Public web service
+    if: github.repository == 'athens96/MightyCode'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/web
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/web/watch.mjs
