@@ -778,7 +778,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
             </button>
           )}
           {state?.pills ? <Toolbar paneId={paneId} pills={state.pills} busy={state.busy} showUsage={showUsage} onUsageShown={usageShown} resumed={state.resumed} worktreeAgents={agents} busySend={runsWith?.agent ?? null} />
-            : state && <span className="composer-shell-title">{t('composer.shell.title')}</span>}
+            : state && state.kind !== 'claude' && <span className="composer-shell-title">{t('composer.shell.title')}</span>}
           {status && <span className="composer-readiness" role="status" data-phase={phase} title={detail ?? status}>{status}</span>}
           {state?.toggles && state.toggles.statusLine !== null && (
             <button type="button" className={'composer-toggle' + (state.toggles.statusLine ? ' on' : '')} aria-pressed={state.toggles.statusLine} title={t(state.toggles.statusLine ? 'composer.statusLine.hide' : 'composer.statusLine.show')}

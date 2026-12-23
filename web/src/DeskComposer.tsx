@@ -31,7 +31,7 @@ export function DeskComposer({ screen, data, path, shown }: Props) {
   const { text } = draft
   const large = bytes(text) > maximum
   const free = !draft.waiting && !task.busy && !large
-  const writing = { text, free, stopping: task.busy || draft.waiting }
+  const writing = { text, free, stopping: task.busy }
   const mayChange = access.execute && access.settings === true && !!settings
   const locked = lockedSettings(settings, session)
 
@@ -123,7 +123,14 @@ export function DeskComposer({ screen, data, path, shown }: Props) {
       return 'taskStopped'
     })
   }
+  // What the rows of the open menu ask for: a live update may add or drop rows under it, so a row is not looked up again by its place.
+  const opened = useRef<(SettingChange | undefined)[]>([])
   const menu = (name: string) => settingRows(data, name, mayChange, deskWords('composer.effort.label'))
+  const open = (name: string) => {
+    const { rows, asks } = menu(name)
+    opened.current = asks
+    return rows
+  }
   const answer = (method: string, args: Args): unknown => {
     switch (method) {
       case 'composerState':
@@ -136,9 +143,9 @@ export function DeskComposer({ screen, data, path, shown }: Props) {
       case 'stop':
         return stop()
       case 'composerMenu':
-        return menu(String(args.menu)).rows
+        return open(String(args.menu))
       case 'composerMenuChoose': {
-        const input = menu(String(args.menu)).asks[(args.path as number[])[0] ?? -1]
+        const input = opened.current[(args.path as number[])[0] ?? -1]
         return input && change(input)
       }
       default:

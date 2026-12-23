@@ -143,3 +143,22 @@ test('a request cut off by a disconnect stays locked after reconnecting until it
   expect(screen.getByRole('textbox')).toHaveProperty('value', '')
   expect(posts).toHaveLength(1)
 })
+
+test('a lost reply does not hold back Stop once the pane runs', async () => {
+  const { lookup, receive } = lostReply()
+  let status = 'idle'
+  const now = () => ({ ...session, status })
+  const { user, desk } = await openDesk((view, method, path, body) => {
+    if (method !== 'POST' && path === '/m1/state') return { ...fixture.state, sessions: [now(), ...fixture.state.sessions.slice(1)] }
+    if (method !== 'POST' && path === '/m1/sessions/s1') return { ...detail, revision: detail.revision + (status === 'running' ? 1 : 0), session: now() }
+    return receive(view, method, path, body)
+  })
+  await user.click(screen.getByText(session.title))
+  await user.type(await screen.findByRole('textbox'), 'do it')
+  await user.click(primary())
+  await screen.findByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))
+  await act(async () => lookup.resolve({ state: 'unknown' }))
+  status = 'running'
+  await act(() => desk.refresh())
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: deskWords('composer.stop.name') })).disabled).toBe(false)
+})

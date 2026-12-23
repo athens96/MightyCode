@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-import { afterEach, expect, test } from 'vitest'
-import { cleanup, screen, within } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { w } from '../src/i18n'
 import { Failure } from '../src/protocol'
 import { deskWords, openDesk } from './render'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 // MC-506: a browser changes a pane's model and permission mode only when the computer allows it.
 const session = { ...fixture.state.sessions[0]!, status: 'idle' }
@@ -41,7 +44,7 @@ function host(posts: { path: string; body: unknown }[], shown = detail) {
   }
 }
 
-const pill = (name: 'model' | 'permission') =>
+const pill = (name: 'model' | 'permission' | 'options') =>
   screen.getByTestId('composer').querySelector<HTMLButtonElement>(`[data-pill="${name}"]`)!
 /** Opens a pill's menu and chooses a row of it. */
 async function pick(user: Awaited<ReturnType<typeof openDesk>>['user'], name: 'model' | 'permission', label: string) {
@@ -58,6 +61,8 @@ test('without the grant the pane shows no model or permission pickers', async ()
   await screen.findByRole('textbox')
   expect(pill('model')).toBeNull()
   expect(pill('permission')).toBeNull()
+  // An agent's box is not called a shell's for want of them.
+  expect(screen.queryByText(deskWords('composer.shell.title'))).toBeNull()
 })
 
 test('a computer that says the values without the grant shows them, and they do not open', async () => {
@@ -138,4 +143,31 @@ test('a pane that started working before the view caught up says to wait, not th
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', w('settingsWhileRunning'))
   expect(screen.queryByText(w('gone'))).toBeNull()
   expect(posts).toHaveLength(1)
+})
+
+test('a row of an open menu asks for what it says after a live update moved the rows', async () => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private seen: (entries: unknown[]) => void) {}
+      observe() {
+        this.seen([{ contentRect: { width: 300 } }])
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  const posts: { path: string; body: unknown }[] = []
+  let shown: object = detail
+  const { user, desk } = await openDesk((...args) => host(posts, shown as typeof detail)(...args), grant)
+  await user.click(screen.getByText(session.title))
+  await screen.findByRole('textbox')
+  await user.click(pill('options'))
+  const row = within(await screen.findByRole('menu')).getByRole('menuitemradio', { name: /Accept edits$/ })
+  const composer = { model: 'GPT-5', permission: 'Ask first', unlocked: false, showsEffort: true, effort: 'High', showsFast: false, fast: false }
+  shown = { ...detail, revision: detail.revision + 1, composer }
+  await act(() => desk.refresh())
+  await user.click(row)
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect((posts[0]!.body as { input: unknown }).input).toEqual({ permissionMode: 'acceptEdits' })
 })
