@@ -48,6 +48,8 @@ describe('MC-526: 다음 루프 개선', () => {
   it('a saved point has nothing left to decide', () => {
     const html = card({ nextLoopPoint: { ...point, state: 'saved' } });
     expect(html).toContain('저장함');
+    // Said of a point that may be switched off or deleted since.
+    expect(html).toContain('켜 둔 동안');
     expect(html).not.toContain('loop-point-save"');
   });
 
@@ -75,17 +77,22 @@ describe('MC-526: 다음 루프 개선', () => {
       most: 3,
       comparison: { with: { loops: 2, repairs: 3, rejections: 0 }, without: { loops: 3, repairs: 10, rejections: 1 } },
     };
-    const saved = (value: LoopPointsAnswer) =>
-      render(createElement(SavedLoopPoints, { points: { answer: value, busy: false, error: null, change: () => {} } }));
+    const saved = (value: LoopPointsAnswer | null, error: string | null = null) =>
+      render(createElement(SavedLoopPoints, { points: { answer: value, busy: false, error, change: () => {} } }));
     const html = saved(answer);
     expect(html).toContain('다음 루프에 전달</span>');
-    expect(html).toContain('최신 3개에 들지 않아');
+    expect(html).toContain('고정한 것 먼저, 그다음 최신순으로 3개만');
     expect(html).toContain('꺼짐');
     expect(html).toContain('받은 루프 2개 · 루프마다 수리 1.5회, 판정 반대 0회');
     expect(html).toContain('받지 않은 루프 3개 · 루프마다 수리 3.3회, 판정 반대 0.3회');
     const one = { ...answer, comparison: { ...answer.comparison, with: { loops: 0, repairs: 0, rejections: 0 } } };
     expect(saved(one)).not.toContain('loop-points-compare');
     expect(saved({ ...answer, points: [] })).toBe('');
+    // A failed switch or delete says so and keeps the list.
+    const failed = saved(answer, 'already deleted');
+    expect(failed).toContain('role="alert">already deleted');
+    expect(failed.match(/data-testid="loop-point-saved"/g)).toHaveLength(3);
+    expect(saved(null, 'no host')).toContain('no host');
   });
 
   it('a loop says so only when it takes none of the saved points', () => {

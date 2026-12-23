@@ -76,42 +76,46 @@ function tallyWords(key: string, tally: LoopPointTally, t: Translate): string {
 export function SavedLoopPoints({ points }: { points: LoopPoints }) {
   const { t } = useServices();
   const { answer, busy, error, change } = points;
-  if (error) return <div className="loop-detail-error" role="alert">{error}</div>;
-  if (!answer || answer.points.length === 0) return null;
+  // A change that failed leaves the list as it was, to try again.
+  const failed = error && <div className="loop-detail-error" role="alert">{error}</div>;
+  if (!answer || answer.points.length === 0) return failed || null;
   const { with: given, without } = answer.comparison;
   return (
-    <details className="loop-points-block" data-testid="loop-points-saved">
-      <summary>{t('loop.ui.point.saved', { count: answer.points.length })}</summary>
-      <ul className="loop-notes-list">
-        {answer.points.map((point) => {
-          const text = sanitizeDisplayText(point.text);
-          return (
-            <li key={point.id} className="loop-note-row" data-testid="loop-point-saved">
-              <p className="loop-note-text">{text}</p>
-              <div className="loop-point-actions">
-                <label className="loop-create-lens">
-                  <input type="checkbox" role="switch" checked={point.on} disabled={busy} aria-label={t('loop.ui.point.toggle', { text })}
-                    onChange={(event) => change(point.id, event.currentTarget.checked)} />
-                  <span>{point.given ? t('loop.ui.point.given') : point.on ? t('loop.ui.point.waits', { most: answer.most }) : t('loop.ui.point.off')}</span>
-                </label>
-                <span className="spacer" />
-                <button type="button" className="loop-btn danger" disabled={busy} aria-label={t('loop.ui.point.deleteLabel', { text })}
-                  onClick={() => change(point.id)}>
-                  {t('loop.ui.point.delete')}
-                </button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-      {given.loops > 0 && without.loops > 0 && (
-        <p className="loop-create-hint" data-testid="loop-points-compare">
-          {tallyWords('loop.ui.point.compareWith', given, t)}<br />
-          {tallyWords('loop.ui.point.compareWithout', without, t)}<br />
-          {t('loop.ui.point.compareHint')}
-        </p>
-      )}
-    </details>
+    <>
+      {failed}
+      <details className="loop-points-block" data-testid="loop-points-saved">
+        <summary>{t('loop.ui.point.saved', { count: answer.points.length })}</summary>
+        <ul className="loop-notes-list">
+          {answer.points.map((point) => {
+            const text = sanitizeDisplayText(point.text);
+            return (
+              <li key={point.id} className="loop-note-row" data-testid="loop-point-saved">
+                <p className="loop-note-text">{text}</p>
+                <div className="loop-point-actions">
+                  <label className="loop-create-lens">
+                    <input type="checkbox" role="switch" checked={point.on} disabled={busy} aria-label={t('loop.ui.point.toggle', { text })}
+                      onChange={(event) => change(point.id, event.currentTarget.checked)} />
+                    <span>{point.given ? t('loop.ui.point.given') : point.on ? t('loop.ui.point.waits', { most: answer.most }) : t('loop.ui.point.off')}</span>
+                  </label>
+                  <span className="spacer" />
+                  <button type="button" className="loop-btn danger" disabled={busy} aria-label={t('loop.ui.point.deleteLabel', { text })}
+                    onClick={() => change(point.id)}>
+                    {t('loop.ui.point.delete')}
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {given.loops > 0 && without.loops > 0 && (
+          <p className="loop-create-hint" data-testid="loop-points-compare">
+            {tallyWords('loop.ui.point.compareWith', given, t)}<br />
+            {tallyWords('loop.ui.point.compareWithout', without, t)}<br />
+            {t('loop.ui.point.compareHint')}
+          </p>
+        )}
+      </details>
+    </>
   );
 }
 
