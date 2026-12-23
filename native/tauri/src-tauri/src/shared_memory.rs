@@ -252,6 +252,76 @@ pub fn resolve_workspace_slug(host: &Host, ws: &Workspace) -> String {
     direct
 }
 
+// ── MC-526: what loops teach the next loop (loop_points.rs) ──────────────────────────────────────────────────────────────
+
+/// This computer's entries of the project of `workspace` with the loop points' tag.
+pub fn loop_point_entries(host: &Host, workspace: &str) -> Vec<SharedMemoryEntry> {
+    let slug = {
+        let snapshot = current_app_snapshot(host);
+        snapshot.workspace(workspace).map(|w| resolve_workspace_slug(host, w)).unwrap_or_default()
+    };
+    with_book(host, |book| {
+        let ours = |e: &&SharedMemoryEntry| crate::loop_points::is_point(e) && e.scope.matches_project(workspace, Some(&slug));
+        book.entries.iter().filter(ours).cloned().collect()
+    })
+}
+
+/// Stores a point the person saved: a project entry, never put into panes by itself.
+pub fn save_loop_point(host: &Arc<Host>, workspace: &str, title: &str, content: &str) -> Result<SharedMemoryEntry, String> {
+    let slug = {
+        let snapshot = current_app_snapshot(host);
+        snapshot.workspace(workspace).map(|w| resolve_workspace_slug(host, w)).unwrap_or_default()
+    };
+    let input = UpsertMemoryInput {
+        id: None,
+        scope: MemoryScope::Project { workspace_id: workspace.to_string(), project_slug: slug },
+        key: format!("{}-{}", crate::loop_points::TAG, mighty_core::wire::new_id()),
+        title: title.to_string(),
+        content: content.to_string(),
+        tags: vec![crate::loop_points::TAG.to_string()],
+        auto_inject: false,
+        pinned: false,
+    };
+    let (saved, book_after) = with_book(host, |book| (book.upsert(input), book.clone()));
+    let (entry, _) = saved?;
+    persist_snapshot_if_allowed(host, &book_after)?;
+    on_local_memory_mutated(host);
+    Ok(entry)
+}
+
+/// Switches the saved point `id` on or off, or deletes it (`None`). Any other entry is refused.
+pub fn set_loop_point(host: &Arc<Host>, id: &str, on: Option<bool>) -> Result<(), String> {
+    let (done, book_after) = with_book(host, |book| (edit_loop_point(book, id, on), book.clone()));
+    if !done? {
+        return Err(host.locale.get("loop.host.error.pointGone"));
+    }
+    persist_snapshot_if_allowed(host, &book_after)?;
+    on_local_memory_mutated(host);
+    Ok(())
+}
+
+/// [`set_loop_point`]'s edit of the book; false when `id` is no saved point.
+fn edit_loop_point(book: &mut SharedMemoryBook, id: &str, on: Option<bool>) -> Result<bool, String> {
+    let Some(entry) = book.entries.iter().find(|e| e.id == id && crate::loop_points::is_point(e)).cloned() else { return Ok(false) };
+    let Some(on) = on else { return Ok(book.mark_deleted(id).is_some()) };
+    let mut tags = entry.tags;
+    tags.retain(|t| t != crate::loop_points::TAG_OFF);
+    if !on {
+        tags.push(crate::loop_points::TAG_OFF.to_string());
+    }
+    book.upsert(UpsertMemoryInput {
+        id: Some(entry.id),
+        scope: entry.scope,
+        key: entry.key,
+        title: entry.title,
+        content: entry.content,
+        tags,
+        auto_inject: entry.auto_inject,
+        pinned: entry.pinned,
+    })?;
+    Ok(true)
+}
+
 pub fn merged_entries_from_book_and_cache(
     book: &SharedMemoryBook,
     data_dir: Option<&Path>,
@@ -1241,6 +1311,26 @@ mod tests {
         };
         entry.recompute_hash();
         entry
+    }
+
+    /// MC-526: only a saved loop point is switched or deleted from the loop screens; switching keeps the rest of it.
+    #[test]
+    fn a_loop_point_is_switched_and_deleted_and_no_other_entry_is() {
+        let mut book = SharedMemoryBook::new("d", "D");
+        let mut point = entry(project("w", "o/r"));
+        (point.tags, point.auto_inject) = (vec!["loop-point".into(), "mine".into()], false);
+        let mut other = entry(project("w", "o/r"));
+        (other.id, other.key) = ("o".into(), "o".into());
+        book.entries = vec![point, other];
+        assert_eq!(edit_loop_point(&mut book, "o", Some(false)), Ok(false));
+        assert_eq!(edit_loop_point(&mut book, "o", None), Ok(false));
+        assert_eq!(edit_loop_point(&mut book, "e", Some(false)), Ok(true));
+        assert!(crate::loop_points::is_point(&book.entries[0]) && !crate::loop_points::is_on(&book.entries[0]));
+        assert_eq!(edit_loop_point(&mut book, "e", Some(true)), Ok(true));
+        assert_eq!((book.entries[0].tags.len(), book.entries[0].content.as_str(), book.entries[0].auto_inject), (2, "c", false));
+        assert_eq!(edit_loop_point(&mut book, "e", None), Ok(true));
+        assert!(book.entries[0].deleted && !book.entries[1].deleted);
+        assert_eq!(edit_loop_point(&mut book, "e", Some(true)), Ok(false), "a deleted one does not come back");
     }
 
     fn project(workspace: &str, slug: &str) -> MemoryScope {

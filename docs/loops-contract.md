@@ -68,6 +68,9 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "rubric": "- A wrong password shows an error", // MC-295: the person's rubric for the judge; absent when none or nobody judges
   "pauseReason": "judgeRejected", // why it paused itself (see States; also "usageLimit" in MC-227)
   "freshContext": true,        // MC-345: optional, omitted when off
+  "usedPoints": [{ "id": "…", "text": "when …\n→ do …" }], // MC-526: the saved points the goal request carried, as they read then
+  "nextLoopPoint": { "at": "…", "state": "proposed", "askedRounds": 4, "situation": "…", "action": "…", "agent": "codex", "costUsd": 0.02,
+    "evidence": [{ "kind": "criterion", "n": 2, "criterion": "c1", "text": "Tests", "times": 3 }] }, // MC-526 (see A point for the next loop)
   "usageLimitFallback": "auto",  // MC-227: optional ("auto" | "claude" | "codex" | "gemini"); absent when off
   "limitResetsAt": "5:00 PM",    // MC-227: sanitized quota reset hint when paused for "usageLimit"
   "cutOff": { "startedAt": "…", "runs": ["…"], "costUsd": 0.1 }, // MC-230: a turn the usage limit paused; the turn that goes on takes it over
@@ -367,9 +370,13 @@ baseline keep their status and `evidence` from it (MC-274; before, a loop that s
 |---|---|---|
 | `loopList` | `{}` | `{ "enabled": bool, "loops": LoopRecord[] }` newest first, at most 50 |
 | `loopDraft` | `{ "paneId", "goal" }` | a `LoopRecord` in `draft`: its `criteria` proposed from the workspace's approved `verify` (one `verifyConfig` criterion per command, plus the browser check), each titled in plain words (MC-130: a verify one by its name, its `command` and `cwd` copied for the detail line only — it still runs the approved config by name; the browser check 화면에 오류가 없음), or without one (MC-129) the checks the folder's projects suggest as `command` criteria with their `cwd`, titled like "Rust 테스트가 모두 통과" (tests, L2; up to six suites, so a deeper app folder is not crowded out by shallower ones, and two that would read alike get their folder after the title: MC-131) then "JS/TS 타입 검사가 통과", "… 린트 검사가 통과", "Rust 빌드가 통과" (`npm run typecheck`, `npm run lint`, `cargo check`: L1, which the sheet leaves unticked while there are tests) (`npm test` where a package.json has a real test script, `cargo test` at the top-most Cargo.toml, `go test ./...`, `pytest`; root first, then up to three levels down), and its default `limits` |
-| `loopStart` | `{ "workspaceId", "agent", "model"?, "goal", "criteria": Criterion[], "limits", "improve"?: {"lenses", "rounds"}, "judge"?: "auto"\|"off"\|agent, "freshContext"?: boolean, "usageLimitFallback"?: "off"\|"auto"\|agent }` or, in a pane, `{ "paneId", "goal", "criteria", "limits", "freshContext"?: boolean }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
+| `loopStart` | `{ "workspaceId", "agent", "model"?, "goal", "criteria": Criterion[], "limits", "improve"?: {"lenses", "rounds"}, "judge"?: "auto"\|"off"\|agent, "freshContext"?: boolean, "usePoints"?: false, "usageLimitFallback"?: "off"\|"auto"\|agent }` or, in a pane, `{ "paneId", "goal", "criteria", "limits", "freshContext"?: boolean }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
 | `loopSetUsageLimitFallback` | `{ "id", "fallback": null \| "off" \| "auto" \| "claude" \| "codex" \| "gemini" }` | MC-227: updates a running or paused local loop's usage-limit continuation target live (requires Settings › Labs switch ON when enabling) |
 | `loopAddNote` | `{ "id", "text", "from"?, "fromPaneId"? }` | v0.7.0: records a non-interrupting status note on a running or paused loop (`agentNotes`), posts a system note in the bot pane without stopping the loop, and returns `{ "loop": LoopRecord, "status": LoopStatusSummary }` |
+| `loopPoints` | `{ "workspaceId" }` | MC-526: `{ "points": [{ "id", "text", "on", "given", "updatedAt" }], "most": 3, "comparison": { "with", "without" } }`; each side of the comparison is `{ "loops", "repairs", "rejections" }` in total |
+| `loopPointSave` | `{ "id", "situation", "action" }` | the record: the point it found is saved as the person left it. Only while it is `proposed` |
+| `loopPointDrop` | `{ "id" }` | the record, its point `dropped` (its text is not kept) |
+| `loopPointSet` / `loopPointDelete` | `{ "workspaceId", "pointId", "on" }` / `{ "workspaceId", "pointId" }` | a saved point switched on or off, or deleted; answers as `loopPoints` |
 | `loopPause` | `{ "id" }` | the record |
 | `loopResume` | `{ "id" }` | the record |
 | `loopStop` | `{ "id" }` | the record |
@@ -384,6 +391,24 @@ criterion, loops are off, a limit out of range (`loop.host.error.limits`; a mist
 `loopPause` takes effect after the current turn and its checks; `loopStop` stops at once (the agent's turn that is running goes on as
 an ordinary request; a check's command that is running is ended, MC-149).  `loopResume` on a paused loop checks the folder as it is first, then repairs; pressed while the record is still
 `pausing`, it cancels the pause. A paused loop does not hold the pane: an ordinary request in it gets the usual verify.
+
+## A point for the next loop (MC-526)
+
+다음 루프 개선: what one loop taught goes to the next loop of its project, once the person says so. It is not the improvement after a pass
+(통과 후 개선), which changes the work of the same loop.
+
+- **When**: after a loop ended `passed`, or `failed` by `maxIterations` or `sameFailure`, and only when something went wrong in it: a
+  criterion failed after a turn, the judge said no, or an improvement was taken back. It is asked once per end (`askedRounds`), and never
+  again once the person saved or dropped the point. The loop's end waits for nothing.
+- **Who**: the agent that judged last, else the loop's own agent. Nobody the loop did not use gets the record. It runs read-only in an
+  empty folder for at most five minutes; what it is sent is the goal, the criteria, the failures and the saved points, secrets masked.
+- **What counts**: the answer is `NONE` or one situation, one action and the facts it rests on. The host looks every cited fact up in the
+  record; one that is not there drops the whole answer (`state: "nothing"`).
+- **Saving**: nothing is stored outside the record before `loopPointSave`. A saved point is a project entry of the shared memory with the
+  tag `loop-point` and `autoInject: false`, so no pane is given it; switched off it also has `loop-point-off`.
+- **Use**: `loopStart` puts at most three into the goal request, the pinned ones first, then the newest, as reference below the goal and
+  the criteria (`usedPoints`). `usePoints: false` leaves them out. The judge is never shown them, and they change no criterion, limit or guard.
+- **Elsewhere**: phones, web clients and connected computers get neither field.
 
 ## Merge step (MC-248)
 

@@ -96,6 +96,17 @@ Finishing takes three steps.
 
 If you do not want the result, {{ui:loop.ui.action.discard}} removes the unmerged changes together with the loop and its bot. It asks first. {{ui:loop.ui.action.forget}} keeps everything when there is unmerged work.
 
+## For the next loop {#next-loop}
+
+When a criterion failed, the judge refused or an improvement was taken back during a loop, its record is read once after it ends for one thing that would help next time. If there is one, the loop's detail shows the {{ui:loop.ui.point.title}} card: when it matters, what to do, and which entries of the record show it. An answer that cites something the record does not have is thrown away, so often no card appears.
+
+- {{ui:loop.ui.point.save}} keeps it in this project's shared memory and passes it to the next loops with their first request, as reference. Use {{ui:loop.ui.point.edit}} to change the text first.
+- {{ui:loop.ui.point.drop}} keeps none of the text.
+- One loop gets at most three: pinned ones first, then the newest. You can switch saved points off or delete them one by one in this card and when you create a loop. Turn off {{ui:loop.ui.create.usePoints}} there to give that loop none.
+- The goal, the criteria and the guard stay as they are, and the judging agent is not shown the points.
+
+The agent that judged last looks for the point, or the agent that did the work when nobody judged. It is sent the goal, the criteria, the failures and the points already saved once (values that look like secrets are masked), which uses a little of its quota. The card appears only on the computer that ran the loop.
+
 ## When the usage limit is reached {#usage-limit}
 When the bot's agent reaches its usage limit, the loop does not fail: it pauses and shows when the limit resets. If {{ui:settings.labs.usageLimitToggle}} is on in the {{ui:settings.nav.labs}} tab of Settings, you can turn on {{ui:loop.ui.fallback.toggle}} for a loop so that another signed-in agent goes on with it. This part is experimental.
 

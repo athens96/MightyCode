@@ -15,6 +15,7 @@ import { StatusGlyph } from '../shell/parts';
 import { reducesMotion } from '../theme/tokens';
 import { closeLoopDetail } from './events';
 import { LoopFinishBar } from './LoopFinish';
+import { LoopPointsCard } from './LoopPoints';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
@@ -826,6 +827,9 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               disabled={busy !== null || offers.off('loopAddNote', loop.id)}
               onError={setError}
             />
+
+            {/* MC-526: what the loop taught waits here for the person. A web client and a connected computer's loop have no such call. */}
+            {finished && !loop.remote && offers.has('loopPointSave') && <LoopPointsCard key={loop.id} loop={loop} />}
 
             <LoopMetricCards loop={loop} report={report} elapsed={elapsed} long={long} />
 

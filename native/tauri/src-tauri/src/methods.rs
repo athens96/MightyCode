@@ -267,6 +267,7 @@ pub fn registry() -> Registry {
     crate::repo_tasks::register(&mut methods);
     crate::verify::register(&mut methods);
     crate::loops::register(&mut methods);
+    crate::loop_points::register(&mut methods);
     crate::preview::register(&mut methods);
     crate::retention_gc::register(&mut methods);
     crate::agent_context::register(&mut methods);

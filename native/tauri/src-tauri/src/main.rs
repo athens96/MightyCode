@@ -78,6 +78,7 @@ mod integrations;
 mod jarvis;
 mod log_window;
 mod logfile;
+mod loop_points;
 mod loop_rounds;
 mod loops;
 #[cfg(test)]

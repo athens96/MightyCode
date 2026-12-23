@@ -277,6 +277,10 @@ export interface LoopRecord {
   agentNotes?: LoopAgentNote[];
   /** MC-141: what it does now. */
   progress?: LoopProgress | null;
+  /** MC-526: what this loop taught, waiting for the person (only on the computer the loop ran on). */
+  nextLoopPoint?: NextLoopPoint | null;
+  /** MC-526: the saved points it was given at its start, as they read then. */
+  usedPoints?: { id: string; text: string }[];
   /** MC-293: a loop of a connected computer (it runs there; this computer only watches and steers it). */
   remote?: { connectionId: string; hostName: string } | null;
   /** MC-293: the mirrored pane here of a remote loop's bot pane, when this computer shows it. */
@@ -357,6 +361,8 @@ export interface WorkspaceLoopStartArgs {
   rubric?: string;
   /** MC-345: start each turn in a new provider conversation, omitted when off. */
   freshContext?: boolean;
+  /** MC-526: false gives this loop none of the project's saved points; omitted when they go along. */
+  usePoints?: false;
   /** MC-227: usage-limit continuation target ('auto' or provider id), omitted when off. */
   usageLimitFallback?: string;
 }
@@ -373,4 +379,45 @@ export interface LoopMergeStep {
   note?: string | null;
   /** Criteria that failed when checked again after the bot's resolve. */
   failed?: string[];
+}
+
+/** MC-526: one thing that happened in a loop, which its point is based on. */
+export interface LoopPointFact {
+  kind: 'criterion' | 'judge' | 'improvement';
+  /** The turn, or the number of the judgement or improvement. */
+  n: number;
+  criterion?: string | null;
+  /** The criterion's title, the judge's reason or the improvement's point of view. */
+  text: string;
+  times: number;
+}
+
+export interface NextLoopPoint {
+  at: string;
+  state: 'nothing' | 'proposed' | 'saved' | 'dropped';
+  situation?: string;
+  action?: string;
+  evidence?: LoopPointFact[];
+  agent?: string | null;
+}
+
+/** A saved point of a project: `on` is the person's switch, `given` whether the next loop gets it (the newest `most` do). */
+export interface SavedLoopPoint {
+  id: string;
+  text: string;
+  on: boolean;
+  given: boolean;
+}
+
+export interface LoopPointTally {
+  loops: number;
+  repairs: number;
+  rejections: number;
+}
+
+/** What `loopPoints`, `loopPointSet` and `loopPointDelete` answer. */
+export interface LoopPointsAnswer {
+  points: SavedLoopPoint[];
+  most: number;
+  comparison: { with: LoopPointTally; without: LoopPointTally };
 }

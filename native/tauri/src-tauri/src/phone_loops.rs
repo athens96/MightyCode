@@ -323,6 +323,9 @@ fn shows_progress(record: &LoopRecord) -> bool {
 pub fn loop_value(record: &LoopRecord, snapshot: &AppSnapshot, progress: Option<Value>) -> Value {
     let mut value = serde_json::to_value(record).unwrap_or_else(|_| json!({}));
     if let Some(map) = value.as_object_mut() {
+        // MC-526: the points between loops are decided on the computer the loop runs on.
+        map.remove("nextLoopPoint");
+        map.remove("usedPoints");
         // MC-274: the phone says why in a sentence and what to do; the output tails stay on the desktop.
         if let Some(detail) = map.get_mut("stopDetail").and_then(Value::as_object_mut) {
             detail.remove("output");
@@ -826,6 +829,7 @@ mod tests {
         let mut failed = record("l1", "p1", "ws-1", LoopState::Failed);
         failed.stop_reason = Some(LoopStop::CriterionUnrunnable);
         failed.stop_detail = Some(StopDetail {
+            returned_round: None,
             reason: LoopStop::CriterionUnrunnable,
             phase: StopPhase::Baseline,
             iteration: None,
@@ -844,7 +848,10 @@ mod tests {
             message: None,
             output: "setup output".into(),
         });
+        failed.next_loop_point = Some(mighty_delegation::loop_points::NextLoopPoint::default());
+        failed.used_points = vec![mighty_delegation::loop_points::UsedPoint { id: "p".into(), text: "t".into() }];
         let value = loop_value(&failed, &snap, None);
+        assert!(value.get("nextLoopPoint").is_none() && value.get("usedPoints").is_none(), "MC-526: they stay on the computer");
         let detail = &value["stopDetail"];
         assert_eq!(detail["reason"], "criterionUnrunnable");
         assert_eq!(detail["criteria"][0]["said"], "sh: pytest: command not found");

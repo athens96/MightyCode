@@ -138,7 +138,7 @@ pub(crate) fn guard_path(host: &Host, id: &str) -> Option<PathBuf> {
 /// Runs `edit` over the store (read from disk the first time, a running loop read back paused) and saves it when it says so.
 /// Releases `STORE.state` before blocking atomic disk writes so status/progress readers are never stalled by disk fsync, while
 /// `StoreCell::flush` re-reads the latest revision under `STORE.write` so concurrent saves can never overwrite newer state with older bytes.
-fn with_store<T>(host: &Host, edit: impl FnOnce(&mut Store) -> (T, bool)) -> T {
+pub(crate) fn with_store<T>(host: &Host, edit: impl FnOnce(&mut Store) -> (T, bool)) -> T {
     STORE.with_state(&path(host), host.writes(), edit)
 }
 
@@ -156,7 +156,7 @@ pub fn set_enabled(host: &Arc<Host>, on: bool) {
     push(host);
 }
 
-fn find(host: &Host, id: &str) -> Option<LoopRecord> {
+pub(crate) fn find(host: &Host, id: &str) -> Option<LoopRecord> {
     with_store(host, |s| (s.loops.iter().find(|l| l.id == id).cloned(), false))
 }
 
@@ -294,7 +294,7 @@ pub(crate) fn resolve_worktree_secrets(cached: Option<&[String]>, fallback: impl
     }
 }
 
-fn ctx_worktree_secrets(ctx: &Context) -> Vec<String> {
+pub(crate) fn ctx_worktree_secrets(ctx: &Context) -> Vec<String> {
     ctx.config.config.worktree.env.values().filter(|v| !v.trim().is_empty()).cloned().collect()
 }
 
@@ -1654,7 +1654,20 @@ const PREVIOUS_FINDINGS_CHARS: usize = 3_000;
 
 /// The judge's own copy of the work, removed with it: it runs outside the worktree, so nothing it or a hook of its CLI writes is ever in
 /// the work, and what the judged agent wrote for agents to obey (instructions, hooks, servers) is not there.
-struct JudgeCopy(PathBuf);
+pub(crate) struct JudgeCopy(PathBuf);
+
+impl JudgeCopy {
+    /// MC-526: an empty folder of the same kind, for a question that needs no files.
+    pub(crate) fn empty(host: &Host) -> Option<JudgeCopy> {
+        let copy = JudgeCopy(host.data_dir.join("loop-judge").join(uuid::Uuid::new_v4().simple().to_string()));
+        std::fs::create_dir_all(&copy.0).ok()?;
+        Some(copy)
+    }
+
+    pub(crate) fn path(&self) -> String {
+        self.0.to_string_lossy().into_owned()
+    }
+}
 
 impl Drop for JudgeCopy {
     fn drop(&mut self) {
@@ -1912,12 +1925,7 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
         &crate::verify::redact_with(&crate::git_workbench::redact_secret_lines(&sources_first(&diff)), &secrets),
         JUDGE_DIFF_CHARS,
     );
-    let language = match crate::methods::chosen_language(host.view().snapshot.language_preference()) {
-        "ko" => "Korean",
-        "ja" => "Japanese",
-        "zh" => "Simplified Chinese",
-        _ => "English",
-    };
+    let language = answer_language(host);
     let mut asked = Vec::new();
     for agent in agents {
         let named = agent.clone();
@@ -1934,6 +1942,16 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
         }
     }
     judged_by(asked, unavailable(l.get("loop.host.judge.noAgent")))
+}
+
+/// The language an agent asked by the app answers in: the one the person reads.
+pub(crate) fn answer_language(host: &Host) -> &'static str {
+    match crate::methods::chosen_language(host.view().snapshot.language_preference()) {
+        "ko" => "Korean",
+        "ja" => "Japanese",
+        "zh" => "Simplified Chinese",
+        _ => "English",
+    }
 }
 
 /// Why there is no diff to judge, in words the person can act on: the loop's starting commit was recorded and cannot be compared with now
@@ -2750,6 +2768,7 @@ fn words(host: &Host) -> PromptWords {
         judge_rejected: l.get("loop.host.prompt.judgeRejected"),
         judge_no_test: l.get("loop.host.prompt.judgeNoTest"),
         final_report: l.get("loop.host.prompt.finalReport"),
+        points_header: l.get("loop.host.prompt.points"),
     }
 }
 
@@ -3030,6 +3049,10 @@ async fn start_with(
     record.fresh_context = after.fresh_context;
     record.usage_limit_fallback = after.usage_limit_fallback.filter(|_| !ctx.ssh() && host.view().snapshot.usage_limit_handoff_on());
     record.phase = loops::LoopPhase::Prepare;
+    // MC-526: what the person saved from the project's earlier loops, at most three; the page's "off" for one loop leaves them out.
+    if !after.without_points {
+        record.used_points = crate::loop_points::for_start(host, &record.workspace_id);
+    }
     save(host, &record);
     crate::pane_worktree::append_system_note(host, pane, l.get_with("loop.host.note.started", &[("title", &record.title)]));
     begin(host, ctx, record.clone(), preparation);
@@ -3044,6 +3067,8 @@ pub struct After {
     judge: Option<String>,
     rubric: Option<String>,
     usage_limit_fallback: Option<String>,
+    /// MC-526: the person left the saved points out of this loop.
+    without_points: bool,
 }
 
 /// MC-227: parses `usageLimitFallback` (`null` | `"off"` -> None, `"auto"` | supported provider -> Some(..)).
@@ -3094,7 +3119,11 @@ impl After {
             Value::Null => false,
             value => value.as_bool()?,
         };
-        Some(After { fresh_context, improve, judge, rubric, usage_limit_fallback })
+        let without_points = match &args["usePoints"] {
+            Value::Null => false,
+            value => !value.as_bool()?,
+        };
+        Some(After { fresh_context, improve, judge, rubric, usage_limit_fallback, without_points })
     }
 }
 
@@ -3391,6 +3420,7 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
     lock(&PROGRESS).remove(&record.id);
     save(host, &record);
     finished(host, &record);
+    crate::loop_points::ask_after(host, &ctx, &record);
 }
 
 /// The control of a loop whose record says `state`: one that paused waits for the person's 계속; a stop stays a stop.
@@ -3944,7 +3974,7 @@ pub async fn merge(host: &Arc<Host>, id: &str) -> Result<Value, String> {
 }
 
 /// MC-248: `edit` on the record `id`, kept and pushed. The record as it is after, when there is one.
-fn edit_record(host: &Arc<Host>, id: &str, edit: impl FnOnce(&mut LoopRecord)) -> Option<LoopRecord> {
+pub(crate) fn edit_record(host: &Arc<Host>, id: &str, edit: impl FnOnce(&mut LoopRecord)) -> Option<LoopRecord> {
     let record = with_store(host, |s| match s.loops.iter_mut().find(|r| r.id == id) {
         Some(record) => {
             edit(record);
@@ -4720,6 +4750,7 @@ mod tests {
                 "loop.host.lens.ux",
                 "loop.host.prompt.judgeRejected",
                 "loop.host.prompt.finalReport",
+                "loop.host.prompt.points",
                 "loop.host.judge.ssh",
                 "loop.host.judge.noAgent",
                 "loop.host.judge.noDiff",
@@ -4747,6 +4778,8 @@ mod tests {
         assert!(!nothing.fresh_context);
         assert!(After::read(&json!({"freshContext": true})).unwrap().fresh_context);
         assert!(After::read(&json!({"freshContext": "false"})).is_none());
+        assert!(!nothing.without_points && After::read(&json!({"usePoints": false})).unwrap().without_points);
+        assert!(After::read(&json!({"usePoints": "no"})).is_none());
         assert!(nothing.improve.is_none() && nothing.judge.is_none());
         let off = After::read(&json!({ "improve": null, "judge": "off" })).unwrap();
         assert!(off.improve.is_none() && off.judge.is_none());

@@ -969,6 +969,12 @@ pub struct LoopRecord {
     /// all its rounds is run again (다시 돌리기); each time it gets this many more. None until then: the limit is still the first one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_budget: Option<u32>,
+    /// MC-526: what was found for the next loop after this one ended, and what the person did with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_loop_point: Option<crate::loop_points::NextLoopPoint>,
+    /// MC-526: the saved points this loop's goal request carried, as they read then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_points: Vec<crate::loop_points::UsedPoint>,
 }
 
 /// MC-248: how often a conflict is resolved (and the criteria repaired after it) before the loop stops for the person.
@@ -1231,6 +1237,8 @@ impl LoopRecord {
             completed_at: None,
             merge_step: None,
             round_budget: None,
+            next_loop_point: None,
+            used_points: Vec::new(),
         }
     }
 
@@ -1271,7 +1279,11 @@ impl LoopRecord {
     /// MC-136: where a paused loop goes on: one stopped before its first turn (a restart while it was being prepared or its criteria
     /// first ran) still sends its goal; checking the folder as it is could pass a loop that never worked on it.
     pub fn resume_start(&self, words: &PromptWords) -> Start {
-        if self.iterations.is_empty() { Start::Goal(goal_prompt(&self.goal, &self.criteria, words)) } else { Start::Check }
+        if self.iterations.is_empty() {
+            Start::Goal(goal_prompt_with(&self.goal, &self.criteria, &self.used_points, words))
+        } else {
+            Start::Check
+        }
     }
 
     /// MC-456: the rounds one run of the loop gets: the limit it started with.
@@ -3191,6 +3203,8 @@ pub struct PromptWords {
     pub judge_no_test: String,
     /// MC-231: how a goal or repair turn's last answer is written: the final report shows the newest one, so it tells of the whole loop.
     pub final_report: String,
+    /// MC-526: what the points saved from earlier loops are, before them.
+    pub points_header: String,
 }
 
 /// MC-231: `prompt`, then how to write the answer the final report shows.
@@ -3204,6 +3218,11 @@ fn asking_report(mut prompt: String, words: &PromptWords) -> String {
 
 /// The goal turn: the person's goal, then the criteria the app will check and the rules.
 pub fn goal_prompt(goal: &str, criteria: &[Criterion], words: &PromptWords) -> String {
+    goal_prompt_with(goal, criteria, &[], words)
+}
+
+/// [`goal_prompt`] with the points saved from the workspace's earlier loops (MC-526), as reference after the rules.
+pub fn goal_prompt_with(goal: &str, criteria: &[Criterion], points: &[crate::loop_points::UsedPoint], words: &PromptWords) -> String {
     let mut out = goal.trim().to_string();
     out.push_str("\n\n");
     out.push_str(&words.criteria_header);
@@ -3220,6 +3239,11 @@ pub fn goal_prompt(goal: &str, criteria: &[Criterion], words: &PromptWords) -> S
     if !words.rules.is_empty() {
         out.push_str("\n\n");
         out.push_str(&words.rules);
+    }
+    let points = crate::loop_points::points_section(points, &words.points_header);
+    if !points.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&points);
     }
     asking_report(out, words)
 }

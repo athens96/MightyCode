@@ -15,6 +15,7 @@ import {
   defaultAfter, lensWords, loopJudges, loopLenses, MAXIMUM_IMPROVE_ROUNDS, removeDraftCriterion, RUBRIC_CHARS, supportsLoopUsageLimitFallback, toggleDraftCriterion, toggleLens,
   type LoopAfter, type LoopDraftForm,
 } from './model';
+import { SavedLoopPoints, useLoopPoints } from './LoopPoints';
 import { remoteLoopKey } from './remote';
 import type { LoopRecord } from './types';
 import './loops.css';
@@ -70,6 +71,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const [after, setAfter] = useState<LoopAfter>(defaultAfter);
   // MC-227: usage-limit continuation (only shown & sent when Settings › Labs switch is ON on a local workspace).
   const [freshContext, setFreshContext] = useState(false);
+  const [usePoints, setUsePoints] = useState(true);
   const [fallbackOn, setFallbackOn] = useState(false);
   const [fallbackAgent, setFallbackAgent] = useState('auto');
   const labsHandoff = useStoreSelector((state) => state.snapshot?.usageLimitHandoff === true) || wizard?.usageLimitHandoff === true;
@@ -119,6 +121,10 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
     return () => { live = false; };
     // The first choice is made once (the source pane read then); later picks are the person's.
   }, [bridge]);
+
+  // MC-526: the project's saved points; a connected computer keeps its own and gives them itself.
+  const points = useLoopPoints(remoteTarget ? '' : target?.workspaceId ?? '');
+  const hasPoints = !remoteTarget && points.answer !== null && points.answer.points.length > 0;
 
   // The criteria proposed from the chosen workspace's folder; another workspace proposes again, keeping the goal and limits.
   const workspaceId = target?.workspaceId ?? '';
@@ -180,7 +186,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
   const start = async () => {
     if (!form || busy) return;
     if (!target) return;
-    const built = buildWorkspaceLoopStartArgs(target, form, after, showUsageLimitFallback && fallbackOn ? fallbackAgent : null, freshContext);
+    const built = buildWorkspaceLoopStartArgs(target, form, after, showUsageLimitFallback && fallbackOn ? fallbackAgent : null, freshContext, !hasPoints || usePoints);
     if (!built.ok) {
       setError(t(built.errorKey));
       return;
@@ -386,6 +392,16 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
           disabled={busy} onChange={(event) => setFreshContext(event.currentTarget.checked)} />
         <span>{t('loop.ui.create.freshContext')}</span>
       </label>
+      {hasPoints && (
+        <div className="loop-create-field" data-testid="loop-create-points">
+          <label className="loop-create-lens">
+            <input type="checkbox" data-testid="loop-create-use-points" checked={usePoints}
+              disabled={busy} onChange={(event) => setUsePoints(event.currentTarget.checked)} />
+            <span>{t('loop.ui.create.usePoints')}</span>
+          </label>
+          {usePoints && <SavedLoopPoints points={points} />}
+        </div>
+      )}
       <LoopAfterFields after={after} busy={busy} onChange={setAfter} />
 
       {showUsageLimitFallback && (
