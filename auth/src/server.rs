@@ -128,7 +128,9 @@ impl App {
                         .db
                         .prepare("SELECT 1 FROM accounts LIMIT 1")?
                         .exists([])?;
-                    Ok(Reply::Json(json!({"ok":true})))
+                    // A late copy needs a person, not a restart: it changes neither ok nor the status.
+                    let backup = a.admin.backup(a.store.now());
+                    Ok(Reply::Json(json!({"ok":true,"backup":backup})))
                 })
                 .await;
         }

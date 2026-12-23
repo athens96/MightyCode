@@ -1,10 +1,13 @@
 //! Administrator membership, operator-supplied service metadata and account controls.
-use crate::store::{valid_id, Refusal, Store, DAY};
+use crate::store::{valid_id, Refusal, Store, DAY, MINUTE};
 use crate::{Error, Result};
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::HashSet, fs, path::PathBuf, time::UNIX_EPOCH};
+use std::{cell::Cell, collections::HashSet, fs, path::PathBuf, time::UNIX_EPOCH};
+
+// The timer copies the database once a day, within 15 minutes of its hour.
+const BACKUP_LATE: i64 = 26 * 60 * MINUTE;
 
 pub struct Service {
     pub started: i64,
@@ -36,7 +39,10 @@ impl Service {
             if entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            let meta = entry.metadata().ok()?;
+            // An old copy can be deleted while the folder is read.
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
             if !meta.is_file() {
                 continue;
             }
@@ -56,6 +62,7 @@ impl Service {
 pub struct Admin {
     emails: HashSet<String>,
     service: Service,
+    backup: Cell<Option<(i64, &'static str)>>,
 }
 
 impl Admin {
@@ -69,7 +76,11 @@ impl Admin {
             .map(|s| s.trim().to_lowercase())
             .filter(|s| !s.is_empty())
             .collect();
-        let instance = Self { emails, service };
+        let instance = Self {
+            emails,
+            service,
+            backup: Cell::new(None),
+        };
         // Keep an established operator on upgrade when the address uniquely identifies one subject.
         store.transaction(|| {
             for email in &instance.emails {
@@ -112,6 +123,22 @@ impl Admin {
             params![sub, email],
             |r| r.get(0),
         )?)
+    }
+    /// For the public health check: only whether the daily copies still arrive. Anyone can ask,
+    /// so the folder is read at most once a minute.
+    pub fn backup(&self, now: i64) -> &'static str {
+        if let Some((at, state)) = self.backup.get() {
+            if (at..at + MINUTE).contains(&now) {
+                return state;
+            }
+        }
+        let state = match self.service.backups() {
+            Some((Some(last), _)) if now.saturating_sub_unsigned(last) > BACKUP_LATE => "late",
+            Some((Some(_), _)) => "ok",
+            _ => "none",
+        };
+        self.backup.set(Some((now, state)));
+        state
     }
     pub fn overview(&self, store: &Store) -> Result<Value> {
         let now = store.now();
