@@ -24,6 +24,7 @@ docker() {
     'image inspect -f {{json .Config.Cmd}} mighty-auth:legacy') echo '["node","src/main.ts"]' ;;
     'image inspect -f {{json .Config.Cmd}} mighty-auth:current') echo '["/app/mighty-code-auth"]' ;;
     'image inspect -f {{.Id}} mighty-auth:current') printf 'sha256:%064d\n' 1 ;;
+    'run '*' mighty-auth:legacy grep '*) [ "$old_node" = no ] ;;
     'run '*) [ "$fail_backup" = no ] ;;
   esac
 }
@@ -48,13 +49,14 @@ class Container(unittest.TestCase):
         (self.root / "db/account.sqlite").write_text("synthetic DB")
 
     def run_kit(self, action, release="current", fail_backup=False, *, missing="", stopped=False,
-                suffix="", expect_failure=False):
+                suffix="", old_node=False, expect_failure=False):
         log = self.root.parent / "actions"
         log.write_text("")
         result = subprocess.run(
             ["bash", "-s"], input=MOCKS + RUN_RELEASE, text=True, capture_output=True, cwd=self.root.parent,
             env={"PATH": os.environ["PATH"], "HOME": str(self.root.parent), "action": action,
                  "missing": missing, "stopped": "yes" if stopped else "no", "suffix": suffix,
+                 "old_node": "yes" if old_node else "no",
                  "RELEASE": release, "fail_backup": "yes" if fail_backup else "no"},
         )
         self.assertEqual(result.returncode == 0, not (fail_backup or expect_failure), result.stdout + result.stderr)
@@ -71,6 +73,15 @@ class Container(unittest.TestCase):
             self.assertIn("sha256:" + "0" * 63 + "1 /app/mighty-code-backup", log)
             self.assertNotIn("signing.pem", log)
             self.assertNotIn("snapshot.ts", log)
+
+    def test_rollback_to_a_node_image_that_cannot_link_computers_changes_nothing(self):
+        self.run_kit("deploy")
+        log = self.run_kit("rollback", "legacy", old_node=True, expect_failure=True)
+        self.assertIn("--network none --read-only --user 1000:1000", log)
+        self.assertNotIn("mighty-code-backup", log)
+        self.assertNotIn(" up ", log)
+        # A backup under the old release ID switches nothing, so it stays possible.
+        self.assertIn("mighty-code-backup backup", self.run_kit("backup", "legacy", old_node=True))
 
     def test_backup_has_no_build_and_failed_snapshot_blocks_switch(self):
         backup = self.run_kit("backup")

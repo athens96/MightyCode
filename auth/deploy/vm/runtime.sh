@@ -84,6 +84,12 @@ remote_data_state() {
     echo existing
     return
   fi
+  # Left by a first install whose server never started: nothing but settings and the unused key may be there.
+  if [ -e "$APP_DIR/.first-install" ] && [ ! -e "$APP_DIR/auth.prev" ]; then
+    traces="$(sudo find "$APP_DIR/data" "$APP_DIR/backups" -mindepth 1 ! -path "$db" ! -path "$key" \
+      ! -path "$APP_DIR/data/google-oauth.json" ! -path "$APP_DIR/data/admins" -print -quit)" || return 1
+    if [ -z "$traces" ]; then echo new; return; fi
+  fi
   traces="$(sudo find "$APP_DIR/data" "$APP_DIR/backups" -mindepth 1 -print -quit)" || return 1
   for path in auth auth.prev web/dist web/dist.prev release release.prev node/bin/node; do
     if [ -e "$APP_DIR/$path" ]; then traces=existing; break; fi
@@ -100,16 +106,36 @@ remote_create_key() {
   echo "서명 키를 만들었습니다 (P-256, $APP_DIR/data/signing.pem, 600)"
 }
 
+# MC-510 added client and ticket to linking. A Node build from before it inserts nine unnamed values,
+# so on the wider table its /healthz is fine while every host/begin fails (MC-520).
+remote_can_link() { # $1: the auth folder of a release
+  local added
+  if [ ! -f "$1/src/main.ts" ] || grep -rqsE 'INSERT INTO linking\([^)]*client[^)]*ticket' "$1/src"; then return 0; fi
+  # The table is still the old one if only such builds have run. When it cannot be read, assume it is not.
+  added="$(sudo -u "$APP_USER" sqlite3 -readonly "$APP_DIR/data/account.sqlite" \
+    "SELECT count(*) FROM pragma_table_info('linking') WHERE name IN ('client','ticket')" 2>/dev/null)" || return 1
+  [ "$added" = 0 ]
+}
+
 remote_validate() {
   local suffix="$1" dir="$APP_DIR/auth$1" f version pair_version=""
   [ -f "web/dist$suffix/index.html" ] && [[ "$(cat "release$suffix")" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] ||
     { echo "! 빌드 또는 화면 파일이 없습니다 ($suffix)" >&2; return 1; }
-  for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer nginx-headers.conf; do
-    [ -s "$dir/units/$f" ] || { echo "! $dir/units/$f 가 없습니다" >&2; return 1; }
-  done
+  # Two Node builds of the earlier deploy script share the installed units: remote_share_units copies them.
+  if [ "$suffix" != .prev ] || [ -d "$dir/units" ] || [ ! -f "$dir/src/main.ts" ] || [ ! -f auth/src/main.ts ]; then
+    for f in "$SERVICE.service" mighty-code-backup.service mighty-code-backup.timer nginx-headers.conf; do
+      [ -s "$dir/units/$f" ] || { echo "! $dir/units/$f 가 없습니다" >&2; return 1; }
+    done
+  fi
   if [ "$suffix" = .prev ] && [ -f "$dir/src/main.ts" ]; then
     [ -x "$APP_DIR/node/bin/node" ] && [ -d "$dir/node_modules" ] ||
       { echo "! 이전 빌드의 Node 실행 파일이나 패키지가 없습니다" >&2; return 1; }
+    if ! remote_can_link "$dir"; then
+      echo "! 되돌리지 않았습니다. 지금 서비스는 그대로 돌고 있습니다." >&2
+      echo "  직전 빌드($(cat "release$suffix"))는 MC-510 이전 Node 서버라, 열이 늘어난 linking 표에 새 컴퓨터 연결을 쓰지 못합니다." >&2
+      echo "  문제를 고친 커밋이나 정상이던 Rust 커밋을 체크아웃해 scripts/deploy-web.sh 로 다시 올리세요." >&2
+      return 1
+    fi
   else
     for f in mighty-code-auth mighty-code-backup; do
       # Reject incompatible CPU or shared libraries before touching the running release.
@@ -123,6 +149,17 @@ remote_validate() {
       pair_version="$version"
     done
   fi
+}
+
+# After remote_capture_units: give a previous Node build the units it ran with, under its own build number.
+remote_share_units() {
+  local dir="auth$1"
+  if [ -d "$dir/units" ]; then return; fi
+  rm -rf "$dir/units.next"
+  cp -R auth/units "$dir/units.next"
+  sed -E "s/X-Mighty-Build \"[^\"]*\"/X-Mighty-Build \"$(cat "release$1")\"/" auth/units/nginx-headers.conf \
+    > "$dir/units.next/nginx-headers.conf"
+  mv "$dir/units.next" "$dir/units"
 }
 
 remote_activate() {
@@ -151,8 +188,15 @@ remote_swap() {
 remote_switch() {
   local suffix="$1" previous="" state
   cd "$APP_DIR" || return 1
-  state="$(remote_data_state)"
-  remote_validate "$suffix"
+  # Said outright, so that a refusal never depends on the caller's set -e.
+  state="$(remote_data_state)" || return 1
+  remote_validate "$suffix" || return 1
+  if [ "$state" = new ]; then
+    # No server has run here. Drop the files of a first install that did not start.
+    rm -rf auth web/dist release
+  else
+    rm -f .first-install
+  fi
   if [ -e auth.swap ] || [ -e web/dist.swap ] || [ -e release.swap ]; then
     echo "! 중단된 교체 작업을 먼저 점검하세요" >&2; return 1
   fi
@@ -160,10 +204,16 @@ remote_switch() {
     [ -d auth ] && [ -f web/dist/index.html ] && [ -s release ] ||
       { echo "! 현재 빌드가 불완전합니다" >&2; return 1; }
     remote_capture_units
+    remote_share_units "$suffix"
     previous=1
   fi
   if [ "$state" = new ]; then
-    remote_create_key
+    # Until the first start succeeds, a missing database is not a lost one.
+    touch .first-install
+    if ! sudo -u "$APP_USER" test -s "$APP_DIR/data/signing.pem"; then
+      sudo -u "$APP_USER" rm -f "$APP_DIR/data/signing.pem"
+      remote_create_key
+    fi
   elif [ "$suffix" = .next ]; then
     remote_backup "$APP_DIR/auth.next/mighty-code-backup"
   else
@@ -177,9 +227,15 @@ remote_switch() {
       remote_swap .prev
       sudo systemctl reset-failed "$SERVICE" || true
       remote_activate
+      if ! remote_can_link auth; then
+        echo "! 돌아온 Node 빌드는 새 컴퓨터 연결을 받지 못합니다 (MC-510 이전). 문제를 고쳐 다시 업데이트하세요." >&2
+      fi
+    elif sudo test -s "$APP_DIR/data/account.sqlite"; then
+      rm -f .first-install
     fi
     return 1
   fi
+  rm -f .first-install
   echo "release $(cat release)"
 }
 

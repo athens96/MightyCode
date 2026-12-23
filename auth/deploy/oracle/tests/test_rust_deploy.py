@@ -2,6 +2,8 @@
 import os
 from pathlib import Path
 import re
+import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -31,11 +33,19 @@ sudo() {
     *) echo "unexpected sudo $*" >&2; exit 2 ;;
   esac
 }
+sqlite3() { python3 -I "$HOME/sqlite.py" "$@"; }
 remote_create_key() { printf "key fixture" > "$APP_DIR/data/signing.pem"; }
 remote_wait() {
   [ "$(cat release)" != unhealthy ]
 }
 """
+
+
+# The two ways Node builds wrote a pending link: before MC-510 (8e570c494) and since (bfb86d0fa54b).
+UNNAMED = "'INSERT INTO linking VALUES(?,?,?,?,?,?,?,?,NULL)'"
+NAMED = """`INSERT INTO linking(codeHash,attempt,serverId,name,platform,publicKey,secretHash,expires,account,client,ticket)
+        VALUES(?,?,?,?,?,?,?,?,NULL,?,?)`"""
+LINKING = "codeHash,attempt,serverId,name,platform,publicKey,secretHash,expires,account"
 
 
 class Deploy(unittest.TestCase):
@@ -52,6 +62,13 @@ class Deploy(unittest.TestCase):
         for directory in [self.service.parent, self.headers.parent, self.key.parent,
                           self.root / "backups", self.root / "stage/web", self.root / "bins"]:
             directory.mkdir(parents=True)
+        # Stands in for the sqlite3 command, which a test machine may not have.
+        (self.root / "sqlite.py").write_text(
+            "import sqlite3, sys\n"
+            "flag, path, query = sys.argv[1:]\n"
+            "assert flag == '-readonly'\n"
+            "db = sqlite3.connect('file:' + path + '?mode=ro', uri=True)\n"
+            "for row in db.execute(query): print(*row, sep='|')\n")
         for name in ["mighty-code-auth", "mighty-code-backup"]:
             binary = self.root / "bins" / name
             binary.write_text(
@@ -65,7 +82,7 @@ esac
             )
             binary.chmod(0o755)
 
-    def legacy(self):
+    def legacy(self, insert=NAMED):
         self.key.write_text("key fixture")
         self.db.write_text("database fixture")
         (self.root / "node/bin").mkdir(parents=True)
@@ -75,6 +92,7 @@ esac
         (self.auth / "node_modules").mkdir(parents=True)
         (self.auth / "src").mkdir()
         (self.auth / "src/main.ts").write_text("server")
+        (self.auth / "src/devices.ts").write_text(insert)
         (self.root / "web/dist").mkdir(parents=True)
         (self.root / "web/dist/index.html").write_text("legacy")
         (self.root / "release").write_text("legacy")
@@ -82,6 +100,21 @@ esac
         self.backup.write_text("legacy node backup")
         self.service.with_name("mighty-code-backup.timer").write_text("legacy timer")
         self.headers.write_text("legacy headers")
+
+    def database(self, path, linking=LINKING, *, accounts=0, hosts=0, sessions=(), devices=()):
+        path.unlink(missing_ok=True)
+        db = sqlite3.connect(path)
+        db.executescript(f"""CREATE TABLE linking({linking}); CREATE TABLE accounts(id); CREATE TABLE hosts(name);
+                         CREATE TABLE sessions(revoked); CREATE TABLE devices(revoked);""")
+        for table, rows in [("accounts", ["private-id"] * accounts), ("hosts", ["private-name"] * hosts),
+                            ("sessions", sessions), ("devices", devices)]:
+            db.executemany(f"INSERT INTO {table} VALUES(?)", [(row,) for row in rows])
+        db.commit()
+        db.close()
+
+    def events(self):
+        log = self.root / "events"
+        return log.read_text() if log.exists() else ""
 
     def run_vm(self, commands, success=True):
         script = "\n".join([
@@ -182,6 +215,99 @@ esac
         self.run_vm("remote_switch .prev")
         self.check_release("rust")
         self.assertEqual(self.db.read_text(), "database fixture")
+
+    def test_rollback_refuses_a_node_build_that_cannot_write_the_wider_linking_table(self):
+        self.legacy(UNNAMED)
+        self.update("rust")
+        self.database(self.db, LINKING + ",client,ticket")
+        before = self.events()
+        backups = sorted((self.root / "backups").iterdir())
+        rollback = "\n".join([function("verify"), function("cmd_rollback"), """
+        acquire_deploy_lock() { :; }
+        remote() ( source /dev/stdin; )
+        node() { echo checking; }
+        cmd_rollback
+        """])
+        # The second database cannot be read: do not take the older build's word for it.
+        for unreadable in [False, True]:
+            if unreadable:
+                self.db.write_text("not a database")
+            result = self.run_vm(rollback, success=False)
+            self.assertIn("되돌리지 않았습니다. 지금 서비스는 그대로", result.stderr)
+            self.assertIn("직전 빌드(legacy)는 MC-510 이전 Node 서버", result.stderr)
+            self.assertNotIn("checking", result.stdout)
+            self.check_release("rust")
+            self.assertEqual((self.root / "release.prev").read_text(), "legacy")
+            self.assertEqual(self.events(), before)
+            self.assertEqual(sorted((self.root / "backups").iterdir()), backups)
+        # Before any newer server widened the table, the same build is a sound target.
+        self.database(self.db)
+        self.run_vm("remote_switch .prev")
+        self.check_release("legacy")
+
+    def test_failed_update_still_returns_to_an_older_node_build_and_warns(self):
+        self.legacy(UNNAMED)
+        self.database(self.db, LINKING + ",client,ticket")
+        result = self.run_vm("""
+        RELEASE=unhealthy
+        render "$APP_DIR/stage/kit"
+        AUTH_BIN_DIR="$APP_DIR/bins" package_auth "$APP_DIR/stage/auth"
+        echo "$RELEASE" > "$APP_DIR/stage/web/index.html"
+        remote_update
+        """, success=False)
+        self.check_release("legacy")
+        self.assertIn("새 컴퓨터 연결을 받지 못합니다", result.stderr)
+
+    def test_two_node_builds_of_the_earlier_script_can_be_exchanged(self):
+        self.legacy()
+        self.headers.write_text('add_header X-Mighty-Build "legacy" always;')
+        shutil.copytree(self.auth, self.root / "auth.prev")
+        shutil.copytree(self.root / "web/dist", self.root / "web/dist.prev")
+        (self.root / "web/dist.prev/index.html").write_text("older")
+        (self.root / "release.prev").write_text("older")
+        for release in ["older", "legacy", "older"]:
+            self.run_vm("remote_switch .prev")
+            self.assertEqual((self.root / "release").read_text(), release)
+            self.assertEqual((self.root / "web/dist/index.html").read_text(), release)
+            self.assertEqual(self.service.read_text(), "legacy node service")
+            self.assertEqual(self.headers.read_text(), f'add_header X-Mighty-Build "{release}" always;')
+        # Units of a Rust release start other programs: they are never lent to a Node build.
+        self.update("rust")
+        shutil.rmtree(self.root / "auth.prev/units")
+        self.assertIn("units", self.run_vm("remote_switch .prev", success=False).stderr)
+        self.check_release("rust")
+
+    def test_first_install_can_be_retried_until_a_server_has_started(self):
+        marker = self.root / ".first-install"
+        for _ in range(2):
+            self.update("unhealthy", success=False)
+            self.assertFalse(self.db.exists())
+            self.assertTrue(marker.exists())
+        self.key.write_text("the first key")
+        # Traces of a database are still a reason to stop.
+        for trace in ["backups/saved.sqlite", "data/account.sqlite-wal"]:
+            (self.root / trace).write_text("preserve")
+            self.update("unsafe", success=False)
+            self.assertEqual((self.root / trace).read_text(), "preserve")
+            self.assertEqual((self.root / "release").read_text().strip(), "unhealthy")
+            (self.root / trace).unlink()
+        self.update("first")
+        self.assertEqual((self.root / "release").read_text().strip(), "first")
+        self.assertEqual(self.key.read_text(), "the first key")
+        self.assertFalse((self.root / "auth.prev").exists())
+        self.assertFalse(marker.exists())
+        # From here on a missing database is a lost one.
+        self.update("unsafe", success=False)
+        self.assertEqual((self.root / "release").read_text().strip(), "first")
+
+    def test_first_install_that_made_a_database_is_an_existing_one(self):
+        self.update("badnginx", success=False)
+        self.db.write_text("created on first start")
+        self.update("badnginx", success=False)
+        self.assertFalse((self.root / ".first-install").exists())
+        self.db.unlink()
+        self.update("unsafe", success=False)
+        self.assertEqual((self.root / "release").read_text().strip(), "badnginx")
 
     def test_fresh_install_and_two_rust_releases(self):
         self.update("first")
