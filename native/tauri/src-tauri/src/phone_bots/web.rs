@@ -1,6 +1,8 @@
 //! Browser bot access is narrower than phone access. Reconstruct the allowed rows on every call.
 use super::*;
 use crate::automation::{self, Item, Job, Origin, fire::FireOutcome};
+use mighty_core::automation::records::RunRecord;
+use mighty_core::locale::Locale;
 use mighty_remote::web::Scope;
 
 struct Visible {
@@ -21,9 +23,17 @@ impl Visible {
     fn report(&self, r: &Report) -> bool {
         r.pane.as_ref() == Some(&self.bot.id) && PaneBot::key(&r.handle) == PaneBot::key(&self.bot.handle)
     }
+    /// Whether every job sent to the bot is one the browser sees.
+    fn whole(&self, all: &[Job]) -> bool {
+        all.iter().filter(|job| targets(job, &self.bot.handle)).all(|job| self.owns(&job.key))
+    }
     fn owns(&self, key: &str) -> bool {
         self.jobs.iter().any(|j| j.key == key)
     }
+}
+
+fn targets(job: &Job, handle: &str) -> bool {
+    job.action().bot().is_some_and(|bot| PaneBot::key(&bot) == PaneBot::key(handle))
 }
 
 fn visible(snapshot: &AppSnapshot, scope: &Scope, jobs: &[Job]) -> Vec<Visible> {
@@ -38,8 +48,7 @@ fn visible(snapshot: &AppSnapshot, scope: &Scope, jobs: &[Job]) -> Vec<Visible> 
             let jobs = jobs
                 .iter()
                 .filter(|job| {
-                    let target = job.action().bot();
-                    target.as_ref().is_some_and(|handle| PaneBot::key(handle) == PaneBot::key(&bot.handle))
+                    targets(job, &bot.handle)
                         && (job.workspace == workspace || snapshot.workspace(&job.workspace).is_some_and(|w| scope.allows_workspace(w)))
                 })
                 .cloned()
@@ -57,8 +66,50 @@ fn fire_time(
     times.get(&job.key).filter(|_| job.runnable() && !paused).map(|t| t.with_timezone(&chrono::Local))
 }
 
+/// MC-522: why a schedule does not run. A wrong definition's own error may quote its file, so it stays on the computer.
+fn held(l: &Locale, job: &Job, paused: bool) -> Option<String> {
+    if job.error.is_some() { None } else { automation::held_words(l, job, paused) }
+}
+
+/// MC-522: the last runs of the jobs the browser sees, as the desktop's bot home lists them: no error text (it may name a folder), no
+/// steps and no file changes; a pane only when it is the bot's own.
+fn run_rows(l: &Locale, row: &Visible, records: &[RunRecord], waiting: &HashSet<String>) -> Vec<Value> {
+    let mut runs = crate::bot_home::run_rows(l, &row.jobs, records);
+    crate::bot_home::mark_queued(&mut runs, waiting);
+    for run in &mut runs {
+        if run["pane"] != row.bot.id.as_str() {
+            run["pane"] = Value::Null;
+        }
+        if let Some(map) = run.as_object_mut() {
+            map.retain(|key, value| {
+                !value.is_null()
+                    && matches!(
+                        key.as_str(),
+                        "id" | "name"
+                            | "state"
+                            | "word"
+                            | "reason"
+                            | "at"
+                            | "costUsd"
+                            | "url"
+                            | "pane"
+                            | "times"
+                            | "queued"
+                            | "chosen"
+                            | "job"
+                    )
+            });
+        }
+    }
+    runs
+}
+
 pub(crate) fn read(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope) -> Value {
-    let shown = visible(snapshot, scope, &automation::jobs());
+    let l = host.locale;
+    let all = automation::jobs();
+    let shown = visible(snapshot, scope, &all);
+    let records = automation::recent(None, mighty_core::automation::records::MAX_RECORDS);
+    let waiting = automation::awaiting_start();
     let now = DateTimeOffset::now();
     let times = automation::next_fires();
     let paused = automation::paused();
@@ -73,8 +124,13 @@ pub(crate) fn read(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope) -> V
                 .scheduled()
                 .map(|job| {
                     let next = fire_time(job, &times, paused);
-                    json!({"key":job.key,"name":job.name(),"enabled":job.enabled(),"own":job.origin==Origin::App,
-                "next":next.map(|at|at.to_rfc3339()),"runnable":job.runnable()&&!paused&&!bot.asleep&&row.unique(job.name()).is_some()})
+                    let mut value = json!({"key":job.key,"name":job.name(),"enabled":job.enabled(),"own":job.origin==Origin::App,
+                "next":next.map(|at|at.to_rfc3339()),"runnable":job.runnable()&&!paused&&!bot.asleep&&row.unique(job.name()).is_some(),
+                "why":held(&l,job,paused),"last":automation::last_of(job).map(|r|json!({"state":r.state.name(),"at":r.fired_at}))});
+                    if let Item::Schedule(spec) = &job.item {
+                        value["what"] = json!(spec.when());
+                    }
+                    value
                 })
                 .collect::<Vec<_>>();
             let mut value = bot_value(&PhoneBot {
@@ -85,10 +141,24 @@ pub(crate) fn read(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope) -> V
                 home: None,
             });
             value["schedules"] = Value::Array(jobs);
+            // MC-522: what the desktop's bot home says of the bot itself.
+            if let Some((provider, bot)) = snapshot.session(&row.bot.id).and_then(|p| Some((p.provider().to_owned(), p.bot.clone()?))) {
+                let mode = automation::permission_of(host, &row.bot.id);
+                let preset = mighty_core::bot_risk::EasyPermission::from_mode(&provider, &mode).map(|p| l.get(p.label_key()));
+                value["agent"] = json!(mighty_run::providers::name(&provider));
+                value["permission"] = json!(preset.unwrap_or_else(|| mighty_composer::runtime::permission_label(&provider, &mode, &l)));
+                value["wide"] = json!(mighty_core::bot_risk::reach(&mode) >= 3);
+                // The day's spending counts every job of the bot, so it is told only when the browser sees them all.
+                if row.whole(&all) {
+                    value["spent"] = json!(automation::bot_spent_today(&bot.handle));
+                    value["budget"] = json!(bot.budget_per_day);
+                }
+            }
+            value["runs"] = Value::Array(run_rows(&l, row, &records, &waiting));
+            value["metrics"] = crate::bot_home::metrics(&row.jobs, &records, chrono::Utc::now());
             value
         })
         .collect();
-    let records = automation::recent(None, mighty_core::automation::records::MAX_RECORDS);
     let reports: Vec<_> =
         crate::bot_report::newest(host, usize::MAX, |handle| shown.iter().any(|b| PaneBot::key(&b.bot.handle) == PaneBot::key(handle)))
             .into_iter()

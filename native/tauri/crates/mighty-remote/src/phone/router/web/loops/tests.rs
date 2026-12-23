@@ -61,3 +61,38 @@ fn a_finished_loop_cannot_be_restarted_by_a_browser() {
         }
     }
 }
+
+/// MC-522: the browser draws the desktop's loop report from this, so it gets the report's figures and verdicts, and still no command,
+/// folder, output, rubric or host error.
+#[test]
+fn the_loop_report_carries_figures_and_verdicts_but_nothing_of_the_computer() {
+    let secret = "/Users/me/shop SECRET";
+    let mut record = json!({
+        "id":"l","workspaceId":"w","paneId":"p","title":"t","goal":"g","state":"failed","phase":"done","bot":"fixer",
+        "criteria":[{"id":"c1","text":"tests","status":"failed","check":{"kind":"command","command":secret,"cwd":secret}}],
+        "guard":{"protectedFiles":3,"testsAtStart":1,"testsNow":2,"skipsAdded":0,"flags":["testsRemoved"],"secret":secret,
+            "touched":["src/a.test.ts","/Users/me/shop SECRET","C:\\Users\\me SECRET","../SECRET","~/SECRET","\\\\host\\SECRET"]},
+        "baseline":{"at":"2026-12-01T00:00:00Z","passed":[],"failed":["c1"],"output":secret},
+        "improve":{"lenses":["security"],"rounds":1,"extra":secret},
+        "improvements":[{"round":1,"lens":"security","runId":"r","outcome":"kept","changedFiles":1,"added":2,"removed":0,"costUsd":0.1,
+            "startedAt":"2026-12-01T00:00:00Z","earlierRuns":[secret],"revertedTree":secret}],
+        "judge":"auto","rubric":secret,
+        "judgements":[
+            {"at":"a","verdict":"notMet","reason":"no tests","agent":"codex","costUsd":0.1,"extra":secret},
+            {"at":"b","verdict":"unavailable","reason":secret,"costUsd":0.0}
+        ],
+        "stopReason":"sameFailure",
+        "stopDetail":{"reason":"sameFailure","phase":"iteration","iteration":2,"command":secret,"message":secret,"output":secret,
+            "criteria":[{"id":"c1","title":"tests","command":secret,"cwd":secret,"said":secret,"output":secret}]},
+        "agentNotes":[{"id":"n","from":"dev","fromPaneId":secret,"text":"hi","at":"a"}],
+        "mergeStep":{"stage":"stuck","note":secret},"cutOff":{"runs":[secret]},"usageLimitFallback":secret,"branch":secret
+    });
+    project(&mut record);
+    assert!(!record.to_string().contains("SECRET"), "{record}");
+    assert_eq!(record["guard"]["touched"], json!(["src/a.test.ts"]));
+    assert_eq!(record["guard"]["testsNow"], 2);
+    assert_eq!(record["stopDetail"], json!({"reason":"sameFailure","phase":"iteration","iteration":2}));
+    assert_eq!(record["judgements"][0]["reason"], "no tests");
+    assert_eq!(record["judgements"][1], json!({"at":"b","verdict":"unavailable","costUsd":0.0}));
+    assert_eq!((record["bot"].as_str(), record["improvements"][0]["outcome"].as_str()), (Some("fixer"), Some("kept")));
+}

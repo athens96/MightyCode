@@ -64,40 +64,110 @@ fn visible(record: &Value, desk: &dyn PhoneDesk, scope: &Scope, snapshot: &AppSn
     }
 }
 
+/// Keeps only the named members of an object; another kind of value is left as it is.
+fn only(value: &mut Value, keys: &[&str]) {
+    if let Some(map) = value.as_object_mut() {
+        map.retain(|key, _| keys.contains(&key.as_str()));
+    }
+}
+
+/// [`only`] for each row of the list `record[key]`.
+fn only_rows(record: &mut Value, key: &str, keys: &[&str]) {
+    for row in record.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+        only(row, keys);
+    }
+}
+
+/// A path inside the project, as git names it: never the computer's own folders.
+fn inside_project(path: &Value) -> bool {
+    path.as_str().is_some_and(|p| {
+        !p.is_empty() && !p.starts_with(['/', '\\', '~']) && !p.contains(':') && !p.split(['/', '\\']).any(|part| part == "..")
+    })
+}
+
+/// What a browser is told of a loop. MC-522: what the desktop's loop report shows is here too, member by member: never a criterion's
+/// command, a folder, a command's output, the judge's rubric, a pane of another window, or the host's own words for an error.
 fn project(record: &mut Value) {
-    let Some(obj) = record.as_object_mut() else { return };
-    obj.retain(|key, _| {
-        matches!(
-            key.as_str(),
-            "id" | "workspaceId"
-                | "workspace"
-                | "paneId"
-                | "paneOpen"
-                | "title"
-                | "goal"
-                | "state"
-                | "phase"
-                | "criteria"
-                | "limits"
-                | "costUsd"
-                | "startedAt"
-                | "finishedAt"
-                | "iterations"
-                | "pausing"
-                | "pauseReason"
-                | "stopReason"
-                | "agentNotes"
-                | "progress"
-        )
-    });
-    for item in obj.get_mut("criteria").and_then(Value::as_array_mut).into_iter().flatten() {
+    only(
+        record,
+        &[
+            "id",
+            "workspaceId",
+            "workspace",
+            "paneId",
+            "paneOpen",
+            "title",
+            "goal",
+            "state",
+            "phase",
+            "criteria",
+            "limits",
+            "costUsd",
+            "startedAt",
+            "finishedAt",
+            "iterations",
+            "pausing",
+            "pauseReason",
+            "stopReason",
+            "agentNotes",
+            "progress",
+            "bot",
+            "baseCommit",
+            "baseline",
+            "requireNewTest",
+            "guard",
+            "improve",
+            "improvements",
+            "improveEnd",
+            "judge",
+            "judgements",
+            "stopDetail",
+            "mergedCommit",
+            "mergedBaseBranch",
+            "completedAt",
+            "activeMinutes",
+            "activeAt",
+            "limitResetsAt",
+        ],
+    );
+    for item in record.get_mut("criteria").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(c) = item.as_object_mut() {
             c.remove("check");
         }
     }
-    for item in obj.get_mut("agentNotes").and_then(Value::as_array_mut).into_iter().flatten() {
+    for item in record.get_mut("agentNotes").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(note) = item.as_object_mut() {
             note.remove("fromPaneId");
+        }
+    }
+    if let Some(guard) = record.get_mut("guard") {
+        only(guard, &["protectedFiles", "touched", "testsAtStart", "testsNow", "skipsAdded", "flags", "unavailable", "unavailableReason"]);
+        if let Some(touched) = guard.get_mut("touched").and_then(Value::as_array_mut) {
+            touched.retain(inside_project);
+        }
+    }
+    for (key, keys) in [
+        ("baseline", &["at", "passed", "failed"][..]),
+        ("improve", &["lenses", "rounds"]),
+        // Why it stopped, in the page's own words: the criteria, commands, output and message stay on the computer.
+        ("stopDetail", &["reason", "phase", "iteration"]),
+    ] {
+        if let Some(value) = record.get_mut(key) {
+            only(value, keys);
+        }
+    }
+    only_rows(
+        record,
+        "improvements",
+        &["round", "lens", "runId", "startedAt", "finishedAt", "outcome", "changedFiles", "added", "removed", "costUsd", "failed", "flags"],
+    );
+    only_rows(record, "judgements", &["at", "verdict", "reason", "agent", "model", "sameAgent", "costUsd"]);
+    for judgement in record.get_mut("judgements").and_then(Value::as_array_mut).into_iter().flatten() {
+        // A judge's own words; without a verdict the reason is the host's (an error, which may name a folder).
+        if !matches!(judgement["verdict"].as_str(), Some("met" | "notMet"))
+            && let Some(map) = judgement.as_object_mut()
+        {
+            map.remove("reason");
         }
     }
 }
