@@ -604,8 +604,9 @@ details[open] > summary {
 .screen > .detail {
   height: 100%;
 }
+/* Focus lands here by script when a screen opens; it is no control, and the desktop draws no frame around it. */
 .detail:focus-visible {
-  outline-offset: -3px;
+  outline: none;
 }
 .window {
   padding: 0.75rem;
