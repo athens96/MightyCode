@@ -174,6 +174,9 @@ pub struct StopDetail {
     /// The end of the command's output (`prepareFailed`), masked.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub output: String,
+    /// MC-527: `sameFailure`: the earlier turn whose failure came back after others in between (none: the last two turns failed alike).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_round: Option<u32>,
 }
 
 /// MC-274: lines kept from the end of a stopped criterion's output.
@@ -3689,7 +3692,7 @@ pub fn stop_detail_of(record: &LoopRecord, reason: LoopStop) -> StopDetail {
             .collect(),
         _ => Vec::new(),
     };
-    StopDetail { reason, phase, iteration, criteria, command: None, message: None, output: String::new() }
+    StopDetail { reason, phase, iteration, criteria, command: None, message: None, output: String::new(), returned_round: None }
 }
 
 /// Whether every deciding criterion (a command or a verify one) passed in `results` before the goal: then nothing in the criteria
@@ -4318,7 +4321,8 @@ pub fn turn_found(iteration: &mut Iteration, mut runs: Vec<String>, changes: Cha
 
 /// Runs the loop in `record` (already `running`, its criteria locked) from `start` until it passes, stops or is paused.
 pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: Start, words: &PromptWords) {
-    let mut previous_hash: Option<String> = None;
+    // MC-527: the failed rounds since the criteria last passed (turn, hash): one that comes back later goes round in circles.
+    let mut failed_rounds: Vec<(u32, String)> = Vec::new();
     // MC-274: a loop that goes on is not stopped: what ended it before no longer says why.
     record.stop_detail = None;
     // MC-139: going on after three refusals is the person's word to try again: without it the next refusal would pause it at once, with
@@ -4700,14 +4704,20 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             record.pause_reason = Some("judgeRejected".into());
             return pause(host, record);
         }
-        // A failure: stop, or ask for a repair. A judge's words differ each time: it is not the same failure twice by its hash.
-        let hash = match &rejected {
-            Some(_) => format!("judge-{}", record.judgements.len()),
-            None => round_hash(&deciding_failed, &record.guard),
+        // A failure: stop, or ask for a repair. A judge's words differ each time: it is not the same failure twice by its hash. The
+        // criteria passed to get there, so what failed before it is behind (MC-527).
+        let hash = if rejected.is_some() {
+            failed_rounds.clear();
+            None
+        } else {
+            Some(round_hash(&deciding_failed, &record.guard))
         };
+        let earlier = failed_rounds.iter().rposition(|(_, h)| Some(h) == hash.as_ref());
+        // Named only when others came in between: twice in a row is what "the same failure" already says.
+        let returned_round = earlier.filter(|at| at + 1 < failed_rounds.len()).map(|at| failed_rounds[at].0);
         let stop = match host.control() {
             Control::Stop => Some((LoopState::Stopped, LoopStop::Person)),
-            _ if previous_hash.as_deref() == Some(hash.as_str()) => Some((LoopState::Failed, LoopStop::SameFailure)),
+            _ if earlier.is_some() => Some((LoopState::Failed, LoopStop::SameFailure)),
             _ if record.iterations.len() as u32 >= record.limits.max_iterations => Some((LoopState::Failed, LoopStop::MaxIterations)),
             // MC-132: no cost limit; MC-150: nor a time limit (`maxMinutes` is when the page warns); MC-455: nor the daily budget, which
             // only warns. All three stay words old records may carry.
@@ -4717,6 +4727,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             if reason != LoopStop::Person {
                 // MC-274: the criteria this round failed, with their own output, and a judge's last word when it said no.
                 let mut detail = stop_detail_of(record, reason);
+                detail.returned_round = returned_round.filter(|_| reason == LoopStop::SameFailure);
                 let named = stop_criteria(&record.criteria, &deciding_failed, |_| true, &|t| host.redact(t));
                 if !named.is_empty() {
                     detail.criteria = named;
@@ -4730,7 +4741,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         if host.control() == Control::Pause {
             return pause(host, record);
         }
-        previous_hash = Some(hash);
+        failed_rounds.extend(hash.map(|hash| (record.iterations.len() as u32, hash)));
         if let Some(reason) = rejected {
             prompt = Some(judge_rejected_prompt(record.iterations.len() as u32 + 1, record, &reason, words));
             continue;
@@ -5619,6 +5630,46 @@ mod tests {
         assert_eq!(record.iterations.len(), 2);
     }
 
+    /// MC-527: a repair that brings an earlier failure back (A, B, A) goes round in circles: it stops then, not at the last round.
+    #[test]
+    fn a_failure_that_comes_back_after_another_stops() {
+        for (kinds, rounds, returned) in [(vec!["a", "b"], 3, 1), (vec!["a", "b", "c"], 4, 1), (vec!["x", "a", "b", "a"], 4, 2)] {
+            let mut host = Fake::default();
+            for n in 0..10 {
+                host.checks.push_back(vec![result("c1", false, &format!("failure kind {}", kinds[n % kinds.len()]))]);
+            }
+            let mut record = running(vec![command("c1", "npm test")]);
+            block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+            assert_eq!((record.state, record.stop_reason), (LoopState::Failed, Some(LoopStop::SameFailure)), "{kinds:?}");
+            assert_eq!(record.iterations.len(), rounds, "{kinds:?}");
+            let detail = record.stop_detail.as_ref().expect("why");
+            assert_eq!((detail.iteration, detail.returned_round), (Some(rounds as u32), Some(returned)), "{kinds:?}");
+        }
+    }
+
+    /// MC-527: failures that keep changing are progress: only the limit ends them. Twice in a row names no earlier round.
+    #[test]
+    fn failures_that_keep_changing_go_on() {
+        let mut host = Fake::default();
+        for n in ["a", "b", "c", "d"] {
+            host.checks.push_back(vec![result("c1", false, &format!("failure kind {n}"))]);
+        }
+        host.checks.push_back(vec![result("c1", true, "")]);
+        let mut record = running(vec![command("c1", "t")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!((record.state, record.iterations.len()), (LoopState::Passed, 5));
+
+        let mut host = Fake::default();
+        for _ in 0..2 {
+            host.checks.push_back(vec![result("c1", false, "failure kind a")]);
+        }
+        let mut record = running(vec![command("c1", "t")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        let detail = record.stop_detail.expect("why");
+        assert_eq!((detail.reason, detail.returned_round), (LoopStop::SameFailure, None));
+        assert!(!serde_json::to_string(&detail).unwrap().contains("returnedRound"));
+    }
+
     // ── MC-274: why it stopped ──
 
     /// The MightyTrade case: `pytest` is not on PATH in the server folder; the stop names it, its folder and what the shell said, and
@@ -6333,6 +6384,18 @@ mod after_pass_tests {
 
     fn outcomes(record: &LoopRecord) -> Vec<ImprovementOutcome> {
         record.improvements.iter().map(|i| i.outcome).collect()
+    }
+
+    /// MC-527: the criteria passed and only the judge said no: a failure from before that is behind, so meeting it again is not a circle.
+    #[test]
+    fn a_failure_from_before_the_criteria_passed_does_not_count() {
+        let mut host = folder(&[3, 1, 3, 2]);
+        host.bad = vec![3];
+        host.verdicts = VecDeque::from([Verdict::NotMet, Verdict::Met]);
+        let mut record = record(&[], 0, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.stop_reason), (LoopState::Passed, Some(LoopStop::Passed)));
+        assert_eq!(record.iterations.len(), 4);
     }
 
     #[test]

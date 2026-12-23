@@ -5830,6 +5830,8 @@
   "loop.ui.why.sentence.unrunnableAny": "标准的命令无法在此文件夹中运行，在开始前停止。",
   "loop.ui.why.sentence.sameFailure": "标准 {title}（{where}）在修复后仍以相同方式失败，已停止。",
   "loop.ui.why.sentence.sameFailureAny": "修复后仍出现相同的失败，已停止。",
+  "loop.ui.why.sentence.returnedFailure": "标准 {title}（{where}）再次出现第 {n} 轮的失败。每次修复后相同的失败交替重复，已停止。",
+  "loop.ui.why.sentence.returnedFailureAny": "第 {n} 轮的失败再次出现。每次修复后相同的失败交替重复，已停止。",
   "loop.ui.why.sentence.maxIterations": "已用完 {max} 轮，但标准 {title}（{where}）仍未通过，已停止。",
   "loop.ui.why.sentence.maxIterationsAny": "已用完 {max} 轮仍未达到目标，已停止。",
   "loop.ui.why.sentence.budget": "再运行一轮将超出今天的预算，已停止。",

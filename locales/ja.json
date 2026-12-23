@@ -5830,6 +5830,8 @@
   "loop.ui.why.sentence.unrunnableAny": "基準のコマンドをこのフォルダで実行できず、開始前に止まりました。",
   "loop.ui.why.sentence.sameFailure": "{title} の基準（{where}）が修正後も同じように失敗したため止まりました。",
   "loop.ui.why.sentence.sameFailureAny": "修正後も同じ失敗が繰り返されたため止まりました。",
+  "loop.ui.why.sentence.returnedFailure": "{title} の基準（{where}）で {n} 回目の失敗が再び現れました。修正のたびに同じ失敗が交互に繰り返されるため止まりました。",
+  "loop.ui.why.sentence.returnedFailureAny": "{n} 回目の失敗が再び現れました。修正のたびに同じ失敗が交互に繰り返されるため止まりました。",
   "loop.ui.why.sentence.maxIterations": "{max} 回の繰り返しを使い切りましたが、{title} の基準（{where}）がまだ通らないため止まりました。",
   "loop.ui.why.sentence.maxIterationsAny": "{max} 回の繰り返しを使い切りましたが、目標に届かず止まりました。",
   "loop.ui.why.sentence.budget": "次のターンで今日の予算を超えるため止まりました。",

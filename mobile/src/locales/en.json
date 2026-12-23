@@ -5830,6 +5830,8 @@
   "loop.ui.why.sentence.unrunnableAny": "Stopped before the start: a criterion's command could not run in this folder.",
   "loop.ui.why.sentence.sameFailure": "Stopped: the criterion {title} ({where}) failed the same way again after a fix.",
   "loop.ui.why.sentence.sameFailureAny": "Stopped: the same failure came back after a fix.",
+  "loop.ui.why.sentence.returnedFailure": "Stopped: the criterion {title} ({where}) failed again the way it did in turn {n}. The fixes were going round in circles.",
+  "loop.ui.why.sentence.returnedFailureAny": "Stopped: the failure of turn {n} came back. The fixes were going round in circles.",
   "loop.ui.why.sentence.maxIterations": "Stopped after all {max} turns: the criterion {title} ({where}) still does not pass.",
   "loop.ui.why.sentence.maxIterationsAny": "Stopped after all {max} turns without reaching the goal.",
   "loop.ui.why.sentence.budget": "Stopped: one more turn would go over today's budget.",

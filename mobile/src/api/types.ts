@@ -935,6 +935,8 @@ export interface MobileLoopStopDetail {
   criteria?: MobileLoopStopCriterion[];
   command?: string | null;
   message?: string | null;
+  /** MC-527: sameFailure: the earlier turn whose failure came back after others in between. */
+  returnedRound?: number | null;
 }
 
 export interface MobileLoop {

@@ -58,6 +58,8 @@ export interface LoopStopDetail {
   message?: string | null;
   /** prepareFailed: the end of the setup command's output (masked). */
   output?: string;
+  /** MC-527: sameFailure: the earlier turn whose failure came back after others in between. */
+  returnedRound?: number | null;
 }
 
 export interface CriterionCheck {

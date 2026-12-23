@@ -321,7 +321,7 @@ that an earlier version ended as `person` at the quit is given its lost turn whe
 plus `roundBudget`, the limit it started with, which is written the first time and kept; MC-465: when the judge's last no had no turn
 after it, the repair of that no goes first, except after `person` — MC-472: the person's own fix in the pane answered it, so
 `personAnswered` is set and the folder is checked and judged first), `maxMinutes` (MC-150: no longer used: a loop has no time limit), `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
-is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget; only old records since MC-455, when the budget became a warning), `sameFailure` (the same failure twice), `person`
+is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget; only old records since MC-455, when the budget became a warning), `sameFailure` (the same failure twice, or MC-527 one from an earlier turn that came back after others in between: A, B, A; the history starts again whenever every criterion passed), `person`
 (the person sent something to the pane or stopped its run), `repairEnded` (a turn failed or waits for the person), `paneClosed`,
 `criterionUnrunnable` (MC-129: the baseline found a deciding criterion's command cannot run here at all — exit 127, a process that
 could not start, npm without a package.json or the script, cargo without a Cargo.toml, go without a go.mod; the loop ends before the
@@ -352,7 +352,8 @@ MC-274: `stopDetail` is set whenever a loop ends other than `passed` (cleared wh
   }],
   "command": "npm ci",               // prepareFailed: the worktree's setup command, when it was the one that failed
   "message": "…",                    // prepareFailed: why; repairEnded: how the turn ended ("error: …"); a judge's last refusal
-  "output": "…"                      // prepareFailed: the end of the setup command's output
+  "output": "…",                     // prepareFailed: the end of the setup command's output
+  "returnedRound": 1                 // sameFailure (MC-527): the earlier turn whose failure came back; absent when the last two failed alike
 }
 ```
 

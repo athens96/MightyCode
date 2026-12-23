@@ -69,7 +69,7 @@ Past the time warning you only see that the loop has been running long. It does 
 
 A loop may also pause itself: when a check command ran out of time twice, when the independent judge said no three times in a row (while each judgement finds fewer parts missing, the loop keeps repairing instead), when the agent reached its usage limit, when Claude Code stopped before continuing a conversation that began on another account (choose how to go on in the pane's card, then resume), or when you quit the app. The detail says why and what to do next, and {{ui:loop.ui.action.resume}} continues it. Quitting the app does not end a loop; it stays paused.
 
-A loop ends without passing when it reaches the iteration limit, the same failure happens twice, a criterion's command cannot run in this folder, or the worktree could not be prepared. Passing the daily budget only warns you; it never stops a loop.
+A loop ends without passing when it reaches the iteration limit, the same failure happens twice (also when an earlier failure comes back after a different one), a criterion's command cannot run in this folder, or the worktree could not be prepared. Passing the daily budget only warns you; it never stops a loop.
 
 A loop that ended at the iteration limit can be run again with {{ui:loop.ui.action.rerun}} in its detail. It runs as many rounds again as you first chose (rounds 11–20 for 10), on the same bot and worktree: the folder is checked as it is first, then failing criteria are repaired. A loop whose bot pane is closed, or that you finished with {{ui:loop.ui.action.complete}}, cannot run again.
 

@@ -46,6 +46,12 @@ describe('MC-274: why a loop stopped, on the phone', () => {
   });
 });
 
+test('MC-527: a failure that came back names the turn it was seen in', () => {
+  resetLanguage('ko');
+  const loop = loopOf({ stopReason: 'sameFailure', stopDetail: { reason: 'sameFailure', phase: 'iteration', iteration: 3, returnedRound: 1 } });
+  expect(loopWhyStopped(loop, t)?.sentences).toEqual(['1번째 반복의 실패가 다시 나타났습니다. 고칠 때마다 같은 실패들이 번갈아 되풀이돼 멈췄습니다.']);
+});
+
 test('a newer host reason keeps the stop card', () => {
   expect(loopWhyStopped(loopOf({ stopReason: 'futureReason' }), t)?.sentences).toEqual(['futureReason']);
 });

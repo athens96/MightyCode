@@ -111,7 +111,7 @@ export const loop = draft.extend({
   improveEnd: extra(text),
   judge: extra(text),
   judgements: extra(judgement.array()),
-  stopDetail: extra(z.object({ reason: z.string(), phase: z.string(), iteration: z.number().nullish() }).nullish()),
+  stopDetail: extra(z.object({ reason: z.string(), phase: z.string(), iteration: z.number().nullish(), returnedRound: z.number().nullish() }).nullish()),
   mergedCommit: extra(text),
   mergedBaseBranch: extra(text),
   completedAt: extra(text),

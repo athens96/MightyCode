@@ -100,6 +100,13 @@ describe('MC-274: why a loop stopped', () => {
     expect(whyStopped(limit, tKo)?.sentences[0]).toBe('반복 3번을 다 썼지만 Python 테스트 기준(pytest, server 폴더)이 아직 통과하지 않아 멈췄습니다.');
     const same = loopOf({ stopReason: 'sameFailure', stopDetail: { ...limit.stopDetail!, reason: 'sameFailure' } });
     expect(whyStopped(same, tKo)?.sentences[0]).toBe('Python 테스트 기준(pytest, server 폴더)이 고친 뒤에도 같은 방식으로 다시 실패해 멈췄습니다.');
+    // MC-527: one that came back after others in between names the turn it was seen in.
+    const back = loopOf({ stopReason: 'sameFailure', stopDetail: { ...limit.stopDetail!, reason: 'sameFailure', returnedRound: 1 } });
+    expect(whyStopped(back, tKo)?.sentences).toEqual([
+      'Python 테스트 기준(pytest, server 폴더)에서 1번째 반복의 실패가 다시 나타났습니다. 고칠 때마다 같은 실패들이 번갈아 되풀이돼 멈췄습니다.',
+    ]);
+    const unnamed = loopOf({ stopReason: 'sameFailure', stopDetail: { reason: 'sameFailure', phase: 'iteration', returnedRound: 2 } });
+    expect(whyStopped(unnamed, tEn)?.sentences).toEqual(['Stopped: the failure of turn 2 came back. The fixes were going round in circles.']);
   });
 
   it('a failed setup names its command and keeps its output', () => {

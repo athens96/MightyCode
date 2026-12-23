@@ -117,7 +117,12 @@ export function whyStopped(
   const phase = stopPhaseWords(detail?.phase, detail?.iteration ?? (loop.iterations.length || null), t);
   const sentences: string[] = [];
   const perCriterion = Object.prototype.hasOwnProperty.call(CRITERION_SENTENCES, reason) ? CRITERION_SENTENCES[reason] : undefined;
-  if (perCriterion) {
+  // MC-527: a failure that came back after others in between names the turn it was seen in first.
+  const returned = reason === 'sameFailure' ? detail?.returnedRound ?? null : null;
+  if (perCriterion && returned !== null) {
+    for (const c of criteria) sentences.push(t('loop.ui.why.sentence.returnedFailure', { ...criterionVars(c, t), n: returned }));
+    if (criteria.length === 0) sentences.push(t('loop.ui.why.sentence.returnedFailureAny', { n: returned }));
+  } else if (perCriterion) {
     for (const c of criteria) sentences.push(t(perCriterion.each, { ...criterionVars(c, t), max: loop.limits.maxIterations }));
     if (criteria.length === 0) sentences.push(t(perCriterion.none, { max: loop.limits.maxIterations }));
   } else if (Object.prototype.hasOwnProperty.call(LIMIT_SENTENCES, reason) && LIMIT_SENTENCES[reason]) {
