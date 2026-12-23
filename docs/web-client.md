@@ -49,11 +49,11 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 | 흐름 | GET sessions/{id}/mighty | 조회 · info에 `flow`가 있을 때, 에이전트 창만. 데스크톱 다이어그램과 같은 모델(창 필드·graphRuns·MightyPane)을 900,000바이트 안으로 줄여 보냄(오래된 요청부터, `trimmed`에 개수). 초안·로그·작업 폴더는 보내지 않음. 브라우저는 읽기만 하고 크기·접기는 탭 안에만 남김 (MC-503) | `{revision:3, session:{graphRuns:[]}, mighty:{blocks:{},inputs:null,older:[],timeline:null}, trimmed:0}` | 404 비공개·에이전트 아님 |
 | 대화 | POST sessions/{id}/submit, stop | 실행 · text 또는 빈 객체 | `{accepted:"queued"}`, `{stopped:true}` | 409 대기열·상태 |
 | 창 설정 | POST sessions/{id}/settings | 실행 + 모델·권한 허락(info의 `access.settings`) · model 또는 permissionMode 문자열만. 상세 응답의 `settings`에 현재 값과 고를 수 있는 목록이 있고 fullAccess는 목록에서 빠짐. 앱 창의 보기 방식은 그대로 둠 (MC-506) | `{ok:true}` | 403 허락 없음·fullAccess, 400 옵션 밖 값, 409 실행 중 |
-| 봇 | GET bots | 조회 | `{bots:[],reports:[],approvals:[]}` | 404 미지원 |
+| 봇 | GET bots | 조회. 앱 0.8.11부터 봇마다 에이전트·권한 이름·최근 실행·예약의 시각 설명과 마지막 결과도 보냄. 오늘 비용과 예산은 브라우저가 그 봇의 예약을 모두 볼 때만 보내고, 실행 통계는 보이는 예약만 셈. 오류 원문·실행 단계·스냅샷은 보내지 않음. 웹은 데스크톱의 봇 목록과 봇 홈을 그대로 그리고, 앱에서만 할 수 있는 동작은 표시하지 않음 (MC-522) | `{bots:[],reports:[],approvals:[]}` | 404 미지원 |
 | 봇 | POST bots/{handle}/run, sleep, wake, enable, disable | 실행 · run은 예약명과 대상 키, enable·disable은 예약 키, 나머지는 빈 객체. 대화는 해당 창 submit | `{ok:true}` | 404 대상, 409 예약 |
 | 봇 보고 | GET sessions/{id}/runs/{runId} | 조회 · 공개된 창의 실행 ID만 | `{id,sessionId,input,status,result}` | 404 이력 없음 |
 | 봇 승인 | POST bot-approvals/{id}/approve, skip | 응답 · 빈 객체 | `{ok:true}` | 404/409 처리됨 |
-| 루프 | GET loops, loops/{id}/rounds | 조회 · loops | `{enabled:true,loops:[]}` | 404 미지원 |
+| 루프 | GET loops, loops/{id}/rounds | 조회 · loops. 앱 0.8.11부터 테스트 보호 수치·판정 결과·개선 항목·멈춘 이유·걸린 시간도 보냄. 검사 명령·출력·브랜치·절대 경로·판정 기준은 보내지 않음. 웹은 데스크톱의 루프 탭과 루프 보고서를 그대로 그리고, 병합·버리기·완료·삭제는 표시하지 않음 (MC-522) | `{enabled:true,loops:[]}` | 404 미지원 |
 | 루프 | POST loops/draft, start | 실행 · loopControl, workspaceId, goal. 시작에 agent, draftId, 검사 ID 배열 criteria와 limits. 초안은 연결당 하나, 10분 유효하며 한 번만 사용. 앱의 최신 제안과 대조하고 한도를 늘릴 수 없음 | `{id:"l",criteria:[],limits:{}}` | 400 기준·한도, 409 꺼짐 |
 | 루프 | POST loops/{id}/note, pause, resume, stop | 실행 · note만 text | `{id:"l",state:"paused"}` | 409 종료, 429 메모 제한 |
 | 응답 | POST sessions/{id}/permission, answers, plan | 응답 · requestId, runId, allow 또는 answers 또는 decision과 feedback | `{ok:true}` | 403 앱 전용, 409 처리됨 |
