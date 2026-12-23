@@ -22,7 +22,7 @@ The web service is at [https://mightycode.duckdns.org](https://mightycode.duckdn
 3. Select {{ui:settings.web.account}}. Your default browser opens the web service at “Add a computer”. The address carries no code. To use another service address, open {{ui:settings.web.origin}} below the button and change it.
 4. Sign in on the web with your Google account. A new account works once an administrator approves it.
 5. When this computer shows under “Add a computer”, check that the app and the web show the same six pictures, then select Add. Add it within five minutes. If the pictures differ, do not add it.
-6. The web selects the computer you added. Check that the six pictures in the app's prompt match the ones on the web's waiting screen and that the shared items are right, then approve within 60 seconds. If the pictures differ, do not approve. The browser name is what the browser calls itself, so another browser can use the same one. Prompts open one at a time; approve each new browser once.
+6. The web selects the computer you added. Check that the six pictures in the app's prompt match the ones on the web's waiting screen and that the shared items are right, then approve within 60 seconds. If the pictures differ, do not approve. The same request appears in the Mighty Code app on a phone connected to the computer, so you can compare the pictures and allow or refuse it there instead. Only the first answer counts. A browser connected with one-time web details has no pictures and can be allowed only on the computer. The browser name is what the browser calls itself, so another browser can use the same one. Prompts open one at a time; approve each new browser once.
 
 To connect from a browser on another computer, or when this computer does not show under “Add a computer”, open {{ui:settings.web.codeFallback}} in the app to see a code like `XXXX-XXXX`. On the web, choose Connect with a code under “Add a computer” and enter it within five minutes. The web finds a computer without a code only when both connect from the same network.
 
@@ -31,7 +31,7 @@ For one tab only, open {{ui:settings.web.otherWays}} in the app and select {{ui:
 ### Reconnect or end access {#web-reconnect}
 
 - Check the computer name and operating system at the top before sending a request. The selected computer runs the task. Closing the tab leaves accepted work running. Questions and approvals wait for a reply.
-- If the computer sleeps or the app quits, you cannot send a request. Wake the computer, open the app, and select Reconnect on the web. If you didn't allow the browser within 60 seconds, also select Reconnect, then allow it in the window on the computer's screen.
+- If the computer sleeps or the app quits, you cannot send a request. Wake the computer, open the app, and select Reconnect on the web. If you didn't allow the browser within 60 seconds, also select Reconnect, then allow it in the window on the computer's screen or on a connected phone.
 - If the web can't confirm that the computer received a request, it locks sending in that window. Select Check receipt in the receipt bar at the top, or, once the run history shows it did not run, select Dismiss to unlock. Your text stays.
 - When a window waits for an answer or approval, the Inbox item in the menu shows how many.
 - In the app, change what a browser can access or select {{ui:settings.web.revoke}} for that browser. Turn off {{ui:settings.web.toggle}} to revoke all browsers. Stop running tasks separately in the app.

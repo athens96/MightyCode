@@ -202,7 +202,7 @@ CompareView      { protocol, gone?: true, id, request, baseCommit, baseShort, ba
 
 기존 라우트와 필드는 그대로다. 아래는 모두 **추가**이며, 새 필드는 전부 선택(optional)이다. 업데이트하지 않은 휴대폰 앱은 모르는 필드를 무시하고 지금처럼 동작한다. 휴대폰은 `/m1/info`의 `capabilities`에 이름이 있을 때만 해당 기능을 보여 준다(없으면 구버전 호스트).
 
-`MobileInfo.capabilities: string[]` — 허용 값: `"submit-mode"`, `"queue"`, `"pane"`, `"history"`, `"settings"`, `"commands"`, `"mighty"`, `"status"`, `"attachments"`, `"style"`, `"files"`, `"screenShare"`, `"direct"`, `"push"`, `"fileChanges"`, `"workMap"`, `"appUpdate"`, `"pi"`, `"opencode"`, `"hermes"`, `"roles"`, `"savedPrompts"`, `"mergeChecks"`, `"compare"`, `"queueEdit"`(MC-49, 아래 "대기열 행 고치기와 순서"), `"bodyDelta"`(MC-53, 아래 "기록 증분"), `"runActions"`(MC-44, 아래 "실행 동작 시작·멈춤"), `"bots"`(MC-107, 아래 "봇").
+`MobileInfo.capabilities: string[]` — 허용 값: `"submit-mode"`, `"queue"`, `"pane"`, `"history"`, `"settings"`, `"commands"`, `"mighty"`, `"status"`, `"attachments"`, `"style"`, `"files"`, `"screenShare"`, `"direct"`, `"push"`, `"fileChanges"`, `"workMap"`, `"appUpdate"`, `"pi"`, `"opencode"`, `"hermes"`, `"roles"`, `"savedPrompts"`, `"mergeChecks"`, `"compare"`, `"queueEdit"`(MC-49, 아래 "대기열 행 고치기와 순서"), `"bodyDelta"`(MC-53, 아래 "기록 증분"), `"runActions"`(MC-44, 아래 "실행 동작 시작·멈춤"), `"bots"`(MC-107, 아래 "봇"), `"webApproval"`(MC-393, 아래 "새 브라우저 허용").
 
 `"mergeChecks"`와 `"compare"`는 Rust 호스트(Mac·Windows 0.6.0+)가 `GET /m1/sessions/{id}/checks`와 `GET`·`POST /m1/sessions/{id}/compare/{compareId}`를 안다는 뜻이다(아래 "병합 전 점검", "비교 실행"). 이 이름이 없는 호스트에는 휴대폰이 점검 단추를 보이지 않고, 비교 실행 카드는 요약만으로 그리며 병합·폐기는 데스크톱에서 하라고 적는다.
 
@@ -254,6 +254,8 @@ CompareView      { protocol, gone?: true, id, request, baseCommit, baseShort, ba
 | POST | `/m1/bots/{handle}/run` · `/sleep` · `/wake` | `run`만 `{ job? }` | `{ protocol, ok }` — 지금 실행(그 봇의 예약·트리거 이름, 하나뿐이면 생략) · 재우기 · 깨우기. 휴대폰이 보지 않는 봇 404 `remote.error.botNotFound` · 일 없음 409 `remote.error.botNoJob` · 여럿인데 이름 없음 409 `remote.error.botWhichJob` · 다른 본문 키 400 |
 | POST | `/m1/bot-reports/{id}/read` · `/rerun` | | `{ protocol, ok }` — 읽음 · 다시 실행. 없는(보지 않는) 리포트 404 `remote.error.reportNotFound` · 실행 기록 없는 리포트의 다시 실행 409 `automation.retry.gone` |
 | POST | `/m1/bot-approvals/{id}/approve` · `/skip` | | `{ protocol, ok, note? }` — 승인 대기의 실행 · 건너뛰기(데스크톱의 `automationApprovalDecide`). 없거나 보지 않는 승인 404 `automation.policy.approvalGone` |
+| GET | `/m1/web-approvals` | | `{ protocol, computer, approvals }` — `"webApproval"` 기능. 허용을 기다리는 새 브라우저(없으면 빈 배열, 많아야 하나). 아래 "새 브라우저 허용" |
+| POST | `/m1/web-approvals/{id}/allow` · `/deny` | `{}` | `{ protocol, ok }` — 허용 · 거절. 본문에 어떤 키든 있으면 400 · 이미 처리됐거나 시간이 지났거나 모르는 id 404 `gone` · 그사이 조건이 바뀌어 허용하지 못함 409(`code`는 거절 이유) |
 | POST | `/m1/sessions/{id}/queue/{itemId}/move` | `{ to }` 또는 `{ before }` | `{ protocol, ok }` — MC-49 `"queueEdit"`. `to`는 0(맨 앞, 다음에 실행)부터 1000까지의 자리(끝을 넘으면 끝), `before`는 다른 대기 행 id(그 바로 앞으로). 둘 중 하나만. 보류된 행 409 · 없는 행(또는 `before`) 404 · 그 밖 400 |
 | POST | `/m1/sessions/{id}/queue/run-next` | | `{ protocol, ok }` · 실행 중이거나 대기열이 비면 409. 옛 폰용. 새 폰은 부르지 않는다 |
 | POST | `/m1/sessions/{id}/rename` | `{ title }` (앞뒤 공백 제거 후 1~80자) 또는 `{ title: "", titleMode: "auto" }` | `{ protocol, ok }` — `titleMode: "auto"`이면 `title`을 무시하고 제목을 자동 모드로 되돌린다; 오래된 폰이 `title`만 보내면 고정 이름으로 처리 |
@@ -717,6 +719,18 @@ body: {
 - **워크스페이스 제한**: 휴대폰에서 볼 워크스페이스를 공유한 것만으로 정했으면 그 워크스페이스에 창이 있는 봇, 그 봇들의 리포트, 그 워크스페이스 트리거의 승인만 보인다. 동작은 휴대폰이 보는 것에만 닿는다(그 밖은 404).
 - **안전**: 지금 실행·다시 실행·승인 실행은 기기 id 이전에 페어링한 휴대폰(`identity_file::LEGACY`)에 403 `legacyClient`(앱 업데이트와 같은 규칙)이고, 건너뛰기·읽음·재우기는 허용한다. 승인 대기 푸시(`permission`, 세션 id `bot-approval`)에는 버튼이 없어 잠금 화면에서 승인되지 않고, 누르면 앱의 봇 탭이 열린다. 앱 안의 **실행**은 무엇을 어디서 실행하는지 한 번 더 묻는다.
 - **푸시**: 창 없는 봇 리포트(⚠️·❌) 푸시는 세션 id `bot-report`로 오고 봇 알림을 연다. 예전에는 세션 id가 비어 휴대폰이 버렸다. 그 전 휴대폰 앱은 이 두 푸시를 열면 "창을 찾을 수 없음"을 본다.
+
+### 새 브라우저 허용 (MC-393, `"webApproval"`)
+
+웹 클라이언트의 새 브라우저는 컴퓨터의 허용 창이나 페어링된 휴대폰에서 한 번 허용한다([web-client.md](web-client.md)의 "브라우저 허용"). `/m1/info`에 `"webApproval"`이 있는 호스트에만 휴대폰이 묻는다.
+
+- **목록**: `approvals[]`는 `id`(물을 때마다 새로 만드는 무작위 값. 기기 id나 이름이 아니다), `name`(브라우저가 스스로 알린 이름), `pictures`(브라우저 키의 그림 6개), `secondsLeft`, `access`(`{ read, execute, respond, settings }`), `workspaces[]`(`{ name, path }`), `bots[]`(핸들)이다. 기기 id와 키는 보내지 않는다.
+- **답**: 컴퓨터의 창과 휴대폰 가운데 먼저 한 답만 유효하다. 200은 답이 도착했다는 뜻이 아니라 컴퓨터가 그 답대로 처리했다는 뜻이다. 휴대폰은 범위를 바꿀 수 없다.
+- **누가**: 휴대폰만. 브라우저(`role=web`)와 페어링된 컴퓨터는 목록도 답도 거절된다. 기기 id 이전에 페어링한 휴대폰은 403 `legacyClient`다. 휴대폰에서 볼 워크스페이스를 공유한 것만으로 정했으면, 허용 범위가 모두 그 안에 있는 요청만 보이고 답할 수 있다.
+- **일회용 웹 정보**로 온 브라우저는 비교할 그림이 없어 목록에 나오지 않는다. 컴퓨터에서만 허용한다.
+- **알리는 방법**: 요청이 생기거나 없어지면 릴레이 연결의 `notify`가 `scope: "webApprovals"`로 오고 `/m1/state`의 `webApprovalsRevision`이 오른다. 휴대폰은 그때와 다시 연결됐을 때만 읽는다. 웹이 꺼진 호스트는 `webApprovalsRevision`이 없고 두 라우트가 404다.
+- **푸시**: 종류 `permission`, 세션 id `web-approval`, 버튼 없음. 그림·키·기기 id·브라우저 이름은 싣지 않는다. 누르면 카드가 열린다. 같은 브라우저가 되풀이해 물어도 10분에 6개까지만 보낸다. 예전 휴대폰 앱은 이 푸시를 받지만 열면 "창을 찾을 수 없음"을 본다. 이때는 컴퓨터에서 허용한다.
+- **카드**: 그림과 버튼은 늘 보이고 나머지만 스크롤된다. 허용은 그림이 화면에 1초 동안 보인 뒤에 눌린다. 카드를 닫는 것은 답이 아니며, 기다리는 동안 알림 탭에 남는다.
 
 ### Antigravity 권한 카드
 
