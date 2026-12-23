@@ -91,7 +91,7 @@ fn runs_are_those_of_visible_jobs_without_errors_steps_or_other_panes() {
     };
     let records = [record("a", "one", "daily", "1"), record("b", "two", "hidden", "1"), record("c", "one", "daily", "SECRET")];
     let rows = visible(&desk(), &scope, &jobs);
-    let runs = run_rows(&l, &rows[0], &records, &HashSet::new());
+    let runs = run_rows(&l, &rows[0], &records, &HashSet::new(), &HashSet::new());
     assert_eq!(runs.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["a", "c"]);
     assert_eq!((runs[0]["pane"].as_str(), runs[1].get("pane")), (Some("1"), None));
     assert!(!json!(runs).to_string().contains("SECRET"), "{runs:?}");
@@ -99,6 +99,33 @@ fn runs_are_those_of_visible_jobs_without_errors_steps_or_other_panes() {
     assert!(!rows[0].whole(&jobs));
     scope.workspaces.push("two".into());
     assert!(visible(&desk(), &scope, &jobs)[0].whole(&jobs));
+}
+
+/// A job another bot's end starts: the reason names that bot, so it is told only to a browser that sees it.
+#[test]
+fn a_run_names_the_bot_that_began_it_only_to_a_browser_that_sees_that_bot() {
+    let l = Locale::new("en");
+    let scope = Scope { workspaces: vec!["one".into()], bots: vec!["1".into()], ..Scope::read_only() };
+    let chained: mighty_core::automation::spec::TriggerSpec = serde_json::from_value(json!({
+        "name":"after","on":{"type":"bot","bot":"@private","on":["done"]},"action":{"prompt":"p","mode":"heartbeat","pane":"@helper"}
+    }))
+    .unwrap();
+    let jobs = [job("one", "daily"), Job { key: "one:app:t:after".into(), item: Item::Trigger(chained), ..job("one", "after") }];
+    let record = |id: &str, name: &str, kind: &str, reason: &str| -> RunRecord {
+        serde_json::from_value(json!({
+            "id":id,"workspace":"one","name":name,"origin":"app","kind":kind,"reason":reason,
+            "firedAt":"2026-12-01T00:00:00Z","state":"done","pane":"1"
+        }))
+        .unwrap()
+    };
+    let records = [record("a", "after", "bot", "@private done"), record("b", "daily", "schedule", "Schedule")];
+    let rows = visible(&desk(), &scope, &jobs);
+    let runs = |bots: &[&str]| run_rows(&l, &rows[0], &records, &HashSet::new(), &bots.iter().map(|b| PaneBot::key(b)).collect());
+    let hidden = runs(&["helper"]);
+    assert_eq!(hidden.len(), 2, "{hidden:?}");
+    assert!(!json!(hidden).to_string().contains("private"), "{hidden:?}");
+    assert_eq!(hidden[1]["reason"], "Schedule");
+    assert_eq!(runs(&["helper", "private"])[0]["reason"], "@private done");
 }
 
 #[test]

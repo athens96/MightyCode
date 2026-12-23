@@ -324,6 +324,9 @@ async fn take_back(host: &Arc<Host>, client: &Arc<DaemonClient>, processes: &[Pr
                             request.provider = session.provider().to_string();
                             request.settings = session.settings.clone();
                             request.resume_id = session.resume_id.clone();
+                            // MC-523: the run goes on for the pane's last request.
+                            request.source =
+                                session.logs().iter().rev().find(|entry| entry.kind() == "user").and_then(|entry| entry.source.clone());
                             request.kept = info.meta.get(KEPT_STATE).cloned().map(KeptState);
                             let from = info.meta.get(RESUME_AT).and_then(Value::as_u64).unwrap_or(info.start);
                             adopt.push((key.to_string(), Adoption { proc: info.proc.clone(), pid: info.pid, from }, request));

@@ -271,7 +271,11 @@ impl Access {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
             Err(e) => return Err(e),
         };
-        let saved = if saved.server == server { saved } else { Saved { server: server.into(), ..Saved::default() } };
+        let mut saved = if saved.server == server { saved } else { Saved { server: server.into(), ..Saved::default() } };
+        // 0.8.10 kept a disconnected browser only as `withdrawn`: it is not let in without asking either.
+        if let Some(link) = &saved.link {
+            saved.disconnected.extend(link.withdrawn.keys().filter(|id| !saved.browsers.contains_key(*id)).cloned());
+        }
         Ok(Self {
             state: Mutex::new(State { saved, ..State::default() }),
             journal: receipts::Journal::new(path.with_extension("requests")),

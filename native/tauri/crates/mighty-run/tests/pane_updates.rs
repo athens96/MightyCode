@@ -115,3 +115,33 @@ async fn reading_a_workspaces_bodies_reads_only_those_still_on_disk() {
     assert!(!service.ensure_workspace_bodies("w"), "nothing left to read");
     assert_eq!(service.snapshot().session("agent").unwrap().log_count(), 3);
 }
+
+/// MC-523: another computer's tracker makes the run without knowing where the request came from; this pane's own entry of the request
+/// tells it. A run made for other words (one taken back from the background) takes no other request's.
+#[test]
+fn a_run_recorded_without_its_source_takes_the_requests_own() {
+    use mighty_core::graph::MightyGraphRun;
+    use mighty_core::model::{LogEntry, RequestSource, RequestSourceKind};
+    use mighty_run::model::RunEvent;
+    let now = mighty_core::time::DateTimeOffset::now();
+    let phone = Some(RequestSource::named(RequestSourceKind::Phone, "Galaxy"));
+    let asked = LogEntry { source: phone.clone(), ..LogEntry::new("e".into(), "user", "fix it".into(), mighty_core::time::now_o(), None) };
+    let pane = RunSession {
+        id: Some("s".into()),
+        kind: Some("claude".into()),
+        provider: Some("claude".into()),
+        logs: Some(vec![asked]),
+        ..Default::default()
+    };
+    let state = AppSnapshot { sessions: Some(vec![Arc::new(pane)]), ..Default::default() };
+    let tell = |state: &AppSnapshot, id: &str, input: &str, status: &str| {
+        let run = MightyGraphRun { id: Some(id.into()), input: Some(input.into()), status: Some(status.into()), ..Default::default() };
+        mighty_run::apply::apply(state, &RunEvent { graph_run: Some(run), ..RunEvent::new("s", "graph_run") }, now)
+    };
+    let started = tell(&state, "r1", "fix it", "running");
+    assert_eq!(started.sessions()[0].graph_runs()[0].source, phone);
+    let ended = tell(&started, "r1", "fix it", "completed");
+    assert_eq!(ended.sessions()[0].graph_runs()[0].source, phone, "kept by the tracker's next record");
+    let other = tell(&ended, "r2", "(continue)", "running");
+    assert_eq!(other.sessions()[0].graph_runs()[1].source, None);
+}

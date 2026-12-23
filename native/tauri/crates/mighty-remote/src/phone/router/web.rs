@@ -1,5 +1,7 @@
 //! Browser requests go through a positive route list over a separate projection of the desk.
 //! A browser cannot acquire a phone device or call a route added for the phone in future.
+use std::collections::HashSet;
+
 use super::*;
 use crate::identity::hash;
 use crate::web::{Intent, Scope, Target};
@@ -197,6 +199,18 @@ impl WebRouter {
         }
     }
 
+    /// What a request another agent sent may be named by here (MC-523): the `@handle` or the title of a pane this browser sees.
+    fn agent_names(&self, snapshot: &AppSnapshot) -> HashSet<String> {
+        snapshot
+            .sessions()
+            .iter()
+            .filter(|pane| self.scope.allows_pane(snapshot, pane, self.router.inner.options.platform))
+            .flat_map(|pane| [pane.bot.as_ref().map(|bot| format!("@{}", bot.handle)), Some(pane.title().to_owned())])
+            .flatten()
+            .filter_map(|name| RequestSource::named(RequestSourceKind::Agent, &name).name)
+            .collect()
+    }
+
     async fn dispatch(&self, device: &str, method: &str, path: &str, mut input: Map<String, Value>) -> Routed {
         if !self.scope.read {
             return Err(denied());
@@ -272,8 +286,15 @@ impl WebRouter {
                 self.router.changed();
                 self.router.observe();
                 let revision = self.router.session_revision(id);
-                let (desk, id) = (desk.clone(), (*id).to_owned());
-                return blocking(move || flow::fit(|skip| desk.web_mighty(&id, skip), revision)).await;
+                let (desk, id, names) = (desk.clone(), (*id).to_owned(), self.agent_names(&snapshot));
+                let project = move |skip| {
+                    let mut flow = desk.web_mighty(&id, skip)?;
+                    if let Some(runs) = flow.pointer_mut("/session/graphRuns") {
+                        hide_unseen_agents(runs, &names);
+                    }
+                    Some(flow)
+                };
+                return blocking(move || flow::fit(project, revision)).await;
             }
             ("POST", ["m1", "workspaces", id, "sessions"]) => {
                 workspace(id)?;
@@ -341,6 +362,7 @@ impl WebRouter {
             let settings =
                 self.scope.changes_settings() && route.get(2).and_then(|id| snapshot.session(id)).is_some_and(|pane| pane.bot.is_none());
             project_detail(&mut data, settings);
+            hide_unseen_agents(&mut data, &self.agent_names(&snapshot));
             return Ok(value_reply(200, &data));
         }
         Ok(reply)
@@ -397,6 +419,23 @@ fn settings_body(mut input: Map<String, Value>) -> Result<Map<String, Value>, Mo
 }
 
 const FULL_ACCESS: &str = "fullAccess";
+
+/// Every `source` of kind `agent` in `value` keeps its name only when it is one of `names`: the others name a pane out of reach.
+fn hide_unseen_agents(value: &mut Value, names: &HashSet<String>) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| hide_unseen_agents(item, names)),
+        Value::Object(fields) => {
+            if let Some(source) = fields.get_mut("source").and_then(Value::as_object_mut)
+                && source.get("kind").and_then(Value::as_str) == Some(RequestSourceKind::Agent.name())
+                && !source.get("name").and_then(Value::as_str).is_some_and(|name| names.contains(name))
+            {
+                source.remove("name");
+            }
+            fields.values_mut().for_each(|item| hide_unseen_agents(item, names));
+        }
+        _ => {}
+    }
+}
 
 fn project_detail(data: &mut Value, settings: bool) {
     let Some(fields) = data.as_object_mut() else { return };

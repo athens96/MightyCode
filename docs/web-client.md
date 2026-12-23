@@ -55,13 +55,13 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 | 봇 | POST bots/{handle}/run, sleep, wake, enable, disable | 실행 · run은 예약명과 대상 키, enable·disable은 예약 키, 나머지는 빈 객체. 대화는 해당 창 submit | `{ok:true}` | 404 대상, 409 예약 |
 | 봇 보고 | GET sessions/{id}/runs/{runId} | 조회 · 공개된 창의 실행 ID만 | `{id,sessionId,input,status,result}` | 404 이력 없음 |
 | 봇 승인 | POST bot-approvals/{id}/approve, skip | 응답 · 빈 객체 | `{ok:true}` | 404/409 처리됨 |
-| 루프 | GET loops, loops/{id}/rounds | 조회 · loops. 앱 0.8.11부터 테스트 보호 수치·판정 결과·개선 항목·멈춘 이유·걸린 시간도 보냄. 검사 명령·출력·브랜치·절대 경로·판정 기준은 보내지 않음. 웹은 데스크톱의 루프 탭과 루프 보고서를 그대로 그리고, 병합·버리기·완료·삭제는 표시하지 않음 (MC-522) | `{enabled:true,loops:[]}` | 404 미지원 |
+| 루프 | GET loops, loops/{id}/rounds | 조회 · loops. 앱 0.8.11부터 테스트 보호 수치·판정 결과·개선 항목·멈춘 이유·걸린 시간도 보냄. 병합할 기준 브랜치의 이름(`mergedBaseBranch`)은 보내지만 검사 명령·출력·작업 브랜치·절대 경로·판정 기준은 보내지 않음. 웹은 데스크톱의 루프 탭과 루프 보고서를 그대로 그리고, 병합·버리기·완료·삭제는 표시하지 않음 (MC-522) | `{enabled:true,loops:[]}` | 404 미지원 |
 | 루프 | POST loops/draft, start | 실행 · loopControl, workspaceId, goal. 시작에 agent, draftId, 검사 ID 배열 criteria와 limits. 초안은 연결당 하나, 10분 유효하며 한 번만 사용. 앱의 최신 제안과 대조하고 한도를 늘릴 수 없음 | `{id:"l",criteria:[],limits:{}}` | 400 기준·한도, 409 꺼짐 |
 | 루프 | POST loops/{id}/note, pause, resume, stop | 실행 · note만 text | `{id:"l",state:"paused"}` | 409 종료, 429 메모 제한 |
 | 응답 | POST sessions/{id}/permission, answers, plan | 응답 · requestId, runId, allow 또는 answers 또는 decision과 feedback | `{ok:true}` | 403 앱 전용, 409 처리됨 |
 | 접수 | GET requests/{actionId} | 원래 기기·대상·권한 재검사 | `{state:"accepted",status:202,runId:"r"}` | 404 미확인, 409 입력 충돌 |
 
-대화의 항목(`entries[]`)과 흐름의 실행(`graphRuns[]`)에는 요청을 보낸 곳 `source: {kind, name?}`가 올 수 있다 (MC-523). `kind`는 `desktop`·`phone`·`web`·`computer`·`cli`·`messenger`·`bot`·`automation`·`loop`·`agent`이고 `name`은 기기나 봇의 이름(한 줄, 64자까지)이다. 웹 요청의 값은 앱이 허용한 브라우저의 이름으로 정하며, 요청 본문에 `source`를 넣으면 400이다. 기기 ID, 주소, 계정은 담지 않는다. 0.8.11 이전 요청에는 없다. 웹은 모르는 값을 표시하지 않는다.
+대화의 항목(`entries[]`)과 흐름의 실행(`graphRuns[]`)에는 요청을 보낸 곳 `source: {kind, name?}`가 올 수 있다 (MC-523). `kind`는 `desktop`·`phone`·`web`·`computer`·`cli`·`messenger`·`bot`·`automation`·`loop`·`agent`이고 `name`은 기기나 봇의 이름(한 줄, 64자까지)이다. 웹 요청의 값은 앱이 허용한 브라우저의 이름으로 정하며, 요청 본문에 `source`를 넣으면 400이다. 기기 ID, 주소, 계정은 담지 않는다. `agent`의 이름은 브라우저가 볼 수 있는 창일 때만 보낸다. 0.8.11 이전 요청에는 없다. 웹은 모르는 값을 표시하지 않는다.
 
 웹의 사이드바와 입력란은 데스크톱의 `Sidebar`와 `Composer`·`Toolbar`를 그대로 그린다(MC-524). 브라우저가 할 수 없는 것은 `useOffers()`로 빼거나 비활성으로 두며, 데스크톱의 기본값은 모두 허용이라 앱 화면은 바뀌지 않는다. 웹에만 있는 것은 사이드바의 「응답과 결과」, 조회 전용 안내, 새로고침과 시스템 테마 단추다. 첨부·음성·이슈·슬래시 명령·워크트리 보내기·예약 보내기는 없다. 초안 보관, 접수 조회, 32,768바이트 제한은 예전과 같다. 두 화면은 따로 받는 파일에 있어서, 입력란 파일을 받지 못해도 초안은 남고 다시 받을 수 있다.
 

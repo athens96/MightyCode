@@ -21,7 +21,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use mighty_core::model::{KeptPaneWorktree, PaneWorktree, RunSession, Workspace};
+use mighty_core::model::{KeptPaneWorktree, PaneWorktree, RequestSourceKind, RunSession, Workspace};
 use mighty_core::{time, wire};
 use mighty_delegation::git::Git;
 use mighty_delegation::git::cleanup::ChildDiscardOutcome;
@@ -1359,15 +1359,16 @@ pub(crate) async fn resolve_for_loop(host: &Arc<Host>, id: &str) -> Option<Strin
     Box::pin(resolve_action(host, id)).await
 }
 
-/// MC-248: `prompt` sent to the loop's bot pane `id` as its next run, as the conflict request is. Why it was not sent, when it was not.
-pub(crate) async fn ask_pane(host: &Arc<Host>, id: &str, prompt: &str) -> Option<String> {
+/// MC-248: `prompt` sent to the pane `id` as its next run, as the conflict request is, marked as from `source`. Why it was not sent,
+/// when it was not.
+pub(crate) async fn ask_pane(host: &Arc<Host>, id: &str, prompt: &str, source: RequestSourceKind) -> Option<String> {
     let session = host.view().snapshot.session(id).cloned()?;
     let mut request = StartRunRequest::new(session.id(), session.workspace_id(), "claude", prompt);
     request.model = session.model().to_string();
     request.provider = session.provider().to_string();
     request.settings = session.settings.clone();
     request.resume_id = session.resume_id.clone();
-    request.source = Some(mighty_core::model::RequestSourceKind::Loop.into());
+    request.source = Some(source.into());
     let started = match host.engine() {
         Ok(runs) => runs.service.start(request).await.map_err(|error| error.to_string()),
         Err(error) => Err(error),

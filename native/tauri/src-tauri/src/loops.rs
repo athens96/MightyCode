@@ -4023,7 +4023,8 @@ async fn after_merge_turn(host: &Arc<Host>, id: &str, ended: &str) {
                 step.failed = failed;
             }
         });
-        if let Some(why) = crate::pane_worktree::ask_pane(host, &record.pane_id, &prompt).await {
+        if let Some(why) = crate::pane_worktree::ask_pane(host, &record.pane_id, &prompt, mighty_core::model::RequestSourceKind::Loop).await
+        {
             merge_stuck(host, id, &l.get_with("loop.host.merge.notSent", &[("reason", &why)]));
         }
         return;
@@ -4218,7 +4219,7 @@ pub async fn request_release(host: &Arc<Host>, id: &str) -> Result<Value, String
     }
     // The goal is left out: a phone or browser may have written it, and the main pane may run with full access.
     let prompt = l.get_with("loop.host.release.prompt", &[("base", &base), ("commit", &short)]);
-    if let Some(why) = crate::pane_worktree::ask_pane(host, &pane, &prompt).await {
+    if let Some(why) = crate::pane_worktree::ask_pane(host, &pane, &prompt, mighty_core::model::RequestSourceKind::Loop).await {
         return Err(l.get_with("loop.host.release.notSent", &[("reason", &why)]));
     }
     Ok(json!({ "sent": true, "paneId": pane, "title": shown }))

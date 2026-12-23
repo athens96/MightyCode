@@ -119,6 +119,32 @@ async fn new_browsers_are_let_in_without_asking_while_the_setting_is_on() {
     assert_eq!(h.access.let_in(unread).err(), Some(Refusal::Revoked), "nothing is shared for reading");
 }
 
+/// 0.8.10 kept a browser disconnected at this computer in the link's `withdrawn` alone: after the update it is asked about too.
+#[tokio::test(start_paused = true)]
+async fn a_browser_disconnected_before_the_update_is_not_let_in_by_itself() {
+    let h = Host::new();
+    h.link().await;
+    let (input, device) = h.browser(2, 7, "mine");
+    let person = Arc::new(Person::default());
+    assert!(h.access.approve(h.pending(&input), &person.asks(std::time::Duration::from_secs(1), None)).await.is_ok());
+    h.access.revoke(&device).unwrap();
+    let path = h.temp.path().join("web.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for new in ["auto_allow", "disconnected"] {
+        assert!(saved.as_object_mut().unwrap().remove(new).is_some(), "{new}");
+    }
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let updated = Access::open(path, &h.id.server_id()).unwrap();
+    updated.set_auto_allow(true).unwrap();
+    let mut claims = h.claims();
+    claims["iat"] = json!(claims["iat"].as_i64().unwrap() + 1);
+    let Admission::Pending(pending) = updated.certificate(&h.credential(claims, 1, 2), "nonce", "client").unwrap() else {
+        panic!("let in")
+    };
+    assert!(!updated.automatic(&pending));
+    assert_eq!(updated.let_in(pending).err(), Some(Refusal::Timeout));
+}
+
 /// A refusal of one browser leaves the other of the same name to its own answer.
 #[tokio::test(start_paused = true)]
 async fn the_person_refuses_one_browser_and_allows_the_other() {

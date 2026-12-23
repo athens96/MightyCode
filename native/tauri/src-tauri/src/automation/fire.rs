@@ -538,7 +538,11 @@ async fn develop(host: &Arc<Host>, job: &super::Job, id: &str, event: Option<&Tr
                 Box::pin(async move { fail(&host, &id, mighty_run::strings::get("delegation.human.error.startFailed")) })
             })
         };
-        let answer = app.start_human_child(&parent, &prompt, vec![], false, child_failed, None, true).await;
+        let extras = mighty_delegation::app::HumanChildExtras {
+            source: Some(mighty_core::model::RequestSourceKind::Automation.into()),
+            ..Default::default()
+        };
+        let answer = app.start_human_child_with(&parent, &prompt, vec![], false, child_failed, None, true, extras).await;
         return match answer {
             mighty_delegation::tools::delegate::HumanChildStart::Started(child) => {
                 with_history(host, |h| engine::attach(h, id, &child.id));

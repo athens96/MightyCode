@@ -1,7 +1,8 @@
 //! MC-524: what a browser gets of the desktop's sidebar row and composer pills, and what it never gets.
 mod support;
 use mighty_composer::composer::Pills;
-use mighty_core::model::{AgentActivity, AgentRunTiming, ForkedFrom, LogEntry};
+use mighty_core::graph::MightyGraphRun;
+use mighty_core::model::{AgentActivity, AgentRunTiming, ForkedFrom, LogEntry, PaneBot, RequestSource, RequestSourceKind};
 use mighty_core::shell::{ChildState, DelegationChildRow};
 use mighty_remote::{phone::router::WebRouter, web::Scope};
 use serde_json::{Value, json};
@@ -152,4 +153,57 @@ async fn the_composers_values_are_read_only_labels() {
     assert!(detail.get("settings").is_none(), "seeing the values grants no change");
     // An older page of history carries neither.
     assert!(get(&web, "/m1/sessions/p/entries?limit=1").await.get("composer").is_none());
+}
+
+/// MC-523: a request another agent sent names that agent's pane, which this browser may not see. The device of a phone is no pane.
+#[tokio::test]
+async fn a_request_names_the_agent_that_sent_it_only_when_this_browser_sees_its_pane() {
+    let world = world();
+    let from = |kind, name: &str| Some(RequestSource::named(kind, name));
+    let entry =
+        |id: &str, source| LogEntry { source, ..LogEntry::new(id.into(), "user", "do it".into(), mighty_core::time::now_o(), None) };
+    let sources = [
+        from(RequestSourceKind::Agent, "Private plan"),
+        from(RequestSourceKind::Agent, "@secretbot"),
+        from(RequestSourceKind::Phone, "Galaxy"),
+    ];
+    let mut asked = pane("asked", "w");
+    asked.logs = Some(sources.iter().enumerate().map(|(n, source)| entry(&format!("e{n}"), source.clone())).collect());
+    asked.graph_runs = Some(
+        sources
+            .iter()
+            .enumerate()
+            .map(|(n, source)| MightyGraphRun {
+                id: Some(format!("r{n}")),
+                status: Some("completed".into()),
+                input: Some("do it".into()),
+                source: source.clone(),
+                agents: Some(vec![]),
+                root_entries: Some(vec![]),
+                result_entries: Some(vec![]),
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let mut hidden = pane("hidden", "other");
+    hidden.title = Some("Private plan".into());
+    let mut bot = pane("bot", "other");
+    bot.bot = Some(PaneBot { handle: "secretbot".into(), ..Default::default() });
+    world.desk.set_sessions(vec![asked, hidden, bot]);
+    world.desk.calls().web_flow = true;
+    let read = async |workspaces: &[&str]| {
+        let web = router(&world, workspaces);
+        let detail = get(&web, "/m1/sessions/asked").await["entries"].clone();
+        let flow = get(&web, "/m1/sessions/asked/mighty").await["session"]["graphRuns"].clone();
+        [detail, flow].map(|list| list.as_array().unwrap().iter().map(|item| item["source"].clone()).collect::<Vec<_>>())
+    };
+    let phone = json!({"kind":"phone","name":"Galaxy"});
+    for seen in read(&["w"]).await {
+        assert_eq!(seen, [json!({"kind":"agent"}), json!({"kind":"agent"}), phone.clone()]);
+    }
+    for seen in read(&["w", "other"]).await {
+        assert_eq!(seen[0], json!({"kind":"agent","name":"Private plan"}));
+        // Another workspace's grant does not show its bots.
+        assert_eq!(seen[2], phone);
+    }
 }

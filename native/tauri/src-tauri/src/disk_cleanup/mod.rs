@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use mighty_core::model::RequestSourceKind;
 use mighty_core::shell::ChildState;
 use mighty_delegation::git::worktree::MINIMUM_FREE_BYTES;
 use mighty_delegation::git::{Git, run};
@@ -698,15 +699,15 @@ fn retry_targets(host: &Host, refused: Vec<String>) -> Vec<String> {
 }
 
 /// Asks each pane whose delegation was refused for low disk to try it again; how many took the request and the words of those that
-/// did not. The list empties either way.
-pub async fn retry(host: &Arc<Host>) -> (usize, Vec<String>) {
+/// did not. The list empties either way. `from`: where the person pressed it.
+pub async fn retry(host: &Arc<Host>, from: RequestSourceKind) -> (usize, Vec<String>) {
     let refused = std::mem::take(&mut lock(&STATE).refused);
     let targets = retry_targets(host, refused);
     let prompt = host.locale.get("diskCleanup.retryPrompt");
     let mut asked = 0;
     let mut failed = Vec::new();
     for id in targets {
-        match crate::pane_worktree::ask_pane(host, &id, &prompt).await {
+        match crate::pane_worktree::ask_pane(host, &id, &prompt, from).await {
             None => asked += 1,
             Some(why) => failed.push(why),
         }
@@ -732,7 +733,7 @@ pub fn register(methods: &mut Registry) {
         Ok(json!(pin(&host, id, pinned)))
     });
     methods.add("diskCleanupRetry", |host: Arc<Host>, _| async move {
-        let (asked, failed) = retry(&host).await;
+        let (asked, failed) = retry(&host, RequestSourceKind::Desktop).await;
         Ok(json!({ "asked": asked, "failed": failed }))
     });
 }
@@ -746,7 +747,7 @@ pub async fn phone_act(host: &Arc<Host>, body: &Value) -> Value {
             json!({ "pinned": pin(host, id, body.get("pinned").and_then(Value::as_bool).unwrap_or(false)) })
         }
         Some("retry") => {
-            let (asked, failed) = retry(host).await;
+            let (asked, failed) = retry(host, RequestSourceKind::Phone).await;
             json!({ "asked": asked, "failed": failed })
         }
         _ => Value::Null,

@@ -72,11 +72,20 @@ fn held(l: &Locale, job: &Job, paused: bool) -> Option<String> {
 }
 
 /// MC-522: the last runs of the jobs the browser sees, as the desktop's bot home lists them: no error text (it may name a folder), no
-/// steps and no file changes; a pane only when it is the bot's own.
-fn run_rows(l: &Locale, row: &Visible, records: &[RunRecord], waiting: &HashSet<String>) -> Vec<Value> {
+/// steps and no file changes; a pane only when it is the bot's own. A run another bot's end began names that bot in its reason
+/// (`@name done`, chain.rs), so its reason is told only when the browser sees that bot (`bots`: the handles it sees).
+fn run_rows(l: &Locale, row: &Visible, records: &[RunRecord], waiting: &HashSet<String>, bots: &HashSet<String>) -> Vec<Value> {
     let mut runs = crate::bot_home::run_rows(l, &row.jobs, records);
     crate::bot_home::mark_queued(&mut runs, waiting);
     for run in &mut runs {
+        let unseen = records.iter().any(|record| {
+            run["id"] == record.id.as_str()
+                && record.kind == "bot"
+                && !record.reason.split_whitespace().next().is_some_and(|name| bots.contains(&PaneBot::key(name)))
+        });
+        if unseen {
+            run["reason"] = Value::Null;
+        }
         if run["pane"] != row.bot.id.as_str() {
             run["pane"] = Value::Null;
         }
@@ -113,6 +122,7 @@ pub(crate) fn read(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope) -> V
     let now = DateTimeOffset::now();
     let times = automation::next_fires();
     let paused = automation::paused();
+    let seen: HashSet<String> = shown.iter().map(|row| PaneBot::key(&row.bot.handle)).collect();
     let bots: Vec<_> = shown
         .iter()
         .map(|row| {
@@ -154,7 +164,7 @@ pub(crate) fn read(host: &Arc<Host>, snapshot: &AppSnapshot, scope: &Scope) -> V
                     value["budget"] = json!(bot.budget_per_day);
                 }
             }
-            value["runs"] = Value::Array(run_rows(&l, row, &records, &waiting));
+            value["runs"] = Value::Array(run_rows(&l, row, &records, &waiting, &seen));
             value["metrics"] = crate::bot_home::metrics(&row.jobs, &records, chrono::Utc::now());
             value
         })

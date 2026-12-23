@@ -284,13 +284,23 @@ pub fn apply_session(session: &RunSession, event: &RunEvent, now: DateTimeOffset
                     if run.steps_carried.is_none() {
                         run.steps_carried = runs[at].steps_carried.clone();
                     }
+                    if run.source.is_none() {
+                        run.source = runs[at].source.clone();
+                    }
                     // The tracker never makes checkpoints: the run keeps the ones the snapshots added.
                     if run.checkpoints.is_none() {
                         run.checkpoints = runs[at].checkpoints.clone();
                     }
                     runs[at] = run;
                 }
-                None => runs.push(run),
+                None => {
+                    // MC-523: another computer's tracker is not told where the request came from; this pane's own entry has it.
+                    if run.source.is_none() && !run.is_notice() {
+                        let asked = value.logs().iter().rev().find(|entry| entry.kind() == "user");
+                        run.source = asked.filter(|entry| entry.text() == run.input()).and_then(|entry| entry.source.clone());
+                    }
+                    runs.push(run);
+                }
             }
             let skip = runs.len().saturating_sub(128);
             let bounded = bounded_live_history(runs.into_iter().skip(skip).collect());
