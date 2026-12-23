@@ -67,6 +67,12 @@
   max-width: 760px;
   margin-inline: auto;
 }
+/* A file opens on the computer only, so its name does not look like a link here. */
+.deskDetail .md-local:not(#desk) {
+  color: inherit;
+  text-decoration: none;
+  pointer-events: none;
+}
 .deskAsk:not(#desk) {
   margin: 0;
 }
