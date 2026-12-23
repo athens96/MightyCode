@@ -264,7 +264,7 @@ pub(crate) fn sanitize_note_with_secrets(raw: &str, secrets: &[String], max_char
     loops::sanitize_note_text(&redacted, max_chars)
 }
 
-fn loop_worktree_secrets(host: &Host, workspace_id: &str, pane_id: &str) -> Vec<String> {
+pub(crate) fn loop_worktree_secrets(host: &Host, workspace_id: &str, pane_id: &str) -> Vec<String> {
     let folders = {
         let view = host.view();
         view.snapshot.workspace(workspace_id).filter(|w| !w.is_ssh() && w.remote.is_none()).map(|w| {

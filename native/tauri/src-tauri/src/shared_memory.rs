@@ -254,12 +254,14 @@ pub fn resolve_workspace_slug(host: &Host, ws: &Workspace) -> String {
 
 // ── MC-526: what loops teach the next loop (loop_points.rs) ──────────────────────────────────────────────────────────────
 
+fn slug_of(host: &Host, workspace: &str) -> String {
+    let snapshot = current_app_snapshot(host);
+    snapshot.workspace(workspace).map(|w| resolve_workspace_slug(host, w)).unwrap_or_default()
+}
+
 /// This computer's entries of the project of `workspace` with the loop points' tag.
 pub fn loop_point_entries(host: &Host, workspace: &str) -> Vec<SharedMemoryEntry> {
-    let slug = {
-        let snapshot = current_app_snapshot(host);
-        snapshot.workspace(workspace).map(|w| resolve_workspace_slug(host, w)).unwrap_or_default()
-    };
+    let slug = slug_of(host, workspace);
     with_book(host, |book| {
         let ours = |e: &&SharedMemoryEntry| crate::loop_points::is_point(e) && e.scope.matches_project(workspace, Some(&slug));
         book.entries.iter().filter(ours).cloned().collect()
@@ -268,10 +270,7 @@ pub fn loop_point_entries(host: &Host, workspace: &str) -> Vec<SharedMemoryEntry
 
 /// Stores a point the person saved: a project entry, never put into panes by itself.
 pub fn save_loop_point(host: &Arc<Host>, workspace: &str, title: &str, content: &str) -> Result<SharedMemoryEntry, String> {
-    let slug = {
-        let snapshot = current_app_snapshot(host);
-        snapshot.workspace(workspace).map(|w| resolve_workspace_slug(host, w)).unwrap_or_default()
-    };
+    let slug = slug_of(host, workspace);
     let input = UpsertMemoryInput {
         id: None,
         scope: MemoryScope::Project { workspace_id: workspace.to_string(), project_slug: slug },
@@ -289,9 +288,10 @@ pub fn save_loop_point(host: &Arc<Host>, workspace: &str, title: &str, content: 
     Ok(entry)
 }
 
-/// Switches the saved point `id` on or off, or deletes it (`None`). Any other entry is refused.
-pub fn set_loop_point(host: &Arc<Host>, id: &str, on: Option<bool>) -> Result<(), String> {
-    let (done, book_after) = with_book(host, |book| (edit_loop_point(book, id, on), book.clone()));
+/// Switches the saved point `id` of the project of `workspace` on or off, or deletes it (`None`). Any other entry is refused.
+pub fn set_loop_point(host: &Arc<Host>, workspace: &str, id: &str, on: Option<bool>) -> Result<(), String> {
+    let slug = slug_of(host, workspace);
+    let (done, book_after) = with_book(host, |book| (edit_loop_point(book, (workspace, &slug), id, on), book.clone()));
     if !done? {
         return Err(host.locale.get("loop.host.error.pointGone"));
     }
@@ -300,9 +300,10 @@ pub fn set_loop_point(host: &Arc<Host>, id: &str, on: Option<bool>) -> Result<()
     Ok(())
 }
 
-/// [`set_loop_point`]'s edit of the book; false when `id` is no saved point.
-fn edit_loop_point(book: &mut SharedMemoryBook, id: &str, on: Option<bool>) -> Result<bool, String> {
-    let Some(entry) = book.entries.iter().find(|e| e.id == id && crate::loop_points::is_point(e)).cloned() else { return Ok(false) };
+/// [`set_loop_point`]'s edit of the book; false when `id` is no saved point of the project (its workspace, its slug).
+fn edit_loop_point(book: &mut SharedMemoryBook, (workspace, slug): (&str, &str), id: &str, on: Option<bool>) -> Result<bool, String> {
+    let ours = |e: &&SharedMemoryEntry| crate::loop_points::is_point(e) && e.scope.matches_project(workspace, Some(slug));
+    let Some(entry) = book.entries.iter().filter(ours).find(|e| e.id == id).cloned() else { return Ok(false) };
     let Some(on) = on else { return Ok(book.mark_deleted(id).is_some()) };
     let mut tags = entry.tags;
     tags.retain(|t| t != crate::loop_points::TAG_OFF);
@@ -1322,15 +1323,24 @@ mod tests {
         let mut other = entry(project("w", "o/r"));
         (other.id, other.key) = ("o".into(), "o".into());
         book.entries = vec![point, other];
-        assert_eq!(edit_loop_point(&mut book, "o", Some(false)), Ok(false));
-        assert_eq!(edit_loop_point(&mut book, "o", None), Ok(false));
-        assert_eq!(edit_loop_point(&mut book, "e", Some(false)), Ok(true));
+        assert_eq!(edit_loop_point(&mut book, ("w", "o/r"), "o", Some(false)), Ok(false));
+        assert_eq!(edit_loop_point(&mut book, ("w", "o/r"), "o", None), Ok(false));
+        assert_eq!(edit_loop_point(&mut book, ("w", "o/r"), "e", Some(false)), Ok(true));
         assert!(crate::loop_points::is_point(&book.entries[0]) && !crate::loop_points::is_on(&book.entries[0]));
-        assert_eq!(edit_loop_point(&mut book, "e", Some(true)), Ok(true));
+        assert_eq!(edit_loop_point(&mut book, ("w", "o/r"), "e", Some(true)), Ok(true));
         assert_eq!((book.entries[0].tags.len(), book.entries[0].content.as_str(), book.entries[0].auto_inject), (2, "c", false));
-        assert_eq!(edit_loop_point(&mut book, "e", None), Ok(true));
+        assert_eq!(edit_loop_point(&mut book, ("w", "o/r"), "e", None), Ok(true));
         assert!(book.entries[0].deleted && !book.entries[1].deleted);
-        assert_eq!(edit_loop_point(&mut book, "e", Some(true)), Ok(false), "a deleted one does not come back");
+        // Nor a point of another project, nor one of the person's everywhere.
+        for (n, scope) in [project("w2", "o/two"), MemoryScope::User].into_iter().enumerate() {
+            let mut foreign = entry(scope);
+            (foreign.id, foreign.tags) = (format!("f{n}"), vec!["loop-point".into()]);
+            book.entries.push(foreign);
+            for on in [Some(false), None] {
+                assert_eq!(edit_loop_point(&mut book, ("w", "o/r"), &format!("f{n}"), on), Ok(false));
+            }
+        }
+        assert_eq!(edit_loop_point(&mut book, ("w", "o/r"), "e", Some(true)), Ok(false), "a deleted one does not come back");
     }
 
     fn project(workspace: &str, slug: &str) -> MemoryScope {

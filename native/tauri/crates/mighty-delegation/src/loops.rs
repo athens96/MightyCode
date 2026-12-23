@@ -3729,13 +3729,17 @@ pub fn needs_new_test(criteria: &[Criterion], results: &[CheckResult]) -> bool {
 /// The hash of a failed round: the failing criteria with their commands' failure hash, and the guard's flags. The same failure twice
 /// (a repair that changed nothing that matters) gives the same hash.
 pub fn round_hash(results: &[CheckResult], guard: &Guard) -> String {
+    hash_round(results, guard, verify::failure_hash)
+}
+
+fn hash_round(results: &[CheckResult], guard: &Guard, failure: fn(&RoundResult) -> String) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"mighty-loop-round-v1\0");
     for r in results.iter().filter(|r| r.passed == Some(false)) {
         hasher.update(r.id.as_bytes());
         hasher.update(b"\0");
         let round = RoundResult { commands: r.commands.clone(), browser: r.browser.clone() };
-        hasher.update(verify::failure_hash(&round).as_bytes());
+        hasher.update(failure(&round).as_bytes());
     }
     for flag in &guard.flags {
         hasher.update(format!("{flag:?}").as_bytes());
@@ -3744,6 +3748,15 @@ pub fn round_hash(results: &[CheckResult], guard: &Guard) -> String {
         hasher.update(path.as_bytes());
     }
     hasher.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// A round that failed since every criterion last passed.
+struct FailedRound {
+    n: u32,
+    /// Against the round right after it: [`round_hash`].
+    hash: String,
+    /// Against later ones (MC-527): the same but for how long it took.
+    exact: String,
 }
 
 /// Ends `record` in `state` for `reason`.
@@ -4346,7 +4359,7 @@ pub fn turn_found(iteration: &mut Iteration, mut runs: Vec<String>, changes: Cha
 /// Runs the loop in `record` (already `running`, its criteria locked) from `start` until it passes, stops or is paused.
 pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: Start, words: &PromptWords) {
     // MC-527: the failed rounds since the criteria last passed (turn, hash): one that comes back later goes round in circles.
-    let mut failed_rounds: Vec<(u32, String)> = Vec::new();
+    let mut failed_rounds: Vec<FailedRound> = Vec::new();
     // MC-274: a loop that goes on is not stopped: what ended it before no longer says why.
     record.stop_detail = None;
     // MC-139: going on after three refusals is the person's word to try again: without it the next refusal would pause it at once, with
@@ -4642,6 +4655,8 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             && record.guard.flags.is_empty()
             && record.criteria.iter().filter(|c| c.decides()).all(|c| c.status == CriterionStatus::Passed);
         if passed {
+            // What failed before is behind, whatever sends the loop round again from here (MC-527).
+            failed_rounds.clear();
             // An improvement a pause cut off was just confirmed with everything else.
             if let Some(last) = record.improvements.last_mut()
                 && last.outcome == ImprovementOutcome::Unfinished
@@ -4728,20 +4743,23 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
             record.pause_reason = Some("judgeRejected".into());
             return pause(host, record);
         }
-        // A failure: stop, or ask for a repair. A judge's words differ each time: it is not the same failure twice by its hash. The
-        // criteria passed to get there, so what failed before it is behind (MC-527).
-        let hash = if rejected.is_some() {
+        // A failure: stop, or ask for a repair. A judge's words differ each time: it is not the same failure twice by its hash.
+        let round = rejected.is_none().then(|| FailedRound {
+            n: record.iterations.len() as u32,
+            hash: round_hash(&deciding_failed, &record.guard),
+            exact: hash_round(&deciding_failed, &record.guard, verify::exact_failure_hash),
+        });
+        let twice = round.as_ref().is_some_and(|now| failed_rounds.last().is_some_and(|last| last.hash == now.hash));
+        // Every criterion passed and only the guard objects: that too puts the earlier failures behind.
+        if deciding_failed.is_empty() && !twice {
             failed_rounds.clear();
-            None
-        } else {
-            Some(round_hash(&deciding_failed, &record.guard))
-        };
-        let earlier = failed_rounds.iter().rposition(|(_, h)| Some(h) == hash.as_ref());
+        }
         // Named only when others came in between: twice in a row is what "the same failure" already says.
-        let returned_round = earlier.filter(|at| at + 1 < failed_rounds.len()).map(|at| failed_rounds[at].0);
+        let came_back = round.as_ref().filter(|_| !twice).and_then(|now| failed_rounds.iter().rfind(|r| r.exact == now.exact));
+        let returned_round = came_back.map(|r| r.n);
         let stop = match host.control() {
             Control::Stop => Some((LoopState::Stopped, LoopStop::Person)),
-            _ if earlier.is_some() => Some((LoopState::Failed, LoopStop::SameFailure)),
+            _ if twice || returned_round.is_some() => Some((LoopState::Failed, LoopStop::SameFailure)),
             _ if record.iterations.len() as u32 >= record.limits.max_iterations => Some((LoopState::Failed, LoopStop::MaxIterations)),
             // MC-132: no cost limit; MC-150: nor a time limit (`maxMinutes` is when the page warns); MC-455: nor the daily budget, which
             // only warns. All three stay words old records may carry.
@@ -4765,7 +4783,7 @@ pub async fn drive<H: LoopHost>(host: &mut H, record: &mut LoopRecord, start: St
         if host.control() == Control::Pause {
             return pause(host, record);
         }
-        failed_rounds.extend(hash.map(|hash| (record.iterations.len() as u32, hash)));
+        failed_rounds.extend(round);
         if let Some(reason) = rejected {
             prompt = Some(judge_rejected_prompt(record.iterations.len() as u32 + 1, record, &reason, words));
             continue;
@@ -5669,6 +5687,57 @@ mod tests {
             let detail = record.stop_detail.as_ref().expect("why");
             assert_eq!((detail.iteration, detail.returned_round), (Some(rounds as u32), Some(returned)), "{kinds:?}");
         }
+    }
+
+    /// MC-527: only the very same failure came back. Fewer tests failing, another case or another place is progress; how long it took
+    /// and when it ran are not part of the failure.
+    #[test]
+    fn a_failure_like_an_earlier_one_is_not_that_one_come_back() {
+        let run = |outputs: [&str; 3]| {
+            let mut host = Fake::default();
+            for output in outputs {
+                host.checks.push_back(vec![result("c1", false, output)]);
+            }
+            host.checks.push_back(vec![result("c1", true, "")]);
+            let mut record = running(vec![command("c1", "npm test")]);
+            block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+            (record.state, record.iterations.len())
+        };
+        for outputs in [
+            ["Tests: 12 failed, 88 passed", "error: unexpected token", "Tests: 1 failed, 99 passed"],
+            ["FAILED t.py::test_case_1 - AssertionError", "SyntaxError: invalid syntax", "FAILED t.py::test_case_2 - AssertionError"],
+            ["src/a.ts(10,5): error TS2322", "src/b.ts(3,1): error TS1005", "src/a.ts(90,2): error TS2322"],
+        ] {
+            assert_eq!(run(outputs), (LoopState::Passed, 4), "{outputs:?}");
+        }
+        let same = ["2 failed in 1.31s\nat 02:25:42.120", "error: unexpected token", "2 failed in 12.8s\nat 02:31:07.004"];
+        assert_eq!(run(same), (LoopState::Failed, 3));
+    }
+
+    /// MC-527: once every criterion passed, an earlier failure is behind the loop, whatever sent it round again.
+    #[test]
+    fn a_pass_puts_the_earlier_failures_behind() {
+        // The criteria pass but the guard does not: a repair, and then the first failure again.
+        let mut host = Fake::default();
+        for output in ["failure a", "failure b", "", "failure a", ""] {
+            host.checks.push_back(vec![result("c1", output.is_empty(), output)]);
+        }
+        for flags in [vec![], vec![], vec![GuardFlag::SkipAdded]] {
+            host.guards.push_back(Guard { flags, ..Guard::default() });
+        }
+        let mut record = running(vec![command("c1", "npm test")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!((record.state, record.iterations.len()), (LoopState::Passed, 5), "{:?}", record.stop_detail);
+
+        // The guard's own objection twice in a row is still the same failure twice.
+        let mut host = Fake::default();
+        for _ in 0..3 {
+            host.checks.push_back(vec![result("c1", true, "")]);
+            host.guards.push_back(Guard { flags: vec![GuardFlag::SkipAdded], ..Guard::default() });
+        }
+        let mut record = running(vec![command("c1", "npm test")]);
+        block_on(drive(&mut host, &mut record, Start::Goal("g".into()), &words()));
+        assert_eq!((record.stop_reason, record.iterations.len()), (Some(LoopStop::SameFailure), 2));
     }
 
     /// MC-527: failures that keep changing are progress: only the limit ends them. Twice in a row names no earlier round.

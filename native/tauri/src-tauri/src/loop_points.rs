@@ -76,20 +76,26 @@ pub fn ask_after(host: &Arc<Host>, ctx: &Context, record: &LoopRecord) {
 
 async fn ask(host: &Arc<Host>, ctx: &Context, record: &LoopRecord) -> Option<NextLoopPoint> {
     let secrets = crate::loops::ctx_worktree_secrets(ctx);
+    let hide = |text: &str| crate::verify::redact_with(text, &secrets);
+    // Masked before the question cuts and joins its parts, and once more as a whole.
+    let record = &loop_points::masked(record, hide);
     let rounds = crate::loop_rounds::load(host, &record.id);
     let turns: BTreeMap<u32, TurnWords> = record
         .iterations
         .iter()
         .filter_map(|i| {
             let round = rounds.get(i.run_id.as_deref()?)?;
-            let checks = round.checks.iter().filter(|c| c.passed == Some(false)).map(|c| (c.id.clone(), c.summary.clone())).collect();
-            Some((i.n, TurnWords { checks, answer: round.answer.clone() }))
+            let checks = round.checks.iter().filter(|c| c.passed == Some(false)).map(|c| (c.id.clone(), hide(&c.summary))).collect();
+            Some((i.n, TurnWords { checks, answer: hide(&round.answer) }))
         })
         .collect();
-    let saved: Vec<String> =
-        crate::shared_memory::loop_point_entries(host, &record.workspace_id).into_iter().filter(is_point).map(|e| e.content).collect();
+    let saved: Vec<String> = crate::shared_memory::loop_point_entries(host, &record.workspace_id)
+        .into_iter()
+        .filter(is_point)
+        .map(|e| hide(&e.content))
+        .collect();
     let language = crate::loops::answer_language(host);
-    let prompt = crate::verify::redact_with(&loop_points::ask_prompt(record, &turns, &saved, language), &secrets);
+    let prompt = hide(&loop_points::ask_prompt(record, &turns, &saved, language));
     // An empty folder of its own: the facts are all in the question, and the work is not there to be touched.
     let place = crate::loops::JudgeCopy::empty(host)?;
     for agent in order(record, &ctx.provider) {
@@ -120,11 +126,8 @@ async fn ask(host: &Arc<Host>, ctx: &Context, record: &LoopRecord) -> Option<Nex
             cost_usd: answer.cost_usd.unwrap_or(0.0),
             ..NextLoopPoint::default()
         };
-        match loop_points::read_answer(&crate::verify::redact_with(&answer.body, &secrets), &loop_points::facts(record)) {
-            Answer::Point { situation, action, mut evidence } => {
-                for fact in &mut evidence {
-                    fact.text = crate::verify::redact_with(&fact.text, &secrets);
-                }
+        match loop_points::read_answer(&hide(&answer.body), &loop_points::facts(record)) {
+            Answer::Point { situation, action, evidence } => {
                 (point.state, point.situation, point.action, point.evidence) = (PointState::Proposed, situation, action, evidence);
             }
             Answer::Nothing => {}
@@ -147,7 +150,8 @@ fn waiting(host: &Host, id: &str) -> Result<(LoopRecord, NextLoopPoint), String>
 fn save(host: &Arc<Host>, id: &str, situation: &str, action: &str) -> Result<LoopRecord, String> {
     let l = host.locale;
     let (record, _) = waiting(host, id)?;
-    let clean = |t: &str| mighty_delegation::loops::sanitize_note_text(t, loop_points::POINT_CHARS);
+    let secrets = crate::loops::loop_worktree_secrets(host, &record.workspace_id, &record.pane_id);
+    let clean = |t: &str| mighty_delegation::loops::sanitize_note_text(&crate::verify::redact_with(t, &secrets), loop_points::POINT_CHARS);
     let (situation, action) = (clean(situation), clean(action));
     if situation.is_empty() || action.is_empty() {
         return Err(l.get("loop.host.error.pointEmpty"));
@@ -159,7 +163,7 @@ fn save(host: &Arc<Host>, id: &str, situation: &str, action: &str) -> Result<Loo
         &loop_points::point_text(&situation, &action),
     )?;
     // What was stored is what the record shows: a secret the store masked is masked here too.
-    let (situation, action) = entry.content.split_once("\n→ ").map_or((situation, action), |(s, a)| (s.to_string(), a.to_string()));
+    let (situation, action) = stored(&entry.content);
     crate::loops::edit_record(host, id, |r| {
         if let Some(point) = r.next_loop_point.as_mut() {
             (point.state, point.situation, point.action) = (PointState::Saved, situation, action);
@@ -167,6 +171,12 @@ fn save(host: &Arc<Host>, id: &str, situation: &str, action: &str) -> Result<Loo
         }
     })
     .ok_or_else(|| l.get("loop.host.error.notFound"))
+}
+
+/// A stored point's situation and action. A mask that took the arrow with it leaves one text.
+fn stored(content: &str) -> (String, String) {
+    let (situation, action) = content.split_once("\n→ ").unwrap_or((content, ""));
+    (situation.to_string(), action.to_string())
 }
 
 /// 버리기: nothing is kept but that the person said no, so the loop is not asked again.
@@ -219,12 +229,12 @@ pub fn register(methods: &mut Registry) {
     methods.add("loopPointSet", move |host: Arc<Host>, args| async move {
         let workspace = need(&args, "workspaceId")?;
         let on = args["on"].as_bool().ok_or_else(|| "Invalid request.".to_string())?;
-        crate::shared_memory::set_loop_point(&host, &need(&args, "pointId")?, Some(on))?;
+        crate::shared_memory::set_loop_point(&host, &workspace, &need(&args, "pointId")?, Some(on))?;
         Ok(list(&host, &workspace))
     });
     methods.add("loopPointDelete", move |host: Arc<Host>, args| async move {
         let workspace = need(&args, "workspaceId")?;
-        crate::shared_memory::set_loop_point(&host, &need(&args, "pointId")?, None)?;
+        crate::shared_memory::set_loop_point(&host, &workspace, &need(&args, "pointId")?, None)?;
         Ok(list(&host, &workspace))
     });
 }
@@ -260,6 +270,12 @@ mod tests {
         assert_eq!(ids(&book), ["e0", "e5", "e4"], "never the switched-off one, nor another note");
         book.mark_deleted("e5");
         assert_eq!(ids(&book), ["e0", "e4", "e3"]);
+    }
+
+    #[test]
+    fn a_saved_point_is_shown_as_it_was_stored() {
+        assert_eq!(stored("when a\n→ do b"), ("when a".into(), "do b".into()));
+        assert_eq!(stored("[REDACTED_SECRET]"), ("[REDACTED_SECRET]".into(), String::new()), "never the text from before the mask");
     }
 
     /// Panes are never given them: only a loop's goal request carries them.

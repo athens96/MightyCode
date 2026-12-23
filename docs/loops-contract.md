@@ -324,7 +324,7 @@ that an earlier version ended as `person` at the quit is given its lost turn whe
 plus `roundBudget`, the limit it started with, which is written the first time and kept; MC-465: when the judge's last no had no turn
 after it, the repair of that no goes first, except after `person` — MC-472: the person's own fix in the pane answered it, so
 `personAnswered` is set and the folder is checked and judged first), `maxMinutes` (MC-150: no longer used: a loop has no time limit), `maxCost` (MC-132: no longer used: a loop has no cost limit for now; `limits.maxCostUsd`
-is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget; only old records since MC-455, when the budget became a warning), `sameFailure` (the same failure twice, or MC-527 one from an earlier turn that came back after others in between: A, B, A; the history starts again whenever every criterion passed), `person`
+is still read and written, the sheet no longer asks for it, and the cost shows without a limit), `budget` (the daily budget; only old records since MC-455, when the budget became a warning), `sameFailure` (the same failure twice, or MC-527 one from an earlier turn that came back after others in between: A, B, A, compared to the letter but for durations and clock times, as fewer failing tests or another case is progress; the history starts again whenever every criterion passed), `person`
 (the person sent something to the pane or stopped its run), `repairEnded` (a turn failed or waits for the person), `paneClosed`,
 `criterionUnrunnable` (MC-129: the baseline found a deciding criterion's command cannot run here at all — exit 127, a process that
 could not start, npm without a package.json or the script, cargo without a Cargo.toml, go without a go.mod; the loop ends before the
@@ -398,8 +398,8 @@ an ordinary request; a check's command that is running is ended, MC-149).  `loop
 (통과 후 개선), which changes the work of the same loop.
 
 - **When**: after a loop ended `passed`, or `failed` by `maxIterations` or `sameFailure`, and only when something went wrong in it: a
-  criterion failed after a turn, the judge said no, or an improvement was taken back. It is asked once per end (`askedRounds`), and never
-  again once the person saved or dropped the point. The loop's end waits for nothing.
+  criterion failed after a turn, the judge said no, or an improvement was taken back. It is asked once per end (`askedRounds`: an end
+  with no turn since the last one is not asked about again), and never again once the person saved or dropped the point. The loop's end waits for nothing.
 - **Who**: the agent that judged last, else the loop's own agent. Nobody the loop did not use gets the record. It runs read-only in an
   empty folder for at most five minutes; what it is sent is the goal, the criteria, the failures and the saved points, secrets masked.
 - **What counts**: the answer is `NONE` or one situation, one action and the facts it rests on. The host looks every cited fact up in the
@@ -408,7 +408,8 @@ an ordinary request; a check's command that is running is ended, MC-149).  `loop
   tag `loop-point` and `autoInject: false`, so no pane is given it; switched off it also has `loop-point-off`.
 - **Use**: `loopStart` puts at most three into the goal request, the pinned ones first, then the newest, as reference below the goal and
   the criteria (`usedPoints`). `usePoints: false` leaves them out. The judge is never shown them, and they change no criterion, limit or guard.
-- **Elsewhere**: phones, web clients and connected computers get neither field.
+- **Elsewhere**: phones, web clients and connected computers get neither field. A round's `asked` is the request as it was sent, so the goal
+  turn's has the points the loop was given in it, there as here.
 
 ## Merge step (MC-248)
 

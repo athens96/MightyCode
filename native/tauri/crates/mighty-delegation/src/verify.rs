@@ -346,6 +346,54 @@ pub fn normalize_failure_text(text: &str) -> String {
 /// The hash of `round`'s failure: which commands failed and how, the normalized end of their output, and the browser's findings.
 /// The same failure twice (a repair that changed nothing that matters) gives the same hash.
 pub fn failure_hash(round: &RoundResult) -> String {
+    hash_failure(round, normalize_failure_text)
+}
+
+/// As [`failure_hash`], for failures that do not follow each other: with work done in between, another count, case or place is another
+/// failure, so only durations and clock times are taken out.
+pub fn exact_failure_hash(round: &RoundResult) -> String {
+    hash_failure(round, without_times)
+}
+
+/// `text` with durations (`1.3s`, `12 ms`) and clock times (`02:25:42.120`) read as `0`, spaces collapsed, lower case.
+fn without_times(text: &str) -> String {
+    let clean: Vec<char> = strip_ansi(text).to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+    let digits = |at: usize| clean[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+    // A fraction after `at`, with its point.
+    let fraction = |at: usize| if clean.get(at) == Some(&'.') && digits(at + 1) > 0 { 1 + digits(at + 1) } else { 0 };
+    let clock = |at: usize| {
+        let whole = digits(at) == 2 && [2, 5].iter().all(|colon| clean.get(at + colon) == Some(&':') && digits(at + colon + 1) == 2);
+        whole.then(|| at + 8 + fraction(at + 8))
+    };
+    let duration = |at: usize| {
+        let end = at + digits(at) + fraction(at + digits(at));
+        let spaced = usize::from(clean.get(end) == Some(&' '));
+        let unit: String = clean[end + spaced..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').collect();
+        let units: &[&str] = if spaced == 1 { &["ms", "s", "sec", "secs", "seconds"] } else { &["ns", "us", "µs", "ms", "s", "m", "h"] };
+        units.contains(&unit.as_str()).then_some(end)
+    };
+    let (mut out, mut at) = (String::new(), 0);
+    while at < clean.len() {
+        let count = digits(at);
+        if count == 0 {
+            out.push(clean[at]);
+            at += 1;
+            continue;
+        }
+        // Part of a name (`test_5s`, `a10s`) or of a longer number is no duration.
+        let named = at > 0 && (clean[at - 1].is_alphanumeric() || matches!(clean[at - 1], '_' | '.'));
+        if let Some(end) = clock(at).or_else(|| if named { None } else { duration(at) }) {
+            out.push('0');
+            at = end;
+        } else {
+            out.extend(&clean[at..at + count]);
+            at += count;
+        }
+    }
+    out
+}
+
+fn hash_failure(round: &RoundResult, normalize: impl Fn(&str) -> String) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"mighty-verify-failure-v1\0");
     for command in round.commands.iter().filter(|c| !c.passed) {
@@ -353,14 +401,14 @@ pub fn failure_hash(round: &RoundResult) -> String {
         hasher.update(b"\0");
         hasher.update(if command.timed_out { b"timeout".as_slice() } else { b"exit".as_slice() });
         hasher.update(command.exit_code.unwrap_or(-1).to_le_bytes());
-        hasher.update(normalize_failure_text(&tail_lines(&command.output, SUMMARY_TAIL_LINES)).as_bytes());
+        hasher.update(normalize(&tail_lines(&command.output, SUMMARY_TAIL_LINES)).as_bytes());
         hasher.update(b"\0");
     }
     if let Some(browser) = round.browser.as_ref().filter(|b| b.failed()) {
         for page in &browser.pages {
             hasher.update(page.url.as_bytes());
             for item in page.console_errors.iter().chain(&page.exceptions).chain(&page.failed_requests).chain(&page.error) {
-                hasher.update(normalize_failure_text(item).as_bytes());
+                hasher.update(normalize(item).as_bytes());
                 hasher.update(b"\0");
             }
         }
