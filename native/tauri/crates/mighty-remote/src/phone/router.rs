@@ -99,6 +99,9 @@ pub fn extra_capabilities(extra: Option<Vec<String>>, available: bool) -> Vec<St
 /// Where the push routes reach the push hub (W8-A's, made after the router: src-tauri `phone.rs` looks it up at each request).
 pub type PushLookup = Arc<dyn Fn() -> Option<Arc<PushHub>> + Send + Sync>;
 
+/// Where the browser grants are (made with the relay host, after the router): looked up at each request.
+pub type WebAccessLookup = Arc<dyn Fn() -> Option<Arc<crate::web::Access>> + Send + Sync>;
+
 /// How a router is made (C#'s constructor arguments and init-only properties that are not the desk's).
 pub struct RouterOptions {
     /// `<directory>/uploads` (C#: `Path.Combine(directory, "uploads")`).
@@ -109,11 +112,13 @@ pub struct RouterOptions {
     pub screen_share: bool,
     /// `Push`: None answers `/m1/push/*` as unknown routes.
     pub push: Option<PushLookup>,
+    /// MC-393: the browser grants, whose waiting browser a phone may answer; None answers `/m1/web-approvals` as an unknown route.
+    pub web_access: Option<WebAccessLookup>,
 }
 
 impl RouterOptions {
     pub fn new(uploads: PathBuf, platform: &'static str) -> RouterOptions {
-        RouterOptions { uploads, platform, screen_share: crate::screen::ENABLED, push: None }
+        RouterOptions { uploads, platform, screen_share: crate::screen::ENABLED, push: None, web_access: None }
     }
 }
 
@@ -127,14 +132,18 @@ struct Notes {
     loops: Option<(String, i64)>,
     /// Only the sharing scope changes this counter. No usage reads on ordinary state polls.
     glance: Option<(String, i64)>,
+    /// MC-393: the ask for a new browser last seen and its revision (`/m1/state`'s `webApprovalsRevision`).
+    web_approvals: Option<(String, i64)>,
 }
 
 /// MC-107: the first segment of the bot routes (`/m1/bots`, `/m1/bot-reports/{id}/{verb}`, `/m1/bot-approvals/{id}/{verb}`).
 const BOT_ROUTES: [&str; 3] = ["bots", "bot-reports", "bot-approvals"];
 
 mod web;
+mod web_approvals;
 pub use web::WebRouter;
 pub use web::flow::{FLOW_LIMIT, flow_model};
+pub use web_approvals::{CAPABILITY as WEB_APPROVAL, SCOPE as WEB_APPROVALS_SCOPE};
 
 struct Inner {
     web: Option<crate::web::Scope>,
@@ -487,6 +496,12 @@ impl Router {
         body: Option<Box<RawValue>>,
     ) -> BoxFuture<'static, MobileReply> {
         let inner = self.inner.clone();
+        // Here and not in `Inner::route`: a browser's router calls that one, and must have no way to these.
+        if web_approvals::is_path(&path) {
+            return Box::pin(Unwinding(Box::pin(async move {
+                inner.web_approval_route(&device, &method, &path, body.as_deref()).await.unwrap_or_else(error_reply)
+            })));
+        }
         // A route that panics answers the host's 500 ("Desktop request failed."), as an exception C# does not map does.
         Box::pin(Unwinding(Box::pin(async move {
             match inner.route(&device.client_id, &method, &path, body.as_deref()).await {
@@ -672,7 +687,24 @@ impl Inner {
                 update.push_str(&digest);
                 digest
             });
+            let web_approvals = self.web_approvals_digest(&snapshot, allowed.as_deref());
+            if let Some(digest) = &web_approvals {
+                update.push('\u{4}');
+                update.push_str(digest);
+            }
             let mut notes = self.notes();
+            let asked = match (web_approvals, notes.web_approvals.take()) {
+                (None, _) => None,
+                (Some(digest), Some((seen, revision))) if digest == seen => Some((seen, revision)),
+                // Told apart from `state`, so a phone on a screen without the list's poll reads it only when it moved.
+                (Some(digest), before) => {
+                    let revision = before.map_or(1, |(_, revision)| revision + 1);
+                    notes.notifications.retain(|(scope, _)| scope != web_approvals::SCOPE);
+                    notes.notifications.push((web_approvals::SCOPE.into(), revision));
+                    Some((digest, revision))
+                }
+            };
+            notes.web_approvals = asked;
             notes.glance = match (glance, notes.glance.take()) {
                 (None, _) => None,
                 (Some(digest), Some((seen, revision))) if digest == seen => Some((seen, revision)),
@@ -969,6 +1001,10 @@ impl Inner {
         }
         if let Some((_, revision)) = self.notes().glance.as_ref() {
             out.prop_int("glanceRevision", *revision);
+        }
+        // MC-393: moves whenever a browser starts or stops waiting for an answer (absent on a desk without the web).
+        if let Some((_, revision)) = self.notes().web_approvals.as_ref() {
+            out.prop_int("webApprovalsRevision", *revision);
         }
         out.end_object();
         out.finish()

@@ -16,8 +16,10 @@ use crate::identity::{hash, random_token};
 use crate::phone::router::Router;
 
 mod account;
+mod asking;
 mod receipts;
 pub use account::{AccountClient, display_code, link_pictures};
+pub use asking::{AnswerError, Asking};
 pub(crate) use receipts::{Intent, Target};
 
 pub const CODE_SECONDS: i64 = 300;
@@ -120,6 +122,8 @@ struct State {
     pairing: Option<account::Pairing>,
     pairing_error: Option<Refusal>,
     revision: u64,
+    /// MC-393: the browser being asked about, while a paired phone may answer.
+    offer: Option<asking::Offer>,
 }
 
 /// Only labels and a snapshot of the proposed grants go to the approval dialog.
@@ -184,6 +188,13 @@ pub struct Lease {
     generation: String,
     pub expires: i64,
     session: Option<String>,
+}
+
+impl Pending {
+    /// The grant asked for when a phone may answer too: a browser with a key. None for a one-time code.
+    pub(crate) fn phone_scope(&self) -> Option<&Scope> {
+        self.token.is_none().then_some(&self.browser.scope)
+    }
 }
 
 impl Browser {
@@ -393,7 +404,7 @@ impl Access {
         }
     }
 
-    /// Puts the browser to the person here, one browser at a time: a second one waits for the first answer, within the same
+    /// Puts the browser to the person here (or on a paired phone, MC-393), one browser at a time: a second one waits for the first answer, within the same
     /// [`APPROVAL_SECONDS`] from `auth_pending`. A one-time code is spent by a refusal or a grant, and handed back when the
     /// request only ran out of time or went away (docs/web-client.md).
     pub async fn approve(&self, mut pending: Pending, ask: &Approve) -> Result<(Lease, Option<Zeroizing<String>>), Refusal> {
@@ -424,9 +435,18 @@ impl Access {
         }
         let device = pending.token.is_none().then(|| pending.browser.id.clone());
         let request = Approval { name: pending.browser.name.clone(), scope: pending.browser.scope.clone(), device };
-        let allowed = tokio::time::timeout(left, ask(request)).await.map_err(|_| Refusal::Timeout)?;
+        let (allowed, phone) = self.ask(request, pending.revision, left, ask).await?;
         // Answered: the code is spent either way.
         code.code = None;
+        let result = self.grant(pending, allowed);
+        if let Some(phone) = phone {
+            let _ = phone.send(result.as_ref().map(|_| ()).map_err(|refusal| *refusal));
+        }
+        result
+    }
+
+    /// The answer carried out, whoever gave it: every condition is looked at again before the browser is let in.
+    fn grant(&self, pending: Pending, allowed: bool) -> Result<(Lease, Option<Zeroizing<String>>), Refusal> {
         if !allowed {
             return Err(Refusal::Denied);
         }

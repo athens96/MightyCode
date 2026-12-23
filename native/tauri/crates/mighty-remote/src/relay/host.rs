@@ -501,7 +501,9 @@ impl RelayHost {
 
     /// `NotifyAsync(scope, revision)`: `{type:"notify", scope, revision}` to every authenticated phone (`state` or `session:<id>`).
     pub async fn notify(&self, scope: &str, revision: i64) {
-        if scope != "state" && !scope.starts_with("session:") {
+        // MC-393: who waits to connect is told to phones only, never to a paired computer (nor, as every scope, to a browser).
+        let phones_only = scope == crate::phone::router::WEB_APPROVALS_SCOPE;
+        if scope != "state" && !scope.starts_with("session:") && !phones_only {
             return;
         }
         let mut out = mighty_core::json::JsonOut::new();
@@ -511,7 +513,8 @@ impl RelayHost {
         out.prop_int("revision", revision);
         out.end_object();
         let frame = out.finish().into_bytes();
-        let clients: Vec<Arc<Connection>> = self.shared.clients().into_iter().filter(|c| c.authenticated() && !c.is_web()).collect();
+        let clients: Vec<Arc<Connection>> =
+            self.shared.clients().into_iter().filter(|c| c.authenticated() && !c.is_web() && !(phones_only && c.is_desktop())).collect();
         futures_util::future::join_all(clients.iter().map(|client| client.send(frame.clone()))).await;
     }
 

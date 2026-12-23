@@ -390,7 +390,9 @@ impl Connection {
                 Err(crate::web::Refusal::Invalid)
             } else if let Some(service) = host.web() {
                 let (challenge, key) = (b64.encode(nonce), b64.encode(&client_key));
-                let result = self.web_auth(&service, &auth_value, &challenge, &key);
+                // A phone that could answer: paired itself, not another computer and not the key-only legacy row.
+                let phones = host.phones_allowed() && host.identity().devices().iter().any(|d| !d.desktop && !d.legacy);
+                let result = self.web_auth(&service, &auth_value, &challenge, &key, phones);
                 tokio::select! {
                     result = result => result,
                     () = async { while next(&mut stream).await.is_ok() {} } => return Err(Ended),

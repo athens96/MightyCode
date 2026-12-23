@@ -229,14 +229,16 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
             let _ = state(host).web_account.set(client.clone());
             tauri::async_runtime::spawn(watch_account(Arc::downgrade(host), Arc::downgrade(&relay), client));
             let weak = Arc::downgrade(host);
+            let calls = Arc::new(Mutex::new(PhoneCalls::default()));
             relay.install_web(mighty_remote::web::Service {
                 access,
                 router: crate::phone::router(host),
                 approve: Arc::new(move |approval| {
-                    let weak = weak.clone();
+                    let (weak, calls) = (weak.clone(), calls.clone());
                     Box::pin(async move {
                         let Some(host) = weak.upgrade().filter(|h| !h.closing() && h.smoke.is_none()) else { return false };
                         let (title, text) = crate::settings::web::approval_text(&host, &approval);
+                        call_phones(&host, &approval, &calls);
                         crate::server::bring_forward(&host);
                         confirm_device(&host, title, text).await
                     })
@@ -281,6 +283,58 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
             host.log.line("mobile remote: started");
         }
     });
+}
+
+/// MC-393: the session id of the push about a browser waiting to be allowed: no pane to open.
+const WEB_APPROVAL_PUSH: &str = "web-approval";
+
+/// When the phones were last pushed about waiting browsers. A browser may ask again and again, and every push comes out of the relay's
+/// allowance for all alerts, so only a few go out in a while; the card in an open app and the dialog here appear each time.
+#[derive(Default)]
+struct PhoneCalls(std::collections::VecDeque<std::time::Instant>);
+
+impl PhoneCalls {
+    const MOST: usize = 6;
+    const WHILE: Duration = Duration::from_secs(600);
+
+    fn allow(&mut self, now: std::time::Instant) -> bool {
+        self.0.retain(|at| now.duration_since(*at) < Self::WHILE);
+        let room = self.0.len() < Self::MOST;
+        if room {
+            self.0.push_back(now);
+        }
+        room
+    }
+}
+
+/// MC-393: the paired phones told that a new browser waits. Only for a browser with a key (a one-time code has no pictures to compare)
+/// and a grant the phones may see. The words name neither the browser nor its pictures: its own name can carry the start of its device
+/// id, and a push is no place to decide from.
+fn call_phones(host: &Arc<Host>, approval: &mighty_remote::web::Approval, calls: &Mutex<PhoneCalls>) {
+    if approval.device.is_none() || !crate::phone::router(host).offers_web_approval(&approval.scope) {
+        return;
+    }
+    // The phones' list is read again now, not at the next tick.
+    crate::phone::changed(host);
+    if lock(calls).allow(std::time::Instant::now())
+        && let Some(push) = push(host)
+    {
+        let (title, body) = (host.locale.get("phone.webApproval.title"), host.locale.get("phone.webApproval.push.body"));
+        let _ = push.send_custom(mighty_remote::push::message::PERMISSION, &title, &body, WEB_APPROVAL_PUSH);
+    }
+}
+
+#[cfg(test)]
+mod phone_calls_tests {
+    use super::*;
+
+    #[test]
+    fn a_browser_that_keeps_asking_does_not_use_up_the_phones_alerts() {
+        let (mut calls, start) = (PhoneCalls::default(), std::time::Instant::now());
+        let sent = (0..60).filter(|n| calls.allow(start + Duration::from_secs(n * 5))).count();
+        assert_eq!(sent, PhoneCalls::MOST);
+        assert!(calls.allow(start + PhoneCalls::WHILE + Duration::from_secs(1)), "room again once the first ones are old");
+    }
 }
 
 /// Account outages never stall the mobile notification tick or the relay handshakes.

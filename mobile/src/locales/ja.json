@@ -7102,8 +7102,20 @@
   "web.client.timeLeft": "残り {time}",
   "web.client.allowWait": "コンピューターでの許可を待っています",
   "web.client.pictures": "確認用の絵",
-  "web.client.matchPictures": "コンピューターの許可画面にこれと同じ絵が表示されたら許可してください。違う場合は許可しないでください。",
+  "web.client.matchPictures": "許可画面にこれと同じ絵が表示されたら許可してください。違う場合は許可しないでください。",
   "web.client.linkExpired": "接続要求が見つからないか、期限が切れました。コードを確認するか、アプリでやり直してください。",
   "web.client.linkConflict": "追加できません。このアカウントに同じコンピューターが別の鍵で登録されているか、要求はすでに処理されました。",
-  "web.client.codeHelp": "貼り付けもできます。大文字・小文字や空白は自動で直します。"
+  "web.client.codeHelp": "貼り付けもできます。大文字・小文字や空白は自動で直します。",
+  "phone.webApproval.title": "新しいブラウザーの接続要求",
+  "phone.webApproval.push.body": "ブラウザーの絵を見比べてから、許可か拒否を選んでください。60秒以内に答える必要があります。",
+  "phone.webApproval.seconds": "残り{count}秒",
+  "phone.webApproval.access": "許可するとできること",
+  "phone.webApproval.shared": "共有する項目",
+  "phone.webApproval.review": "確認",
+  "phone.webApproval.allowed": "ブラウザーを許可しました。",
+  "phone.webApproval.refused": "ブラウザーを拒否しました。",
+  "phone.webApproval.late": "すでに処理されたか、時間切れです。この回答は適用されませんでした。",
+  "phone.webApproval.none": "待っているブラウザーはありません",
+  "phone.webApproval.noneBody": "すでに処理されたか、時間切れです。必要ならブラウザーで接続し直してください。",
+  "web.client.pendingPhone": "コンピューターの画面に出たウィンドウか、コンピューターに接続したスマートフォンでこのブラウザーを許可してください。60秒以内に許可する必要があります。"
 }

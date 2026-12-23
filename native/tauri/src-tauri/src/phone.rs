@@ -85,6 +85,9 @@ pub const LOOP_CAPABILITIES: &[&str] = &[crate::phone_loops::CAPABILITY, crate::
 /// GitHub #101: `diskCleanup`: `GET`/`POST /m1/disk-cleanup` (disk_cleanup.rs).
 pub const DISK_CLEANUP_CAPABILITIES: &[&str] = &["diskCleanup"];
 
+/// MC-393: `webApproval`: `GET /m1/web-approvals`, `POST /m1/web-approvals/{id}/allow|deny` and `/m1/state`'s `webApprovalsRevision`.
+pub const WEB_APPROVAL_CAPABILITIES: &[&str] = &[mighty_remote::phone::router::WEB_APPROVAL];
+
 /// The Tauri host's capabilities beyond the router's baseline: [`EXTRA_CAPABILITIES`] and the later lists.
 fn extra_capabilities() -> impl Iterator<Item = &'static &'static str> {
     EXTRA_CAPABILITIES
@@ -94,6 +97,7 @@ fn extra_capabilities() -> impl Iterator<Item = &'static &'static str> {
         .chain(LOOP_CAPABILITIES.iter())
         .chain(DISK_CLEANUP_CAPABILITIES.iter())
         .chain(["glance", crate::send_dedupe::CAPABILITY, crate::phone_bots::RERUN_PREVIEW].iter())
+        .chain(WEB_APPROVAL_CAPABILITIES.iter())
 }
 
 /// Full capability list advertised by `/m1/info` and relay `auth_ok`.
@@ -136,6 +140,10 @@ pub fn router(host: &Arc<Host>) -> Router {
     let mut options = RouterOptions::new(uploads_folder(host), m1_platform());
     let app = host.app.clone();
     options.push = Some(Arc::new(move || app.try_state::<Arc<Host>>().and_then(|h| crate::mobile::push(h.inner()))));
+    let app = host.app.clone();
+    options.web_access = Some(Arc::new(move || {
+        app.try_state::<Arc<Host>>().and_then(|h| crate::mobile::relay(h.inner())).and_then(|r| r.web()).map(|web| web.access.clone())
+    }));
     let made = Arc::new(PhoneState { router: Router::new(desk, options) });
     // Another thread may have made one meanwhile: that one is the router.
     host.app.manage(made.clone());

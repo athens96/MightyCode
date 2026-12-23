@@ -35,6 +35,11 @@ impl Connection {
         lock(&self.web).is_some()
     }
 
+    /// Whether the device is another computer's Mighty Code.
+    pub(crate) fn is_desktop(&self) -> bool {
+        lock(&self.device).as_ref().is_some_and(|device| device.desktop)
+    }
+
     /// MC-514: a browser's `{"type":"visibility","hidden":…}` frame. Its state is looked at less often while its tab is hidden.
     pub(super) fn web_visibility(&self, hidden: bool) {
         if let Some(peer) = lock(&self.web).as_ref() {
@@ -55,7 +60,14 @@ impl Connection {
         self.cancel();
     }
 
-    pub(super) async fn web_auth(&self, service: &Arc<Service>, auth: &Value, nonce: &str, client_key: &str) -> Result<String, Refusal> {
+    pub(super) async fn web_auth(
+        &self,
+        service: &Arc<Service>,
+        auth: &Value,
+        nonce: &str,
+        client_key: &str,
+        phones: bool,
+    ) -> Result<String, Refusal> {
         let credentials = &auth["credentials"];
         let admission = if credentials["kind"] == "certificate" {
             service.access.certificate(credentials, nonce, client_key)?
@@ -65,7 +77,12 @@ impl Connection {
         let (lease, token) = match admission {
             Admission::Ready(lease) => (lease, None),
             Admission::Pending(pending) => {
-                self.send(br#"{"type":"auth_pending","timeout":60}"#.to_vec()).await;
+                // MC-393: `phone` only when a paired phone can answer too, so the page's words are true. Older pages ignore it.
+                let mut waiting = json!({"type":"auth_pending","timeout":60});
+                if phones && pending.phone_scope().is_some_and(|scope| service.router.offers_web_approval(scope)) {
+                    waiting["phone"] = json!(true);
+                }
+                self.send(waiting.to_string().into_bytes()).await;
                 service.access.approve(pending, &service.approve).await?
             }
         };
