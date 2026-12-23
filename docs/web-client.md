@@ -44,10 +44,12 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 | 화면 | 메서드와 경로 | 권한과 입력 | 응답 예시 | 실패 |
 |---|---|---|---|---|
 | 컴퓨터 | GET info, state | 조회 | `{web:1, capabilities:["bots","loops","loopControl","flow"], agents:["codex"]}`, `{revision:2, workspaces:[], sessions:[]}` | 403 해제, 426 미지원 |
+| 사이드바 | GET state의 `sessions[].row` | 조회 · 앱 0.8.11부터. 앱 사이드바의 창 줄과 같은 값: `tone`, `settled`, `beta`, `meta`(에이전트·상태·시각 한 줄), `agent`, `agentLabel`, `wait`, `worktree`, `bot`, `forkedFrom`, `child:{parent,word,tone}`. 글자는 200자까지. 다른 창을 가리키는 `forkedFrom`과 `child`는 브라우저가 그 창을 볼 수 있을 때만 보냄. 명령·폴더·출력·오류 원문은 보내지 않고, 시각이 흘러도 리비전은 오르지 않음. 필드가 없으면 웹이 제목과 상태로 줄을 만듦 (MC-524) | `{row:{tone:"idle",settled:false,beta:false,meta:"Claude"}}` | |
 | 새 창 | POST workspaces/{id}/sessions | 실행 · kind=claude, provider | `{sessionId:"s"}` | 400 에이전트, 404 비공개 |
 | 대화 | GET sessions/{id}, sessions/{id}/entries?before=…&limit=50 | 조회 · 1~100건 | `{entries:[],hasMore:false}` | 404 사라짐, 413 크기 |
 | 흐름 | GET sessions/{id}/mighty | 조회 · info에 `flow`가 있을 때, 에이전트 창만. 데스크톱 다이어그램과 같은 모델(창 필드·graphRuns·MightyPane)을 900,000바이트 안으로 줄여 보냄(오래된 요청부터, `trimmed`에 개수). 초안·로그·작업 폴더는 보내지 않음. 브라우저는 읽기만 하고 크기·접기는 탭 안에만 남김 (MC-503) | `{revision:3, session:{graphRuns:[]}, mighty:{blocks:{},inputs:null,older:[],timeline:null}, trimmed:0}` | 404 비공개·에이전트 아님 |
 | 대화 | POST sessions/{id}/submit, stop | 실행 · text 또는 빈 객체 | `{accepted:"queued"}`, `{stopped:true}` | 409 대기열·상태 |
+| 입력란 | GET sessions/{id}의 `composer` | 조회 · 앱 0.8.11부터, 에이전트 창만. 앱 입력란 아래 단추의 현재 값(`model`, `permission`, `unlocked`, `showsEffort`, `effort`, `showsFast`, `fast`, `contextPercent`). 웹은 보여 주기만 하며 추론 강도와 Fast는 바꿀 수 없음 (MC-524) | `{model:"Opus",permission:"Plan",unlocked:false}` | |
 | 창 설정 | POST sessions/{id}/settings | 실행 + 모델·권한 허락(info의 `access.settings`) · model 또는 permissionMode 문자열만. 상세 응답의 `settings`에 현재 값과 고를 수 있는 목록이 있고 fullAccess는 목록에서 빠짐. 앱 창의 보기 방식은 그대로 둠 (MC-506) | `{ok:true}` | 403 허락 없음·fullAccess, 400 옵션 밖 값, 409 실행 중 |
 | 봇 | GET bots | 조회. 앱 0.8.11부터 봇마다 에이전트·권한 이름·최근 실행·예약의 시각 설명과 마지막 결과도 보냄. 오늘 비용과 예산은 브라우저가 그 봇의 예약을 모두 볼 때만 보내고, 실행 통계는 보이는 예약만 셈. 오류 원문·실행 단계·스냅샷은 보내지 않음. 웹은 데스크톱의 봇 목록과 봇 홈을 그대로 그리고, 앱에서만 할 수 있는 동작은 표시하지 않음 (MC-522) | `{bots:[],reports:[],approvals:[]}` | 404 미지원 |
 | 봇 | POST bots/{handle}/run, sleep, wake, enable, disable | 실행 · run은 예약명과 대상 키, enable·disable은 예약 키, 나머지는 빈 객체. 대화는 해당 창 submit | `{ok:true}` | 404 대상, 409 예약 |
@@ -60,6 +62,8 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 | 접수 | GET requests/{actionId} | 원래 기기·대상·권한 재검사 | `{state:"accepted",status:202,runId:"r"}` | 404 미확인, 409 입력 충돌 |
 
 대화의 항목(`entries[]`)과 흐름의 실행(`graphRuns[]`)에는 요청을 보낸 곳 `source: {kind, name?}`가 올 수 있다 (MC-523). `kind`는 `desktop`·`phone`·`web`·`computer`·`cli`·`messenger`·`bot`·`automation`·`loop`·`agent`이고 `name`은 기기나 봇의 이름(한 줄, 64자까지)이다. 웹 요청의 값은 앱이 허용한 브라우저의 이름으로 정하며, 요청 본문에 `source`를 넣으면 400이다. 기기 ID, 주소, 계정은 담지 않는다. 0.8.11 이전 요청에는 없다. 웹은 모르는 값을 표시하지 않는다.
+
+웹의 사이드바와 입력란은 데스크톱의 `Sidebar`와 `Composer`·`Toolbar`를 그대로 그린다(MC-524). 브라우저가 할 수 없는 것은 `useOffers()`로 빼거나 비활성으로 두며, 데스크톱의 기본값은 모두 허용이라 앱 화면은 바뀌지 않는다. 웹에만 있는 것은 사이드바의 「응답과 결과」, 조회 전용 안내, 새로고침과 시스템 테마 단추다. 첨부·음성·이슈·슬래시 명령·워크트리 보내기·예약 보내기는 없다. 초안 보관, 접수 조회, 32,768바이트 제한은 예전과 같다. 두 화면은 따로 받는 파일에 있어서, 입력란 파일을 받지 못해도 초안은 남고 다시 받을 수 있다.
 
 목록·직접 조회·알림·대상 재검사에 같은 범위를 적용한다. 기기별 해제는 그 연결만, 웹 전체 끄기는 모든 웹 연결과 발급한 등록 정보를 무효화한다. 응답이나 승인에 쓰이는 ID를 이름으로 대체하지 않는다. OS 권한과 로그인은 해당 컴퓨터에서 처리한다.
 

@@ -1,6 +1,6 @@
 // MC-524: the desktop's own sidebar (native/windows/web/src/shell/Sidebar.tsx) over what this browser sees, and what it chooses shown
 // in the main area. What only the computer may do (work status, review, folders, settings, menus) is not offered.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Offers } from '../../native/windows/web/src/app/offers'
 import type { PushMessage } from '../../native/windows/web/src/bridge/protocol'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
@@ -106,7 +106,8 @@ export function DeskSidebar({ screen }: { screen: Screen }) {
   // A screen kept over a reconnect, or opened from the inbox, has its row in the tab shown.
   const { section } = route
   const enabled = section === 'loops' ? loops.supported : bots.supported
-  useLayoutEffect(() => {
+  // After the sidebar listens for it (an effect of its own).
+  useEffect(() => {
     if ((section === 'loops' || section === 'bots') && enabled) switchSidebarTab(section)
   }, [section, enabled])
   // The rows say how long ago a pane last moved; nothing else reads a quiet computer.

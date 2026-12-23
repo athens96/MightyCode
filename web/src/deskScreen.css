@@ -1,5 +1,5 @@
 /* The room the web gives the desktop's sidebar, loop and bot screens (DeskScreen.tsx). Inside `.desk-flow` the desktop's own sheets draw. */
-.side > .desk-flow {
+.side > .desk-flow:not(#desk-flow) {
   height: 100%;
 }
 .sideNotes:not(#desk) {
@@ -84,10 +84,10 @@
   }
 }
 /* The input box (DeskComposer.tsx) takes its own height under the conversation; its menus open over it. */
-.desk-flow:has(> .deskComposer):not(#desk-flow),
 .desk-flow:has(.deskComposer):not(#desk-flow) {
   flex: none;
   overflow: visible;
+  background: transparent;
 }
 .deskComposer:not(#desk) > .composer-row {
   padding: var(--space-sm) calc(2 * var(--inset-composer-inner-h)) 0;
@@ -99,4 +99,11 @@
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
+}
+@media (max-width: 840px) {
+  /* A phone zooms the page into a field with smaller letters. */
+  .deskComposer .composer-input:not(#desk),
+  .side .sidebar-search input:not(#desk) {
+    font-size: 16px;
+  }
 }

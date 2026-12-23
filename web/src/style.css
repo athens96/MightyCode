@@ -322,7 +322,6 @@ button.brand small {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-right: 1px solid var(--line);
 }
 /* MC-504, MC-524: one button folds the sidebar away, on wide screens only. */
 .fold {
@@ -338,14 +337,21 @@ button.brand small {
   .folded .side {
     display: none;
   }
+  /* The sidebar stands beside the conversation: nothing to go back to. */
+  .conversation > header > .iconBtn:first-child {
+    display: none;
+  }
 }
 .spacer {
   flex: 1;
 }
 .page {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  /* Outside the sidebar's 252px. */
+  border-left: 1px solid var(--line);
 }
 @media (max-width: 840px) {
   .welcome {
@@ -380,12 +386,14 @@ button.brand small {
   .side {
     flex: 1;
     min-height: 0;
-    border-right: 0;
   }
   /* A phone shows the sidebar first; what it chose covers it, with Back. Receipts stay over both. */
   .frame.active .side,
   .frame:not(.active) .screen {
     display: none;
+  }
+  .page {
+    border-left: 0;
   }
   .frame:not(.active) .page {
     flex: none;
@@ -557,10 +565,6 @@ details[open] > summary {
 .pad {
   padding: clamp(1rem, 2.4vw, 1.6rem);
 }
-.page {
-  display: flex;
-  flex-direction: column;
-}
 .screen {
   flex: 1;
   min-height: 0;
@@ -596,6 +600,9 @@ details[open] > summary {
   min-width: 0;
   min-height: 0;
   overflow: auto;
+}
+.screen > .detail {
+  height: 100%;
 }
 .detail:focus-visible {
   outline-offset: -3px;

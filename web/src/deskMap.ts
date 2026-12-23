@@ -402,7 +402,7 @@ export function settingRows(data: Detail, menu: string, mayChange: boolean, effo
   const list = (model ? settings?.options.models : settings?.options.permissionModes) ?? []
   const asked: Asked[] = []
   const read = (text: string) => asked.push({ row: { kind: 'choice', text, enabled: false, checked: true } })
-  if (!model && shown?.showsEffort) {
+  if (menu === 'options' && shown?.showsEffort) {
     asked.push({ row: { kind: 'header', text: effort } })
     read(shown.effort)
   }
