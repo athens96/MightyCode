@@ -1,59 +1,61 @@
-import { useState } from 'react'
-import { Icon } from '../../native/windows/web/src/icons/Icon'
-import { original, result, useBots, type Bot, type BotApproval, type Bots as BotData, type Report } from './botData'
+// The bots: the desktop's 봇 tab and bot home (native/windows/web/src/shell) over the bots this browser sees, with the bot's
+// reports under them. What only the computer may do (making, editing, copying, deleting a bot, its memory) is not offered.
+import { useEffect, useMemo, useState } from 'react'
+import type { Offers } from '../../native/windows/web/src/app/offers'
+import type { PushMessage } from '../../native/windows/web/src/bridge/protocol'
+import { BotHomeView, openBotHomeEvent, type BotHomeActions } from '../../native/windows/web/src/shell/BotHome'
+import { BotTab } from '../../native/windows/web/src/shell/BotList'
+import { setBotClock } from '../../native/windows/web/src/shell/botTime'
+import { ReportCard } from '../../native/windows/web/src/shell/ReportBox'
+import type { ShellModel } from '../../native/windows/web/src/shell/types'
+import type { Store } from '../../native/windows/web/src/store/store'
+import { original, result, useBots, type Bot, type Bots as BotData } from './botData'
 import { Conversation } from './Conversation'
-import { date, language, t, w, type Word } from './i18n'
+import { botHome, botReports, botRows, loopRecord, onClock, otherClock, snapshotOf } from './deskMap'
+import { openAddress, visible, type Args } from './deskPage'
+import { DeskDetail, DeskList, useAsk, useDeskServices, useDeskStore, useSend } from './DeskScreen'
+import { t, w } from './i18n'
+import { useLoops } from './loopData'
 import { Failure, label, pathId } from './protocol'
-import { Back, Empty, Listing, Loading, Text, literal, useConfirm, useDetailFocus, useRead, useTask, type Screen } from './ui'
+import { Back, Empty, Loading, useDetailFocus, type Screen } from './ui'
 
-const states = { needsYou: 'waiting', working: 'running', asleep: 'asleep', idle: 'idle' } as const
-const outcomes = { failed: 'error', report: 'report', needs: 'needs', ok: 'reportOk' } as const
-// MC-515: a run's state and an original run's status in words; a state this page does not know shows none.
-const runStates: Partial<Record<string, Word>> = {
-  running: 'running',
-  blocked: 'waiting',
-  done: 'completed',
-  skipped: 'runSkipped',
-  failed: 'error',
-  stopped: 'stopped',
-}
-const runStatuses: Partial<Record<string, Word>> = {
-  running: 'running',
-  completed: 'completed',
-  error: 'error',
-  stopped: 'stopped',
-  queued: 'queued',
-  idle: 'idle',
-}
-const word = (words: Partial<Record<string, Word>>, token: string) => {
-  const key = Object.hasOwn(words, token) ? words[token] : undefined
-  return key ? w(key) : undefined
-}
-
-/** MC-515: a time on the computer's clock, as the label beside it says, not the browser's. */
-export function computerTime(time: string | null | undefined, timeZone: string) {
-  if (!time) return '—'
-  const value = new Date(time)
-  if (!Number.isFinite(value.getTime())) return '—'
-  try {
-    return new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'short', timeZone }).format(value)
-  } catch {
-    return date(time)
-  }
-}
+const none: never[] = []
+const nothing = () => {}
 
 export function Bots({ screen }: { screen: Screen }) {
   const read = useBots(screen)
+  // The bots loops made for themselves stand in a group of their own, as in the app.
+  const loops = useLoops(screen).data?.loops
   const { view, route, go } = screen
+  const { data } = read
   const { id, chat } = route.section === 'bots' ? route : {}
-  const focus = useDetailFocus(read.data && id ? id + (chat ? '/chat' : '') : undefined)
+  const zone = data?.timeZone
+  useMemo(() => {
+    if (zone) setBotClock(() => new Date(onClock(new Date().toISOString(), zone)))
+  }, [zone])
+  const rows = useMemo(() => (data ? botRows(data, view.data.sessions) : { bots: none, panes: none }), [data, view.data.sessions])
+  const messages = useMemo((): PushMessage[] => {
+    const shell = { ...rows, workspaces: [], automationPaused: data?.paused ?? false }
+    return [
+      { kind: 'snapshot', snapshot: snapshotOf(view.data) },
+      { kind: 'shell', shell: shell as unknown as ShellModel },
+      { kind: 'loops', enabled: true, loops: (loops ?? []).map(loopRecord) },
+    ]
+  }, [data, rows, loops, view.data])
+  const store = useDeskStore(messages)
+  const focus = useDetailFocus(data && id ? id + (chat ? '/chat' : '') : undefined)
+  useEffect(() => {
+    const open = (event: Event) => go({ section: 'bots', id: (event as CustomEvent<string>).detail })
+    window.addEventListener(openBotHomeEvent, open)
+    return () => window.removeEventListener(openBotHomeEvent, open)
+  }, [go])
+  const list = useBotCalls({ screen, store, data, updating: read.updating })
   if (!read.supported) return <Empty icon="bot" title={w('unsupported')} />
-  if (!read.data) return <Loading {...read} />
-  const { bots, paused } = read.data
-  const selected = bots.find((b) => b.id === id)
+  if (!data) return <Loading {...read} />
+  const selected = data.bots.find((b) => b.id === id)
   const session = view.data.sessions.find((s) => s.id === id)
   const back = () => go({ section: 'bots' })
-  if (!bots.length)
+  if (!data.bots.length)
     return (
       <Empty icon="bot" title={w('emptyBots')}>
         <p>{w('scope')}</p>
@@ -61,34 +63,10 @@ export function Bots({ screen }: { screen: Screen }) {
     )
   return (
     <div ref={focus.split} className={'split' + (id ? ' active' : '')}>
-      <Listing>
-        <h2>{t('phone.tabs.bots')}</h2>
-        {paused && <small>{w('pausedBots')}</small>}
-        {(['workspace', 'independent'] as const).map((kind) => {
-          const rows = bots.filter((b) => b.kind === kind)
-          if (!rows.length) return null
-          return (
-            <section className="group" key={kind}>
-              <h3 className="groupTitle">{w(kind)}</h3>
-              {rows.map((bot) => (
-                <button
-                  key={bot.id}
-                  className="item plain window"
-                  aria-current={id === bot.id ? 'true' : undefined}
-                  onClick={() => go({ section: 'bots', id: bot.id })}
-                >
-                  <span className="itemLabel">
-                    <strong>@{bot.handle}</strong>
-                    <small>{bot.workspace ?? bot.title}</small>
-                    <span className={'badge ' + states[bot.state]}>{w(states[bot.state])}</span>
-                  </span>
-                </button>
-              ))}
-            </section>
-          )
-        })}
-      </Listing>
-      <div className="detail" {...focus.detail} aria-label={selected ? '@' + selected.handle : undefined}>
+      <DeskList services={list.services} offers={list.offers} title={t('phone.tabs.bots')} notes={list.notice}>
+        {(search) => <BotTab bots={rows.bots} activeId={id} search={search} workspaces={none} focus={undefined} onFocused={nothing} />}
+      </DeskList>
+      <div className="detail" {...focus.detail} aria-label={selected ? '@' + visible(selected.handle) : undefined}>
         {!selected ? (
           <Empty icon="bot" title={w(id ? 'gone' : 'selectBot')}>
             {id && <Back onClick={back} />}
@@ -102,45 +80,63 @@ export function Bots({ screen }: { screen: Screen }) {
             back={() => go({ section: 'bots', id })}
           />
         ) : (
-          <BotPanel key={id} screen={screen} bot={selected} data={read.data} updating={read.updating} back={back} />
+          <Home key={id} screen={screen} store={store} bot={selected} data={data} updating={read.updating} back={back} />
         )}
       </div>
+      {list.dialog}
     </div>
   )
 }
 
 type Command = 'sleep' | 'wake' | 'run' | 'enable' | 'disable'
 const verbs = { sleep: 'sleep', wake: 'wake', run: 'runNow', enable: 'enableJob', disable: 'disableJob' } as const
+const helps = { sleep: 'sleepHelp', wake: undefined, run: 'runHelp', enable: 'scheduleHelp', disable: 'scheduleHelp' } as const
+// The desktop's call each stands for, whose controls are drawn disabled when it may not be made.
+const methods = { sleep: 'botSleep', wake: 'botSleep', run: 'botHomeRun', enable: 'botHomeJob', disable: 'botHomeJob' } as const
+const offered: readonly string[] = [...Object.values(methods), 'botHome', 'selectSession', 'automationApprovalDecide']
 
-function BotPanel({
-  screen,
-  bot,
-  data,
-  updating,
-  back,
-}: {
-  screen: Screen
-  bot: Bot
-  data: BotData
-  updating: boolean
-  back: () => void
-}) {
+type Calls = { screen: Screen; store: Store; data: BotData | undefined; updating: boolean }
+/** The desktop's calls about a bot, answered with this browser's commands, each asked first as before. */
+function useBotCalls({ screen, store, data, updating }: Calls) {
   const { desk, view, go } = screen
-  const task = useTask()
-  const [key, choose] = useState(bot.schedules[0]?.key)
-  const confirm = useConfirm<Command>(!task.busy)
-  const action = confirm.pending
-  const job = bot.schedules.find((s) => s.key === key)
-  const reports = data.reports.filter((r) => r.pane === bot.id)
-  const requests = data.approvals.filter((r) => r.paneId === bot.id)
-  const canWork = view.info.access.execute && !task.busy && !updating
-  const canRun = canWork && job?.runnable && !bot.asleep && !data.paused
-  const scheduleAction = action === 'run' || action === 'enable' || action === 'disable'
-  function submit(op: Command) {
-    if (!canWork || (op === 'run' && !canRun) || (scheduleAction && !job)) return
-    const input = op === 'run' ? { job: job?.name } : scheduleAction ? { job: job?.key } : {}
-    confirm.close()
-    void task.run(async () => {
+  const task = useSend(true)
+  const [decided, decide] = useState<readonly string[]>([])
+  const busy = task.busy || updating
+  const offers: Offers = {
+    has: (method) => offered.includes(method),
+    off: (method, id) => {
+      if (method === 'botHome') return false
+      if (method === 'selectSession') return !view.data.sessions.some((s) => s.id === id)
+      if (method === 'automationApprovalDecide') return busy || !view.info.access.respond || decided.includes(id ?? '')
+      return busy || !view.info.access.execute
+    },
+  }
+  const answer = (method: string, args: Args) => {
+    if (method === 'openUrl') return openAddress(args.url)
+    if (method === 'selectSession') return go({ section: 'bots', id: String(args.id) })
+    if (method === 'botReportDetail') return whole(String(args.id))
+    const bot = method === 'botSleep' && data?.bots.find((item) => item.id === args.paneId)
+    return bot ? command(bot, args.asleep === true ? 'sleep' : 'wake') : null
+  }
+  const services = useDeskServices(store, answer)
+  const { ask, dialog } = useAsk(services, offers, label(view.host), busy)
+
+  /** A report's run in full, read from its own pane. */
+  async function whole(id: string) {
+    const report = data?.reports.find((item) => item.id === id)
+    if (!report?.runId) return null
+    const run = await desk.read(view, '/m1/sessions/' + pathId(report.pane) + '/runs/' + pathId(report.runId), original)
+    if (run.id !== report.runId || run.sessionId !== report.pane) throw new Failure('protocol')
+    return { body: visible(run.result ?? w('noResults')), files: [], steps: [] }
+  }
+  async function command(bot: Bot, op: Command, job?: Bot['schedules'][number]) {
+    const method = methods[op]
+    if (offers.off(method)) return
+    const help = helps[op]
+    const title = '@' + visible(bot.handle) + ' · ' + w(verbs[op]) + (job ? ' · ' + visible(job.name) : '')
+    if (!(await ask({ title, body: help && w(help), method, id: bot.id }))) return
+    await task.send(async () => {
+      const input = op === 'run' ? { job: job?.name } : job ? { job: job.key } : {}
       const reply = result.parse(
         await desk.command(view, '/m1/bots/' + pathId(bot.handle) + '/' + op, input, 'execute', {
           paneId: bot.id,
@@ -152,261 +148,97 @@ function BotPanel({
       return op === 'run' ? 'received' : 'applied'
     })
   }
-  return (
-    <div className="editor">
-      <div className="row">
-        <Back onClick={back} />
-        <div className="grow">
-          <small>{bot.workspace ?? w('independent')}</small>
-          <h2>@{bot.handle}</h2>
-        </div>
-        <span className={'badge ' + states[bot.state]}>{w(states[bot.state])}</span>
-      </div>
-      {bot.detail && <Text>{bot.detail}</Text>}
-      {data.paused && <small>{w('pausedBots')}</small>}
-      <div className="actions">
-        <button
-          className="primary"
-          disabled={!view.data.sessions.some((s) => s.id === bot.id)}
-          onClick={() => go({ section: 'bots', id: bot.id, chat: true })}
-        >
-          <Icon name="message-square" />
-          {w('chat')}
-        </button>
-        <button
-          disabled={!canWork || !!action}
-          onClick={(e) => confirm.open(bot.asleep ? 'wake' : 'sleep', e.currentTarget)}
-        >
-          <Icon name={bot.asleep ? 'sun' : 'moon'} />
-          {w(bot.asleep ? 'wake' : 'sleep')}
-        </button>
-      </div>
-      <section className="stack panel pad">
-        <div className="row spread">
-          <h3>{w('schedules')}</h3>
-          <small>
-            {w('computerTime')} · {data.timeZone}
-          </small>
-        </div>
-        {bot.schedules.length ? (
-          <label>
-            {w('schedules')}
-            <select
-              value={job?.key ?? ''}
-              disabled={!!action || task.busy}
-              onChange={(e) => {
-                choose(e.target.value)
-                task.clear()
-              }}
-            >
-              {!job && (
-                <option value="" disabled>
-                  {w('schedules')}
-                </option>
-              )}
-              {bot.schedules.map((j) => (
-                <option value={j.key} key={j.key}>
-                  {j.name} · {w(j.enabled ? 'enabled' : 'off')}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : (
-          <small>{w('noSchedules')}</small>
-        )}
-        {job && (
-          <div>
-            <small>{w('next')}</small>
-            <strong>{computerTime(job.next, data.timeZone)}</strong>
-          </div>
-        )}
-        <div className="actions">
-          <button onClick={(e) => confirm.open('run', e.currentTarget)} disabled={!canRun || !!action}>
-            <Icon name="play" />
-            {w('runNow')}
-          </button>
-          {job?.own && (
-            <button
-              onClick={(e) => confirm.open(job.enabled ? 'disable' : 'enable', e.currentTarget)}
-              disabled={!canWork || !!action}
-            >
-              {w(job.enabled ? 'disableJob' : 'enableJob')}
-            </button>
-          )}
-        </div>
-        {job && !job.runnable && job.enabled && !bot.asleep && !data.paused && <small>{w('reviewInApp')}</small>}
-        {!view.info.access.execute && <small>{w('lockedHelp')}</small>}
-      </section>
-      {action && (
-        <section className="panel stack pad" role="group" aria-label={w(verbs[action])} onKeyDown={confirm.onKeyDown}>
-          <small>
-            {label(view.host)} · @{bot.handle}
-          </small>
-          <h3>
-            {w(verbs[action])}
-            {scheduleAction && job ? ' · ' + job.name : ''}
-          </h3>
-          {action !== 'wake' && (
-            <p>{w(action === 'sleep' ? 'sleepHelp' : action === 'run' ? 'runHelp' : 'scheduleHelp')}</p>
-          )}
-          <div className="actions">
-            <button
-              className="primary"
-              onClick={() => submit(action)}
-              disabled={!canWork || (scheduleAction && !job) || (action === 'run' && !canRun)}
-            >
-              {w('confirm')}
-            </button>
-            <button autoFocus onClick={confirm.close}>
-              {w('cancel')}
-            </button>
-          </div>
-        </section>
-      )}
-      {task.notice}
-      {requests.map((request) => (
-        <BotDecision screen={screen} pending={request} key={request.id} disabled={updating} paused={data.paused} />
-      ))}
-      <h3>
-        {w('reports')} · {reports.length}
-      </h3>
-      {reports.map((report) => (
-        <ReportCard screen={screen} report={report} key={report.id} />
-      ))}
-      {!reports.length && <small>{w('noResults')}</small>}
-    </div>
-  )
-}
-
-export function ReportCard({ report, screen }: { report: Report; screen: Screen }) {
-  const [open, toggle] = useState(false)
-  const { run, runId } = report
-  const path = runId && open ? '/m1/sessions/' + pathId(report.pane) + '/runs/' + pathId(runId) : undefined
-  const read = useRead(screen, path, screen.view.data.botsRevision, original)
-  return (
-    <article className="stack panel pad">
-      <div className="row spread">
-        <strong>
-          @{report.handle} · {report.job ?? w('report')}
-        </strong>
-        <span className={report.status === 'failed' ? 'danger' : 'muted'}>{w(outcomes[report.status])}</span>
-      </div>
-      <small>
-        {date(report.at)}
-        {report.reason ? ' · ' + report.reason : ''}
-      </small>
-      <Text>{report.summary}</Text>
-      {report.items.map((item, i) => (
-        <div key={i}>
-          <Text>{item.text}</Text>
-          {item.url && (
-            <small>
-              <bdi>{literal(item.url)}</bdi>
-            </small>
-          )}
-        </div>
-      ))}
-      {run && (
-        <small>
-          {[w('original'), run.name, date(run.at), word(runStates, run.state), run.id].filter(Boolean).join(' · ')}
-        </small>
-      )}
-      <div className="actions">
-        {runId && (
-          <button aria-expanded={open} onClick={() => toggle(!open)}>
-            {w('original')}
-          </button>
-        )}
-        <button onClick={() => screen.go({ section: 'bots', id: report.pane, chat: true })}>{w('chat')}</button>
-      </div>
-      {open &&
-        runId &&
-        (read.data && read.data.id === runId && read.data.sessionId === report.pane ? (
-          <section className="stack inset">
-            <small>
-              {[word(runStatuses, read.data.status), runId].filter(Boolean).join(' · ')}
-            </small>
-            <Text>{read.data.input}</Text>
-            <Text>{read.data.result ?? w('noResults')}</Text>
-          </section>
-        ) : (
-          <Loading {...read} />
-        ))}
-    </article>
-  )
-}
-
-export function BotDecision({
-  screen,
-  pending,
-  disabled,
-  paused,
-}: {
-  screen: Screen
-  pending: BotApproval
-  disabled: boolean
-  paused: boolean
-}) {
-  const { desk, view } = screen
-  const task = useTask()
-  const [sent, mark] = useState(false)
-  function answer(action: 'approve' | 'skip') {
-    if (sent || disabled || !view.info.access.respond || (paused && action === 'approve')) return
-    void task.run(async (): Promise<Word> => {
+  async function settle(id: string, run: boolean) {
+    const pending = data?.approvals.find((item) => item.id === id)
+    if (!pending || offers.off('automationApprovalDecide', id) || (run && data?.paused)) return
+    const path = '/m1/bot-approvals/' + pathId(id) + '/' + (run ? 'approve' : 'skip')
+    await task.send(async () => {
       try {
-        result.parse(
-          await desk.command(view, '/m1/bot-approvals/' + pathId(pending.id) + '/' + action, {}, 'respond', {
-            paneId: pending.paneId,
-          }),
-        )
-        mark(true)
+        result.parse(await desk.command(view, path, {}, 'respond', { paneId: pending.paneId }))
+        decide((before) => [...before, id])
         return 'applied'
       } catch (error) {
-        if (error instanceof Failure && ['gone', 'unknown', 'denied'].includes(error.reason)) mark(true)
+        if (error instanceof Failure && ['gone', 'unknown', 'denied'].includes(error.reason)) decide((before) => [...before, id])
         throw error
       }
     })
   }
+  return { services, offers, dialog, notice: task.notice, command, settle }
+}
+
+type HomeProps = { screen: Screen; store: Store; bot: Bot; data: BotData; updating: boolean; back: () => void }
+function Home({ screen, store, bot, data, updating, back }: HomeProps) {
+  const { view, go } = screen
+  const [open, toggle] = useState<string>()
+  const { services, offers, dialog, notice, command, settle } = useBotCalls({ screen, store, data, updating })
+  const home = useMemo(() => botHome(data, bot.id, w('reviewInApp')), [data, bot.id])
+  const reports = useMemo(() => botReports(data, bot.id), [data, bot.id])
+  if (!home) return null
+  const chat = () => go({ section: 'bots', id: bot.id, chat: true })
+  const job = (key: string) => bot.schedules.find((item) => item.key === key)
+  // A failure is told in the bar; here it only ends the call.
+  const over = (done: Promise<void>) => void done.catch(nothing)
+  const actions: BotHomeActions = {
+    onRun: (key) => over(command(bot, 'run', job(key))),
+    onTurn: (key, on) => over(command(bot, on ? 'enable' : 'disable', job(key))),
+    onDecide: (id, run) => over(settle(id, run)),
+    onSleep: (on) => over(command(bot, on ? 'sleep' : 'wake')),
+    onOpenPane: chat,
+    onOpenUrl: openAddress,
+  }
   return (
-    <article className="panel stack pad">
-      <small>
-        {label(view.host)} · @{pending.handle} · {date(pending.at)}
-      </small>
-      <h3>
-        {pending.rule}
-        {pending.workspace ? ' · ' + pending.workspace : ''}
-      </h3>
-      <div>
-        <small>{w('topic')}</small>
-        <Text>{pending.title || pending.subject}</Text>
-        {pending.url && (
-          <small>
-            <bdi>{literal(pending.url)}</bdi>
-          </small>
-        )}
-      </div>
-      <div>
-        <small>{w('impact')}</small>
-        <Text>{pending.what}</Text>
-      </div>
-      {pending.preview && <Text>{pending.preview}</Text>}
-      {view.info.access.respond ? (
-        <div className="actions">
-          <button
-            className="primary"
-            disabled={task.busy || sent || disabled || paused}
-            onClick={() => answer('approve')}
-          >
-            {w('approveRun')}
-          </button>
-          <button disabled={task.busy || sent || disabled} onClick={() => answer('skip')}>
-            {w('skipJob')}
-          </button>
-        </div>
-      ) : (
-        <small>{w('hostOnly')}</small>
-      )}
-      {task.notice}
-    </article>
+    <>
+      <DeskDetail
+        back={back}
+        services={services}
+        offers={offers}
+        bar={
+          <>
+            <button className="primary" disabled={offers.off('selectSession', bot.id)} onClick={chat}>
+              {w('chat')}
+            </button>
+            {otherClock(data.timeZone) && (
+              <small>
+                {w('computerTime')} · {data.timeZone}
+              </small>
+            )}
+            {!view.info.access.execute && <small>{w('lockedHelp')}</small>}
+            {home.approvals.length > 0 && !view.info.access.respond && <small>{w('hostOnly')}</small>}
+            {notice}
+          </>
+        }
+      >
+        <section className="bot-home">
+          <BotHomeView
+            home={home}
+            note={bot.detail ? visible(bot.detail) : null}
+            busy={null}
+            actions={actions}
+            reports={
+              <section data-testid="bot-home-reports">
+                <h3 className="report-day">
+                  {w('reports')} · {reports.length}
+                </h3>
+                {reports.map((report) => (
+                  <ReportCard
+                    key={report.id}
+                    report={report}
+                    expanded={open === report.id}
+                    onToggle={() => toggle(open === report.id ? undefined : report.id)}
+                    onOpenPane={chat}
+                    onGo={chat}
+                    onRerun={nothing}
+                    onThumb={nothing}
+                    onOpenUrl={openAddress}
+                  />
+                ))}
+                {!reports.length && <p className="bot-home-empty">{w('noResults')}</p>}
+              </section>
+            }
+          />
+        </section>
+      </DeskDetail>
+      {dialog}
+    </>
   )
 }

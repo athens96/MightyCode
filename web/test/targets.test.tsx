@@ -3,6 +3,7 @@ import { afterEach, expect, test } from 'vitest'
 import { cleanup, screen, waitFor } from '@testing-library/react'
 import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
+import en from '../../locales/en.json'
 import { openDesk } from './render'
 import { w, t } from '../src/i18n'
 
@@ -63,11 +64,11 @@ test('an invalid loop cost cannot reach the host, a lower limit is submitted in 
     throw new Error('unexpected request')
   })
   await user.click(screen.getByText(t('loop.ui.tab')))
-  await user.click(await screen.findByText(w('newLoop')))
-  await user.type(screen.getByLabelText(t('loop.ui.create.goal')), goal)
+  await user.click(await screen.findByTestId('sidebar-start-loop'))
+  await user.type(screen.getByLabelText(en['loop.ui.create.goal']), goal)
   await user.click(screen.getByText(w('draft')))
-  const cost = await screen.findByRole('spinbutton', { name: w('maxCost') })
-  const start = screen.getByText(t('loop.ui.startButton'))
+  const cost = await screen.findByRole('spinbutton', { name: (name) => name.startsWith(w('maxCost')) })
+  const start = screen.getByText(en['loop.ui.create.start'])
   for (const value of ['0', '1.26']) {
     await user.clear(cost)
     await user.type(cost, value)

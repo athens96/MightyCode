@@ -1,0 +1,87 @@
+/* The room the web gives the desktop's loop and bot screens (DeskScreen.tsx). Inside `.desk-flow` the desktop's own sheets draw. */
+.listing.deskListing {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.deskListing > h2 {
+  padding: 1.2rem 1rem 0.5rem;
+  font-size: 1.1rem;
+}
+.deskList {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.deskList > small {
+  padding: 0 1rem 0.5rem;
+}
+.deskDetail {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.deskBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.7rem;
+  padding: 0.4rem 1rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.deskBar button {
+  min-height: 34px;
+  padding-block: 0.35rem;
+}
+@media (min-width: 1001px) {
+  /* The list stands beside the detail: nothing to go back to. */
+  .deskBar > .iconBtn:first-child {
+    display: none;
+  }
+  .deskBar:not(:has(> :nth-child(2))) {
+    display: none;
+  }
+}
+/* The rules below stand against the desktop's scoped ones (an id's weight), so they carry one too. */
+.deskList .sidebar:not(#desk),
+.deskDetail .loop-detail:not(#desk),
+.deskDetail .bot-home:not(#desk) {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+.deskList .sidebar-list:not(#desk) {
+  padding-block: 8px 16px;
+}
+.deskDetail .bot-home:not(#desk) {
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar);
+}
+/* The desktop's bot home is a panel 380 wide; a detail as wide as the page keeps its lines readable. */
+.deskDetail .report-box-body:not(#desk) > * {
+  max-width: 760px;
+  margin-inline: auto;
+}
+.deskAsk:not(#desk) {
+  margin: 0;
+}
+@media (max-width: 1000px) {
+  /* A phone shows a loop's title over its buttons. */
+  .deskDetail .loop-detail-title-row:not(#desk) {
+    flex-wrap: wrap;
+  }
+  .deskDetail .loop-detail-title:not(#desk) {
+    flex: 1 1 60%;
+  }
+  .deskDetail .loop-detail-close:not(#desk) {
+    display: none;
+  }
+  .deskDetail .loop-detail-body:not(#desk) {
+    padding-inline: 14px;
+  }
+}

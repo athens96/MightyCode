@@ -1,22 +1,18 @@
 // The flow view: the desktop app's Mighty view (diagram and timeline, mighty/MightyView.tsx) drawn by the desktop's own
 // components inside a web host (flowHost.ts). Loaded on its own (Conversation.tsx), so the first page stays small.
-import 'virtual:desk-tokens.css'
-import './flowReset.css'
-import '../../native/windows/web/src/styles.css'
-import '../../native/windows/web/src/shell/shell.css'
-import '../../native/windows/web/src/conversation/conversation.css'
+import './deskStyles'
 import '../../native/windows/web/src/cards/cards.css'
 import '../../native/windows/web/src/mighty/mighty.css'
 import '../../native/windows/web/src/pending/pending.css'
 import '../../native/windows/web/src/dialogs/dialog.css'
-import './flow.css'
 import { useEffect, useState } from 'react'
 import { ServicesContext, useStoreSelector } from '../../native/windows/web/src/app/context'
 import { ErrorBoundary } from '../../native/windows/web/src/app/ErrorBoundary'
 import { MightyView, useShownSession } from '../../native/windows/web/src/mighty/MightyView'
 import type { Translate } from '../../native/windows/web/src/i18n/locale'
 import type { RunSession } from '../../native/windows/web/src/store/models'
-import { FlowHost, translate } from './flowHost'
+import { translate } from './deskPage'
+import { FlowHost } from './flowHost'
 import { flowWords, type Flow } from './flowData'
 
 const lookups = new Map<string, Translate>()

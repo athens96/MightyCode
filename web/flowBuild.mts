@@ -1,4 +1,4 @@
-// The flow view draws the desktop page's own Mighty components (native/windows/web/src). This file is the build side of that:
+// The flow view and the loop and bot screens draw the desktop page's own components (native/windows/web/src). The build side of that:
 // the desktop modules the browser must not load swapped for small stand-ins, the words those components ask for collected
 // from their source, the design tokens and the desktop style sheets scoped to the flow's box, all without inline styles.
 import { existsSync, readFileSync } from 'node:fs'
@@ -23,6 +23,8 @@ const swaps = new Map([
   [resolve(deskSource, 'mighty/RunChanges.tsx'), stand('RunChanges.tsx')],
   // A dialog's size stays in this tab; the desktop keeps it in localStorage.
   [resolve(deskSource, 'dialogs/panelSize.ts'), stand('panelSize.ts')],
+  // So do the bot list's grouping and folded groups.
+  [resolve(deskSource, 'shell/botListPrefs.ts'), stand('botListPrefs.ts')],
 ])
 const bareSwaps = new Map([['@pierre/diffs/react', stand('PatchDiff.tsx')]])
 
@@ -60,11 +62,14 @@ export function deskModules(): Plugin {
 const importPattern =
   /(?:^|[;\n])\s*(?:import|export)\s+(type\s)?(?:[^'";]*?\sfrom\s*)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g
 
-/** Every source file the flow view's entries reach through value imports, desktop and web alike (a swapped module is read through its stand-in). */
+// The conversation speaks the page's own words, and the flow view it opens is an entry of its own.
+const pageScreen = here('src/Conversation.tsx')
+
+/** Every source file the entries reach through value imports, desktop and web alike (a swapped module is read through its stand-in). */
 export function flowSources(entries: readonly string[]): string[] {
   const seen = new Set<string>()
   const visit = (file: string) => {
-    if (seen.has(file) || !/\.tsx?$/.test(file)) return
+    if (seen.has(file) || file === pageScreen || !/\.tsx?$/.test(file)) return
     seen.add(file)
     const text = readFileSync(file, 'utf8')
     for (const match of text.matchAll(importPattern)) {
@@ -265,26 +270,30 @@ export function deskScopeCss(dead?: (selector: string) => boolean) {
 }
 
 const tokensId = 'virtual:desk-tokens.css'
-const labelsId = 'virtual:flow-labels/'
+/** Each group of screens with words of its own: the flow view, and the loop and bot screens. */
+export type ScreenGroup = 'flow' | 'desk'
+const labelsId = /^\0virtual:(flow|desk)-labels\/(\w+)\.js$/
 
 /**
  * The design tokens as a style sheet of the flow (the desktop installs them with an inline <style>, which the site's CSP
- * refuses), and the flow's words per language as modules of their own, so the page loads only its language's.
+ * refuses), and each group's words per language as modules of their own (`virtual:flow-labels/ko`), so the page loads only its
+ * language's.
  */
-export function flowAssets(entries: readonly string[]): Plugin {
-  let words: Record<Language, Catalogue> | undefined
-  const catalogues = () => {
-    if (!words) {
+export function flowAssets(groups: Readonly<Record<ScreenGroup, readonly string[]>>): Plugin {
+  const words: Partial<Record<ScreenGroup, Record<Language, Catalogue>>> = {}
+  const catalogues = (group: ScreenGroup) => {
+    let made = words[group]
+    if (!made) {
       const known = { ...JSON.parse(readFileSync(resolve(repo, 'locales/ko.json'), 'utf8')), ...JSON.parse(readFileSync(resolve(repo, 'locales/en.json'), 'utf8')) }
-      words = flowCatalogues(flowKeys(flowSources(entries), known))
+      made = words[group] = flowCatalogues(flowKeys(flowSources(groups[group]), known))
     }
-    return words
+    return made
   }
   return {
     name: 'mighty-flow-assets',
     resolveId(source) {
       if (source === tokensId) return '\0' + tokensId
-      if (source.startsWith(labelsId)) return '\0' + source + '.js'
+      if (/^virtual:(flow|desk)-labels\//.test(source)) return '\0' + source + '.js'
       return null
     },
     async load(id) {
@@ -299,9 +308,9 @@ export function flowAssets(entries: readonly string[]): Plugin {
           .replaceAll(':root[data-theme="dark"]{', ':root[data-theme="dark"] ' + deskScope + '{')
           .replaceAll(':root{', deskScope + '{')
       }
-      if (id.startsWith('\0' + labelsId)) {
-        const language = id.slice(1 + labelsId.length, -3) as Language
-        const catalogue = catalogues()[language]
+      const [, group, language] = labelsId.exec(id) ?? []
+      if (group) {
+        const catalogue = catalogues(group as ScreenGroup)[language as Language]
         if (!catalogue) throw new Error('Unknown flow language ' + language)
         return 'export default ' + JSON.stringify(catalogue)
       }

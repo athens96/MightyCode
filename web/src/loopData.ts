@@ -4,6 +4,9 @@ import { useRead, type Screen } from './ui'
 import { t } from './i18n'
 
 const id = z.string().min(1)
+// MC-522: what the desktop's screens show besides, sent by a newer app only. One this page cannot read counts as not sent.
+const extra = <T>(schema: z.ZodType<T>) => schema.optional().catch(undefined)
+const text = z.string().nullish()
 const limits = z.object({
   maxIterations: z.int().positive(),
   maxMinutes: z.int().positive(),
@@ -14,19 +17,72 @@ const criterion = z.object({
   text: z.string(),
   level: z.string(),
   status: z.enum(['pending', 'passed', 'failed']),
-  evidence: z.object({ summary: z.string() }).nullish(),
+  evidence: z.object({ summary: z.string(), level: extra(z.string()), at: extra(text), durationMs: extra(z.number().nullish()) }).nullish(),
 })
 export const draft = z.object({ id, workspaceId: id, goal: id, criteria: criterion.array(), limits })
 export type Draft = z.infer<typeof draft>
 const iteration = z.object({
   n: z.int(),
   runId: z.string().nullish(),
+  kind: extra(z.string()),
+  finishedAt: extra(text),
+  costUsd: extra(z.number()),
+  flaky: extra(z.string().array()),
   outcome: z.enum(['running', 'passed', 'failed', 'stopped']),
   startedAt: z.string(),
   failed: z.string().array(),
   changedFiles: z.number(),
   added: z.number(),
   removed: z.number(),
+})
+const guard = z.object({
+  protectedFiles: z.number(),
+  touched: z.string().array(),
+  testsAtStart: z.number(),
+  testsNow: z.number(),
+  skipsAdded: z.number(),
+  flags: z.string().array(),
+  unavailable: extra(z.boolean()),
+  unavailableReason: extra(z.string()),
+})
+const improvement = z.object({
+  round: z.number(),
+  lens: z.string(),
+  runId: text,
+  startedAt: z.string(),
+  finishedAt: text,
+  outcome: z.string(),
+  changedFiles: z.number(),
+  added: z.number(),
+  removed: z.number(),
+  costUsd: z.number(),
+  failed: extra(z.string().array()),
+  flags: extra(z.string().array()),
+})
+const judgement = z.object({
+  at: z.string(),
+  verdict: z.string(),
+  reason: z.string().default(''),
+  agent: text,
+  model: text,
+  sameAgent: extra(z.boolean()),
+  costUsd: z.number(),
+})
+const progress = z.object({
+  step: z.string(),
+  since: z.string(),
+  agent: extra(z.string()),
+  checks: extra(
+    z.array(
+      z.object({
+        id: z.string(),
+        state: z.string(),
+        startedAt: extra(z.string()),
+        durationMs: extra(z.number()),
+        summary: extra(z.string()),
+      }),
+    ),
+  ),
 })
 export const loop = draft.extend({
   paneId: z.string(),
@@ -44,6 +100,24 @@ export const loop = draft.extend({
   agentNotes: z
     .array(z.object({ id, from: z.string(), text: z.string(), at: z.string(), delivered: z.boolean().optional() }))
     .optional(),
+  bot: extra(text),
+  progress: extra(progress.nullish()),
+  baseCommit: extra(text),
+  baseline: extra(z.object({ at: z.string(), passed: z.string().array(), failed: z.string().array() }).nullish()),
+  requireNewTest: extra(z.boolean()),
+  guard: extra(guard),
+  improve: extra(z.object({ lenses: z.enum(['security', 'correctness', 'performance', 'ux']).array(), rounds: z.number() }).nullish()),
+  improvements: extra(improvement.array()),
+  improveEnd: extra(text),
+  judge: extra(text),
+  judgements: extra(judgement.array()),
+  stopDetail: extra(z.object({ reason: z.string(), phase: z.string(), iteration: z.number().nullish() }).nullish()),
+  mergedCommit: extra(text),
+  mergedBaseBranch: extra(text),
+  completedAt: extra(text),
+  activeMinutes: extra(z.number()),
+  activeAt: extra(text),
+  limitResetsAt: extra(text),
 })
 const list = z.object({ enabled: z.boolean(), loops: loop.array() })
 export type Loop = z.infer<typeof loop>
@@ -53,8 +127,18 @@ const round = z.object({
   answer: z.string(),
   live: z.boolean(),
   more: z.number(),
-  said: z.array(z.object({ text: z.string() })),
-  plan: z.array(z.object({ status: z.string(), text: z.string() })),
+  said: z.array(z.object({ text: z.string(), at: extra(z.string()) })),
+  plan: z.array(
+    z.object({
+      status: z.string(),
+      text: z.string(),
+      files: extra(z.number()),
+      startedAt: extra(z.string()),
+      endedAt: extra(z.string()),
+    }),
+  ),
+  uses: extra(z.record(z.string(), z.number())),
+  helpers: extra(z.array(z.object({ title: z.string(), status: z.string() }))),
   files: z.array(
     z.object({
       path: z.string(),
@@ -69,7 +153,7 @@ const round = z.object({
   ),
 })
 export const rounds = z.object({ rounds: z.record(z.string(), round), live: round.nullish() })
-export type Round = z.infer<typeof round>
+export type Rounds = z.infer<typeof rounds>
 export function useLoops(screen: Screen) {
   const { info, data } = screen.view
   const supported = info.capabilities.includes('loops')

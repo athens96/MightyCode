@@ -883,11 +883,6 @@ nav > .fold {
   border-radius: 10px;
   background: var(--bg);
 }
-.fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-  gap: 1rem;
-}
 .check {
   display: flex;
   gap: 0.8rem;
@@ -905,15 +900,6 @@ nav > .fold {
   flex: none;
   accent-color: var(--accent);
   margin: 0;
-}
-.badge.passed {
-  color: var(--ok);
-}
-.badge.failed {
-  color: var(--danger);
-}
-.turnBody {
-  margin-top: 1rem;
 }
 details.panel[open] > summary {
   margin-bottom: 0.6rem;

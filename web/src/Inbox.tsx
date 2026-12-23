@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BotDecision, ReportCard } from './Bots'
+import { BotDecision, ReportCard } from './BotCards'
 import { useBots, type Bot } from './botData'
 import { Decision } from './Decision'
 import { date, t, w } from './i18n'

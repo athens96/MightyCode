@@ -3,6 +3,7 @@ import { afterEach, expect, test } from 'vitest'
 import { cleanup, fireEvent, screen } from '@testing-library/react'
 import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
+import en from '../../locales/en.json'
 import { language, t, w } from '../src/i18n'
 import { openDesk } from './render'
 
@@ -21,8 +22,8 @@ async function createLoop() {
     throw Error('Unexpected request')
   })
   await user.click(screen.getByText(t('loop.ui.tab')))
-  await user.click(await screen.findByText(w('newLoop')))
-  const goal = screen.getByLabelText(t('loop.ui.create.goal'))
+  await user.click(await screen.findByText(en['loop.ui.startButton']))
+  const goal = screen.getByLabelText(en['loop.ui.create.goal'])
   const review = screen.getByRole('button', { name: w('draft') })
   return { user, posts, goal, review }
 }

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, test } from 'vitest'
 import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
-import { computerTime } from '../src/Bots'
+import { onClock } from '../src/deskMap'
 import { content } from '../src/Dashboard'
 import { Desk } from '../src/desk'
 import { language, t, w } from '../src/i18n'
@@ -124,43 +124,38 @@ async function loops() {
   })
   await opened.user.click(screen.getByText(t('loop.ui.tab')))
   await opened.user.click(await screen.findByText('Sync'))
-  await screen.findByText('Done')
+  await screen.findAllByText('Done')
   return { ...opened, posts }
 }
 
-test('a loop’s plan steps and changed files say their state in words', async () => {
+test('a loop’s plan steps and changed files are drawn, no state left as a code', async () => {
   await loops()
-  expect(screen.getByText('Write the parser · ' + w('stepActive'))).toBeTruthy()
-  expect(screen.getByText(/src\/main\.ts/).textContent).toContain(w('fileModified'))
+  expect(screen.getAllByText('Write the parser').length).toBeGreaterThan(0)
+  expect(screen.getByTestId('loop-round-file').textContent).toContain('src/main.ts')
   expect(document.body.textContent).not.toContain('in_progress')
 })
 
 test('stopping a loop asks with Cancel focused; Escape closes and returns focus to Stop', async () => {
   const { user, posts } = await loops()
-  const stop = screen.getByRole('button', { name: t('loop.ui.action.stop') })
+  const stop = screen.getByTestId('loop-stop')
   await user.click(stop)
-  const group = screen.getByRole('group', { name: t('phone.loops.stopConfirmTitle') })
-  expect(document.activeElement).toBe(within(group).getByRole('button', { name: w('cancel') }))
+  const dialog = await screen.findByRole('dialog', { name: t('phone.loops.stopConfirmTitle') })
+  expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: w('cancel') }))
   await user.keyboard('{Escape}')
-  expect(screen.queryByRole('group', { name: t('phone.loops.stopConfirmTitle') })).toBeNull()
-  expect(document.activeElement).toBe(stop)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await waitFor(() => expect(document.activeElement).toBe(stop))
   expect(posts).toEqual([])
 })
 
-test('the loop note counts characters, not bytes', async () => {
-  const { user } = await loops()
-  await user.type(screen.getByLabelText(w('loopNote')), '한글 메모')
-  expect(screen.getByText(w('chars', { count: '5' }))).toBeTruthy()
-})
-
-test('a computer time is shown in the computer’s zone, not the browser’s', () => {
-  const zone = 'Pacific/Kiritimati'
-  const expected = new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'short', timeZone: zone }).format(new Date(at))
-  expect(computerTime(at, zone)).toBe(expected)
-  expect(computerTime(at, 'UTC')).not.toBe(expected)
-  // An unknown zone falls back to the browser's rather than failing.
-  expect(computerTime(at, 'Not/AZone')).toBeTruthy()
-  expect(computerTime(null, zone)).toBe('—')
+test('a computer’s time is shown by its own clock, not the browser’s', () => {
+  // 2026-12-16 19:00 in UTC+09:00.
+  const moment = '2026-12-16T10:00:00Z'
+  expect(onClock(moment, 'UTC+09:00')).toBe('2026-12-16T19:00:00')
+  expect(onClock(moment, 'UTC-03:30')).toBe('2026-12-16T06:30:00')
+  expect(onClock(moment, 'Pacific/Kiritimati')).toBe('2026-12-17T00:00:00')
+  expect(onClock(moment, 'UTC')).toBe('2026-12-16T10:00:00')
+  // An unknown zone keeps the moment, which then reads in the browser's.
+  expect(onClock(moment, 'Not/AZone')).toBe(moment)
 })
 
 const bot = {
@@ -191,9 +186,9 @@ test('a bot’s confirmation takes focus, Escape returns it, and the next run us
   await user.click(screen.getByText(t('phone.tabs.bots')))
   await user.click(await screen.findByText('@봄'))
   expect(document.activeElement?.getAttribute('role')).toBe('region')
-  expect(screen.getByText(w('next')).nextElementSibling?.textContent).toBe(computerTime(at, 'Pacific/Kiritimati'))
-  expect(screen.getByText(new RegExp(w('original') + ' · daily')).textContent).toContain(w('completed'))
-  const run = screen.getByRole('button', { name: w('runNow') })
+  const run = await screen.findByTestId('bot-home-run')
+  expect(screen.getByTestId('bot-home-job').textContent).toContain(onClock(at, 'Pacific/Kiritimati').slice(11, 16))
+  expect(screen.getByText(new RegExp('Pacific/Kiritimati'))).toBeTruthy()
   await waitFor(() => expect(run.matches(':disabled')).toBe(false))
   await user.click(run)
   expect(document.activeElement?.textContent).toBe(w('cancel'))

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from 'vitest'
-import { cleanup, screen, waitFor } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { openDesk } from './render'
+import en from '../../locales/en.json'
 import { t, w } from '../src/i18n'
 import { loop, loopReason } from '../src/loopData'
 
@@ -48,9 +49,9 @@ const rounds = {
   },
 }
 afterEach(cleanup)
-async function setup(options: { enabled?: boolean; readonly?: boolean; empty?: boolean } = {}) {
+async function setup(options: { enabled?: boolean; readonly?: boolean; empty?: boolean; rows?: unknown[] } = {}) {
   const posts: unknown[] = []
-  let rows = options.empty ? [] : [running]
+  let rows: unknown[] = options.rows ?? (options.empty ? [] : [running])
   const { user } = await openDesk(
     (_, method, path, body) => {
       if (method === 'POST') {
@@ -63,7 +64,7 @@ async function setup(options: { enabled?: boolean; readonly?: boolean; empty?: b
       }
       if (path.endsWith('/state')) return { ...fixture.state, loopsRevision: posts.length }
       if (path === '/m1/loops') return { enabled: options.enabled ?? true, loops: rows }
-      if (path === '/m1/loops/loop/rounds') return rounds
+      if (path.endsWith('/rounds')) return rounds
       throw Error('Unexpected request')
     },
     { ...fixture.info.access, execute: !options.readonly },
@@ -73,13 +74,13 @@ async function setup(options: { enabled?: boolean; readonly?: boolean; empty?: b
 }
 test('a reviewed loop starts once with chosen ids and reduced limits', async () => {
   const { user, posts } = await setup({ empty: true })
-  await user.click(await screen.findByText(w('newLoop')))
+  await user.click(await screen.findByText(en['loop.ui.startButton']))
   const button = screen.getByRole('button', { name: w('draft') })
   expect(button.matches(':disabled')).toBe(true)
-  await user.type(screen.getByLabelText(t('loop.ui.create.goal')), draft.goal)
+  await user.type(screen.getByLabelText(en['loop.ui.create.goal']), draft.goal)
   await user.click(button)
-  const start = await screen.findByText(t('loop.ui.startButton'))
-  const count = screen.getByRole('spinbutton', { name: /Max iterations/ })
+  const start = await screen.findByText(en['loop.ui.create.start'])
+  const count = screen.getByRole('spinbutton', { name: new RegExp(en['loop.ui.create.maxIterations']) })
   await user.clear(count)
   await user.type(count, '11')
   expect(start.matches(':disabled')).toBe(true)
@@ -90,7 +91,7 @@ test('a reviewed loop starts once with chosen ids and reduced limits', async () 
   expect(start.matches(':disabled')).toBe(true)
   await user.click(screen.getByRole('checkbox', { name: /Type checks/ }))
   await user.dblClick(start)
-  await screen.findByText('Found a problem')
+  await screen.findAllByText('Found a problem')
   expect(posts).toEqual([
     ['/m1/loops/draft', { workspaceId: 'w1', goal: draft.goal }],
     [
@@ -106,25 +107,28 @@ test('a reviewed loop starts once with chosen ids and reduced limits', async () 
     ],
   ])
 })
+const row = async () => within(await screen.findByTestId('sidebar-loops')).getByText('Sync')
 test('turns stay connected to checks and files, stop requires confirmation and removes all controls', async () => {
   const { user, posts } = await setup()
-  await user.click(await screen.findByText('Sync'))
-  await screen.findByText('2 tests failed')
-  expect(screen.getByText(/src\/main.ts/)).toBeTruthy()
-  await user.type(screen.getByLabelText(w('loopNote')), 'Fix the parser')
-  await user.click(screen.getByText(t('loop.ui.notes.send')))
-  const click = async (verb: string) => {
-    const button = await screen.findByText(t('loop.ui.action.' + verb))
+  await user.click(await row())
+  expect((await screen.findAllByText(/2 tests failed/)).length).toBeGreaterThan(0)
+  expect(screen.getByTestId('loop-round-file').textContent).toContain('src/main.ts')
+  const note = screen.getByTestId('loop-note-input')
+  await user.type(note, 'Fix the parser')
+  await user.click(screen.getByText(en['loop.ui.notes.send']))
+  const click = async (verb: 'pause' | 'resume' | 'stop') => {
+    const button = await screen.findByTestId('loop-' + verb)
     await waitFor(() => expect(button.matches(':disabled')).toBe(false))
     await user.click(button)
   }
+  await waitFor(() => expect(posts).toHaveLength(1))
   await click('pause')
   await click('resume')
   await click('stop')
   expect(posts).toHaveLength(3)
   await user.click(screen.getByText(w('confirm')))
-  await waitFor(() => expect(screen.queryByLabelText(w('loopNote'))).toBeNull())
-  expect(screen.queryByText(t('loop.ui.action.resume'))).toBeNull()
+  await waitFor(() => expect(screen.queryByTestId('loop-note-input')).toBeNull())
+  expect(screen.queryByTestId('loop-resume')).toBeNull()
   expect(posts).toEqual(
     ['note', 'pause', 'resume', 'stop'].map((key) => [
       '/m1/loops/loop/' + key,
@@ -136,16 +140,54 @@ test('the feature switch hides the list and disables creation', async () => {
   const { posts } = await setup({ enabled: false })
   await screen.findByText(t('phone.loops.disabled'))
   expect(screen.queryByText('Sync')).toBeNull()
-  expect(screen.queryByText(w('newLoop'))).toBeNull()
+  expect(screen.queryByTestId('sidebar-start-loop')).toBeNull()
   expect(posts).toHaveLength(0)
 })
 test('readers can see results but cannot start or control work', async () => {
   const { user, posts } = await setup({ readonly: true })
-  await user.click(await screen.findByText('Sync'))
-  await screen.findByText('2 tests failed')
-  expect(screen.getByText(w('newLoop')).matches(':disabled')).toBe(true)
-  expect(screen.getByText(t('loop.ui.action.stop')).matches(':disabled')).toBe(true)
+  expect(await screen.findByText(w('lockedHelp'))).toBeTruthy()
+  await user.click(await row())
+  await screen.findAllByText(/2 tests failed/)
+  for (const id of ['sidebar-start-loop', 'loop-stop', 'loop-pause', 'loop-note-input'])
+    expect(screen.getByTestId(id).matches(':disabled'), id).toBe(true)
   expect(posts).toHaveLength(0)
+})
+// What a loop looks like once it ended, from an app that tells everything the report shows.
+const guard = { protectedFiles: 3, touched: [], testsAtStart: 10, testsNow: 12, skipsAdded: 0, flags: [] }
+const finished = [
+  { ...running, id: 'passed', title: 'Passed loop', state: 'passed', phase: 'done', stopReason: 'passed', bot: 'sync', guard },
+  { ...running, id: 'failed', title: 'Failed loop', state: 'failed', phase: 'done', stopReason: 'maxIterations', bot: 'sync', guard },
+  { ...running, id: 'completed', title: 'Completed loop', state: 'stopped', phase: 'done', stopReason: 'person', completedAt: startedAt, guard },
+]
+test('a finished loop keeps its state and offers nothing only the computer may do', async () => {
+  const { user } = await setup({ rows: finished })
+  for (const [title, chip] of [
+    ['Passed loop', en['loop.ui.state.passed']],
+    ['Failed loop', en['loop.ui.state.failed']],
+    ['Completed loop', en['loop.ui.state.stopped']],
+  ] as const) {
+    await user.click(within(await screen.findByTestId('sidebar-loops')).getByText(title))
+    expect((await screen.findByTestId('loop-detail-state')).textContent).toContain(chip)
+    for (const id of ['loop-copy-report', 'loop-forget', 'loop-delete', 'loop-discard', 'loop-continue', 'loop-pause', 'loop-resume', 'loop-stop', 'sidebar-loops-select'])
+      expect(screen.queryByTestId(id), title + ' ' + id).toBeNull()
+    const names = screen.getAllByRole('button').map((button) => button.textContent)
+    for (const key of ['loop.ui.detail.merge', 'loop.ui.detail.closeLoop', 'loop.ui.action.discard', 'loop.ui.action.complete'] as const)
+      expect(names, title + ' ' + key).not.toContain(en[key])
+  }
+})
+test('an older app’s loop leaves out what it does not tell', async () => {
+  const { user } = await setup({ rows: [{ ...running, state: 'passed', stopReason: 'passed' }] })
+  await user.click(await row())
+  await screen.findByTestId('loop-detail-state')
+  expect(screen.queryByTestId('loop-stat-guard')).toBeNull()
+  expect(screen.queryByTestId('loop-detail-review')).toBeNull()
+})
+test('control characters in a loop are written out', async () => {
+  const { user } = await setup({ rows: [{ ...running, title: 'Sync \u202Egpj.exe', goal: 'Check \u2066sync' }] })
+  await user.click(await screen.findByText('Sync \\u202Egpj.exe'))
+  await screen.findByTestId('loop-detail')
+  expect(document.body.textContent).toContain('\\u2066')
+  expect(document.body.textContent).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/)
 })
 test('the host decides the reason a loop finished', () => {
   for (const stopReason of ['passed', 'maxIterations', 'sameFailure', 'person']) {

@@ -25,11 +25,11 @@ export type Screen = { view: Connected; desk: Desk; route: Route; go: (route: Ro
 
 // The list column of every section folds to a strip with one button, apart from the menu (MC-504).
 export const ListFold = createContext({ folded: false, toggle() {} })
-export function Listing({ children }: { children: ReactNode }) {
+export function Listing({ children, className }: { children: ReactNode; className?: string }) {
   const { folded, toggle } = useContext(ListFold)
   const name = w(folded ? 'expandList' : 'collapseList')
   return (
-    <aside className="listing stack">
+    <aside className={'listing stack' + (className ? ' ' + className : '')}>
       <button className="plain iconBtn fold" aria-expanded={!folded} aria-label={name} title={name} onClick={toggle}>
         <Icon name="panel-left" size={18} />
       </button>

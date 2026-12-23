@@ -2,8 +2,7 @@
 // Store holding just the one pane, a Bridge whose "host" answers in the page and never reaches the computer, and the
 // desktop's lookup over the flow's words. What the diagram changes for itself (a size, the folded log, the shown view) is
 // kept here, in this tab only, and drawn again over every reply from the computer.
-import { Bridge, type HostPort } from '../../native/windows/web/src/bridge/bridge'
-import type { CallMessage, ResultMessage } from '../../native/windows/web/src/bridge/protocol'
+import type { Bridge } from '../../native/windows/web/src/bridge/bridge'
 import type { AppServices } from '../../native/windows/web/src/app/context'
 import type { Translate } from '../../native/windows/web/src/i18n/locale'
 import { setBlockSize } from '../../native/windows/web/src/mighty/prefs'
@@ -11,29 +10,7 @@ import type { MightyPane } from '../../native/windows/web/src/mighty/types'
 import type { AppSnapshot, GraphBlockSize, RunSession } from '../../native/windows/web/src/store/models'
 import { Store } from '../../native/windows/web/src/store/store'
 import type { Flow } from './flowData'
-import { literal } from './ui'
-
-/** The desktop's word lookup (i18n/locale.ts translator) over one catalogue: an unknown key reads as itself. */
-export function translate(catalogue: Readonly<Record<string, string>>): Translate {
-  return (key, subs) => {
-    let value = catalogue[key] ?? key
-    for (const [name, replacement] of Object.entries(subs ?? {})) value = value.split('{' + name + '}').join(String(replacement))
-    return value
-  }
-}
-
-/** Only web addresses open, in a new tab that cannot reach back to this page; a file, script or data address does nothing. */
-export function openAddress(url: unknown): void {
-  if (typeof url !== 'string') return
-  let address: URL
-  try {
-    address = new URL(url)
-  } catch {
-    return
-  }
-  if (address.protocol !== 'https:' && address.protocol !== 'http:') return
-  window.open(address.href, '_blank', 'noopener,noreferrer')
-}
+import { openAddress, pageBridge, visible, type Args } from './deskPage'
 
 /** What the diagram changed in this tab: sizes, the folded log, the opened timeline groups, the chosen view. */
 interface Local {
@@ -47,34 +24,6 @@ interface Local {
   flipped: Set<string>
 }
 
-/**
- * The reply with every bidi control character written out (`\u202E`), the way the conversation shows them (ui.tsx `literal`), so a
- * file name or a message cannot be disguised in the diagram. Keys too, so an id stays the same id. An untouched part is kept as it was.
- */
-export function visible<T>(value: T): T {
-  if (typeof value === 'string') return literal(value) as T
-  if (Array.isArray(value)) {
-    let copy: unknown[] | undefined
-    value.forEach((item, index) => {
-      const shown = visible(item)
-      if (shown !== item) (copy ??= [...value])[index] = shown
-    })
-    return (copy ?? value) as T
-  }
-  if (value === null || typeof value !== 'object') return value
-  let copy: Record<string, unknown> | undefined
-  for (const [key, item] of Object.entries(value)) {
-    const shownKey = literal(key)
-    const shown = visible(item)
-    if (shownKey === key && shown === item) continue
-    copy ??= { ...(value as Record<string, unknown>) }
-    if (shownKey !== key) delete copy[key]
-    copy[shownKey] = shown
-  }
-  return (copy ?? value) as T
-}
-
-type Args = Record<string, unknown>
 const size = (args: Args): GraphBlockSize | null =>
   typeof args.width === 'number' && typeof args.height === 'number' ? { width: args.width, height: args.height } : null
 
@@ -106,27 +55,7 @@ export class FlowHost {
     readonly paneId: string,
     t: Translate,
   ) {
-    const host = this
-    const port: HostPort & { listener?: (event: { data: unknown }) => void } = {
-      addEventListener(_type, listener) {
-        port.listener = listener
-      },
-      postMessage(message) {
-        const call = message as CallMessage
-        if (call?.kind !== 'call' || typeof call.id !== 'number') return
-        // Answered after the caller holds its promise, as a host's answer would be.
-        queueMicrotask(() => {
-          let result: ResultMessage
-          try {
-            result = { kind: 'result', id: call.id, ok: true, value: host.answer(call.method, (call.args ?? {}) as Args) }
-          } catch (error) {
-            result = { kind: 'result', id: call.id, ok: false, error: error instanceof Error ? error.message : String(error) }
-          }
-          port.listener?.({ data: result })
-        })
-      },
-    }
-    this.bridge = new Bridge(port)
+    this.bridge = pageBridge((method, args) => this.answer(method, args))
     this.services = { bridge: this.bridge, store: this.store, t }
   }
 

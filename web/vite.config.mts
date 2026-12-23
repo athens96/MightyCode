@@ -22,29 +22,12 @@ const labels = languages.map((language) => {
     Object.entries(locale).filter(
       ([key]) =>
         key.startsWith('phone.relay.') ||
-        /^loop\.ui\.(state|stop|phase|outcome|action|round|notes|pause|progress\.state)\./.test(key) ||
+        /^loop\.ui\.(state|stop|phase|pause)\./.test(key) ||
         [
           'phone.loops.disabled',
           'phone.loops.stopConfirmTitle',
           'phone.loops.stopConfirmBody',
-          'loop.ui.startButton',
           'loop.ui.noWorkspaceToStart',
-          'loop.ui.create.workspace',
-          'loop.ui.create.goal',
-          'loop.ui.create.goalPlaceholder',
-          'loop.ui.create.goalRequired',
-          'loop.ui.create.commandRequired',
-          'loop.ui.create.limits',
-          'loop.ui.create.maxIterations',
-          'loop.ui.create.maxMinutes',
-          'loop.ui.create.maxMinutesHelp',
-          'loop.ui.stat.iterations',
-          'loop.ui.stat.cost',
-          'loop.ui.criteria.label',
-          'loop.ui.iterationNumber',
-          'loop.ui.timeline.empty',
-          'loop.ui.iteration.changedFiles',
-          'loop.ui.remote.empty',
           'sidebar.workspacesHeader',
           'phone.tabs.bots',
           'loop.ui.tab',
@@ -92,9 +75,10 @@ function appLabels(): Plugin {
   }
 }
 
-// The flow view's entry: the desktop components it draws, and the words they use, are found from here (flowBuild.mts).
-const flowEntries = [here('src/Flow.tsx')]
-// The desktop screens' rules the flow never draws stay out of its style sheet (MC-514).
+// The screens drawn with the desktop's components: those components, and the words they use, are found from here (flowBuild.mts).
+const groups = { flow: [here('src/Flow.tsx')], desk: [here('src/Loops.tsx'), here('src/Bots.tsx')] }
+const flowEntries = Object.values(groups).flat()
+// The desktop screens' rules none of them draws stay out of their style sheets (MC-514).
 const purge = flowPurge(flowEntries)
 
 const config: UserConfig = {
@@ -104,7 +88,7 @@ const config: UserConfig = {
     narrowModules(),
     appLabels(),
     deskModules(),
-    flowAssets(flowEntries),
+    flowAssets(groups),
     flowCoverage(flowEntries),
     purge.check,
     {

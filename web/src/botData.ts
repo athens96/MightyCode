@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import { useRead, type Screen } from './ui'
 
+// MC-522: what the desktop's bot home shows besides, sent by a newer app only. One this page cannot read counts as not sent.
+const extra = <T>(schema: z.ZodType<T>) => schema.optional().catch(undefined)
+const runState = z.enum(['running', 'blocked', 'done', 'failed', 'stopped', 'skipped'])
 const schedule = z.object({
   key: z.string(),
   name: z.string(),
@@ -8,6 +11,35 @@ const schedule = z.object({
   own: z.boolean(),
   runnable: z.boolean(),
   next: z.string().nullish(),
+  what: extra(z.string()),
+  why: extra(z.string().nullish()),
+  last: extra(z.object({ state: runState, at: z.string() }).nullish()),
+})
+const botRun = z.object({
+  id: z.string(),
+  name: z.string(),
+  state: runState,
+  word: z.string(),
+  reason: z.string(),
+  at: z.string(),
+  costUsd: extra(z.number()),
+  url: extra(z.string()),
+  pane: extra(z.string()),
+  times: z.number(),
+  queued: extra(z.boolean()),
+  chosen: extra(z.boolean()),
+  job: extra(z.string()),
+})
+const metrics = z.object({
+  days: z.number(),
+  runs: z.number(),
+  done: z.number(),
+  failed: z.number(),
+  successPercent: z.number().nullish(),
+  quiet: z.number(),
+  interventions: z.number(),
+  averageCost: z.number().nullish(),
+  spent: z.number(),
 })
 const bot = z.object({
   id: z.string(),
@@ -22,6 +54,14 @@ const bot = z.object({
   nextRun: z.string().optional(),
   nextJob: z.string().optional(),
   schedules: schedule.array(),
+  agent: extra(z.string()),
+  permission: extra(z.string()),
+  wide: extra(z.boolean()),
+  muted: extra(z.boolean()),
+  spent: extra(z.number()),
+  budget: extra(z.number().nullish()),
+  runs: extra(botRun.array()),
+  metrics: extra(metrics.array()),
 })
 const report = z.object({
   id: z.string(),
@@ -35,6 +75,12 @@ const report = z.object({
   runId: z.string().optional(),
   run: z.object({ id: z.string(), name: z.string(), at: z.string(), state: z.string() }).optional(),
   items: z.array(z.object({ text: z.string(), url: z.string().optional() })),
+  costUsd: extra(z.number()),
+  seconds: extra(z.number()),
+  eventUrl: extra(z.string()),
+  read: extra(z.boolean()),
+  unread: extra(z.boolean()),
+  repeat: extra(z.number()),
 })
 const approval = z.object({
   id: z.string(),

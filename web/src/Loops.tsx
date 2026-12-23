@@ -1,566 +1,203 @@
-import { useId, useState } from 'react'
-import { Icon } from '../../native/windows/web/src/icons/Icon'
-import { date, language, t, w, type Word } from './i18n'
-import { draft, loop, loopReason, loopStatus, rounds, useLoops, type Draft, type Loop, type Round } from './loopData'
-import { Failure, label, pathId } from './protocol'
+// The loops: the desktop's 루프 tab and loop report (native/windows/web/src/loops) over this computer's loops. What only the
+// computer may do (merge, discard, complete, delete, copy the report, open files) is not offered.
+import { useEffect, useMemo, useState } from 'react'
+import type { Offers } from '../../native/windows/web/src/app/offers'
+import type { PushMessage } from '../../native/windows/web/src/bridge/protocol'
 import {
-  Back,
-  bytes,
-  characters,
-  Empty,
-  Listing,
-  Loading,
-  Text,
-  literal,
-  useConfirm,
-  useDetailFocus,
-  useTask,
-  useRead,
-  type Screen,
-} from './ui'
+  closeLoopDetailEvent,
+  openLoopCreateEvent,
+  openLoopDetailEvent,
+  type OpenLoopCreateDetail,
+} from '../../native/windows/web/src/loops/events'
+import { LoopDetail } from '../../native/windows/web/src/loops/LoopDetail'
+import { LoopTab } from '../../native/windows/web/src/loops/LoopTab'
+import type { LoopRecord } from '../../native/windows/web/src/loops/types'
+import type { Store } from '../../native/windows/web/src/store/store'
+import { loopRecord, loopRounds, snapshotOf } from './deskMap'
+import { openAddress, visible, type Args } from './deskPage'
+import { DeskDetail, DeskList, useAsk, useDeskServices, useDeskStore, useSend } from './DeskScreen'
+import { t, w } from './i18n'
+import { LoopCreate, type Seed } from './LoopCreate'
+import { loop, rounds, useLoops, type Loop } from './loopData'
+import { Failure, label, pathId } from './protocol'
+import { Back, Empty, Loading, useDetailFocus, useRead, type Screen } from './ui'
 
-// MC-515: a plan step's and a changed file's state in words; a state this page does not know shows none.
-const stepWords: Partial<Record<string, Word>> = {
-  pending: 'stepPending',
-  in_progress: 'stepActive',
-  completed: 'stepDone',
-  cancelled: 'stepCancelled',
-}
-// A rename shows as `old → new` already.
-const fileWords: Partial<Record<string, Word>> = { A: 'fileAdded', M: 'fileModified', D: 'fileDeleted' }
-const known = (words: Partial<Record<string, Word>>, token: string) => {
-  const key = Object.hasOwn(words, token) ? words[token] : undefined
-  return key ? ' · ' + w(key) : ''
-}
+const verbs = { loopPause: 'pause', loopResume: 'resume', loopStop: 'stop', loopAddNote: 'note' } as const
+const isVerb = (method: string): method is keyof typeof verbs => Object.hasOwn(verbs, method)
 
 export function Loops({ screen }: { screen: Screen }) {
   const read = useLoops(screen)
   const { route, go, view } = screen
   const { id, create } = route.section === 'loops' ? route : {}
-  const focus = useDetailFocus(read.data?.enabled ? (id ?? (create ? 'new' : undefined)) : undefined)
-  if (!read.supported) return <Empty icon="refresh-cw" title={w('unsupported')} />
-  if (!read.data) return <Loading {...read} />
-  if (!read.data.enabled) return <Empty icon="refresh-cw" title={t('phone.loops.disabled')} />
-  const rows = read.data.loops
-  const selected = rows.find((row) => row.id === id)
-  const allowed = read.control && view.info.access.execute
+  const [seed, plant] = useState<Seed>({})
+  const loops = read.data?.loops
+  const records = useMemo(() => (loops ?? []).map(loopRecord), [loops])
+  const messages = useMemo(
+    (): PushMessage[] => [
+      { kind: 'snapshot', snapshot: snapshotOf(view.data) },
+      { kind: 'loops', enabled: true, loops: records },
+    ],
+    [view.data, records],
+  )
+  const store = useDeskStore(messages)
+  const focus = useDetailFocus(read.data?.enabled ? id : undefined)
+  // The desktop's screens ask for each other by events of the window.
+  useEffect(() => {
+    const open = (event: Event) => go({ section: 'loops', id: (event as CustomEvent<string>).detail })
+    const close = () => go({ section: 'loops' })
+    const start = (event: Event) => {
+      const { workspaceId, goal } = (event as CustomEvent<OpenLoopCreateDetail>).detail
+      plant({ workspaceId, goal })
+      go({ section: 'loops', id, create: true })
+    }
+    const events: [string, (event: Event) => void][] = [
+      [openLoopDetailEvent, open],
+      [closeLoopDetailEvent, close],
+      [openLoopCreateEvent, start],
+    ]
+    for (const [name, listen] of events) window.addEventListener(name, listen)
+    return () => {
+      for (const [name, listen] of events) window.removeEventListener(name, listen)
+    }
+  }, [go, id])
+  const allowed = read.control && view.info.access.execute && !read.updating
   const locked = !read.control
     ? w('loopReadonly')
-    : !allowed
+    : !view.info.access.execute
       ? w('lockedHelp')
       : !view.info.agents.length
         ? w('noAgent')
         : !view.data.workspaces.length
           ? t('loop.ui.noWorkspaceToStart')
           : undefined
+  const steer = { screen, store, loops: loops ?? [], allowed, locked: !!locked }
+  const list = useSteering({ ...steer, told: true })
+  if (!read.supported) return <Empty icon="refresh-cw" title={w('unsupported')} />
+  if (!read.data) return <Loading {...read} />
+  if (!read.data.enabled) return <Empty icon="refresh-cw" title={t('phone.loops.disabled')} />
+  const at = records.findIndex((row) => row.id === id)
+  const record = records[at]
   const back = () => go({ section: 'loops' })
   return (
-    <div ref={focus.split} className={'split' + (id || create ? ' active' : '')}>
-      <Listing>
-        <div className="row spread">
-          <h2>{t('loop.ui.tab')}</h2>
-          <button disabled={!!locked} onClick={() => go({ section: 'loops', create: true })}>
-            <Icon name="plus" />
-            {w('newLoop')}
-          </button>
-        </div>
-        {locked && <small>{locked}</small>}
-        {rows.map((row) => (
-          <button
-            key={row.id}
-            className="item window plain"
-            aria-current={row.id === id ? 'true' : undefined}
-            onClick={() => go({ section: 'loops', id: row.id })}
-          >
-            <span className="itemLabel">
-              <strong>{row.title || row.goal}</strong>
-              <small>
-                {row.workspace} · {row.iterations.length} / {row.limits.maxIterations}
-              </small>
-              <span className={'badge ' + row.state}>{loopStatus(row)}</span>
-            </span>
-          </button>
-        ))}
-        {!rows.length && <small>{t('loop.ui.remote.empty')}</small>}
-      </Listing>
-      <div
-        className="detail"
-        {...focus.detail}
-        aria-label={create ? w('newLoop') : selected ? selected.title || selected.goal : undefined}
+    <div ref={focus.split} className={'split' + (id ? ' active' : '')}>
+      <DeskList
+        services={list.services}
+        offers={list.offers}
+        title={t('loop.ui.tab')}
+        notes={
+          <>
+            {locked && <small>{locked}</small>}
+            {list.notice}
+          </>
+        }
       >
-        {create && !locked ? (
-          <Create screen={screen} back={back} />
-        ) : selected ? (
-          <Detail key={selected.id} screen={screen} item={selected} allowed={allowed && !read.updating} back={back} />
+        {(search) => <LoopTab search={search} selectedLoopId={id ?? null} />}
+      </DeskList>
+      <div className="detail" {...focus.detail} aria-label={record?.title || record?.goal}>
+        {record ? (
+          <Detail key={record.id} {...steer} item={loops![at]!} record={record} back={back} />
         ) : (
-          <Empty icon="refresh-cw" title={create && locked ? locked : id ? w('gone') : w('loopPick')}>
-            {(id || create) && <Back onClick={back} />}
+          <Empty icon="refresh-cw" title={w(id ? 'gone' : 'loopPick')}>
+            {id && <Back onClick={back} />}
           </Empty>
         )}
       </div>
-    </div>
-  )
-}
-
-const goalLimit = 20_000
-type Editor = { screen: Screen; back: () => void }
-function Create({ screen, back }: Editor) {
-  const { view, desk } = screen
-  const [workspaceId, select] = useState(view.data.workspaces[0]?.id)
-  const [agent, pick] = useState(view.info.agents[0])
-  const [goal, edit] = useState('')
-  const [preview, setPreview] = useState<Draft>()
-  const task = useTask()
-  const workspace = view.data.workspaces.find((item) => item.id === workspaceId)
-  const ready = workspace && agent && view.info.agents.includes(agent)
-  const hintId = useId()
-  const trimmed = goal.trim()
-  const error = trimmed.includes('\0')
-    ? w('goalNull')
-    : [...trimmed].length > goalLimit
-      ? t('goalTooLong', { limit: goalLimit.toLocaleString(language) })
-      : undefined
-  const valid = !!trimmed && !error
-  const review = () => {
-    if (!ready || !valid) return
-    void task.run(async () => {
-      const reply = draft.parse(await desk.command(view, '/m1/loops/draft', { workspaceId, goal: trimmed }))
-      if (reply.workspaceId !== workspaceId || reply.goal !== trimmed) throw new Failure('protocol')
-      setPreview(reply)
-    })
-  }
-  return (
-    <div className="editor">
-      <div className="row">
-        <Back onClick={back} />
-        <h2>{w('newLoop')}</h2>
-      </div>
-      <small>{label(view.host)}</small>
-      {preview && ready ? (
-        <Review
-          screen={screen}
-          preview={preview}
-          agent={agent}
-          workspace={workspace.name}
-          back={() => setPreview(undefined)}
-        />
-      ) : (
-        <form
-          className="stack panel pad"
-          onSubmit={(e) => {
-            e.preventDefault()
-            review()
-          }}
-        >
-          <label>
-            {t('loop.ui.create.workspace')}
-            <select value={workspaceId} disabled={task.busy} onChange={(e) => select(e.target.value)}>
-              {view.data.workspaces.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {w('agent')}
-            <select value={agent} disabled={task.busy} onChange={(e) => pick(e.target.value)}>
-              {view.info.agents.map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {t('loop.ui.create.goal')}
-            <textarea
-              value={goal}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={valid ? undefined : hintId}
-              disabled={task.busy}
-              onChange={(e) => edit(e.target.value)}
-              placeholder={t('loop.ui.create.goalPlaceholder')}
-            />
-          </label>
-          {!valid && (
-            <small id={hintId} role={error ? 'alert' : undefined}>
-              {error ?? t('loop.ui.create.goalRequired')}
-            </small>
-          )}
-          {task.notice}
-          <button className="primary" disabled={task.busy || !ready || !valid}>
-            {w('draft')}
-          </button>
-        </form>
+      {list.dialog}
+      {create && !locked && (
+        <LoopCreate screen={screen} services={list.services} seed={seed} close={() => go({ section: 'loops', id })} />
       )}
     </div>
   )
 }
 
-function Review({
-  screen,
-  preview,
-  agent,
-  workspace,
-  back,
-}: Editor & { preview: Draft; agent: string; workspace: string }) {
-  const { view, desk, go } = screen
-  const [chosen, choose] = useState(preview.criteria.filter((c) => c.level !== 'L1').map((c) => c.id))
-  const [count, iterations] = useState(String(preview.limits.maxIterations))
-  const [time, minutes] = useState(String(preview.limits.maxMinutes))
-  const [cost, setCost] = useState(String(preview.limits.maxCostUsd))
-  const [consumed, consume] = useState(false)
-  const task = useTask()
-  const limits = { maxIterations: Number(count), maxMinutes: Number(time), maxCostUsd: Number(cost) }
-  const inside = (value: number, max: number) => Number.isInteger(value) && value >= 1 && value <= max
-  const valid =
-    inside(limits.maxIterations, preview.limits.maxIterations) && inside(limits.maxMinutes, preview.limits.maxMinutes)
-  const validCost =
-    Number.isFinite(limits.maxCostUsd) && limits.maxCostUsd >= 0.1 && limits.maxCostUsd <= preview.limits.maxCostUsd
-  const enabled = valid && validCost && chosen.length > 0 && !consumed && !task.busy
-  const start = () => {
-    if (!enabled) return
-    consume(true)
-    void task.run(async () => {
-      const data = loop.parse(
-        await desk.command(view, '/m1/loops/start', {
-          workspaceId: preview.workspaceId,
-          draftId: preview.id,
-          agent,
-          goal: preview.goal,
-          criteria: chosen,
-          limits,
-        }),
-      )
-      if (data.workspaceId !== preview.workspaceId) throw new Failure('protocol')
-      await desk.refresh(false)
-      if (task.live()) go({ section: 'loops', id: data.id })
-    })
+type Steer = { screen: Screen; store: Store; loops: readonly Loop[]; allowed: boolean; locked: boolean }
+/** The desktop's calls about a loop, answered with this browser's four commands. */
+function useSteering({ screen, store, loops, allowed, locked, told }: Steer & { told: boolean }) {
+  const { desk, view, go } = screen
+  const task = useSend(told)
+  const offers: Offers = {
+    has: (method, id) =>
+      // A loop that ended goes on only from the computer.
+      method === 'loopResume'
+        ? loops.some((row) => row.id === id && ['paused', 'running'].includes(row.state))
+        : isVerb(method) || method === 'loopStart' || method === 'selectSession',
+    off: (method, id) => {
+      if (method === 'selectSession') return !view.data.sessions.some((item) => item.id === id)
+      if (method === 'loopStart') return locked
+      return !allowed || task.busy || (method === 'loopResume' && loops.find((row) => row.id === id)?.state !== 'paused')
+    },
   }
-  return (
-    <section className="stack panel pad">
-      <div className="row spread">
-        <strong>
-          {workspace} · {agent}
-        </strong>
-        <button disabled={task.busy} onClick={back}>
-          {w('editDraft')}
-        </button>
-      </div>
-      <Text>{preview.goal}</Text>
-      <h3>{t('loop.ui.criteria.label')}</h3>
-      <small>{w('draftPolicy')}</small>
-      {preview.criteria.map((c) => (
-        <label className="check" key={c.id}>
-          <input
-            type="checkbox"
-            disabled={consumed}
-            checked={chosen.includes(c.id)}
-            onChange={(e) => choose(e.target.checked ? [...chosen, c.id] : chosen.filter((id) => id !== c.id))}
-          />
-          <span>
-            {c.text} <small>{w('checkLevel', { level: c.level })}</small>
-          </span>
-        </label>
-      ))}
-      {!chosen.length && (
-        <small role="alert">{preview.criteria.length ? t('loop.ui.create.commandRequired') : w('noChecks')}</small>
-      )}
-      <h3>{t('loop.ui.create.limits')}</h3>
-      <div className="fields">
-        <label>
-          {t('loop.ui.create.maxIterations')}
-          <input
-            type="number"
-            min="1"
-            max={preview.limits.maxIterations}
-            value={count}
-            disabled={consumed}
-            onChange={(e) => iterations(e.target.value)}
-          />
-          <small>1 – {preview.limits.maxIterations}</small>
-        </label>
-        <label>
-          {t('loop.ui.create.maxMinutes')}
-          <input
-            type="number"
-            min="1"
-            max={preview.limits.maxMinutes}
-            value={time}
-            disabled={consumed}
-            onChange={(e) => minutes(e.target.value)}
-          />
-          <small>1 – {preview.limits.maxMinutes}</small>
-        </label>
-      </div>
-      <small>{t('loop.ui.create.maxMinutesHelp')}</small>
-      <label>
-        {w('maxCost')}
-        <input
-          aria-label={w('maxCost')}
-          type="number"
-          min="0.1"
-          max={preview.limits.maxCostUsd}
-          step="any"
-          value={cost}
-          disabled={consumed}
-          onChange={(e) => setCost(e.target.value)}
-        />
-        <small>0.10 – {preview.limits.maxCostUsd} USD</small>
-      </label>
-      {!validCost && <small role="alert">{w('costRange')}</small>}
-      {!valid && <small role="alert">{w('loopLimitError')}</small>}
-      {task.notice}
-      {consumed && !task.busy && <small>{w('loopDraftAgain')}</small>}
-      <button className="primary" disabled={!enabled} onClick={start}>
-        {t('loop.ui.startButton')}
-      </button>
-    </section>
-  )
+  const answer = (method: string, args: Args) => {
+    if (method === 'openUrl') return openAddress(args.url)
+    if (method === 'selectSession') {
+      const sessionId = String(args.id)
+      if (!offers.off(method, sessionId)) go({ section: 'workspaces', sessionId })
+      return null
+    }
+    return isVerb(method) ? control(method, String(args.id), args.text) : null
+  }
+  const services = useDeskServices(store, answer)
+  const { ask, dialog } = useAsk(services, offers, label(view.host), task.busy)
+  async function control(method: keyof typeof verbs, id: string, text: unknown) {
+    const row = loops.find((item) => item.id === id)
+    if (!row || offers.off(method, id)) return null
+    if (
+      method === 'loopStop' &&
+      !(await ask({
+        title: t('phone.loops.stopConfirmTitle'),
+        body: t('phone.loops.stopConfirmBody', { title: visible(row.title) }),
+        danger: true,
+        method,
+        id,
+      }))
+    )
+      return null
+    await task.send(async () => {
+      const verb = verbs[method]
+      const input = verb === 'note' ? { text: String(text ?? '').trim() } : {}
+      const reply = loop.parse(await desk.command(view, '/m1/loops/' + pathId(id) + '/' + verb, input))
+      if (reply.id !== id) throw new Failure('protocol')
+      return 'received'
+    })
+    return null
+  }
+  return { services, offers, dialog, notice: task.notice }
 }
 
-function Detail({ screen, item, allowed, back }: Editor & { item: Loop; allowed: boolean }) {
+function Detail({ item, record, back, ...steer }: Steer & { item: Loop; record: LoopRecord; back: () => void }) {
+  const { screen } = steer
   const { view, go } = screen
-  const prefix = '/m1/loops/' + pathId(item.id)
-  const read = useRead(screen, prefix + '/rounds', view.data.loopsRevision, rounds)
+  const read = useRead(screen, '/m1/loops/' + pathId(item.id) + '/rounds', view.data.loopsRevision, rounds)
+  const turns = useMemo(() => (read.data ? loopRounds(read.data) : null), [read.data])
+  const { services, offers, dialog, notice } = useSteering({ ...steer, told: false })
   const session = view.data.sessions.find((s) => s.id === item.paneId && s.workspaceId === item.workspaceId)
   const pending = session && session.pendingPermissions + session.pendingQuestions > 0
-  const metrics = t('loop.ui.stat.iterations') + ' ' + item.iterations.length + ' / ' + item.limits.maxIterations
   return (
-    <div className="editor">
-      <header className="row">
-        <Back onClick={back} />
-        <div className="grow">
-          <small>{item.workspace}</small>
-          <h2>{item.title}</h2>
-        </div>
-        <span className={'badge ' + item.state}>{loopStatus(item)}</span>
-      </header>
-      <section className="stack panel pad">
-        <Text>{item.goal}</Text>
-        <strong>{loopReason(item)}</strong>
-        <small>
-          {metrics} · {t('loop.ui.stat.cost')} USD {item.costUsd.toFixed(2)} ·{' '}
-          {date(item.finishedAt ?? item.startedAt ?? undefined)}
-        </small>
-        {session && (
-          <div className="actions">
+    <>
+      <DeskDetail
+        back={back}
+        services={services}
+        offers={offers}
+        bar={
+          <>
             {pending && (
               <button className="primary" onClick={() => go({ section: 'inbox', sessionId: session.id })}>
                 {w('viewRequest')}
               </button>
             )}
-            <button onClick={() => go({ section: 'workspaces', sessionId: session.id })}>{w('openWindow')}</button>
-          </div>
-        )}
-        {(item.state === 'paused' || item.state === 'running') && (
-          <Controls screen={screen} item={item} disabled={!allowed} prefix={prefix} />
-        )}
-      </section>
-      <section className="stack panel pad">
-        <h3>{t('loop.ui.criteria.label')}</h3>
-        {item.criteria.map((c) => (
-          <div key={c.id}>
-            <div className="row spread">
-              <span>{c.text}</span>
-              <span className={'badge ' + c.status}>
-                {t('loop.ui.progress.state.' + (c.status === 'pending' ? 'waiting' : c.status))}
-              </span>
-            </div>
-            {c.evidence && <Text>{c.evidence.summary}</Text>}
-          </div>
-        ))}
-      </section>
-      {!!item.agentNotes?.length && (
-        <section className="panel pad stack">
-          <h3>{t('loop.ui.notes.title')}</h3>
-          {item.agentNotes.map((n) => (
-            <div key={n.id}>
-              <small>
-                {n.from} · {date(n.at)} · {t(n.delivered ? 'loop.ui.notes.delivered' : 'loop.ui.notes.pending')}
-              </small>
-              <Text>{n.text}</Text>
-            </div>
-          ))}
-        </section>
-      )}
-      <h3>{t('loop.ui.round.strip')}</h3>
-      {!read.data && <Loading {...read} />}
-      {read.data?.live && <Turn item={item} round={read.data.live} />}
-      {!item.iterations.length && !read.data?.live && <small>{t('loop.ui.timeline.empty')}</small>}
-      {item.iterations
-        .slice()
-        .reverse()
-        .map((row) => {
-          const round = row.runId ? read.data?.rounds[row.runId] : undefined
-          return (
-            <details className="stack panel pad" key={row.n} open={row === item.iterations.at(-1)}>
-              <summary>
-                {t('loop.ui.iterationNumber', { n: String(row.n) })} · {t('loop.ui.outcome.' + row.outcome)}
-              </summary>
-              <small>
-                {date(row.startedAt)} · {t('loop.ui.iteration.changedFiles', { count: String(row.changedFiles) })} (+
-                {row.added} −{row.removed})
-              </small>
-              {!!row.failed.length && (
-                <strong className="danger">
-                  {row.failed.map((id) => item.criteria.find((c) => c.id === id)?.text ?? id).join(', ')}
-                </strong>
-              )}
-              {round?.runId === row.runId && round && <Turn item={item} round={round} />}
-            </details>
-          )
-        })}
-    </div>
-  )
-}
-
-function Controls({
-  screen,
-  item,
-  disabled,
-  prefix,
-}: {
-  screen: Screen
-  item: Loop
-  disabled: boolean
-  prefix: string
-}) {
-  const task = useTask()
-  const [note, edit] = useState('')
-  const stop = useConfirm<true>(!task.busy)
-  const confirm = !!stop.pending
-  const size = bytes(note)
-  const send = (verb: 'note' | 'stop' | 'pause' | 'resume') => {
-    if (disabled || task.busy) return
-    stop.close()
-    void task.run(async () => {
-      const reply = loop.parse(
-        await screen.desk.command(screen.view, prefix + '/' + verb, verb === 'note' ? { text: note.trim() } : {}),
-      )
-      if (reply.id !== item.id) throw new Failure('protocol')
-      if (verb === 'note') edit('')
-      return 'received'
-    })
-  }
-  const unavailable = task.busy || disabled
-  const op = item.state === 'paused' ? 'resume' : 'pause'
-  return (
-    <>
-      <div className="actions">
-        <button disabled={unavailable || confirm || item.pausing} onClick={() => send(op)}>
-          {t('loop.ui.action.' + op)}
-        </button>
-        <button className="danger" disabled={unavailable || confirm} onClick={(e) => stop.open(true, e.currentTarget)}>
-          {t('loop.ui.action.stop')}
-        </button>
-      </div>
-      {confirm ? (
-        <div
-          className="inset stack"
-          role="group"
-          aria-label={t('phone.loops.stopConfirmTitle')}
-          onKeyDown={stop.onKeyDown}
-        >
-          <strong>{t('phone.loops.stopConfirmTitle')}</strong>
-          <p>
-            {label(screen.view.host)} · {t('phone.loops.stopConfirmBody', { title: item.title })}
-          </p>
-          <div className="actions">
-            <button disabled={unavailable} className="danger" onClick={() => send('stop')}>
-              {w('confirm')}
-            </button>
-            <button autoFocus onClick={stop.close}>
-              {w('cancel')}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <form
-          className="stack"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (note.trim() && size <= 2048) send('note')
-          }}
-        >
-          <label>
-            {w('loopNote')}
-            <textarea value={note} disabled={unavailable} onChange={(e) => edit(e.target.value)} />
-          </label>
-          <div className="row spread">
-            {/* People count characters; the computer's limit is 2048 bytes, so past it the counter says to shorten. */}
-            <small className={size > 2048 ? 'danger' : ''} role={size > 2048 ? 'alert' : undefined}>
-              {w('chars', { count: characters(note).toLocaleString(language) })}
-              {size > 2048 && ' · ' + w('textTooLong')}
-            </small>
-            <button disabled={unavailable || !note.trim() || size > 2048 || note.includes('\0')}>
-              {t('loop.ui.notes.send')}
-            </button>
-          </div>
-        </form>
-      )}
-      {task.notice}
+            {read.error && (
+              <>
+                <small role="alert">{w(read.error)}</small>
+                <button onClick={read.retry}>{w('tryAgain')}</button>
+              </>
+            )}
+            {notice}
+          </>
+        }
+      >
+        <LoopDetail loop={record} initialRounds={turns} />
+      </DeskDetail>
+      {dialog}
     </>
-  )
-}
-
-function Turn({ item, round }: { item: Loop; round: Round }) {
-  return (
-    <article className="turnBody stack">
-      {round.asked && (
-        <details>
-          <summary>{t('loop.ui.round.showAsked')}</summary>
-          <Text>{round.asked}</Text>
-        </details>
-      )}
-      {!!round.plan.length && (
-        <div>
-          <h3>{t('loop.ui.round.plan')}</h3>
-          <ol>
-            {round.plan.map((step, i) => (
-              <li key={i}>
-                {step.text}
-                {known(stepWords, step.status)}
-              </li>
-            ))}
-          </ol>
-        </div>
-      )}
-      {!!round.said.length && (
-        <div>
-          <h3>{t('loop.ui.round.work')}</h3>
-          {round.said.map((line, i) => (
-            <Text key={i}>{line.text}</Text>
-          ))}
-        </div>
-      )}
-      <div>
-        <h3>{t('loop.ui.round.result')}</h3>
-        <Text>{round.answer || t(round.live ? 'loop.ui.round.working' : 'loop.ui.round.noAnswer')}</Text>
-      </div>
-      {round.checks.map((c, i) => (
-        <div className="inset" key={i}>
-          <strong>{item.criteria.find((row) => row.id === c.id)?.text ?? c.id}</strong>
-          <small>
-            {t('loop.ui.progress.state.' + (c.passed === undefined ? 'waiting' : c.passed ? 'passed' : 'failed'))} ·{' '}
-            {c.durationMs} ms
-          </small>
-          <Text>{c.summary}</Text>
-        </div>
-      ))}
-      <div className="files stack">
-        <h3>{w('changes')}</h3>
-        {round.files.map((file, i) => (
-          <code key={i} dir="auto">
-            {file.oldPath && literal(file.oldPath) + ' → '}
-            {literal(file.path)}
-            {known(fileWords, file.status)} +{file.added ?? 0} −{file.removed ?? 0}
-          </code>
-        ))}
-        {!round.files.length && (
-          <small>{t(round.live ? 'loop.ui.round.noChangesYet' : 'loop.ui.round.noChanges')}</small>
-        )}
-        {round.more > 0 && <small>{t('loop.ui.round.filesNotListed', { count: String(round.more) })}</small>}
-      </div>
-    </article>
   )
 }
