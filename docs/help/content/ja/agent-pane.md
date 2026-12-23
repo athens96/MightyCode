@@ -16,6 +16,8 @@ section: agent-pane
 
 入力欄の最初の行で {{kbd:↑}} を押すと、このペインで直前に送ったリクエストが入ります。続けて押すとさらに前のリクエストへ戻ります。最後の行で {{kbd:↓}} を押すと次の（より新しい）リクエストへ進み、最新のリクエストの次には入力中だった文字がそのまま戻ります。呼び出したリクエストを編集すると、それが入力中の文字になります。
 
+送ったリクエストには、時刻の横に送信元が表示されます。{{ui:transcript.source.desktop}}、{{ui:transcript.source.phone}}、{{ui:transcript.source.web}}、{{ui:transcript.source.computer}}、{{ui:transcript.source.cli}}、{{ui:transcript.source.messenger}}、{{ui:transcript.source.bot}}、{{ui:transcript.source.automation}}、{{ui:transcript.source.loop}}、{{ui:transcript.source.agent}} のいずれかで、分かる場合は端末の名前が付きます(例: 「スマートフォン · Galaxy」)。Mighty フローのリクエストブロック、スマートフォン、Web でも同じです。この情報は会話の記録と一緒に保存され、アプリを開き直しても残ります。0.8.11 より前に送ったリクエストには表示されません。
+
 ![[composer]]
 
 ### 実行中に続けてリクエストする {#queue}

@@ -20,7 +20,7 @@ use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use indexmap::IndexMap;
 use mighty_core::attachment::RunAttachment;
-use mighty_core::model::{LogEntry, MobileRemoteSettings, RunSession};
+use mighty_core::model::{LogEntry, MobileRemoteSettings, RequestSource, RunSession};
 use mighty_platform::fake::MemoryVault;
 use mighty_platform::{BoxFuture, Os, SecretVault, fake};
 use mighty_remote::identity::{AuthDecision, AuthPolicy, AuthRefusal, AuthRequest, Identity, PairingKind, ROLES_FILE};
@@ -159,8 +159,16 @@ impl MirrorHost for Panes {
         };
         Box::pin(async move { found })
     }
-    fn submit(&self, session_id: String, text: String, attachments: Vec<RunAttachment>) -> BoxFuture<'_, Result<String, Refusal>> {
-        let done = self.did(format!("submit {session_id} {text} {}", attachments.len())).map(|()| "queued".to_string());
+    fn submit(
+        &self,
+        session_id: String,
+        text: String,
+        attachments: Vec<RunAttachment>,
+        source: RequestSource,
+    ) -> BoxFuture<'_, Result<String, Refusal>> {
+        let done = self
+            .did(format!("submit {session_id} {text} {} from {}", attachments.len(), source.name.as_deref().unwrap_or("-")))
+            .map(|()| "queued".to_string());
         Box::pin(async move { done })
     }
     fn stop(&self, session_id: String) -> BoxFuture<'_, Result<(), Refusal>> {
@@ -911,12 +919,18 @@ async fn a_paired_computer_mirrors_the_shared_panes_through_the_relay() {
     assert_eq!(panes.actions().len(), before, "the host never saw it");
     assert_eq!(
         panes.actions()[..4],
-        ["submit pane-1 go 0", "submit pane-2 go 0", "stop pane-1", &format!("create {} claude", sharing.shared.id())]
+        [
+            "submit pane-1 go 0 from laptop",
+            "submit pane-2 go 0 from laptop",
+            "stop pane-1",
+            &format!("create {} claude", sharing.shared.id())
+        ],
+        "each request carries the paired computer's name"
     );
     // The connection stays the mirror's: its runs are not carried.
-    let raw = sharing.host.serve_relay("device", "GET", "/v2/runs/x/poll", None).await;
+    let raw = sharing.host.serve_relay(("device", "Studio"), "GET", "/v2/runs/x/poll", None).await;
     assert_eq!(raw.status, 404);
-    let off_route = sharing.host.serve_relay("device", "GET", "/m1/state", None).await;
+    let off_route = sharing.host.serve_relay(("device", "Studio"), "GET", "/m1/state", None).await;
     assert_eq!(off_route.status, 400, "a phone route is no computer's");
     assert_eq!(phones.0.load(Ordering::SeqCst), 0);
 
@@ -945,7 +959,7 @@ async fn a_details_answer_through_the_relay_fits_one_frame() {
     sharing.host.set_mirror(Some(panes));
     sharing.host.set_relay(true);
     sharing.host.start(&[sharing.shared.id().to_string()], 0).await.unwrap();
-    let answer = sharing.host.serve_relay("device", "GET", "/v2/mirror/sessions/pane-1", None).await;
+    let answer = sharing.host.serve_relay(("device", "Studio"), "GET", "/v2/mirror/sessions/pane-1", None).await;
     assert_eq!(answer.status, 200);
     let frame = mighty_remote::relay::connection::reply_frame("id-1", &answer);
     assert!(frame.len() <= MAXIMUM_PLAINTEXT, "{} bytes", frame.len());
@@ -1038,10 +1052,14 @@ async fn sharing_starts_without_tailscale_only_for_paired_computers() {
     sharing.host.set_relay(true);
     let state = sharing.host.start(&ids, 0).await.unwrap();
     assert!(state.enabled && state.addresses.is_empty() && state.port.is_none() && sharing.host.listeners().is_empty());
-    assert_eq!(sharing.host.serve_relay("device", "GET", "/v2/info", None).await.status, 200, "a paired computer is served");
+    assert_eq!(sharing.host.serve_relay(("device", "Studio"), "GET", "/v2/info", None).await.status, 200, "a paired computer is served");
     sharing.host.stop().await;
     assert!(sharing.host.relay(), "the switch outlives the sharing");
-    assert_eq!(sharing.host.serve_relay("device", "GET", "/v2/info", None).await.status, 503, "nothing is served once it stops");
+    assert_eq!(
+        sharing.host.serve_relay(("device", "Studio"), "GET", "/v2/info", None).await.status,
+        503,
+        "nothing is served once it stops"
+    );
     sharing.dispose().await;
 }
 

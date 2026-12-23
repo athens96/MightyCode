@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use mighty_composer::queue::{self, ComposerSecondSend, notice_turn_running};
 use mighty_core::attachment::RunAttachment;
 use mighty_core::locale::Locale;
-use mighty_core::model::{AppSnapshot, LogEntry, RunSession};
+use mighty_core::model::{AppSnapshot, LogEntry, RequestSource, RequestSourceKind, RunSession};
 use mighty_core::shell::{ChildCardState, DelegationChildRow, SidebarChild};
 use mighty_core::{time, wire};
 use mighty_platform::BoxFuture;
@@ -149,7 +149,7 @@ impl DelegationHost for HostLink {
     }
     fn start_run(&self, session_id: String, input: String) -> BoxFuture<'_, Option<String>> {
         let app = self.0.upgrade();
-        Box::pin(async move { app?.start_delegated_run(&session_id, &input, None).await })
+        Box::pin(async move { app?.start_delegated_run(&session_id, &input, None, Some(RequestSourceKind::Agent.into())).await })
     }
     fn deliver(&self, input: String, session_id: String, route: DeliveryRoute) -> BoxFuture<'_, Option<String>> {
         let app = self.0.upgrade();
@@ -196,6 +196,8 @@ pub struct HumanChildExtras {
     pub base_commit: Option<String>,
     pub prepare: Option<Arc<dyn Fn(String) + Send + Sync>>,
     pub compare_group: Option<String>,
+    /// MC-523: where the person sent the child's request from.
+    pub source: Option<RequestSource>,
 }
 
 /// What the app keeps of its cards, its merge queue, its closes and its human children; one lock, never held across an await.
@@ -390,7 +392,7 @@ impl DelegationApp {
                 }
                 .filter(|_| end == ChildRunEnd::Finished && !self.closing() && !coordinator.ending_runs().contains(&child_id));
                 if let Some(note) = note {
-                    self.start_delegated_run(&child_id, &note, None).await;
+                    self.start_delegated_run(&child_id, &note, None, None).await;
                 }
             }
         }
@@ -458,7 +460,13 @@ impl DelegationApp {
 
     /// C# `StartDelegatedRun`: a run with `input` in the pane, the way a send starts one: its id once the run's process has it, or None
     /// when the pane cannot run now or its start failed or was stopped. Its words are delegation's, so they never title the pane.
-    pub async fn start_delegated_run(&self, session_id: &str, input: &str, attachments: Option<Vec<RunAttachment>>) -> Option<String> {
+    pub async fn start_delegated_run(
+        &self,
+        session_id: &str,
+        input: &str,
+        attachments: Option<Vec<RunAttachment>>,
+        source: Option<RequestSource>,
+    ) -> Option<String> {
         let service = self.service()?.clone();
         if service.closing() {
             return None;
@@ -475,6 +483,7 @@ impl DelegationApp {
         request.settings = pane.settings.clone();
         request.resume_id = pane.resume_id.clone();
         request.attachments = attachments.filter(|files| !files.is_empty());
+        request.source = source;
         // C# catches what `DelegatedRunRequest` throws and answers null: no run, what it carried is not lost.
         let request = self.window.run_request(request).await.ok()?;
         service.launch(request, Some(""), true).await.ok().flatten()
@@ -483,7 +492,7 @@ impl DelegationApp {
     /// C# `IDelegationHost.Deliver`: steered into the pane's running Claude run and shown in its transcript, or started as its next run.
     async fn deliver_now(&self, input: String, session_id: String, route: DeliveryRoute) -> Option<String> {
         if route == DeliveryRoute::Queue {
-            return self.start_delegated_run(&session_id, &input, None).await;
+            return self.start_delegated_run(&session_id, &input, None, Some(RequestSourceKind::Agent.into())).await;
         }
         let service = self.service()?.clone();
         // Claude answering finished background work takes no steer: what comes now waits for that turn instead.
@@ -492,7 +501,7 @@ impl DelegationApp {
                 pane.status() == "running" && providers::can_steer(pane.kind(), pane.provider()) && !notice_turn_running(pane.graph_runs())
             })
             && self.runs.run_id(&session_id).is_some();
-        if !steerable || !service.try_steer(&session_id, &input) {
+        if !steerable || !service.try_steer(&session_id, &input, Some(RequestSourceKind::Agent.into())) {
             return None;
         }
         // The receipt names the run that took it, read once it has.
@@ -766,11 +775,11 @@ impl DelegationApp {
         let (me, started_token, parent) = (self.me.clone(), token.clone(), parent_id.to_string());
         let (failed_me, failed_token, failed_parent) = (self.me.clone(), token.clone(), parent_id.to_string());
         let files = Arc::new(attachments);
-        let prepare = extras.prepare.clone();
+        let (prepare, source) = (extras.prepare.clone(), extras.source.clone());
         let starter = HumanChildStarter {
             start: Arc::new(move |child_id: String, run: HumanChildFirstRun| {
-                let (me, token, parent, files, prepare) =
-                    (me.clone(), started_token.clone(), parent.clone(), files.clone(), prepare.clone());
+                let (me, token, parent, files, prepare, source) =
+                    (me.clone(), started_token.clone(), parent.clone(), files.clone(), prepare.clone(), source.clone());
                 Box::pin(async move {
                     let app = me.upgrade()?;
                     app.end_quiet_child(&parent, token.as_deref());
@@ -781,7 +790,7 @@ impl DelegationApp {
                     if let Some(note) = &run.following_note {
                         lock(&app.cards).following_notes.insert(child_id.clone(), note.clone());
                     }
-                    let run_id = app.start_delegated_run(&child_id, &run.input, Some(files.as_ref().clone())).await;
+                    let run_id = app.start_delegated_run(&child_id, &run.input, Some(files.as_ref().clone()), source.clone()).await;
                     if run_id.is_none() {
                         lock(&app.cards).following_notes.remove(&child_id);
                     }
@@ -1188,7 +1197,7 @@ impl DelegationApp {
             && let Some(coordinator) = self.coordinator()
             && let Some(text) = coordinator.conflict_resolution(id)
         {
-            let result = if self.start_delegated_run(id, &text, None).await.is_none() {
+            let result = if self.start_delegated_run(id, &text, None, None).await.is_none() {
                 coordinator.conflict_resolution_not_started(id);
                 DelegationCardResult::ConflictNotStarted
             } else {
@@ -1324,7 +1333,7 @@ impl DelegationHost for DelegationApp {
         Box::pin(self.create_pane_now(pane))
     }
     fn start_run(&self, session_id: String, input: String) -> BoxFuture<'_, Option<String>> {
-        Box::pin(async move { self.start_delegated_run(&session_id, &input, None).await })
+        Box::pin(async move { self.start_delegated_run(&session_id, &input, None, Some(RequestSourceKind::Agent.into())).await })
     }
     fn deliver(&self, input: String, session_id: String, route: DeliveryRoute) -> BoxFuture<'_, Option<String>> {
         Box::pin(self.deliver_now(input, session_id, route))

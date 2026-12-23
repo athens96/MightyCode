@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use mighty_core::graph::{Awaiting, MightyGraphAgent, MightyGraphRun, shown_agents};
 use mighty_core::json::JsonOut;
 use mighty_core::locale::Locale;
-use mighty_core::model::{BackgroundTask, BackgroundWork, LogEntry, MessagePhase, RunSession, answer_entry};
+use mighty_core::model::{BackgroundTask, BackgroundWork, LogEntry, MessagePhase, RequestSource, RunSession, answer_entry};
 use mighty_core::time::{self, DateTimeOffset};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -134,6 +134,8 @@ impl MobileOut for MobileBlock {
 pub struct MobileMightyRun {
     pub id: String,
     pub input: String,
+    /// MC-523: where the request was sent from.
+    pub source: Option<RequestSource>,
     pub title: Option<String>,
     pub status: String,
     pub blocks: Vec<MobileBlock>,
@@ -155,6 +157,10 @@ impl MobileOut for MobileMightyRun {
         out.begin_object();
         out.prop_str("id", Some(&self.id));
         out.prop_str("input", Some(&self.input));
+        if let Some(source) = &self.source {
+            out.name("source");
+            source.write(out);
+        }
         out.prop_str("title", self.title.as_deref());
         out.prop_str("status", Some(&self.status));
         out.name("blocks");
@@ -1024,6 +1030,7 @@ pub fn runs(values: &[MightyGraphRun], inputs: &RunsInputs, locale: &Locale) -> 
         result.push(MobileMightyRun {
             id: run.id().into(),
             input: clean(run.input(), MAXIMUM_TEXT, false),
+            source: run.source.clone(),
             title: if notice { Some(notice::heading(run, locale)) } else { inputs.title.and_then(|t| t(run.input())) },
             status: state.into(),
             blocks,

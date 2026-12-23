@@ -204,6 +204,7 @@ pub fn records_in(value: Option<&Value>) -> Option<Vec<Option<GraphResponseRecor
 
 pub fn entry_in(value: &Value) -> LogEntry {
     LogEntry {
+        source: None,
         id: Some(text(value, "id").unwrap_or("").into()),
         kind: Some(text(value, "kind").unwrap_or("system").into()),
         text: Some(text(value, "text").unwrap_or("").into()),

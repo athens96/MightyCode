@@ -1317,6 +1317,7 @@ pub fn refresh_result(run: &mut MightyGraphRun) {
         activity: None,
         images: None,
         phase: None,
+        source: None,
     };
     run.result_entries = Some(vec![entry.clone()]);
     let own = final_output.split(NOTICE_SECTION_MARK).next().unwrap_or("");
@@ -1374,6 +1375,7 @@ pub fn graph_runs(values: &[MightyGraphRun], restoring: bool, budget: &mut i64, 
             notice_run: (run.notice_run == Some(true)).then_some(true),
             configured_effort: run.configured_effort.clone().filter(|e| valid_effort(e)),
             configured_advisor: run.configured_advisor.clone().filter(|m| wire::model(m)),
+            source: run.source.clone(),
             ..MightyGraphRun::default()
         };
         r.advisor = run.advisor.as_ref().and_then(|a| advisor(a, restoring)).filter(|a| advisor_bytes(a) <= (*budget).max(0));

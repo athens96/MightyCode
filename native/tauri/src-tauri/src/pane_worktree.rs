@@ -1367,6 +1367,7 @@ pub(crate) async fn ask_pane(host: &Arc<Host>, id: &str, prompt: &str) -> Option
     request.provider = session.provider().to_string();
     request.settings = session.settings.clone();
     request.resume_id = session.resume_id.clone();
+    request.source = Some(mighty_core::model::RequestSourceKind::Loop.into());
     let started = match host.engine() {
         Ok(runs) => runs.service.start(request).await.map_err(|error| error.to_string()),
         Err(error) => Err(error),

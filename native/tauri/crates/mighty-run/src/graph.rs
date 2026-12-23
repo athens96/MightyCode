@@ -28,6 +28,8 @@ pub struct GraphStart {
     /// The id the request's diagram block carries (`StartRunRequest.GraphRunId`, else a new one).
     pub run_id: String,
     pub input: String,
+    /// MC-523: where the request was sent from.
+    pub source: Option<mighty_core::model::RequestSource>,
     pub provider: String,
     /// `PhaseModelPreferences.EffectiveModel(request)`.
     pub model: String,

@@ -16,6 +16,8 @@ section: agent-pane
 
 在输入框第一行按 {{kbd:↑}}，会填入此窗格中上一次发送的请求；继续按会回到更早的请求。在最后一行按 {{kbd:↓}}，会前往下一条（更新的）请求；越过最新的请求后，正在输入的文字会原样恢复。修改调出的请求后，它就成为正在输入的文字。
 
+已发送的请求会在时间旁显示发送来源：{{ui:transcript.source.desktop}}、{{ui:transcript.source.phone}}、{{ui:transcript.source.web}}、{{ui:transcript.source.computer}}、{{ui:transcript.source.cli}}、{{ui:transcript.source.messenger}}、{{ui:transcript.source.bot}}、{{ui:transcript.source.automation}}、{{ui:transcript.source.loop}}或{{ui:transcript.source.agent}}，能识别时还会附上设备名称（例如“手机 · Galaxy”）。Mighty 流程中的请求块、手机和网页也一样。这项信息与对话记录一起保存，重新打开应用后仍然保留。0.8.11 之前发送的请求没有发送来源。
+
 ![[composer]]
 
 ### 运行时继续提出请求 {#queue}

@@ -75,6 +75,9 @@ pub struct WebMightyBlock {
     pub notice_reply: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<bool>,
+    /// MC-523: a request block's `{kind, name?}`: where the request was sent from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub awaiting: Option<WebMightyAwaiting>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -447,6 +450,7 @@ mod tests {
 
     fn block(title: &str) -> WebMightyBlock {
         WebMightyBlock {
+            source: None,
             kind: "request".into(),
             title: title.into(),
             state: String::new(),

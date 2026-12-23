@@ -16,6 +16,8 @@ section: agent-pane
 
 입력창 첫 줄에서 {{kbd:↑}}를 누르면 이 창에서 보냈던 바로 전 요청이 입력창에 들어옵니다. 계속 누르면 더 이전 요청으로 갑니다. 마지막 줄에서 {{kbd:↓}}를 누르면 다음(더 최근) 요청으로 가고, 가장 최근 요청 다음에는 쓰고 있던 글이 그대로 돌아옵니다. 불러온 글을 고치면 그 글이 쓰고 있던 글이 됩니다.
 
+보낸 요청에는 시각 옆에 보낸 곳이 함께 보입니다. {{ui:transcript.source.desktop}}, {{ui:transcript.source.phone}}, {{ui:transcript.source.web}}, {{ui:transcript.source.computer}}, {{ui:transcript.source.cli}}, {{ui:transcript.source.messenger}}, {{ui:transcript.source.bot}}, {{ui:transcript.source.automation}}, {{ui:transcript.source.loop}}, {{ui:transcript.source.agent}} 가운데 하나이고, 알 수 있으면 기기 이름이 붙습니다(예: "휴대폰 · Galaxy"). 마이티 흐름의 요청 블록, 휴대폰, 웹에서도 같습니다. 이 정보는 대화 기록과 함께 저장되어 앱을 다시 열어도 남습니다. 0.8.11 이전에 보낸 요청에는 보낸 곳이 없습니다.
+
 ![[composer]]
 
 ### 실행 중에 이어서 요청하기 {#queue}

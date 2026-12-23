@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use mighty_core::bot_risk::EasyPermission;
 use mighty_core::bot_spec::BotSpec;
-use mighty_core::model::{BOT_INSTRUCTIONS_LIMIT, PaneBot, RunSession};
+use mighty_core::model::{BOT_INSTRUCTIONS_LIMIT, PaneBot, RequestSource, RequestSourceKind, RunSession};
 use mighty_native::surface::{DialogButton, DialogResult, DialogSpec};
 use mighty_native::ui::{Content, El, Local, Wrapping};
 use serde_json::{Value, json};
@@ -717,7 +717,8 @@ pub async fn ask(host: &Arc<Host>, caller: &str, handle: &str, prompt: &str) -> 
     }
     // MC-444: the pane's newest request before this one, so this one's turn is told from those before it.
     let after = host.view().snapshot.session(&pane).and_then(|p| latest_request_id(p.logs())).map(str::to_string);
-    let receipt = crate::phone::control_send_receipt(host, &pane, prompt).await.map_err(|(_, words)| AskRefusal::Failed(words))?;
+    let source = RequestSource::named(RequestSourceKind::Agent, &caller_and_title(host, caller, &pane).0);
+    let receipt = crate::phone::control_send_receipt(host, &pane, prompt, source).await.map_err(|(_, words)| AskRefusal::Failed(words))?;
     lock(&ASKED).insert(pane.clone(), prompt.trim().to_string());
     // The words it waits as in the queue (wrapped for the bot's "send to" choice), else as sent.
     let words = receipt

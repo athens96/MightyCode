@@ -19,6 +19,7 @@ const START_TEXT: &str = "Started background execution.\n\nJob ID: job_6bb930bd8
 
 fn entry(id: &str, tool: &str, output: Option<&str>, state: &str) -> LogEntry {
     LogEntry {
+        source: None,
         id: Some(id.into()),
         kind: Some("system".into()),
         text: Some(tool.into()),

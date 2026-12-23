@@ -256,7 +256,9 @@ impl Backend for HostBackend {
                     return Err(ControlError::bad("only an agent pane takes a request"));
                 }
             }
-            let outcome = crate::phone::control_send(&host, &pane, &text).await.map_err(refused)?;
+            let outcome = crate::phone::control_send(&host, &pane, &text, mighty_core::model::RequestSourceKind::Cli.into())
+                .await
+                .map_err(refused)?;
             let state = self.state(&pane).map(PaneState::name);
             Ok(json!({ "pane": pane, "outcome": outcome, "state": state }))
         })

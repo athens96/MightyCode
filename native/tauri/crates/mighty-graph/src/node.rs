@@ -391,6 +391,7 @@ pub fn entry(id: String, kind: &str, text: String, timestamp: String, provider: 
         activity,
         images: None,
         phase: None,
+        source: None,
     }
 }
 

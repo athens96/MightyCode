@@ -81,7 +81,7 @@ impl GraphFactory for TrackerFactory {
     fn start(&self, start: GraphStart) -> Box<dyn GraphSink> {
         let locale = self.locale.unwrap_or_else(mighty_run::strings::locale);
         let node = start.node.clone();
-        let tracker = ExecutionGraphTracker::new(
+        let mut tracker = ExecutionGraphTracker::new(
             &start.run_id,
             Some(&start.input),
             &start.provider,
@@ -91,6 +91,7 @@ impl GraphFactory for TrackerFactory {
             None,
             locale,
         );
+        tracker.sent_from(start.source.clone());
         Box::new(TrackerSink::new(tracker, self.codex_sessions.clone()))
     }
 }

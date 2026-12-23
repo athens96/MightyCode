@@ -6,6 +6,7 @@ import { CodeBlock, Markdown, Questionnaire } from './MarkdownView';
 import { ProviderMark } from './ProviderMark';
 import { Icon } from '../icons/Icon';
 import { parseQuestionnaire } from './questionnaire';
+import { requestSourceLabel } from './requestSource';
 import { leadingNotices } from './delegationNotice';
 import { NoticeChip } from './NoticeChip';
 import { cachedOutput, outputKey, rememberOutput } from './activityOutput';
@@ -45,9 +46,11 @@ function language(): string {
   return globalThis.document?.documentElement.lang || 'en';
 }
 
-/** The request: an ink bubble over the right 85%, its time under the words. */
+/** The request: an ink bubble over the right 85%, where it was sent from (MC-523) and its time under the words. */
 function UserBubble({ entry }: { entry: LogEntry }) {
+  const { t } = useServices();
   const time = entryTime(entry.timestamp, language());
+  const from = requestSourceLabel(entry.source, t);
   // Held delegation notices lead the request they went with: each a chip (the agent's text in its tooltip), then the words.
   const { notices, rest } = leadingNotices(entry.text);
   return (
@@ -55,7 +58,11 @@ function UserBubble({ entry }: { entry: LogEntry }) {
       <div className="user-bubble">
         {notices.length > 0 && <div className="user-notices">{notices.map((notice, index) => <NoticeChip key={index} notice={notice} />)}</div>}
         {(notices.length === 0 || rest.length > 0) && <div className="user-text" data-text="">{rest}</div>}
-        {time && <div className="user-time">{time}</div>}
+        {(from || time) && (
+          <div className="user-time">
+            {from && <span className="user-from" title={t('transcript.source.sentFrom', { source: from })}>{from}</span>}{from && time ? '  ·  ' : ''}{time}
+          </div>
+        )}
       </div>
     </div>
   );

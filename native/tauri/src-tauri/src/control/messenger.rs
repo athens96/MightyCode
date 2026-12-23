@@ -171,7 +171,7 @@ impl Job {
             return None;
         }
         let prompt = format!("[Messenger {}] {}", uuid::Uuid::new_v4(), mighty_core::automation::outside::clean(task.trim()));
-        crate::phone::directed_send(host, pane, &prompt).await.ok()?;
+        crate::phone::directed_send(host, pane, &prompt, mighty_core::model::RequestSourceKind::Messenger.into()).await.ok()?;
         crate::automation::chain::sent(pane, &prompt, true);
         Some(Self {
             pane: pane.clone(),

@@ -53,6 +53,8 @@ pub struct HttpRequest {
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
     pub remote_address: String,
+    /// MC-523: the paired computer's name when the relay authenticated it; None over HTTP, never read from the request itself.
+    pub from: Option<String>,
 }
 
 /// The headers are left out: an `Authorization` is a key.
@@ -364,7 +366,14 @@ impl HttpListener {
         if headers.contains_key("transfer-encoding") {
             return refuse(400, "http.error.lengthRequired");
         }
-        let mut head = HttpRequest { method: start[0].into(), target: start[1].into(), headers, body: vec![], remote_address: peer.into() };
+        let mut head = HttpRequest {
+            method: start[0].into(),
+            target: start[1].into(),
+            headers,
+            body: vec![],
+            remote_address: peer.into(),
+            from: None,
+        };
         let asked = match &self.0.options.body_limit {
             Some(limit) => limit(&head).ok()?,
             None => DEFAULT_BODY_LIMIT,

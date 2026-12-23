@@ -1497,6 +1497,7 @@ impl Exec {
                     let sink = factory.start(GraphStart {
                         run_id,
                         input: request.input.clone(),
+                        source: request.source.clone(),
                         provider: provider.clone(),
                         model: phase_models::effective_model(&request),
                         effort: request.settings.as_ref().map(|s| s.effort.clone()),

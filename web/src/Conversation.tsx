@@ -1,7 +1,7 @@
 import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { flow, flowWords } from './flowData'
-import { date, language, t, w } from './i18n'
+import { date, language, t, w, type Word } from './i18n'
 import { Failure, label, pathId, type Session } from './protocol'
 import { detail, page, stopped, submitted, type Detail, type PaneSettings, type Page } from './sessions'
 import { Back, Loading, Status, Text, literal, bytes, useDraft, useRead, useTask, type Screen } from './ui'
@@ -210,15 +210,42 @@ function timeline(entries: Page['entries'], hasMore: boolean): Page {
   return { entries: unique.slice(-historyLimit), hasMore: hasMore && unique.length < historyLimit }
 }
 
+// MC-523: where a request was sent from, in the page's own words.
+const sources: Readonly<Record<string, Word>> = {
+  desktop: 'fromDesktop',
+  phone: 'fromPhone',
+  web: 'fromWeb',
+  computer: 'fromComputer',
+  cli: 'fromCli',
+  messenger: 'fromMessenger',
+  bot: 'fromBot',
+  automation: 'fromAutomation',
+  loop: 'fromLoop',
+  agent: 'fromAgent',
+}
+function sentFrom(kind: string | undefined, name: string | undefined) {
+  const word = kind !== undefined && Object.hasOwn(sources, kind) ? sources[kind] : undefined
+  return word && (name ? w(word) + ' · ' + name : w(word))
+}
+
 // Each host snapshot contains fresh objects. Pass the individual fields so unchanged turns compare equal.
-const Turn = memo(function Turn({ kind, text, timestamp, provider }: Page['entries'][number] & { provider: string }) {
+type TurnProps = Pick<Page['entries'][number], 'kind' | 'text' | 'timestamp'> & {
+  provider: string
+  from?: string | undefined
+  device?: string | undefined
+}
+const Turn = memo(function Turn({ kind, text, timestamp, provider, from, device }: TurnProps) {
+  const place = sentFrom(from, device)
   const speaker =
     kind === 'user' ? w('you') : kind === 'assistant' ? provider : kind === 'error' ? w('error') : w('system')
   return (
     <section className={'turn ' + (kind === 'user' ? 'mine' : kind === 'error' ? 'danger' : '')}>
       <header className="row">
         <strong>{speaker}</strong>
-        <small>{date(timestamp)}</small>
+        <small className="sent">
+          {place && <span title={w('sentFrom', { source: place })}>{place} · </span>}
+          {date(timestamp)}
+        </small>
       </header>
       <Text>{text}</Text>
     </section>
@@ -226,7 +253,17 @@ const Turn = memo(function Turn({ kind, text, timestamp, provider }: Page['entri
 })
 
 const Turns = memo(function Turns({ entries, provider }: { entries: Page['entries']; provider: string }) {
-  return entries.map((entry) => <Turn key={entry.id} {...entry} provider={provider} />)
+  return entries.map(({ id, kind, text, timestamp, source }) => (
+    <Turn
+      key={id}
+      kind={kind}
+      text={text}
+      timestamp={timestamp}
+      provider={provider}
+      from={source?.kind}
+      device={source?.name}
+    />
+  ))
 })
 
 function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path: string }) {

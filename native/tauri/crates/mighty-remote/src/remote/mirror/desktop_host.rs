@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use mighty_core::attachment::RunAttachment;
-use mighty_core::model::{AppSnapshot, RunSession};
+use mighty_core::model::{AppSnapshot, RequestSource, RunSession};
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_core::wire;
 use mighty_platform::BoxFuture;
@@ -198,10 +198,16 @@ impl MirrorHost for DeskMirrorHost {
         })
     }
 
-    fn submit(&self, session_id: String, text: String, attachments: Vec<RunAttachment>) -> BoxFuture<'_, Result<String, Refusal>> {
+    fn submit(
+        &self,
+        session_id: String,
+        text: String,
+        attachments: Vec<RunAttachment>,
+        source: RequestSource,
+    ) -> BoxFuture<'_, Result<String, Refusal>> {
         Box::pin(async move {
             let router = self.router()?;
-            let answer = router.submit_inline(&session_id, &text, attachments).await.map_err(|error| match error {
+            let answer = router.submit_inline(&session_id, &text, attachments, source).await.map_err(|error| match error {
                 MobileError::Request { message, .. } => message,
                 _ => start_failed(),
             })?;

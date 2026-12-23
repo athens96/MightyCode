@@ -1242,13 +1242,16 @@ async fn create(host: &Arc<Host>, args: &Value) -> Value {
                 .or_else(|| spec.triggers.first().map(|t| t.prompt.clone()))
                 .filter(|p| !p.trim().is_empty())
                 .unwrap_or_else(|| if prompt.trim().is_empty() { locale.get("bot.wizard.greetPrompt") } else { prompt.clone() });
-            if let Err((_, words)) = crate::phone::control_send(host, &pane, &direct).await {
+            if let Err((_, words)) =
+                crate::phone::control_send(host, &pane, &direct, mighty_core::model::RequestSourceKind::Bot.into()).await
+            {
                 host.log.line(&format!("bot wizard: @{handle}'s direct run was not sent: {words}"));
             }
         }
     } else if args.get("greet").and_then(Value::as_bool) == Some(true) {
         let greeting = locale.get("bot.wizard.greetPrompt");
-        if let Err((_, words)) = crate::phone::control_send(host, &pane, &greeting).await {
+        if let Err((_, words)) = crate::phone::control_send(host, &pane, &greeting, mighty_core::model::RequestSourceKind::Bot.into()).await
+        {
             host.log.line(&format!("bot wizard: @{handle}'s greeting was not sent: {words}"));
         }
     }

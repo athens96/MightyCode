@@ -3,6 +3,7 @@ import type { LogActivity, LogEntry, MobileResultFile } from '@/api/types';
 import { AssistantMarkdown } from '@/components/assistant-markdown';
 import { ProviderMark } from '@/components/provider-mark';
 import { t } from '@/lib/i18n';
+import { requestSourceLabel } from '@/lib/request-source';
 import type { Tone } from '@/lib/status-tone';
 import {
   cardShadow,
@@ -147,11 +148,17 @@ export function LogEntryView({
   }
 
   if (entry.kind === 'user') {
+    const from = requestSourceLabel(entry.source);
     return (
       <View style={styles.userWrap}>
         <View style={styles.userBubble}>
           <Text style={styles.userText}>{entry.text}</Text>
         </View>
+        {from ? (
+          <Text accessibilityLabel={t('transcript.source.sentFrom', { source: from })} numberOfLines={1} style={styles.userFrom}>
+            {from}
+          </Text>
+        ) : null}
       </View>
     );
   }
@@ -192,6 +199,7 @@ const makeStyles = (palette: Palette) =>
       paddingHorizontal: spacing.lg,
       paddingVertical: spacing.md,
     },
+    userFrom: { color: palette.textMuted, fontSize: 12, marginTop: 2 },
     userText: { color: palette.onBubbleUser, fontSize: 15, lineHeight: 21 },
     assistant: {
       ...cardShadow,

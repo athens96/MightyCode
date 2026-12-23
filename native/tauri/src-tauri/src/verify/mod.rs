@@ -404,7 +404,7 @@ impl VerifyHost for AppVerifyHost {
             active.waiting = Some(sender);
         }
         let host = self.host.clone();
-        if crate::phone::control_send(&host, &self.ctx.pane, &prompt).await.is_err() {
+        if crate::phone::control_send(&host, &self.ctx.pane, &prompt, mighty_core::model::RequestSourceKind::Loop.into()).await.is_err() {
             if let Some(active) = panes().get_mut(&self.ctx.pane).and_then(|p| p.active.as_mut()) {
                 active.waiting = None;
             }

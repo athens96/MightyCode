@@ -109,6 +109,9 @@ pub struct StartRunRequest {
     pub unattended: bool,
     /// Granted only for this local editor submission. Never read from a saved or remote request.
     pub local_computer_actions: Option<crate::computer_use::LocalChat>,
+    /// MC-523: where the request was sent from, kept on its transcript entry and its diagram run. Set by what took the request; never
+    /// read from a remote's JSON.
+    pub source: Option<mighty_core::model::RequestSource>,
     /// MC-166: appends computer-use safety guidance to system/developer instructions when computer-use skills are installed.
     pub computer_use_guidance: bool,
 }
@@ -179,6 +182,7 @@ impl StartRunRequest {
             kept: None,
             handoff_prefix: None,
             unattended: false,
+            source: None,
             local_computer_actions: None,
             computer_use_guidance: false,
         }
@@ -327,6 +331,14 @@ impl RunEvent {
         let entry =
             LogEntry::new(wire::new_id(), kind, activity::clean(Some(text), limit, false), time::now_o(), provider.map(str::to_string));
         RunEvent { entry: Some(entry), ..RunEvent::new(session_id, "log") }
+    }
+
+    /// MC-523: the entry with where its request was sent from.
+    pub fn sent_from(mut self, source: Option<mighty_core::model::RequestSource>) -> RunEvent {
+        if let Some(entry) = self.entry.as_mut() {
+            entry.source = source;
+        }
+        self
     }
 
     /// `RunEvent.Log` with an entry made elsewhere.

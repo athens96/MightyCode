@@ -1214,6 +1214,7 @@ fn held() -> Vec<DelegationDeliveryItem> {
 
 fn queued() -> Vec<mighty_composer::queue::QueuedComposerInput> {
     vec![mighty_composer::queue::QueuedComposerInput {
+        source: None,
         id: "q-1".into(),
         text: "Human row".into(),
         attachments: vec![],

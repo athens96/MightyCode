@@ -8,10 +8,10 @@ mod common;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use mighty_core::graph::MightyGraphRun;
-use mighty_core::model::{AgentActivity, AppSnapshot, LogEntry, RunSession, Workspace};
+use mighty_core::model::{AgentActivity, AppSnapshot, LogEntry, RequestSource, RequestSourceKind, RunSession, Workspace};
 use mighty_run::ServiceEvent;
 use mighty_run::graph::{GraphFactory, GraphSink, GraphStart};
 use mighty_run::meta;
@@ -27,7 +27,10 @@ const INPUT: &str = "replay the recording";
 
 /// The routing half of C#'s tracker for this recording: a tool a sub-agent's frame calls is that sub-agent's row.
 #[derive(Default)]
-struct ChildTools;
+struct ChildTools {
+    /// Where each run was sent from, as the graph is told (MC-523).
+    asked: Arc<Mutex<Vec<Option<RequestSource>>>>,
+}
 
 struct ChildToolsSink {
     run_id: String,
@@ -36,6 +39,7 @@ struct ChildToolsSink {
 
 impl GraphFactory for ChildTools {
     fn start(&self, start: GraphStart) -> Box<dyn GraphSink> {
+        self.asked.lock().unwrap().push(start.source);
         Box::new(ChildToolsSink { run_id: start.run_id, child_tools: HashSet::new() })
     }
 }
@@ -95,7 +99,9 @@ async fn rust_run(work: &Path) -> (RunSession, Vec<Value>) {
         Some("2.1.322"),
     );
     let catalog = common::catalog(move |_| Some(command.clone()));
-    let configure: mighty_run::service::Configure = Box::new(|options| options.graph = Some(Arc::new(ChildTools)));
+    let tools = ChildTools::default();
+    let asked = tools.asked.clone();
+    let configure: mighty_run::service::Configure = Box::new(|options| options.graph = Some(Arc::new(tools)));
     let (service, mut events) = RunService::new(
         AppSnapshot::default(),
         catalog,
@@ -137,9 +143,13 @@ async fn rust_run(work: &Path) -> (RunSession, Vec<Value>) {
             }
         }
     });
-    service.start(StartRunRequest::new(PANE, workspace.id.as_deref().unwrap(), "claude", INPUT)).await.unwrap();
+    let mut request = StartRunRequest::new(PANE, workspace.id.as_deref().unwrap(), "claude", INPUT);
+    request.source = Some(RequestSource::named(RequestSourceKind::Phone, "Galaxy"));
+    service.start(request).await.unwrap();
     let status = || service.snapshot().session(PANE).and_then(|s| s.status.clone());
     common::until(|| !service.is_session_running(PANE) && status().as_deref() != Some("running"), 60000, "the replay ends").await;
+    let phone = Some(RequestSource::named(RequestSourceKind::Phone, "Galaxy"));
+    assert_eq!(*asked.lock().unwrap(), [phone], "the diagram is told where the request was sent from");
     let session = service.snapshot().session(PANE).unwrap().as_ref().clone();
     service.dispose().await;
     listener.abort();
@@ -174,6 +184,9 @@ async fn a_replayed_run_answers_the_cli_and_leaves_its_state() {
         logs.first().is_some_and(|l| l.kind.as_deref() == Some("user") && l.text.as_deref() == Some(INPUT)),
         "the request opens the log"
     );
+    let phone = Some(RequestSource::named(RequestSourceKind::Phone, "Galaxy"));
+    assert_eq!(logs[0].source, phone, "MC-523: the request keeps where it was sent from");
+    assert!(logs[1..].iter().all(|l| l.source.is_none()), "nothing else says so");
     assert!(logs.iter().any(|l| l.kind.as_deref() == Some("assistant") && l.text.as_deref() == Some("done.")), "the answer is in the log");
     let plans = session.plan_history.clone().unwrap_or_default();
     assert!(

@@ -12,6 +12,7 @@ import { parseBackground } from '@/lib/background-output';
 import { shownBlocks } from '@/lib/background-work';
 import { parseAdvisor, parseCard, parseDelegate, parseFlowLog, parseProgress, parseReturning, parseRole } from '@/lib/flow-roles';
 import { t } from '@/lib/i18n';
+import { parseRequestSource } from '@/lib/request-source';
 import { parseResultFiles } from '@/lib/result-files';
 import {
   blockText,
@@ -403,6 +404,8 @@ function parseRun(raw: unknown, filtering: boolean): MobileMightyRun | undefined
   if (parsed.length > MAX_BLOCKS_PER_RUN) {
     run.omittedBlocks = parsed.length - MAX_BLOCKS_PER_RUN;
   }
+  const source = parseRequestSource(raw.source);
+  if (source) run.source = source;
   if (notice) run.noticeRun = true;
   const waiting = parseBackgroundWaiting(raw.backgroundWaiting);
   if (waiting !== undefined) run.backgroundWaiting = waiting;

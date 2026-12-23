@@ -37,6 +37,7 @@ fn stamp(n: usize) -> String {
 fn block(id: String, n: usize, text_words: usize, done: bool) -> LogEntry {
     let tool = n % 3 == 1;
     LogEntry {
+        source: None,
         id: Some(id.clone()),
         kind: Some(if n.is_multiple_of(11) { "user" } else { "assistant" }.into()),
         text: Some(format!("block {n}: {}", words(text_words))),

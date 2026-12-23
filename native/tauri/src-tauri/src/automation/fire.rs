@@ -465,7 +465,7 @@ pub(crate) fn drop_queued(host: &Arc<Host>, id: &str, pane: &str) -> bool {
 
 /// The prompt sent through the composer's own path; a busy pane queues it (its next run is the record's).
 async fn send(host: &Arc<Host>, id: &str, pane: &str, prompt: &str) -> FireOutcome {
-    match crate::phone::control_send_item(host, pane, prompt).await {
+    match crate::phone::control_send_item(host, pane, prompt, mighty_core::model::RequestSourceKind::Automation.into()).await {
         Ok((outcome, item)) if outcome == "queued" => {
             super::lock(&QUEUED).insert(id.to_string(), Queued { prompt: prompt.to_string(), item });
             awaiting_start().insert(id.to_string());

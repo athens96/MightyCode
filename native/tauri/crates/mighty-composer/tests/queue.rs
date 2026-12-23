@@ -84,6 +84,7 @@ fn every_case_decides_as_the_fixture_says() {
         QueueRunNowPath::WaitsForTurn
     );
     let row = |continuation| QueuedComposerInput {
+        source: None,
         id: "q".into(),
         text: "Go on".into(),
         attachments: vec![],
@@ -239,4 +240,20 @@ fn a_queued_request_is_edited_and_moved_in_place() {
     assert_eq!(ids(&queue), [second.id.clone(), first.id.clone(), card.id.clone(), third.id.clone()]);
     assert!(!queue.move_to("gone", 0));
     assert_eq!(queue.items()[0].id, second.id, "the head is what starts next");
+}
+
+/// MC-523: a request that waited keeps where it was sent from, across an edit and a move.
+#[test]
+fn a_queued_request_keeps_where_it_was_sent_from() {
+    use mighty_core::model::{RequestSource, RequestSourceKind};
+    let l = common::ko();
+    let mut queue = QueuedInputBuffer::new();
+    let first = queue.add("first", vec![], None, false, false, &l).unwrap();
+    let second = queue.add("second", vec![], None, false, false, &l).unwrap();
+    let web = Some(RequestSource::named(RequestSourceKind::Web, "Chrome"));
+    queue.sent_from(&second.id, web.clone());
+    queue.sent_from("no such item", web.clone());
+    assert_eq!(queue.items().iter().map(|i| i.source.clone()).collect::<Vec<_>>(), [None, web.clone()]);
+    assert!(queue.remove(&first.id));
+    assert_eq!(queue.items()[0].source, web);
 }

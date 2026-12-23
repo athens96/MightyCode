@@ -28,6 +28,8 @@ pub struct WebRouter {
     // The host's own router, whose count of moves tells when a pass can find something.
     source: Arc<Inner>,
     scope: Scope,
+    /// MC-523: the browser, as its requests are marked.
+    from: RequestSource,
     draft: Arc<Mutex<Option<loops::Draft>>>,
     watch: Arc<Mutex<Watch>>,
 }
@@ -65,9 +67,16 @@ impl WebRouter {
             router: Router::build(inner.desk.clone(), options, Some(scope.clone())),
             source: inner.clone(),
             scope,
+            from: RequestSourceKind::Web.into(),
             draft: Default::default(),
             watch: Default::default(),
         }
+    }
+
+    /// MC-523: with the allowed browser's name, which its requests keep.
+    pub fn named(mut self, name: &str) -> Self {
+        self.from = RequestSource::named(RequestSourceKind::Web, name);
+        self
     }
 
     fn agents(&self) -> Vec<String> {
@@ -325,7 +334,7 @@ impl WebRouter {
             _ => return Err(not_found()),
         }
         let body = (method == "POST").then(|| serde_json::value::to_raw_value(&input)).transpose().map_err(|_| MobileError::Invalid)?;
-        let reply = inner.route(device, method, path, body.as_deref()).await?;
+        let reply = inner.route(device, &self.from, method, path, body.as_deref()).await?;
         if method == "GET" && route[1] == "sessions" && reply.status == 200 {
             let mut data: Value = serde_json::from_str(&reply.body).map_err(|_| MobileError::Changed)?;
             let settings =
@@ -412,7 +421,7 @@ fn project_detail(data: &mut Value, settings: bool) {
     }
     for entry in fields.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(value) = entry.as_object_mut() {
-            value.retain(|k, _| matches!(k.as_str(), "id" | "kind" | "text" | "timestamp"));
+            value.retain(|k, _| matches!(k.as_str(), "id" | "kind" | "text" | "timestamp" | "source"));
         }
     }
 }

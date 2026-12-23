@@ -96,7 +96,7 @@ impl Connection {
             "type":"auth_ok","role":"web","id":id,"expires":lease.expires,
             "token":token.as_ref().map(|s|s.as_str())
         });
-        let router = WebRouter::new(&service.router, lease.scope.clone());
+        let router = WebRouter::new(&service.router, lease.scope.clone()).named(&lease.name);
         *lock(&self.web) = Some(Arc::new(Peer { access: service.access.clone(), router, lease }));
         self.authenticated.store(true, Ordering::SeqCst);
         self.send(message.to_string().into_bytes()).await;

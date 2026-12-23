@@ -446,6 +446,7 @@ fn the_watcher_follows_growing_transcripts_and_nested_subagents() {
 /// read (which goes on from where the first stopped).
 #[test]
 fn the_sinks_read_runs_without_the_sink_and_what_it_read_is_merged_on_its_return() {
+    use mighty_core::model::RequestSourceKind;
     use mighty_graph::run::TrackerFactory;
     use mighty_run::graph::{ChildSources, GraphFactory, GraphStart};
 
@@ -455,6 +456,7 @@ fn the_sinks_read_runs_without_the_sink_and_what_it_read_is_merged_on_its_return
     let brain = records::brain(&home);
     let factory = TrackerFactory { locale: Some(locale), codex_sessions: None };
     let mut sink = factory.start(GraphStart {
+        source: Some(RequestSourceKind::Desktop.into()),
         run_id: "agy-run".into(),
         input: "Ask a helper to read a.txt".into(),
         provider: "gemini".into(),
@@ -486,6 +488,11 @@ fn the_sinks_read_runs_without_the_sink_and_what_it_read_is_merged_on_its_return
     assert!(!read_file(&sink.build_run(true).unwrap()), "nothing of the transcript is in the graph before the read comes back");
     sink.merge_children(found);
     assert!(read_file(&sink.build_run(true).unwrap()), "the sub-agent's first steps are merged");
+    assert_eq!(
+        sink.build_run(true).unwrap().source,
+        Some(RequestSourceKind::Desktop.into()),
+        "MC-523: the run says where it was sent from"
+    );
     let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
     use std::io::Write;
     writeln!(file, "{}", lines[2..].join("\n")).unwrap();

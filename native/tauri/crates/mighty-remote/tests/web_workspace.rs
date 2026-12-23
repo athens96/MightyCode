@@ -70,3 +70,51 @@ async fn lookup_history_and_execution_use_only_the_selected_desks_local_pane() {
     );
     assert_eq!(pc.desk.actions().len(), 1);
 }
+
+/// MC-523: a request says which authenticated device sent it. Its body cannot say so for it.
+#[tokio::test]
+async fn a_request_carries_the_authenticated_device_that_sent_it() {
+    use mighty_core::model::{RequestSource, RequestSourceKind};
+    let world = World::new("sent-from");
+    let web = setup(&world, "Mac");
+    let web = web.named("Chrome \u{202e}\n on Mac");
+    let send = |body: Value| web.request("browser", "POST", "/m1/sessions/shared/submit", body.as_object().unwrap().clone());
+    assert_eq!(send(json!({"text":"x","source":{"kind":"desktop"}})).await.status, 400, "a browser cannot name another source");
+    assert!(world.desk.actions().is_empty());
+    assert_eq!(send(json!({"text":"from the web"})).await.status, 202);
+    world.desk.calls().action = None;
+    let claimed = json!({"text": "from the phone", "source": {"kind": "desktop", "name": "someone"}});
+    world.route("POST", "/m1/sessions/shared/submit", Some(claimed)).await;
+    let sources: Vec<_> = world.desk.actions().into_iter().map(|a| a.source).collect();
+    assert_eq!(
+        sources,
+        [
+            Some(RequestSource { kind: RequestSourceKind::Web, name: Some("Chrome on Mac".into()) }),
+            Some(RequestSource { kind: RequestSourceKind::Phone, name: Some("Phone".into()) }),
+        ]
+    );
+}
+
+/// The transcript a browser and a phone read says where each request was sent from; an older one says nothing.
+#[tokio::test]
+async fn the_transcript_says_where_each_request_was_sent_from() {
+    use mighty_core::model::{RequestSource, RequestSourceKind};
+    let world = World::new("sent-from-read");
+    let web = setup(&world, "Mac");
+    let mut p = pane("shared", "w");
+    let entry = |id: &str, source| LogEntry {
+        id: Some(id.into()),
+        kind: Some("user".into()),
+        text: Some("hi".into()),
+        timestamp: Some(mighty_core::time::now_o()),
+        source,
+        ..Default::default()
+    };
+    p.logs = Some(vec![entry("old", None), entry("new", Some(RequestSource::named(RequestSourceKind::Phone, "Galaxy")))]);
+    world.desk.set_sessions(vec![p]);
+    let phone = world.route("GET", "/m1/sessions/shared", None).await.1;
+    for read in [get(&web, "/m1/sessions/shared").await, phone] {
+        assert!(read["entries"][0].get("source").is_none(), "{read}");
+        assert_eq!(read["entries"][1]["source"], json!({"kind": "phone", "name": "Galaxy"}));
+    }
+}

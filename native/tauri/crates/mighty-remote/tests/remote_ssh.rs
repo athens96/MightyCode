@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use indexmap::IndexMap;
 use mighty_core::attachment::RunAttachment;
-use mighty_core::model::AppSnapshot;
+use mighty_core::model::{AppSnapshot, RequestSource};
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_core::shared_memory::{MemoryScope, SharedMemoryBook, UpsertMemoryInput, infer_project_slug};
 use mighty_platform::fake::MemoryVault;
@@ -258,7 +258,7 @@ impl MirrorHost for NoPanes {
     fn pane_info(&self, _: String) -> BoxFuture<'_, Option<MirrorPaneInfo>> {
         Box::pin(async { None })
     }
-    fn submit(&self, _: String, _: String, _: Vec<RunAttachment>) -> BoxFuture<'_, Result<String, Refusal>> {
+    fn submit(&self, _: String, _: String, _: Vec<RunAttachment>, _: RequestSource) -> BoxFuture<'_, Result<String, Refusal>> {
         Box::pin(async { Err("no".into()) })
     }
     fn stop(&self, _: String) -> BoxFuture<'_, Result<(), Refusal>> {

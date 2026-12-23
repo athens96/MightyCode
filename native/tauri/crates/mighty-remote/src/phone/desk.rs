@@ -15,7 +15,7 @@ use indexmap::IndexMap;
 use mighty_composer::pending::SubmitReceipt;
 use mighty_core::app_update_view;
 use mighty_core::attachment::RunAttachment;
-use mighty_core::model::{AppSnapshot, MobileRemoteSettings, PlanRecord, RunSession, Workspace};
+use mighty_core::model::{AppSnapshot, MobileRemoteSettings, PlanRecord, RequestSource, RunSession, Workspace};
 use mighty_core::permission::ToolPermissionRequest;
 use mighty_core::shell::DelegationChildRow;
 use mighty_delegation::delivery::DelegationDeliveryItem;
@@ -175,6 +175,8 @@ pub struct MobileDesktopAction {
     pub action: String,
     pub body: Value,
     pub attachments: Option<Vec<RunAttachment>>,
+    /// MC-523: who asked, for an action that sends a request: the authenticated device, never a field of its body.
+    pub source: Option<RequestSource>,
 }
 
 /// What an action answered (C#'s `object?`): a submit's or guided action's receipt (`SubmitReply`: the outcome word in `accepted` and
