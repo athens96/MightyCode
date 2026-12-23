@@ -249,3 +249,32 @@ remote_update() {
   chmod 644 release.next
   remote_switch .next
 }
+
+# Prove that the newest backup can be restored. Reads only backups/: the live data and the service are not involved,
+# and nothing but counts is printed.
+remote_drill() (
+  tool="$APP_DIR/auth/mighty-code-backup"
+  [ -x "$tool" ] || { echo "! 설치된 mighty-code-backup 이 없습니다 (Node 빌드로 돌아가 있으면 먼저 업데이트하세요)" >&2; exit 1; }
+  newest="$(sudo ls -1t "$APP_DIR/backups" | sed -n '/\.sqlite$/p' | sed -n 1p)"
+  [ -n "$newest" ] || { echo "! 백업이 없습니다" >&2; exit 1; }
+  # The copy holds every account: a folder only the service user can open, removed however this ends.
+  dir="$(sudo -u "$APP_USER" mktemp -d /tmp/mighty-drill.XXXXXXXX)"
+  trap 'sudo -u "$APP_USER" rm -rf -- "$dir"' EXIT
+  trap 'exit 1' HUP INT TERM PIPE
+  sudo -u "$APP_USER" "$tool" restore "$APP_DIR/backups/$newest" "$dir/restored.sqlite" ||
+    { echo "! $newest 를 복원하지 못했습니다" >&2; exit 1; }
+  # Checked again by another program than the one that wrote it. Its errors could quote the data.
+  result="$(sudo -u "$APP_USER" sqlite3 -readonly "$dir/restored.sqlite" "
+    SELECT (SELECT group_concat(integrity_check) FROM pragma_integrity_check)
+      || ' ' || (SELECT count(*) FROM pragma_foreign_key_check)
+      || ' ' || (SELECT count(*) FROM accounts)
+      || ' ' || (SELECT count(*) FROM hosts)
+      || ' ' || ((SELECT count(*) FROM sessions WHERE revoked IS NULL)
+        + (SELECT count(*) FROM devices WHERE revoked IS NULL) + (SELECT count(*) FROM linking))" 2>/dev/null)" ||
+    { echo "! 복원한 DB 를 읽지 못했습니다" >&2; exit 1; }
+  [[ "$result" =~ ^ok\ 0\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]] || { echo "! 복원한 DB 의 무결성 검사 실패" >&2; exit 1; }
+  accounts="${BASH_REMATCH[1]}" computers="${BASH_REMATCH[2]}" live="${BASH_REMATCH[3]}"
+  [ "$live" = 0 ] || { echo "! 복원한 DB 에 살아 있는 세션·브라우저·연결 코드가 $live 개 남았습니다" >&2; exit 1; }
+  echo "복원 예행 통과: $newest"
+  echo "무결성 정상, 계정 $accounts, 컴퓨터 $computers, 살아 있는 세션 0"
+)

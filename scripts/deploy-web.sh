@@ -7,6 +7,7 @@
 #   scripts/deploy-web.sh status      서비스 상태, 올라간 빌드, /healthz
 #   scripts/deploy-web.sh logs [N]    계정 서버 로그 마지막 N줄 (기본 100)
 #   scripts/deploy-web.sh backup      계정 DB 스냅샷 하나 더 (매일 04:30 UTC 에는 타이머가 만든다)
+#   scripts/deploy-web.sh drill       복원 예행: 최신 백업을 임시 폴더에 복원해 검사하고 지운다 (운영 DB·서비스는 그대로)
 #   scripts/deploy-web.sh verify      공개 주소의 헤더·API 를 auth/deploy/oracle/verify.mjs 로 검사
 #   scripts/deploy-web.sh rollback    직전 웹 빌드·계정 서버와 맞바꾼다 (DB 는 그대로, 먼저 백업; 다시 실행하면 원래대로).
 #                                     MC-510 이전 Node 빌드로는 돌아가지 않는다
@@ -312,6 +313,12 @@ remote_backup
 EOF
 }
 
+cmd_drill() {
+  remote <<'EOF'
+remote_drill
+EOF
+}
+
 cmd_verify() {
   local release
   release="$(curl -fsS -o /dev/null -D - --max-time 15 "$URL/" | awk -F': ' 'tolower($1) == "x-mighty-build" {gsub(/\r/, "", $2); print $2}')"
@@ -405,10 +412,11 @@ case "${1:-update}" in
   status) cmd_status ;;
   logs) shift; cmd_logs "$@" ;;
   backup) cmd_backup ;;
+  drill) cmd_drill ;;
   verify) cmd_verify ;;
   rollback) cmd_rollback ;;
   site) cmd_site ;;
   google) shift; cmd_google "$@" ;;
   admins) shift; cmd_admins "$@" ;;
-  *) sed -n '2,21p' "$0"; exit 2 ;;
+  *) sed -n '2,22p' "$0"; exit 2 ;;
 esac

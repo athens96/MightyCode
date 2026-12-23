@@ -76,6 +76,7 @@ class Deploy(unittest.TestCase):
 case "$1" in
   --version) echo "{name} 1.0" ;;
   backup) cp "$2" "$3" ;;
+  restore) echo "$3" > "$HOME/restored"; cp "$2" "$3" ;;
   *) exit 1 ;;
 esac
 '''
@@ -308,6 +309,46 @@ esac
         self.db.unlink()
         self.update("unsafe", success=False)
         self.assertEqual((self.root / "release").read_text().strip(), "badnginx")
+
+    def drill(self, success=True):
+        """Run it, and check that the copy is gone and nothing else moved."""
+        copy = self.root / "restored"
+        copy.unlink(missing_ok=True)
+        before = self.events()
+        live = self.db.read_bytes()
+        result = self.run_vm(function("cmd_drill") + "\nremote() ( source /dev/stdin; )\ncmd_drill", success)
+        if copy.exists():
+            folder = Path(copy.read_text().strip()).parent
+            self.assertTrue(folder.name.startswith("mighty-drill."))
+            self.assertFalse(folder.exists())
+        self.assertEqual(self.events(), before)
+        self.assertEqual(self.db.read_bytes(), live)
+        self.assertNotIn("private", result.stdout + result.stderr)
+        return result
+
+    def test_drill_restores_the_newest_backup_and_leaves_nothing_behind(self):
+        self.update("rust")
+        self.db.write_text("live database")
+        self.assertIn("백업이 없습니다", self.drill(success=False).stderr)
+        old, new = [self.root / "backups" / name for name in ["b-old.sqlite", "a-new.sqlite"]]
+        self.database(old, accounts=1)
+        self.database(new, accounts=3, hosts=2, sessions=[5], devices=[5])
+        os.utime(old, (1000, 1000))
+        (self.root / "backups/.mighty-snapshot-partial").write_text("partial")
+        (self.root / "backups/notes.txt").write_text("other")
+        result = self.drill()
+        self.assertIn("a-new.sqlite\n", result.stdout)
+        self.assertIn("계정 3, 컴퓨터 2, 살아 있는 세션 0", result.stdout)
+
+        self.database(new, accounts=3, sessions=[None, 5], devices=[None])
+        self.assertIn("2 개 남았습니다", self.drill(success=False).stderr)
+        new.write_text("private damage")
+        self.assertIn("읽지 못했습니다", self.drill(success=False).stderr)
+        tool = self.auth / "mighty-code-backup"
+        tool.write_text('#!/bin/bash\necho "$3" > "$HOME/restored"; echo partial > "$3"; exit 1\n')
+        self.assertIn("복원하지 못했습니다", self.drill(success=False).stderr)
+        tool.unlink()
+        self.assertIn("mighty-code-backup 이 없습니다", self.drill(success=False).stderr)
 
     def test_fresh_install_and_two_rust_releases(self):
         self.update("first")
