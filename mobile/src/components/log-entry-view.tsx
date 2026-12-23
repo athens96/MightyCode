@@ -199,7 +199,7 @@ const makeStyles = (palette: Palette) =>
       paddingHorizontal: spacing.lg,
       paddingVertical: spacing.md,
     },
-    userFrom: { color: palette.textMuted, fontSize: 12, marginTop: 2 },
+    userFrom: { color: palette.textMuted, fontSize: 12, marginTop: spacing.xs },
     userText: { color: palette.onBubbleUser, fontSize: 15, lineHeight: 21 },
     assistant: {
       ...cardShadow,
