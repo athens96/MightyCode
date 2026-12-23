@@ -107,7 +107,7 @@ fn a_run_names_the_bot_that_began_it_only_to_a_browser_that_sees_that_bot() {
     let l = Locale::new("en");
     let scope = Scope { workspaces: vec!["one".into()], bots: vec!["1".into()], ..Scope::read_only() };
     let chained: mighty_core::automation::spec::TriggerSpec = serde_json::from_value(json!({
-        "name":"after","on":{"type":"bot","bot":"@private","on":["done"]},"action":{"prompt":"p","mode":"heartbeat","pane":"@helper"}
+        "name":"after","on":{"type":"bot","bot":"@private","on":["done"]},"prompt":"p","mode":"heartbeat","pane":"@helper"
     }))
     .unwrap();
     let jobs = [job("one", "daily"), Job { key: "one:app:t:after".into(), item: Item::Trigger(chained), ..job("one", "after") }];
