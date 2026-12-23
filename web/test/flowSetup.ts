@@ -9,7 +9,7 @@ export function roomForDiagram(width = 390, height = 700) {
     })
   box('clientWidth', width)
   box('clientHeight', height)
-  globalThis.ResizeObserver ??= class {
+  globalThis.ResizeObserver = class {
     constructor(private readonly changed: ResizeObserverCallback) {}
     observe() {
       queueMicrotask(() => this.changed([], this as unknown as ResizeObserver))

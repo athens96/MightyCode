@@ -14,14 +14,13 @@ import { ErrorBoundary } from '../../native/windows/web/src/app/ErrorBoundary'
 import { OffersContext, type Offers } from '../../native/windows/web/src/app/offers'
 import type { PushMessage } from '../../native/windows/web/src/bridge/protocol'
 import { DialogShell } from '../../native/windows/web/src/dialogs/DialogShell'
-import { Icon as DeskIcon } from '../../native/windows/web/src/icons/Icon'
 import { MenuHost } from '../../native/windows/web/src/shell/parts'
 import { Store } from '../../native/windows/web/src/store/store'
 import { pageBridge, type Args } from './deskPage'
 import { deskWords } from './deskWords'
 import { w, type Word } from './i18n'
 import { reason } from './protocol'
-import { Back, Listing, useFocusReturn, useTask } from './ui'
+import { Back, useFocusReturn, useTask } from './ui'
 
 /** A desktop store holding `messages`, kept to them. */
 export function useDeskStore(messages: readonly PushMessage[]): Store {
@@ -60,38 +59,9 @@ export function DeskBox({ services, offers, children }: { services: AppServices;
   )
 }
 
-type ListProps = { services: AppServices; offers: Offers; title: string; notes: ReactNode; children: (search: string) => ReactNode }
-/** The desktop sidebar's search and list, in the web's list column. */
-export function DeskList({ services, offers, title, notes, children }: ListProps) {
-  const [search, find] = useState('')
-  const placeholder = deskWords('sidebar.searchPlaceholder')
-  return (
-    <Listing className="deskListing">
-      <h2>{title}</h2>
-      <div className="deskList">
-        {notes}
-        <DeskBox services={services} offers={offers}>
-          <div className="sidebar">
-            <div className="sidebar-search">
-              <DeskIcon name="search" size={14} weight={2} />
-              <input
-                type="search"
-                placeholder={placeholder}
-                aria-label={placeholder}
-                value={search}
-                onChange={(event) => find(event.target.value)}
-              />
-            </div>
-            <div className="sidebar-list">{children(search)}</div>
-          </div>
-        </DeskBox>
-      </div>
-    </Listing>
-  )
-}
-
+type DetailProps = { back: () => void; bar: ReactNode; services: AppServices; offers: Offers; children: ReactNode }
 /** The desktop's detail under the web's own bar: Back (where the list is hidden), what this page adds, and what the last request came to. */
-export function DeskDetail({ back, bar, services, offers, children }: Omit<ListProps, 'title' | 'notes' | 'children'> & { back: () => void; bar: ReactNode; children: ReactNode }) {
+export function DeskDetail({ back, bar, services, offers, children }: DetailProps) {
   return (
     <div className="deskDetail">
       <div className="deskBar">

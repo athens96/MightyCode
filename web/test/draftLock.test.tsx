@@ -6,7 +6,7 @@ import { act, cleanup, screen } from '@testing-library/react'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { w } from '../src/i18n'
 import { Failure } from '../src/protocol'
-import { openDesk } from './render'
+import { openDesk, primary } from './render'
 
 afterEach(() => cleanup())
 
@@ -30,7 +30,7 @@ test('Send stays locked when the reply is lost after the user looked at another 
   })
   await user.click(screen.getByText(first!.title))
   await user.type(await screen.findByRole('textbox'), 'do it once')
-  await user.click(screen.getByText(w('enqueue')))
+  await user.click(primary())
   expect(posts).toEqual(['/m1/sessions/s1/submit'])
 
   // The computer is slow. The user looks at another window and comes back.
@@ -42,7 +42,7 @@ test('Send stays locked when the reply is lost after the user looked at another 
   // The request times out without a reply (relay.ts: Failure('slow')): its receipt is now being checked.
   await act(async () => reply.reject(new Failure('slow')))
   expect(screen.getByText(w('unknown'))).toBeTruthy() // the receipt row says the result is unknown
-  const send = screen.getByText(w('enqueue')).closest('button')!
+  const send = primary()
   await user.click(send)
   expect(screen.queryByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))).toBeTruthy()
   expect(send.disabled).toBe(true)

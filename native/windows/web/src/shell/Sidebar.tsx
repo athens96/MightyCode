@@ -1,9 +1,10 @@
 // The sidebar (spec section 2; MainWindow.Sidebar.cs, Navigation.cs, Delegation.cs): search, the work-status entry, the
 // workspaces with their panes and delegated children, the layout choice and the footer. Every row's words, counts and state
 // are the host's (WebShellModel); every click runs a window action.
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { QuickBot } from './QuickBot';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { useOffers } from '../app/offers';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { activeSessionId } from '../store/store';
 import { chooseKeyboard } from '../panes/terminal/focus';
@@ -117,6 +118,7 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
   const call = useCall();
   const menu = useMenu();
   const choose = useChoosePane();
+  const { has } = useOffers();
   const narrow = useStoreSelector((state) => (state.snapshot?.sidebarWidth ?? sidebarDefaultWidth) < narrowSidebar);
   // MC-141: while the app checks or judges, the pane itself is at rest: its row says the loop goes on.
   const doing = useLoopLine(info.id);
@@ -126,16 +128,16 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
   const forkTitle = useStoreSelector((state) => (info.forkedFrom ? state.shell?.panes.find((p) => p.id === info.forkedFrom?.paneId)?.title : undefined));
   // A mirrored pane carries its host's name; its close closes it on that computer.
   const items: MenuItem[] = [
-    ...(info.mirror ? [] : [{ label: t('menu.rename'), action: () => call('renameSession', { id: info.id }) }]),
+    ...(info.mirror || !has('renameSession') ? [] : [{ label: t('menu.rename'), action: () => call('renameSession', { id: info.id }) }]),
     // MC-58: a top-level agent pane of this computer may be a bot (bot.rs).
-    ...(info.kind === 'claude' && !info.mirror && !child ? [{ label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: info.id }) }] : []),
-    { label: t('menu.closePane'), action: () => call('closeSession', { id: info.id }) },
+    ...(info.kind === 'claude' && !info.mirror && !child && has('paneBot') ? [{ label: t('bot.menu.edit'), action: () => call('paneBot', { paneId: info.id }) }] : []),
+    ...(has('closeSession') ? [{ label: t('menu.closePane'), action: () => call('closeSession', { id: info.id }) }] : []),
   ];
   if (child?.menu?.length) items.push({ separator: true }, ...childMenu(call, info.id, child.menu));
   return (
     <button type="button" className={'sidebar-pane' + (active ? ' active' : '')} data-session-id={info.id} data-testid="sidebar-pane" aria-current={active ? 'true' : undefined}
-      title={(info.help || info.title) + (doing ? '\n' + doing : '') + '\n' + t('tooltip.sidebar.paneRowHint')}
-      onClick={() => { choose(info.id); chooseKeyboard(info.id); }} onContextMenu={(event) => menu.atPointer(event, items)}>
+      title={(info.help || info.title) + (doing ? '\n' + doing : '') + (items.length > 0 ? '\n' + t('tooltip.sidebar.paneRowHint') : '')}
+      onClick={() => { choose(info.id); chooseKeyboard(info.id); }} onContextMenu={(event) => items.length > 0 && menu.atPointer(event, items)}>
       <StatusGlyph tone={doing && info.tone !== 'wait' ? 'run' : info.tone} kind={info.kind} />
       <span className="sidebar-pane-text">
         <span className="sidebar-pane-line">
@@ -189,6 +191,9 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
   const call = useCall();
   const menu = useMenu();
   const addMenu = useAddMenu();
+  const offers = useOffers();
+  // A page that cannot change a workspace offers no menu for one, and has no folder to name (MC-524).
+  const managed = offers.has('renameWorkspace');
   const worktreeMode = useStoreSelector((state) => state.snapshot?.workspaces.find((w) => w.id === workspace.id)?.paneWorktreeMode ?? 'ask');
   const visibleItems = useMemo(() => workspaceItems(workspace.items ?? [], bots), [workspace.items, bots]);
   // Track only fork-parent links for top-level panes in this workspace so unrelated pane updates never re-render WorkspaceGroup.
@@ -277,8 +282,8 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
   const disclosure = t(workspace.expanded ? 'workspace.collapseAccessibility' : 'workspace.expandAccessibility', { workspace: workspace.name });
   return (
     <section className={'sidebar-workspace' + (selected ? ' selected' : '')} data-workspace-id={workspace.id} data-testid="sidebar-workspace">
-      <div className="sidebar-workspace-row" onContextMenu={(event) => items.length > 0 && menu.atPointer(event, items)}>
-        <button type="button" className="sidebar-workspace-select" title={t('tooltip.sidebar.workspaceRow', { path: workspace.path })} onClick={() => { closeLoopDetail(); call('selectWorkspace', { id: workspace.id }); }}>
+      <div className="sidebar-workspace-row" onContextMenu={(event) => managed && items.length > 0 && menu.atPointer(event, items)}>
+        <button type="button" className="sidebar-workspace-select" title={managed ? t('tooltip.sidebar.workspaceRow', { path: workspace.path }) : workspace.name} onClick={() => { closeLoopDetail(); call('selectWorkspace', { id: workspace.id }); }}>
           <Icon name={workspace.local ? 'folder' : 'monitor'} size={15} weight={1.5} className="sidebar-workspace-icon" />
           <span className="sidebar-workspace-names">
             <span className="sidebar-workspace-name">{workspace.name}</span>
@@ -320,7 +325,7 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
               <WorkspacePaneItem key={item.id} item={item} indent={indent} active={!dashboard && item.id === activeId} />
             );
           })}
-          <button type="button" className="sidebar-add" title={t('workspace.addPaneHelp')} aria-label={t('workspace.addPaneAccessibility', { workspace: workspace.name })}
+          <button type="button" className="sidebar-add" title={t(managed ? 'workspace.addPaneHelp' : 'workspace.addPane')} aria-label={t('workspace.addPaneAccessibility', { workspace: workspace.name })} disabled={offers.off('addMenu', workspace.id)}
             data-testid="sidebar-add" onClick={(event) => addMenu(event.currentTarget, { workspaceId: workspace.id })}>
             <Icon name="plus" size={11} weight={2.6} />{t('workspace.addPane')}
           </button>
@@ -377,21 +382,23 @@ const SidebarTabs = memo(function SidebarTabs({ tab, onTab, workspaceCount, bots
 }) {
   const { t } = useServices();
   const mac = import.meta.env.MODE === 'tauri' && macHost();
-  const key = (n: number) => (mac ? '⌘' : 'Ctrl+') + n;
+  // A page whose browser keeps those keys for itself names none (MC-524).
+  const keys = useOffers().has('sidebarTabKeys');
+  const help = (name: string, n: number, title: string) => (keys ? t(name, { key: (mac ? '⌘' : 'Ctrl+') + n }) : t(title));
   const tabCount = 1 + (botsEnabled ? 1 : 0) + (loopsEnabled ? 1 : 0);
   if (tabCount <= 1) return null;
   return (
     <div className="sidebar-tabs" data-testid="sidebar-tabs">
       <div className={'sidebar-tabs-track' + (tabCount >= 3 ? ' three' : '')} role="tablist" aria-label={t('sidebar.tabs')}>
         <button type="button" role="tab" aria-selected={tab === 'workspaces'} className={tab === 'workspaces' ? 'on' : ''} data-testid="sidebar-tab-workspaces"
-          title={t('sidebar.tab.workspacesHelp', { key: key(1) })} onClick={() => onTab('workspaces')}>
+          title={help('sidebar.tab.workspacesHelp', 1, 'sidebar.workspacesHeader')} onClick={() => onTab('workspaces')}>
           <Icon name="folder" size={13} weight={2} className="sidebar-tab-icon" />
           <span className="sidebar-tab-label">{t('sidebar.workspacesHeader')}</span>
           <span className="sidebar-tab-count" title={t('tooltip.sidebar.workspaceCount', { count: workspaceCount })}>{workspaceCount}</span>
         </button>
         {botsEnabled && (
           <button type="button" role="tab" aria-selected={tab === 'bots'} className={tab === 'bots' ? 'on' : ''} data-testid="sidebar-tab-bots"
-            title={t('sidebar.tab.botsHelp', { key: key(2) }) + (needsYou > 0 ? '\n' + t('sidebar.tab.botsNeedYou', { count: needsYou }) : '') + (working > 0 ? '\n' + t('sidebar.tab.botsWorking', { count: working }) : '')}
+            title={help('sidebar.tab.botsHelp', 2, 'bot.sidebar.title') + (needsYou > 0 ? '\n' + t('sidebar.tab.botsNeedYou', { count: needsYou }) : '') + (working > 0 ? '\n' + t('sidebar.tab.botsWorking', { count: working }) : '')}
             onClick={() => onTab('bots')}>
             {/* MC-86: a bot at work turns the tab's mark into the running glyph the panes use. */}
             {working > 0
@@ -406,7 +413,7 @@ const SidebarTabs = memo(function SidebarTabs({ tab, onTab, workspaceCount, bots
         )}
         {loopsEnabled && (
           <button type="button" role="tab" aria-selected={tab === 'loops'} className={tab === 'loops' ? 'on' : ''} data-testid="sidebar-tab-loops"
-            title={t('loop.ui.tabHelp', { key: key(3) }) + (loopsWaiting > 0 ? '\n' + t('loop.ui.tabWaiting', { count: loopsWaiting }) : '') + (loopsRunning > 0 ? '\n' + t('loop.ui.tabRunning', { count: loopsRunning }) : '')}
+            title={help('loop.ui.tabHelp', 3, 'loop.ui.tab') + (loopsWaiting > 0 ? '\n' + t('loop.ui.tabWaiting', { count: loopsWaiting }) : '') + (loopsRunning > 0 ? '\n' + t('loop.ui.tabRunning', { count: loopsRunning }) : '')}
             onClick={() => onTab('loops')}>
             {loopsRunning > 0
               ? <span className="sidebar-tab-icon" data-testid="sidebar-tab-loops-running" aria-label={t('loop.ui.tabRunning', { count: loopsRunning })}><StatusGlyph tone="run" size={13} /></span>
@@ -422,8 +429,16 @@ const SidebarTabs = memo(function SidebarTabs({ tab, onTab, workspaceCount, bots
   );
 });
 
-export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { selectedLoopId?: string | null }) {
+/** MC-524: what a page around the desktop's sidebar adds to it: an entry under 검토's place, notes over the footer, footer buttons. */
+export interface SidebarExtras {
+  entry?: ReactNode;
+  notes?: (tab: SidebarTab) => ReactNode;
+  tools?: ReactNode;
+}
+
+export const Sidebar = memo(function Sidebar({ selectedLoopId = null, entry, notes, tools }: { selectedLoopId?: string | null } & SidebarExtras) {
   const { t } = useServices();
+  const { has } = useOffers();
   const {
     hasSnapshot, hasShell, activeWorkspaceId, theme, activeId, botsEnabled, loopsEnabled,
     dashboard, workspaces, servers, entryCounts, bots, version,
@@ -520,16 +535,17 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
       <ModeSwitch />
       <div className="sidebar-search">
         <Icon name="search" size={14} weight={2} />
-        <input id={sidebarSearchId} type="search" placeholder={t('sidebar.searchPlaceholder')} aria-label={t('sidebar.searchPlaceholder')} title={t('tooltip.sidebar.search')} value={search}
+        <input id={sidebarSearchId} type="search" placeholder={t('sidebar.searchPlaceholder')} aria-label={t('sidebar.searchPlaceholder')} title={has('sidebarTabKeys') ? t('tooltip.sidebar.search') : undefined} value={search}
           onChange={(event) => setSearch(event.target.value)} />
       </div>
-      <button type="button" className={'sidebar-entry' + (dashboard ? ' selected' : '')} title={t('dashboard.sidebarHelp')} data-testid="sidebar-dashboard"
+      {has('showDashboard') && <button type="button" className={'sidebar-entry' + (dashboard ? ' selected' : '')} title={t('dashboard.sidebarHelp')} data-testid="sidebar-dashboard"
         onClick={() => { closeLoopDetail(); call(dashboard ? 'hideDashboard' : 'showDashboard'); }}>
         <span className="sidebar-entry-tile" aria-hidden="true"><Icon name="layout-grid" size={12} weight={2.6} fill /></span>
         <span className="sidebar-entry-title">{t('phone.dashboard.title')}</span>
         <StatusCounts counts={entryCounts} />
-      </button>
-      <ReviewEntry />
+      </button>}
+      {has('reviewQueue') && <ReviewEntry />}
+      {entry}
       <SidebarTabs
         tab={tab}
         onTab={chooseTab}
@@ -558,12 +574,12 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
         {tab === 'workspaces' ? (
           <div className="sidebar-workspaces" role="tabpanel">
             {/* MC-71: the three ways to add a workspace, as the Mac's sidebar menu offers them (M/WorkspaceView.swift:132), the list's first row. */}
-            <button type="button" className="sidebar-list-add" title={t('tooltip.sidebar.addWorkspace')} data-testid="sidebar-add-workspace"
+            {has('workspaceCreate') && <button type="button" className="sidebar-list-add" title={t('tooltip.sidebar.addWorkspace')} data-testid="sidebar-add-workspace"
               onClick={(event) => menu.under(event.currentTarget, addChoices.map((choice) => ({ label: choice.label, icon: <Icon name={choice.icon} size={12} />, action: choice.run, testId: 'workspace-add-' + choice.key })))}>
               <Icon name="folder-plus" size={13} />{t('workspace.add.menu')}
-            </button>
+            </button>}
             {listed.length === 0 && groups.servers.every((g) => g.workspaces.length === 0) && (
-              <div className="sidebar-empty">{t(searching ? 'sidebar.noSearchResults' : 'dashboard.empty')}</div>
+              <div className="sidebar-empty">{t(searching ? 'sidebar.noSearchResults' : has('workspaceCreate') ? 'dashboard.empty' : 'phone.workspaces.empty.title')}</div>
             )}
             {listed.map((workspace) => (
               <WorkspaceGroup key={workspace.id} workspace={workspace} bots={bots} activeId={activeId} dashboard={dashboard}
@@ -587,9 +603,9 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
           <LoopTab search={search} selectedLoopId={selectedLoopId} />
         )}
       </div>
-      {botsEnabled && bots.length > 0 && <QuickBot bots={bots} />}
+      {has('botQuickSend') && botsEnabled && bots.length > 0 && <QuickBot bots={bots} />}
       {/* With no workspace listed (none yet, or none matching the search) these are the sidebar's ways in (M/WorkspaceView.swift:164-171). */}
-      {tab === 'workspaces' && listed.length === 0 && (
+      {has('workspaceCreate') && tab === 'workspaces' && listed.length === 0 && (
         <div className="sidebar-add-choices">
           {addChoices.map((choice) => (
             <button key={choice.key} type="button" className="sidebar-open-folder" title={choice.tooltip} data-testid={choice.key === 'existing' ? 'sidebar-open-folder' : 'sidebar-empty-add-' + choice.key} onClick={choice.run}>
@@ -598,18 +614,20 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null }: { select
           ))}
         </div>
       )}
+      {notes?.(tab)}
       <footer className="sidebar-footer">
         <img className="sidebar-app-icon" src={appIcon} width={20} height={20} alt="" />
         <span className="sidebar-brand">
           <span className="sidebar-brand-line"><span className="sidebar-brand-name">Mighty Code</span><BetaBadge /></span>
-          <span className="sidebar-version mono" title={t('tooltip.sidebar.version', { version })}>v{version}</span>
+          {version && <span className="sidebar-version mono" title={t('tooltip.sidebar.version', { version })}>v{version}</span>}
         </span>
-        <button type="button" className="icon-button sidebar-footer-button" title={t('tooltip.sidebar.help')} aria-label={t('menu.help')} onClick={() => call('openHelp')}><Icon name="circle-question-mark" size={15} /></button>
+        {has('openHelp') && <button type="button" className="icon-button sidebar-footer-button" title={t('tooltip.sidebar.help')} aria-label={t('menu.help')} onClick={() => call('openHelp')}><Icon name="circle-question-mark" size={15} /></button>}
+        {tools}
         <button type="button" className="icon-button sidebar-footer-button" title={t(theme === 'light' ? 'tooltip.sidebar.themeToDark' : 'tooltip.sidebar.themeToLight')} aria-label={t('sidebar.toggleTheme')} data-testid="theme-toggle"
           onClick={() => call('setTheme', { theme: theme === 'light' ? 'dark' : 'light' })}><Icon name={theme === 'light' ? 'moon' : 'sun'} size={15} /></button>
-        <button type="button" className="icon-button sidebar-footer-button" title={t('tooltip.sidebar.settings')} aria-label={t('settings.settingsWindowTitle')} data-testid="sidebar-settings" onClick={() => call('openSettings')}>
+        {has('openSettings') && <button type="button" className="icon-button sidebar-footer-button" title={t('tooltip.sidebar.settings')} aria-label={t('settings.settingsWindowTitle')} data-testid="sidebar-settings" onClick={() => call('openSettings')}>
           <Icon name="settings" size={15} />
-        </button>
+        </button>}
       </footer>
     </nav>
   );

@@ -40,9 +40,27 @@ export function productionPage(language) {
     MutationObserver: window.MutationObserver,
     BroadcastChannel: undefined,
     HTMLElement: window.HTMLElement,
+    HTMLButtonElement: window.HTMLButtonElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+    CustomEvent: window.CustomEvent,
+    getComputedStyle: window.getComputedStyle,
+    requestAnimationFrame: window.requestAnimationFrame,
+    // The input box measures its toolbar; a DOM without layout keeps the wide one.
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
     Node: window.Node,
     localStorage: window.localStorage,
     sessionStorage: window.sessionStorage,
   })
+  // Node's sockets need Node's own `Event`, so one the page makes becomes the DOM's here.
+  const dispatch = window.dispatchEvent.bind(window)
+  window.dispatchEvent = (event) => dispatch(event instanceof window.Event ? event : new window.Event(event.type))
+  // The page waits for a screen's style sheet before it draws the screen; this DOM fetches none.
+  new window.MutationObserver((changes) => {
+    for (const { addedNodes } of changes)
+      for (const node of addedNodes) if (node.localName === 'link' && node.rel === 'stylesheet') node.dispatchEvent(new window.Event('load'))
+  }).observe(document.head, { childList: true })
   return { window, document, preload, load: () => import(pathToFileURL(resolve(output, entry.slice(1))).href) }
 }

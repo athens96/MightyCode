@@ -34,6 +34,7 @@ export const info = z.object({
   web: z.literal(1),
   capabilities: z.array(z.string()),
   agents: z.array(z.string()),
+  appVersion: z.string().optional(),
   // MC-506: `settings` is sent only by a computer that lets this browser change a pane's model and permission mode.
   access: z.object({
     read: z.literal(true),
@@ -46,6 +47,22 @@ export type Info = z.infer<typeof info>
 const workspace = z.object({ id: z.string(), name: z.string() }) satisfies z.ZodType<
   Pick<MobileWorkspace, 'id' | 'name'>
 >
+const tone = z.enum(['run', 'wait', 'done', 'err', 'stop', 'idle'])
+// MC-524: what the app's own sidebar row says of the pane, sent by a newer app only. A parent or a fork's source is named only when
+// this browser sees it. One this page cannot read counts as not sent.
+const row = z.object({
+  tone,
+  settled: z.boolean(),
+  beta: z.boolean(),
+  meta: z.string(),
+  agent: z.string().optional(),
+  agentLabel: z.string().optional(),
+  wait: z.string().optional(),
+  worktree: z.string().optional(),
+  bot: z.string().optional(),
+  forkedFrom: z.string().optional(),
+  child: z.object({ parent: z.string(), word: z.string(), tone }).optional(),
+})
 export const session = z.object({
   id: z.string(),
   workspaceId: z.string(),
@@ -60,6 +77,7 @@ export const session = z.object({
   hostOnly: z.boolean().optional(),
   waiting: z.object({ total: z.number() }).optional(),
   preview: z.object({ kind: z.string(), text: z.string() }).optional(),
+  row: row.optional().catch(undefined),
 }) satisfies z.ZodType<Pick<MobileSessionSummary, 'id' | 'workspaceId' | 'status' | 'title' | 'revision'>>
 export type Session = z.infer<typeof session>
 export const state = z.object({

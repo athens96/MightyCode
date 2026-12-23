@@ -1705,6 +1705,9 @@ impl PhoneDesk for Desk {
     fn web_host_only(&self, id: &str) -> bool {
         self.host().ok().and_then(|host| crate::terminal::terminals(&host).ok().and_then(|t| t.prompt(id))).is_some()
     }
+    fn web_pills(&self, pane: &RunSession) -> Option<mighty_composer::composer::Pills> {
+        crate::panes::pills(&*self.host().ok()?, pane)
+    }
     fn web_agents(&self) -> Vec<String> {
         let Ok(host) = self.host() else { return vec![] };
         wire::PROVIDERS

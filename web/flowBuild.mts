@@ -25,6 +25,14 @@ const swaps = new Map([
   [resolve(deskSource, 'dialogs/panelSize.ts'), stand('panelSize.ts')],
   // So do the bot list's grouping and folded groups.
   [resolve(deskSource, 'shell/botListPrefs.ts'), stand('botListPrefs.ts')],
+  // The sidebar's quick request to a bot is not offered here (DeskSidebar.tsx), and keeps its last bot in localStorage.
+  [resolve(deskSource, 'shell/QuickBot.tsx'), stand('QuickBot.tsx')],
+  // The input box's parts for what only the computer does (DeskComposer.tsx offers none of them); the cards keep answers in sessionStorage.
+  [resolve(deskSource, 'cards/Cards.tsx'), stand('composerParts.tsx')],
+  [resolve(deskSource, 'composer/ComputerChat.tsx'), stand('composerParts.tsx')],
+  [resolve(deskSource, 'composer/Guided.tsx'), stand('composerParts.tsx')],
+  [resolve(deskSource, 'composer/SavedPromptsPanel.tsx'), stand('composerParts.tsx')],
+  [resolve(deskSource, 'composer/VoiceInput.tsx'), stand('composerParts.tsx')],
 ])
 const bareSwaps = new Map([['@pierre/diffs/react', stand('PatchDiff.tsx')]])
 

@@ -7,58 +7,29 @@ import fixture from '../../native/contracts/fixtures/web-0.9.json'
 
 afterEach(cleanup)
 
-// MC-504: the menu and the list fold apart from each other, keep across sections and reconnects,
-// and never touch browser storage.
-test('the menu and the list fold separately and stay folded across sections and reconnects', async () => {
+// MC-504, MC-524: one button hides the one sidebar; it stays hidden across sections and reconnects, and browser storage is not touched.
+test('the sidebar folds with one button and stays folded across sections and reconnects', async () => {
   const before = [JSON.stringify(localStorage), JSON.stringify(sessionStorage)]
   const { desk, user, container } = await openDesk((_, __, path) => {
     if (path === '/m1/state') return fixture.state
-    if (path === '/m1/bots')
-      return {
-        timeZone: 'UTC',
-        paused: false,
-        approvals: [],
-        bots: [{ id: 's1', kind: 'workspace', handle: 'spring', state: 'idle', asleep: false, schedules: [] }],
-        reports: [],
-      }
+    if (path === '/m1/bots') return { timeZone: 'UTC', paused: false, approvals: [], bots: [], reports: [] }
     throw Error('unexpected request ' + path)
   })
   const frame = () => container.querySelector('main.frame')!
-  const menu = () =>
-    screen.getByRole('button', { name: w(frame().classList.contains('menu-folded') ? 'expandMenu' : 'collapseMenu') })
-  const list = () => container.querySelector<HTMLButtonElement>('.listing > .fold')!
+  const button = () => screen.getByRole('button', { name: w(frame().classList.contains('folded') ? 'expandMenu' : 'collapseMenu') })
+  expect(button().getAttribute('aria-expanded')).toBe('true')
+  expect(button().getAttribute('aria-controls')).toBe(container.querySelector('aside.side')!.id)
+  expect(screen.getAllByRole('button', { name: w('collapseMenu') })).toHaveLength(1)
 
-  expect(menu().getAttribute('aria-expanded')).toBe('true')
-  expect(list().getAttribute('aria-label')).toBe(w('collapseList'))
-
-  await user.click(menu())
-  expect(frame().classList.contains('menu-folded')).toBe(true)
-  expect(frame().classList.contains('list-folded')).toBe(false)
-  expect(menu().getAttribute('aria-label')).toBe(w('expandMenu'))
-  // A folded menu still names each section for screen readers and on hover.
-  const workspaces = screen.getByRole('button', { name: t('sidebar.workspacesHeader') })
-  expect(workspaces.getAttribute('title')).toBe(t('sidebar.workspacesHeader'))
-
-  await user.click(list())
-  expect(frame().classList.contains('list-folded')).toBe(true)
-  expect(list().getAttribute('aria-expanded')).toBe('false')
-  expect(list().getAttribute('aria-label')).toBe(w('expandList'))
-
-  await user.click(menu())
-  expect(frame().classList.contains('menu-folded')).toBe(false)
-  expect(frame().classList.contains('list-folded')).toBe(true)
-
-  // Another section's list is folded too, and its button opens it again.
-  await user.click(screen.getByRole('button', { name: t('phone.tabs.bots') }))
-  await screen.findByText('@spring')
-  expect(list().getAttribute('aria-label')).toBe(w('expandList'))
-  await user.click(list())
-  expect(frame().classList.contains('list-folded')).toBe(false)
-
-  await user.click(menu())
+  await user.click(button())
+  expect(frame().classList.contains('folded')).toBe(true)
+  expect(button().getAttribute('aria-expanded')).toBe('false')
   desk.disconnect()
   await desk.select(mac)
   expect((await screen.findByRole('button', { name: w('expandMenu') })).getAttribute('aria-expanded')).toBe('false')
-  expect(frame().classList.contains('list-folded')).toBe(false)
+  await user.click(button())
+  await screen.findByTestId('sidebar')
+  await user.click(screen.getByText(t('phone.tabs.bots')))
+  expect(frame().classList.contains('folded')).toBe(false)
   expect([JSON.stringify(localStorage), JSON.stringify(sessionStorage)]).toEqual(before)
 })

@@ -1,7 +1,5 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -13,29 +11,32 @@ import {
 import type { z } from 'zod'
 import { Icon, type IconName } from '../../native/windows/web/src/icons/Icon'
 import { t, w, type Word } from './i18n'
+import type { BotRead } from './botData'
 import type { Desk, Connected, Draft } from './desk'
+import type { LoopRead } from './loopData'
 import { Failure, reason, type Problem, type Session } from './protocol'
 
 export type Route =
   | { section: 'workspaces'; sessionId?: string; createIn?: string }
   | { section: 'bots'; id?: string; chat?: boolean }
-  | { section: 'loops'; id?: string; create?: boolean }
+  | { section: 'loops'; id?: string; create?: boolean; seed?: Seed }
   | { section: 'inbox'; sessionId?: string; requestId?: string; approvalId?: string; reportId?: string }
-export type Screen = { view: Connected; desk: Desk; route: Route; go: (route: Route) => void }
-
-// The list column of every section folds to a strip with one button, apart from the menu (MC-504).
-export const ListFold = createContext({ folded: false, toggle() {} })
-export function Listing({ children, className }: { children: ReactNode; className?: string }) {
-  const { folded, toggle } = useContext(ListFold)
-  const name = w(folded ? 'expandList' : 'collapseList')
-  return (
-    <aside className={'listing stack' + (className ? ' ' + className : '')}>
-      <button className="plain iconBtn fold" aria-expanded={!folded} aria-label={name} title={name} onClick={toggle}>
-        <Icon name="panel-left" size={18} />
-      </button>
-      {children}
-    </aside>
-  )
+export type Seed = { workspaceId?: string; goal?: string }
+export type Read<T> = { data?: T; error?: Problem; updating: boolean; retry: () => void }
+export type Screen = {
+  view: Connected
+  desk: Desk
+  route: Route
+  go: (route: Route) => void
+  /** What the frame read for its sidebar, so no screen reads it again. */
+  bots?: BotRead
+  loops?: LoopRead
+}
+/** What the main area shows, or nothing chosen: on a phone it covers the sidebar then. The inbox is a list of its own. */
+export function chosen(route: Route): string | undefined {
+  if (route.section === 'inbox') return 'inbox'
+  if (route.section === 'workspaces') return route.sessionId ?? (route.createIn && 'new/' + route.createIn)
+  return route.id
 }
 
 const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
@@ -263,7 +264,7 @@ export function useConfirm<T>(ready = true, fallback?: () => HTMLElement | null 
 
 /**
  * MC-515: the detail beside a list. On a narrow screen the list hides while a detail is open, so opening one moves focus into
- * it and closing it returns focus to the row it came from, as `Workspaces` does. `key` names what the detail shows.
+ * it and closing it returns focus to the row it came from. `key` names what the detail shows.
  */
 export function useDetailFocus(key: string | undefined) {
   const split = useRef<HTMLDivElement>(null)
@@ -282,9 +283,19 @@ export function useDetailFocus(key: string | undefined) {
   return { split, detail: { ref: detail, tabIndex: key ? -1 : undefined, role: key ? 'region' : undefined } }
 }
 
-export function Back({ onClick }: { onClick: () => void }) {
+/** What the sidebar's choice shows (`of`), which takes focus as it opens; the frame returns focus to the row (Shell.tsx). */
+export function Detail({ of, label, children }: { of: string | undefined; label?: string; children: ReactNode }) {
+  const { detail } = useDetailFocus(of)
   return (
-    <button className="plain iconBtn" aria-label={w('goBack')} onClick={onClick}>
+    <div className="detail" {...detail} aria-label={of ? label : undefined}>
+      {children}
+    </div>
+  )
+}
+
+export function Back({ onClick, className }: { onClick: () => void; className?: string }) {
+  return (
+    <button className={'plain iconBtn' + (className ? ' ' + className : '')} aria-label={w('goBack')} onClick={onClick}>
       <Icon name="chevron-left" size={20} />
     </button>
   )

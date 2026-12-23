@@ -2,3 +2,11 @@
 import { loadLabels } from '../src/i18n'
 
 await loadLabels()
+
+// The input box measures its toolbar; jsdom has no layout, so it keeps the wide one.
+if (typeof window !== 'undefined')
+  window.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }

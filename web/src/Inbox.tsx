@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BotDecision, ReportCard } from './BotCards'
 import { useBots, type Bot } from './botData'
 import { Decision } from './Decision'
@@ -9,7 +9,6 @@ import { detail } from './sessions'
 import {
   Back,
   Empty,
-  Listing,
   Loading,
   needsYou,
   Status,
@@ -30,6 +29,11 @@ export function Inbox({ screen }: { screen: Screen }) {
   const { sessionId, requestId, approvalId, reportId } = route.section === 'inbox' ? route : {}
   const active = !!(sessionId || approvalId || reportId)
   const focus = useDetailFocus(sessionId ?? approvalId ?? reportId)
+  // Opened from the sidebar, which a phone hides: focus comes along.
+  const list = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (!active) list.current?.focus()
+  }, [])
   const approvals = bots.data?.approvals ?? []
   const approval = approvals.find((item) => item.id === approvalId)
   const report = bots.data?.reports.find((item) => item.id === reportId)
@@ -86,10 +90,13 @@ export function Inbox({ screen }: { screen: Screen }) {
   const count = waiting.reduce((n, s) => n + pending(s), approvals.length)
   return (
     <div ref={focus.split} className={'split' + (active ? ' active' : '')}>
-      <Listing>
-        <h2>
-          {w('inboxPending')} · {count}
-        </h2>
+      <aside className="listing stack" ref={list} tabIndex={-1} aria-label={w('inbox')}>
+        <div className="row">
+          {!active && <Back className="phoneOnly" onClick={() => go({ section: 'workspaces' })} />}
+          <h2>
+            {w('inboxPending')} · {count}
+          </h2>
+        </div>
         {waiting.map((s) => (
           <button
             className="item window plain"
@@ -142,7 +149,7 @@ export function Inbox({ screen }: { screen: Screen }) {
           </button>
         ))}
         {!results.length && <small>{w('noResults')}</small>}
-      </Listing>
+      </aside>
       <div className="detail" {...focus.detail} aria-label={active ? w(reportId ? 'results' : 'asking') : undefined}>
         {!active ? (
           <Empty icon="bell" title={w('inboxPick')}>

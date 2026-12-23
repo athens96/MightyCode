@@ -36,6 +36,17 @@ export const paneSettings = z.object({
   options: z.object({ models: option.array(), permissionModes: option.array() }),
 })
 export type PaneSettings = z.infer<typeof paneSettings>
+// MC-524: the values the app's own composer shows for the pane, sent by a newer app only. Seeing them grants no change.
+const pills = z.object({
+  model: z.string(),
+  permission: z.string(),
+  unlocked: z.boolean(),
+  showsEffort: z.boolean(),
+  effort: z.string(),
+  showsFast: z.boolean(),
+  fast: z.boolean(),
+  contextPercent: z.number().optional(),
+})
 export const detail = z.object({
   protocol: z.literal(1),
   revision: z.number(),
@@ -47,6 +58,7 @@ export const detail = z.object({
   hostOnly: z.boolean().default(false),
   changes: z.string().array().default([]),
   settings: paneSettings.optional(),
+  composer: pills.optional().catch(undefined),
 }) satisfies z.ZodType<Pick<MobileSessionDetail, 'revision' | 'queued'>>
 export const page = z.object({ entries: entry.array(), hasMore: z.boolean() })
 export type Detail = z.infer<typeof detail>

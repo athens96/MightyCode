@@ -76,7 +76,7 @@ function appLabels(): Plugin {
 }
 
 // The screens drawn with the desktop's components: those components, and the words they use, are found from here (flowBuild.mts).
-const groups = { flow: [here('src/Flow.tsx')], desk: [here('src/Loops.tsx'), here('src/Bots.tsx')] }
+const groups = { flow: [here('src/Flow.tsx')], desk: [here('src/DeskSidebar.tsx'), here('src/DeskComposer.tsx'), here('src/Loops.tsx'), here('src/Bots.tsx')] }
 const flowEntries = Object.values(groups).flat()
 // The desktop screens' rules none of them draws stay out of their style sheets (MC-514).
 const purge = flowPurge(flowEntries)

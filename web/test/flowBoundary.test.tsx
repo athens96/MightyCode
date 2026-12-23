@@ -6,7 +6,7 @@ import { cleanup, screen } from '@testing-library/react'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { w } from '../src/i18n'
 import { flowReply } from './flowFixture'
-import { openDesk } from './render'
+import { deskWords, openDesk } from './render'
 
 vi.mock('../src/Flow', () => {
   throw new Error('Failed to fetch dynamically imported module')
@@ -32,5 +32,5 @@ test('a flow view that cannot load leaves the conversation and says so', async (
   expect(await screen.findByText('bubble text')).toBeTruthy()
   expect(screen.getByText(w('flowUnavailable'))).toBeTruthy()
   expect(screen.queryByRole('group', { name: w('viewSwitch') })).toBeNull()
-  expect(screen.getByRole('textbox', { name: w('yourTask') })).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: deskWords('composer.input.name') })).toBeTruthy()
 })

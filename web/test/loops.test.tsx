@@ -69,13 +69,13 @@ async function setup(options: { enabled?: boolean; readonly?: boolean; empty?: b
     },
     { ...fixture.info.access, execute: !options.readonly },
   )
-  await user.click(screen.getByText(t('loop.ui.tab')))
+  if (options.enabled !== false) await user.click(screen.getByText(t('loop.ui.tab')))
   return { user, posts }
 }
 test('a reviewed loop starts once with chosen ids and reduced limits', async () => {
   const { user, posts } = await setup({ empty: true })
   await user.click(await screen.findByText(en['loop.ui.startButton']))
-  const button = screen.getByRole('button', { name: w('draft') })
+  const button = await screen.findByRole('button', { name: w('draft') })
   expect(button.matches(':disabled')).toBe(true)
   await user.type(screen.getByLabelText(en['loop.ui.create.goal']), draft.goal)
   await user.click(button)
@@ -138,7 +138,8 @@ test('turns stay connected to checks and files, stop requires confirmation and r
 })
 test('the feature switch hides the list and disables creation', async () => {
   const { posts } = await setup({ enabled: false })
-  await screen.findByText(t('phone.loops.disabled'))
+  // As in the app's own window: loops switched off have no tab.
+  await waitFor(() => expect(screen.queryByText(t('loop.ui.tab'))).toBeNull())
   expect(screen.queryByText('Sync')).toBeNull()
   expect(screen.queryByTestId('sidebar-start-loop')).toBeNull()
   expect(posts).toHaveLength(0)

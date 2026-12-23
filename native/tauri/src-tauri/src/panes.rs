@@ -201,6 +201,28 @@ pub fn composer_state(host: &Host, view: &mut View, id: &str) -> Option<Composer
     Some(state)
 }
 
+/// MC-524: the pane's pills for a browser, from the pane alone: they need no view of it.
+pub fn pills(host: &Host, pane: &RunSession) -> Option<composer::Pills> {
+    if pane.kind() == "shell" {
+        return None;
+    }
+    let snapshot = host.view().snapshot.clone();
+    let workspace = snapshot.workspace(pane.workspace_id()).cloned();
+    let runs = host.runs();
+    let runtime = runs.and_then(|r| r.composer_runtime(pane.provider()));
+    let efforts = runs.map(|r| r.efforts(pane, workspace.as_ref(), &snapshot)).unwrap_or_default();
+    Some(composer::pills(&ComposerInputs {
+        locale: host.locale,
+        now: DateTimeOffset::now(),
+        pane,
+        workspace: workspace.as_ref(),
+        runtime: runtime.as_ref(),
+        efforts: &efforts,
+        view: &composer::PaneViewState::default(),
+        window: &composer::WindowRules::default(),
+    }))
+}
+
 /// The pane's composer as the composer's rules read it (busy, can-send), for the methods that decide by it.
 pub fn refreshed(host: &Host, view: &mut View, id: &str) -> Option<(bool, composer::Refreshed)> {
     let pane = view.snapshot.session(id)?.clone();

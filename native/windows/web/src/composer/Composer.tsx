@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { atDraft, onFirstLine, onLastLine, requestHistory, walkDown, walkUp, type HistoryWalk } from './history';
 import { shallowEqual, useServices } from '../app/context';
+import { useOffers } from '../app/offers';
 import { usePaneShown, usePaneStoreSelector } from '../pane/shown';
 import { ComposerCard } from '../cards/Cards';
 import type { RunSession, Workspace } from '../store/models';
@@ -61,6 +62,9 @@ function composerSessionPropsEqual(prev: { session: RunSession }, next: { sessio
  */
 export const Composer = memo(function Composer({ session }: { session: RunSession }) {
   const { bridge, store, t } = useServices();
+  const offers = useOffers();
+  // The page may hold the words as they are while a send's answer is out (offers.ts).
+  const heldDraft = offers.off('updateDraft', session.id);
   const shown = usePaneShown();
   const { state, fill, workspaces, crossWorkspaceOn, loopsEnabled, hasLoop, voiceEnabled, voiceHandsFree } = usePaneStoreSelector(
     (stored) => ({
@@ -166,7 +170,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   }, [text, shown]);
 
   // The palette follows the draft; the host's rows are read when it first opens and again once they are 30 s old.
-  const wantsPalette = !usingComputer && paletteDraft(session.kind, text, dismissedFor) !== null;
+  const wantsPalette = !usingComputer && offers.has('slashCommands') && paletteDraft(session.kind, text, dismissedFor) !== null;
   useEffect(() => {
     if (!wantsPalette || reading.current || (catalog && Date.now() - catalog.read < catalogLifetime)) return;
     reading.current = true;
@@ -257,6 +261,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
     if (!fill || fill.seq === filled.current) return;
     filled.current = fill.seq;
     change(fill.append ? appendingBlock(fill.text, editor.current?.value ?? '') : fill.text);
+    if (fill.quiet) return;
     const element = editor.current;
     if (element) { element.focus(); requestAnimationFrame(() => element.setSelectionRange(element.value.length, element.value.length)); }
   }, [fill, change]);
@@ -267,6 +272,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       if (overrideText !== undefined) change(overrideText);
       return;
     }
+    if (offers.off('send', paneId)) return;
     if (!state || preparing || sending.current || state.blocked || state.attachmentsLoading) {
       if (overrideText !== undefined) change(overrideText);
       setTried(true);
@@ -285,7 +291,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
     // pane), a slash command (the host may answer it itself) or a blocked composer.
     const clientId = newClientId();
     const words = sent.trim().length > 0 ? sent.trim() : attachments.map((a) => a.name).join(', ');
-    const drawn = !usingComputer && !state.hold && !second && state.primary === 'send' && !state.blocked && words.length > 0 && !sent.trimStart().startsWith('/');
+    const drawn = offers.has('pending') && !usingComputer && !state.hold && !second && state.primary === 'send' && !state.blocked && words.length > 0 && !sent.trimStart().startsWith('/');
     if (drawn) {
       const latestSession = store.getState().snapshot?.sessions.find((s) => s.id === paneId) ?? session;
       store.dispatch({ kind: 'pending', action: 'add', paneId, request: newPendingRequest(latestSession, clientId, words, Date.now()) });
@@ -331,7 +337,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       sending.current = false;
       setAccepting(false);
     }
-  }, [bridge, store, t, paneId, text, state, session, preparing, change, cancelDraft, writeDraft, flashQueue, usingComputer, computer, voice.phase]);
+  }, [bridge, store, t, paneId, text, state, session, preparing, change, cancelDraft, writeDraft, flashQueue, usingComputer, computer, voice.phase, offers]);
   sendRef.current = send;
 
   const call = useCallback((method: string, args: Record<string, unknown> = {}) => {
@@ -449,7 +455,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       }
     }
     // MC-106: ↑ on the first line brings the request before, ↓ on the last line the one after, and past the newest the words being typed.
-    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
+    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !heldDraft && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
       && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       const element = event.currentTarget;
       const value = element.value;
@@ -500,7 +506,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
 
   const paste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = [...event.clipboardData.files];
-    if (files.length === 0) return;
+    if (files.length === 0 || !offers.has('addAttachments')) return;
     event.preventDefault();
     void addFiles(files);
   };
@@ -536,7 +542,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   // In the busy split control the send button says "send" (↑): the target beside it says where to.
   const inSplit = !usingComputer && !state?.hold && !!state?.busy && !!state?.pills && (state?.worktreeAgents?.length ?? 0) > 0 && (state?.primary === 'queue' || state?.primary === 'worktree');
   // MC-29: 비교 실행… — an agent pane that is no delegated child offers it on its send menus; the picker takes the editor's words.
-  const comparable = session.kind !== 'shell' && !!state?.pills && !session.parentSessionId;
+  const comparable = offers.has('compareStart') && session.kind !== 'shell' && !!state?.pills && !session.parentSessionId;
   const textRef = useRef(text);
   textRef.current = text;
   const openCompareCb = useCallback(() => {
@@ -553,7 +559,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   const [sendMenu, setSendMenu] = useState(false);
   const holdOnly = !!state?.hold && session.status !== 'running';
   const waitingForReceipt = (phase === 'loading' || accepting) && state?.primary !== 'stop';
-  const primaryButton = usingComputer ? (
+  const primaryButton = !offers.has('send') ? null : usingComputer ? (
     <button type="button" className="composer-primary" data-testid="composer-primary"
       aria-label={t('computerUse.chat.here')} title={computer.reason ?? t('computerUse.chat.here')}
       disabled={!computer.ready || accepting || voice.phase !== 'idle'} onClick={primary}>
@@ -722,28 +728,30 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           onDismissError={voice.dismissError}
         />
         {usingComputer && <ComputerFields computer={computer} disabled={accepting} focusEditor={() => editor.current?.focus()} />}
-        <textarea
-          ref={editor}
-          className="composer-input"
-          data-testid="composer-input"
-          aria-busy={accepting}
-          readOnly={usingComputer && accepting}
-          rows={1}
-          value={text}
-          maxLength={maximumDraft}
-          placeholder={placeholder}
-          aria-label={t('composer.input.name')}
-          title={t('composer.inputShortcuts')}
-          onChange={(event) => { walk.current = atDraft; setCaret(event.target.selectionStart ?? event.target.value.length); change(event.target.value); }}
-          onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
-          onKeyDown={keyDown}
-          onPaste={paste}
-        />
+        {offers.has('send') && (
+          <textarea
+            ref={editor}
+            className="composer-input"
+            data-testid="composer-input"
+            aria-busy={accepting}
+            readOnly={(usingComputer && accepting) || heldDraft}
+            rows={1}
+            value={text}
+            maxLength={maximumDraft}
+            placeholder={placeholder}
+            aria-label={t('composer.input.name')}
+            title={t('composer.inputShortcuts')}
+            onChange={(event) => { walk.current = atDraft; setCaret(event.target.selectionStart ?? event.target.value.length); change(event.target.value); }}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+            onKeyDown={keyDown}
+            onPaste={paste}
+          />
+        )}
         <div className="composer-toolbar">
           {!usingComputer && state?.attachmentsAllowed !== false && (
             <button type="button" className="composer-pill compact composer-attach" aria-label={t('composer.attach.name')} title={t('tooltip.composer.attach')} disabled={state?.attachmentsLoading} onClick={() => call('pickAttachments')}><Icon name="paperclip" size={14} weight={1.75} /></button>
           )}
-          {!usingComputer && session.kind !== 'shell' && (
+          {!usingComputer && session.kind !== 'shell' && offers.has('openIssues') && (
             <button
               type="button"
               className="composer-pill compact"
@@ -776,7 +784,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
             <button type="button" className={'composer-toggle' + (state.toggles.statusLine ? ' on' : '')} aria-pressed={state.toggles.statusLine} title={t(state.toggles.statusLine ? 'composer.statusLine.hide' : 'composer.statusLine.show')}
               aria-label={t('composer.statusLine.name')} onClick={() => call('composerToggle', { which: 'statusLine' })}><Icon name="panel-bottom" size={13} weight={1.75} /></button>
           )}
-          {!holdOnly && (state?.primary === 'queue' || state?.primary === 'worktree' || (usingComputer && state?.primary === 'stop')) && (
+          {!holdOnly && (state?.primary === 'queue' || state?.primary === 'worktree' || (usingComputer && state?.primary === 'stop')) && offers.has('stop') && (
             <button type="button" className="composer-stop-small" aria-label={t('composer.stop.name')} title={t('composer.stop.tooltip')} disabled={state.stopping} onClick={() => call('stop')}><Icon name="square" size={9} weight={0} fill /></button>
           )}
           {voiceEnabled && (

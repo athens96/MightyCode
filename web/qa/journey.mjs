@@ -107,17 +107,16 @@ try {
   const select = async (index, expected, kept = '') => {
     const { serverId } = machines[index].invitation
     await user.selectOptions(find('.hosts select'), serverId)
-    await until('computer navigation', () => find('main.frame nav .label'))
-    assert.deepEqual(
-      Array.from(document.querySelectorAll('main.frame nav .label'), (item) => item.textContent).slice(0, 4),
-      [korean['sidebar.workspacesHeader'], korean['phone.tabs.bots'], korean['loop.ui.tab'], label('inbox')],
-    )
-    await press('sidebar.workspacesHeader')
-    const pane = await until('workspace window', () => find('.listing button.window'))
+    // The app's own sidebar (MC-524): the requests that wait, then the panes of the workspaces. These hosts have no bots or loops,
+    // so it has no tabs.
+    await until('computer navigation', () => find('[data-testid=sidebar]'))
+    assert.equal(document.querySelectorAll('main.frame nav').length, 1)
+    assert.ok(find('[data-testid=sidebar-inbox]').textContent.includes(label('inbox')))
+    const pane = await until('workspace window', () => find('[data-testid=sidebar-pane]'))
     assert.equal(find('.hosts select').value, serverId)
     await user.click(pane)
     await until('original conversation', () => find('.transcript')?.textContent.includes(expected))
-    const input = find('form.composer textarea')
+    const input = await until('input box', () => find('[data-testid=composer-input]'))
     assert.equal(input.value, kept)
     return input
   }
@@ -126,7 +125,7 @@ try {
   const second = await select(1, 'win32')
   assert.ok(!text().includes('darwin') && !text().includes(draft))
   await user.type(second, work)
-  await user.click(find('form.composer button[type=submit]'))
+  await user.click(find('[data-testid=composer-primary]'))
   await until('second host result', () => find('.transcript')?.textContent.includes(work))
   await press('viewRequest')
   await press('permission.allowOnce')

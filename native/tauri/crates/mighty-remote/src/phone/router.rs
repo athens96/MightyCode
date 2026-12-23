@@ -23,7 +23,8 @@ use mighty_core::json::JsonOut;
 use mighty_core::locale::Locale;
 use mighty_core::model::{AppSnapshot, LogEntry, RequestSource, RequestSourceKind, RunSession, Workspace};
 use mighty_core::permission::ToolPermissionRequest;
-use mighty_core::shell::DelegationChildRow;
+use mighty_core::shell::{Attention, DelegationChildRow};
+use mighty_core::time::DateTimeOffset;
 use mighty_core::wire;
 use mighty_delegation::request::DelegationName;
 use mighty_delegation::sidebar;
@@ -651,7 +652,7 @@ impl Inner {
                     let held = self.desk.held_items(pane.id()).iter().map(|i| i.id.clone()).collect::<Vec<_>>().join("\n");
                     // MC-49: a queued request edited or moved moves the session's revision too.
                     let held = format!("{held}\u{1}{}", self.desk.queue_digest(pane.id()));
-                    (digest, self.summary(pane, 0, &snapshot, &children), held)
+                    (digest, self.summary(pane, 0, &snapshot, &children, None), held)
                 })
                 .collect();
             let readings: Vec<Reading> = panes
@@ -802,8 +803,16 @@ impl Inner {
     }
 
     /// `Summary(pane, revision)`: one pane as the phone's list shows it. `children` is the sidebar's child list
-    /// ([`PhoneDesk::child_rows`]), read once for every pane of a pass.
-    fn summary(&self, pane: &RunSession, revision: i64, snapshot: &AppSnapshot, children: &[DelegationChildRow]) -> String {
+    /// ([`PhoneDesk::child_rows`]), read once for every pane of a pass. `now` is for a browser's row; the pass that looks for changes
+    /// gives none, so a clock alone moves no revision.
+    fn summary(
+        &self,
+        pane: &RunSession,
+        revision: i64,
+        snapshot: &AppSnapshot,
+        children: &[DelegationChildRow],
+        now: Option<DateTimeOffset>,
+    ) -> String {
         let l = locale();
         let pending = self.pending(pane.id());
         let tail = pane.logs().iter().rev().find(|e| matches!(e.kind(), "assistant" | "user" | "error" | "output"));
@@ -848,8 +857,16 @@ impl Inner {
             out.value(&on.to_json());
         }
         out.prop_int("queued", queued);
-        if self.web.is_some() {
+        if let Some(scope) = &self.web {
             out.prop_bool("hostOnly", self.desk.web_host_only(pane.id()));
+            let questions = pending.iter().filter(|p| p.can_answer_questions).count();
+            let attention = Attention { questions, permissions: pending.len() - questions + antigravity as usize };
+            let shown = |id: &str| {
+                snapshot.session(id).is_some_and(|p| scope.allows_pane(snapshot, p, self.options.platform))
+                    && !self.desk.is_remote_session(id)
+            };
+            out.name("row");
+            out.value(&web::row::row(&l, pane, attention, children, &shown, now));
             out.end_object();
             return out.finish();
         }
@@ -990,8 +1007,9 @@ impl Inner {
         out.name("sessions");
         out.begin_array();
         let children = self.desk.child_rows();
+        let now = DateTimeOffset::now();
         for pane in self.panes(&snapshot, allowed.as_deref()) {
-            let summary = self.summary(&pane, self.revision(pane.id()), &snapshot, &children);
+            let summary = self.summary(&pane, self.revision(pane.id()), &snapshot, &children, Some(now));
             out.raw(&summary);
         }
         out.end_array();
@@ -1046,7 +1064,7 @@ impl Inner {
         out.prop_int("protocol", 1);
         out.prop_int("revision", revision);
         out.name("session");
-        out.raw(&self.summary(pane, revision, &snapshot, &self.desk.child_rows()));
+        out.raw(&self.summary(pane, revision, &snapshot, &self.desk.child_rows(), Some(DateTimeOffset::now())));
         out.name("entries");
         out.list(body.and_then(|b| b.entries.as_ref()).unwrap_or(window));
         out.prop_bool("hasOlder", logs.len() > mighty::MAXIMUM_ENTRIES);
@@ -1079,6 +1097,7 @@ impl Inner {
                 .take(100)
                 .collect();
             out.strings(&paths);
+            prop_value(&mut out, "composer", self.desk.web_pills(pane).as_ref().map(web::row::pills).as_ref());
             // MC-506: the pane's settings for a browser the desktop lets change them (the web router trims them).
             if self.web.as_ref().is_some_and(crate::web::Scope::changes_settings) {
                 prop_value(&mut out, "settings", detail.settings.as_ref());

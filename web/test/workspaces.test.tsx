@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from 'vitest'
 import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { z } from 'zod'
-import { openDesk, mac, pc } from './render'
+import { deskWords, openDesk, mac, pc, primary, stop } from './render'
 import { w } from '../src/i18n'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 
@@ -41,13 +41,13 @@ test('a selected window reads earlier history, queues a message, and asks before
   expect(await screen.findByText(entry.text)).toBeTruthy()
   expect(container.querySelector('script')).toBeNull()
   expect(screen.getByText('source/index.ts')).toBeTruthy()
-  expect(screen.getByText('already waiting')).toBeTruthy()
+  expect(await screen.findByText('already waiting')).toBeTruthy()
   await user.click(screen.getByText(w('older')))
   expect(await screen.findByText('older question')).toBeTruthy()
   await user.type(screen.getByRole('textbox'), 'add this')
-  await user.click(screen.getByText(w('enqueue')))
+  await user.click(primary())
   await screen.findByText(w('taskQueued'))
-  await user.click(screen.getByText(w('stop')))
+  await user.click(stop())
   expect(posts).toHaveLength(1)
   await user.click(screen.getByText(w('confirm')))
   await screen.findByText(w('taskStopped'))
@@ -68,15 +68,15 @@ test('same names and IDs do not carry text or selection to another computer', as
   })
   await user.click(screen.getByText('Review'))
   await screen.findByText('darwin')
-  await user.type(screen.getByRole('textbox'), 'mac text')
+  await user.type(await screen.findByRole('textbox'), 'mac text')
   await user.selectOptions(screen.getByLabelText(w('choose')), pc.serverId)
   await waitFor(() => expect(screen.queryByText('darwin')).toBeNull())
   expect(screen.queryByRole('textbox')).toBeNull()
   await user.click(await screen.findByText('Review'))
   await screen.findByText('win32')
-  expect(screen.getByRole('textbox').textContent).toBe('')
+  expect(await screen.findByRole('textbox')).toHaveProperty('value', '')
   await user.type(screen.getByRole('textbox'), 'windows only')
-  await user.click(screen.getByText(w('enqueue')))
+  await user.click(primary())
   await screen.findByText(w('taskAccepted'))
   expect(sent).toEqual([
     [pc.serverId, '/m1/sessions/s1/submit', { actionId: expect.any(String), input: { text: 'windows only' } }],
@@ -91,7 +91,7 @@ test('new windows use an offered agent and an existing workspace ID, never a pat
     }
     return path.endsWith('state') ? fixture.state : details
   })
-  await user.click(screen.getByText(w('newWindow')))
+  await user.click(screen.getByRole('button', { name: deskWords('workspace.addPaneAccessibility', { workspace: 'Atlas' }) }))
   const form = container.querySelector('form')
   if (!form) throw Error('Expected a form')
   await user.selectOptions(within(form).getByLabelText(w('agent')), 'codex')
@@ -107,9 +107,11 @@ test('read-only browsers can see detail but cannot start, queue or stop a task',
     execute: false,
     respond: false,
   })
-  expect(screen.getByText(w('newWindow')).closest('button')?.disabled).toBe(true)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: deskWords('workspace.addPaneAccessibility', { workspace: 'Atlas' }) }).disabled).toBe(true)
   await user.click(screen.getByText('Review'))
   await screen.findByText('already waiting')
   expect(screen.queryByRole('textbox')).toBeNull()
-  expect(screen.queryByText(w('stop'))).toBeNull()
+  expect(screen.queryByRole('button', { name: deskWords('composer.stop.name') })).toBeNull()
+  expect(screen.queryByTestId('composer-primary')).toBeNull()
+  expect(screen.getByText(w('lockedHelp'))).toBeTruthy()
 })

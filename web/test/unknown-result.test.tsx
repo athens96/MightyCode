@@ -5,7 +5,7 @@ import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { t, w } from '../src/i18n'
 import { Failure } from '../src/protocol'
-import { mac, openDesk, pc } from './render'
+import { deskWords, mac, openDesk, pc, primary } from './render'
 
 afterEach(() => {
   cleanup()
@@ -44,9 +44,9 @@ test.each([
   const { user } = await openDesk(receive)
   await user.click(screen.getByText(session.title))
   await user.type(await screen.findByRole('textbox'), 'do it once')
-  await user.click(screen.getByText(w('enqueue')))
+  await user.click(primary())
   await screen.findByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))
-  const send = screen.getByText(w('enqueue')).closest('button')!
+  const send = primary()
   expect(send.disabled).toBe(true)
   expect(screen.getByRole('textbox')).toHaveProperty('value', 'do it once')
   await user.click(send)
@@ -57,7 +57,7 @@ test.each([
   expect(screen.getByRole('textbox')).toHaveProperty('value', after)
   expect(screen.getByRole('textbox')).toHaveProperty('readOnly', false)
   if (!after) await user.type(screen.getByRole('textbox'), 'next')
-  expect(screen.getByText(w('enqueue')).closest('button')!.disabled).toBe(false)
+  expect(primary().disabled).toBe(false)
 })
 
 test('dismissing an unresolved receipt releases Send but keeps the draft', async () => {
@@ -65,19 +65,19 @@ test('dismissing an unresolved receipt releases Send but keeps the draft', async
   const { user } = await openDesk(receive)
   await user.click(screen.getByText(session.title))
   await user.type(await screen.findByRole('textbox'), 'maybe sent')
-  await user.click(screen.getByText(w('enqueue')))
+  await user.click(primary())
   await screen.findByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))
   await user.click(screen.getByText(w('dismiss')))
   expect(locked()).toBeNull()
   expect(screen.getByRole('textbox')).toHaveProperty('value', 'maybe sent')
-  await user.click(screen.getByText(w('enqueue')))
+  await user.click(primary())
   expect(posts).toHaveLength(2)
 })
 
 test('a new window whose reply was lost cannot be created twice until the receipt resolves', async () => {
   const { posts, lookup, receive } = lostReply()
   const { user } = await openDesk(receive)
-  await user.click(screen.getByLabelText(w('newWindow') + ' · Atlas'))
+  await user.click(screen.getByRole('button', { name: deskWords('workspace.addPaneAccessibility', { workspace: 'Atlas' }) }))
   const create = () =>
     screen
       .getAllByText(w('newWindow'))
@@ -129,7 +129,7 @@ test('a request cut off by a disconnect stays locked after reconnecting until it
   })
   await user.click(screen.getByText(session.title))
   await user.type(await screen.findByRole('textbox'), 'sent while leaving')
-  await user.click(screen.getByText(w('enqueue')))
+  await user.click(primary())
   await act(async () => {
     window.dispatchEvent(new Event('offline'))
     reply.reject(new Failure('offline'))

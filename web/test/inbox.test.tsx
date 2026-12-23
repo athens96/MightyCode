@@ -4,7 +4,7 @@ import { act, cleanup, screen, waitFor } from '@testing-library/react'
 import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { label, Failure } from '../src/protocol'
-import { mac, openDesk, pc } from './render'
+import { inboxRow, mac, openDesk, pc } from './render'
 import { t, w } from '../src/i18n'
 
 const request = {
@@ -40,7 +40,7 @@ async function setup(extra: object = {}, respond = true, expired = false) {
     { read: true, execute: false, respond },
   )
   await opened.user.click(screen.getByText(w('inbox')))
-  await opened.user.click(screen.getByText('Review'))
+  await opened.user.click(await inboxRow('Review'))
   await screen.findByText('Run task')
   return { ...opened, posts }
 }
@@ -129,10 +129,10 @@ test('a late permission from the first computer cannot replace the same pane on 
     throw Error('unexpected read')
   })
   await user.click(screen.getByText(w('inbox')))
-  await user.click(screen.getByText('Review'))
+  await user.click(await inboxRow('Review'))
   await user.selectOptions(screen.getByLabelText(w('choose')), pc.serverId)
   await user.click(await screen.findByText(w('inbox')))
-  await user.click(screen.getByText('Review'))
+  await user.click(await inboxRow('Review'))
   await screen.findByText('PC request')
   await act(async () => late.resolve({ ...details, permissions: [{ ...request, title: 'Mac request' }] }))
   await waitFor(() => expect(screen.queryByText('Mac request')).toBeNull())
@@ -177,6 +177,6 @@ test('an approval uses the original bot ID and a result opens the matching conve
   await user.click(await screen.findByText('PR 7'))
   await user.click(screen.getByRole('button', { name: w('skipJob') }))
   expect(posts).toEqual([['/m1/bot-approvals/a-5/skip', {}]])
-  await user.click(screen.getByText('Build'))
+  await user.click(await inboxRow('Build'))
   await screen.findByText('Completed on this computer')
 })

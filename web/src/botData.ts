@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { useRead, type Screen } from './ui'
+import { useRead, type Read, type Screen } from './ui'
 
 // MC-522: what the desktop's bot home shows besides, sent by a newer app only. One this page cannot read counts as not sent.
 const extra = <T>(schema: z.ZodType<T>) => schema.optional().catch(undefined)
@@ -118,7 +118,10 @@ export type Bot = z.infer<typeof bot>
 export type Bots = z.infer<typeof bots>
 export type BotApproval = z.infer<typeof approval>
 export type Report = z.infer<typeof report>
-export function useBots(screen: Screen) {
+export type BotRead = Read<Bots> & { supported: boolean }
+/** The bots, read once for the whole frame (`screen.bots`). */
+export function useBots(screen: Screen): BotRead {
   const supported = screen.view.info.capabilities.includes('bots')
-  return { supported, ...useRead(screen, supported ? '/m1/bots' : undefined, screen.view.data.botsRevision, bots) }
+  const own = useRead(screen, supported && !screen.bots ? '/m1/bots' : undefined, screen.view.data.botsRevision, bots)
+  return screen.bots ?? { supported, ...own }
 }

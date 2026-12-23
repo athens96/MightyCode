@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { Desk } from '../src/desk'
 import { Shell } from '../src/Shell'
-import { content } from '../src/Dashboard'
+import { content, sidebar } from '../src/Dashboard'
 import { FLOW_EVERY } from '../src/Conversation'
 import { computer, Failure, type ConnectionEvents } from '../src/protocol'
 import { flowReply } from './flowFixture'
@@ -46,6 +46,8 @@ function computerWith(latency: (path: string) => number = () => 0) {
   const load = { pending: 0, most: 0, refused: 0 }
   const box: { events?: ConnectionEvents } = {}
   const reply = (path: string) => {
+    if (path === '/m1/bots') return { timeZone: 'UTC', paused: false, approvals: [], reports: [], bots: [] }
+    if (path === '/m1/loops') return { enabled: true, loops: [] }
     if (path === '/m1/info') return { ...fixture.info, capabilities: ['bots', 'loops', 'loopControl', 'flow'] }
     if (path === '/m1/state') return state
     const pane = state.sessions[0]!
@@ -88,15 +90,16 @@ function computerWith(latency: (path: string) => number = () => 0) {
 
 async function openConversation(desk: Desk) {
   await act(() => desk.select(mac))
-  render(<Shell desk={desk} computers={[mac]} start={null} content={content} />)
-  await userEvent.setup().click(screen.getByText('Review'))
+  render(<Shell desk={desk} computers={[mac]} start={null} content={content} sidebar={sidebar} />)
+  await userEvent.setup().click(await screen.findByText('Review'))
   await act(() => sleep(50))
 }
 
 test('a pane that keeps moving reads its detail each push but its flow at most once every few seconds, the last revision at the end', async () => {
   const { desk, log, push } = computerWith()
   await openConversation(desk)
-  expect(log.slice(2)).toEqual(['/m1/sessions/s1', flowPath])
+  // The sidebar's bots and loops tabs are read once, whatever the panes do (MC-524).
+  expect(log.slice(2).sort()).toEqual(['/m1/bots', '/m1/loops', '/m1/sessions/s1', flowPath].sort())
   log.length = 0
   // Before MC-514 every push read the state, the detail and the whole flow again.
   await act(async () => {
@@ -123,6 +126,8 @@ test.each([
 ])('a flow that answers in %i ms under a push every 100 ms never fills the computer nor ends the link', async (flowMs, detailMs) => {
   const { desk, log, load, push } = computerWith((path) => (path === flowPath ? flowMs : path === '/m1/sessions/s1' ? detailMs : 20))
   await openConversation(desk)
+  await act(() => sleep(50))
+  load.most = 0
   for (let i = 0; i < 30; i++)
     await act(async () => {
       push()
@@ -155,7 +160,7 @@ test('a hidden tab reads nothing and tells the computer; showing it reads each t
     await sleep(50)
   })
   expect(told).toEqual([false, true, false])
-  expect([...log].sort()).toEqual(['/m1/info', '/m1/sessions/s1', '/m1/state', flowPath].sort())
+  expect([...log].sort()).toEqual(['/m1/bots', '/m1/loops', '/m1/info', '/m1/sessions/s1', '/m1/state', flowPath].sort())
   desk.disconnect()
 })
 

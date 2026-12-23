@@ -5,12 +5,12 @@ import { afterEach, expect, test } from 'vitest'
 import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { onClock } from '../src/deskMap'
-import { content } from '../src/Dashboard'
+import { content, sidebar } from '../src/Dashboard'
 import { Desk } from '../src/desk'
 import { language, t, w } from '../src/i18n'
 import { label } from '../src/protocol'
 import { Shell } from '../src/Shell'
-import { mac, machines, openDesk } from './render'
+import { inboxRow, mac, machines, openDesk, primary } from './render'
 
 afterEach(cleanup)
 const cmd = z.object({ actionId: z.uuidv4(), input: z.unknown() })
@@ -24,7 +24,7 @@ test('the menu counts what waits on the person and says it in the item’s name'
   // The fixture's first window asks one question.
   const name = w('inbox') + ', ' + w('inboxCount', { count: '1' })
   const inbox = screen.getByRole('button', { name })
-  expect(inbox.querySelector('.navCount')?.textContent).toBe('1')
+  expect(inbox.querySelector('.sidebar-review-count')?.textContent).toBe('1')
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('sidebar.workspacesHeader') + ' · ' + label(mac))
   expect(document.title).toBe([t('sidebar.workspacesHeader'), label(mac), 'Mighty Code', w('web')].join(' · '))
   fireEvent.click(inbox)
@@ -35,7 +35,7 @@ test('the admin button keeps its name when its label hides', () => {
   const desk = new Desk(async () => {
     throw new Error('no computer')
   })
-  render(<Shell desk={desk} computers={machines} start={null} content={content} manage={() => null} />)
+  render(<Shell desk={desk} computers={machines} start={null} content={content} sidebar={sidebar} manage={() => null} />)
   const button = screen.getByRole('button', { name: w('manage') })
   expect(button.getAttribute('title')).toBe(w('manage'))
 })
@@ -50,7 +50,7 @@ test('opening an inbox request moves focus into it, and Back returns focus to it
     throw Error('unexpected read ' + path)
   })
   await user.click(screen.getByText(w('inbox')))
-  const row = screen.getByText('Review').closest('button')!
+  const row = (await inboxRow('Review')).closest('button')!
   await user.click(row)
   expect(row.getAttribute('aria-current')).toBe('true')
   expect(document.activeElement?.getAttribute('role')).toBe('region')
@@ -70,7 +70,7 @@ test('sending keeps focus in the composer, which only reads until the computer a
   await user.click(screen.getByText('Review'))
   const field = await screen.findByRole<HTMLTextAreaElement>('textbox')
   await user.type(field, 'next step')
-  await user.click(screen.getByRole('button', { name: w('enqueue') }))
+  await user.click(primary())
   expect(field.readOnly).toBe(true)
   expect(field.disabled).toBe(false)
   expect(document.activeElement).toBe(field)
@@ -185,8 +185,8 @@ test('a bot’s confirmation takes focus, Escape returns it, and the next run us
   })
   await user.click(screen.getByText(t('phone.tabs.bots')))
   await user.click(await screen.findByText('@봄'))
-  expect(document.activeElement?.getAttribute('role')).toBe('region')
   const run = await screen.findByTestId('bot-home-run')
+  expect(document.activeElement?.getAttribute('role')).toBe('region')
   expect(screen.getByTestId('bot-home-job').textContent).toContain(onClock(at, 'Pacific/Kiritimati').slice(11, 16))
   expect(screen.getByText(new RegExp('Pacific/Kiritimati'))).toBeTruthy()
   await waitFor(() => expect(run.matches(':disabled')).toBe(false))
@@ -212,7 +212,7 @@ test('plan feedback counts characters and says why approving is off', async () =
     },
   )
   await user.click(screen.getByText(w('inbox')))
-  await user.click(screen.getByText('Review'))
+  await user.click(await inboxRow('Review'))
   const approve = await screen.findByText(t('plan.card.approveConfirm'))
   expect(screen.queryByText(w('planFeedbackHint', { revise: t('plan.card.revise') }))).toBeNull()
   await user.type(screen.getByLabelText(w('giveFeedback')), '두 단계로')

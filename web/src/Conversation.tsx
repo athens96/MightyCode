@@ -2,9 +2,9 @@ import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, us
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { flow, flowWords } from './flowData'
 import { date, language, t, w, type Word } from './i18n'
-import { Failure, label, pathId, type Session } from './protocol'
-import { detail, page, stopped, submitted, type Detail, type PaneSettings, type Page } from './sessions'
-import { Back, Loading, Status, Text, literal, bytes, useDraft, useRead, useTask, type Screen } from './ui'
+import { pathId, type Session } from './protocol'
+import { detail, page, type Detail, type Page } from './sessions'
+import { Back, Loading, Status, Text, literal, useRead, useTask, type Screen } from './ui'
 
 // The desktop's Mighty view, loaded the first time a flow is shown.
 const loadFlow = () => import('./Flow')
@@ -101,75 +101,8 @@ export function Conversation({ screen, session, source, back }: Props) {
       ) : (
         <Loading error={read.error ?? (read.data ? 'protocol' : undefined)} retry={read.retry} />
       )}
-      {data?.settings && <Settings screen={screen} path={path} settings={data.settings} session={data.session} />}
-      <Composer screen={screen} session={data?.session} path={path} />
+      <Composer screen={screen} data={data} path={path} />
     </article>
-  )
-}
-
-/**
- * MC-506: the pane's model and permission mode, for a browser the computer lets change them. The computer sends every mode but full
- * access; a pane already in full access shows it, and only the desktop can change it from there.
- */
-function Settings({ screen, path, settings, session }: { screen: Screen; path: string; settings: PaneSettings; session: Session }) {
-  const task = useTask()
-  const { view, desk } = screen
-  if (!view.info.access.settings || !view.info.access.execute) return null
-  const running = session.status === 'running'
-  // A pane in full access stays the desktop's to change, whatever an older host says about `editable`.
-  const fullAccess = settings.permissionMode === 'fullAccess'
-  // A 409 means the pane started working (or changed on the desktop) before this view caught up: say so, not "gone".
-  const [busyPane, setBusyPane] = useState(false)
-  const locked = task.busy || running || fullAccess || !settings.editable
-  const change = (input: { model: string } | { permissionMode: string }) =>
-    void task.run(async () => {
-      setBusyPane(false)
-      try {
-        await desk.command(view, path + '/settings', input)
-      } catch (error) {
-        if (!(error instanceof Failure && error.status === 409)) throw error
-        setBusyPane(true)
-        return
-      }
-      return 'settingsChanged'
-    })
-  const choices = (list: PaneSettings['options']['models'], current: string) => (
-    <>
-      {!list.some((option) => option.id === current) && (
-        <option value={current} disabled>
-          {current === 'fullAccess' ? w('fullAccessDesktop') : current}
-        </option>
-      )}
-      {list.map((option) => (
-        <option key={option.id} value={option.id}>
-          {option.label}
-        </option>
-      ))}
-    </>
-  )
-  return (
-    <section className="pane-settings strip" aria-label={w('paneSettings')}>
-      <label>
-        <small>{w('model')}</small>
-        <select value={settings.model} disabled={locked} onChange={(e) => change({ model: e.target.value })}>
-          {choices(settings.options.models, settings.model)}
-        </select>
-      </label>
-      <label>
-        <small>{w('permission')}</small>
-        <select
-          value={settings.permissionMode}
-          disabled={locked}
-          onChange={(e) => change({ permissionMode: e.target.value })}
-        >
-          {choices(settings.options.permissionModes, settings.permissionMode)}
-        </select>
-      </label>
-      {!fullAccess && (running || !settings.editable || busyPane) && (
-        <small role={busyPane ? 'alert' : undefined}>{w('settingsWhileRunning')}</small>
-      )}
-      {task.notice}
-    </section>
   )
 }
 
@@ -343,141 +276,45 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
             ))}
           </details>
         )}
-        {data.queued.length > 0 && (
-          <details open className="files">
-            <summary>
-              {w('queued')} · {data.queued.length}
-            </summary>
-            <ol>
-              {data.queued.map((item) => (
-                <li key={item.id}>
-                  <Text>{item.text}</Text>
-                </li>
-              ))}
-            </ol>
-          </details>
-        )}
       </div>
     </>
   )
 }
 
-function Composer({ screen, session, path }: { screen: Screen; session?: Session; path: string }) {
-  const draft = useDraft(screen, path + '/submit')
-  const { text } = draft
-  const [confirm, setConfirm] = useState(false)
-  const stopButton = useRef<HTMLButtonElement>(null)
-  const field = useRef<HTMLTextAreaElement>(null)
-  const restoreStopFocus = useRef(false)
-  const task = useTask()
-  const { view, desk } = screen
-  const running = session?.status === 'running'
-  const large = bytes(text) > 32768
-  const allowed = view.info.access.execute
+type Box = typeof import('./DeskComposer').DeskComposer
+// The desktop's input box, its looks and its words come in files of their own, once for the page.
+let box: Box | undefined
+const loadBox = async () => {
+  const [file] = await Promise.all([import('./DeskComposer'), import('./deskWords').then((words) => words.loadDeskWords())])
+  return (box = file.DeskComposer)
+}
+
+/** The input box. When its file cannot be fetched the page and the draft (kept on the desk) stay, and it can be asked for again. */
+function Composer({ screen, data, path }: { screen: Screen; data?: Detail; path: string }) {
+  const [Loaded, show] = useState<Box | undefined>(() => box)
+  const [failed, setFailed] = useState(false)
+  const [attempt, retry] = useState(0)
   useEffect(() => {
-    if (!running) setConfirm(false)
-  }, [running])
-  function cancelStop() {
-    restoreStopFocus.current = true
-    setConfirm(false)
-  }
-  useLayoutEffect(() => {
-    if (restoreStopFocus.current) {
-      restoreStopFocus.current = false
-      stopButton.current?.focus()
-    }
-  }, [confirm])
-  // Keep the draft and submission lock in this window while a failed read is retried or the computer reconnects.
-  if (!session) return null
-  if (!allowed)
-    return (
-      <footer className="strip">
-        <small>{w('lockedHelp')}</small>
-      </footer>
+    if (Loaded) return
+    let live = true
+    setFailed(false)
+    loadBox().then(
+      (file) => live && show(() => file),
+      () => live && setFailed(true),
     )
+    return () => {
+      live = false
+    }
+  }, [Loaded, attempt])
+  // Without the pane's own reply (a failed read) the box is away and nothing is sent; a request under way still ends here.
+  const last = useRef(data)
+  if (data) last.current = data
+  if (Loaded && last.current) return <Loaded screen={screen} data={last.current} path={path} shown={!!data} />
+  if (!failed || !data) return null
   return (
-    <form
-      className="composer stack"
-      onKeyDown={(event) => {
-        if (confirm && event.key === 'Escape' && !event.nativeEvent.isComposing) {
-          event.preventDefault()
-          cancelStop()
-        }
-      }}
-      onSubmit={(e) => {
-        e.preventDefault()
-        if (!text.trim() || large || confirm || draft.waiting) return
-        // Send is disabled while sending; focus waits in the text, which only reads until the computer answers (MC-515).
-        field.current?.focus()
-        void task.run(async () => {
-          const reply = await draft.send(() => desk.command(view, path + '/submit', { text }))
-          if (reply === undefined) return
-          const result = submitted.parse(reply)
-          draft.edit('')
-          return result.accepted === 'queued' ? 'taskQueued' : 'taskAccepted'
-        })
-      }}
-    >
-      <textarea
-        ref={field}
-        value={text}
-        readOnly={task.busy || draft.waiting}
-        aria-busy={task.busy || undefined}
-        aria-label={w('yourTask')}
-        placeholder={w('yourTask')}
-        rows={2}
-        onChange={(e) => {
-          task.clear()
-          draft.edit(e.target.value)
-        }}
-      />
-      {large && <small role="alert">{w('tooLong')}</small>}
-      {task.notice}
-      {draft.notice}
-      <div className="row spread">
-        <small>{label(view.host)}</small>
-        {confirm && running ? (
-          <div key="stop-confirmation" className="actions" role="group" aria-label={w('stopHelp')}>
-            <strong>{w('stopHelp')}</strong>
-            <button type="button" autoFocus disabled={task.busy} onClick={cancelStop}>
-              {w('cancel')}
-            </button>
-            <button
-              type="button"
-              className="danger"
-              disabled={task.busy}
-              onClick={() =>
-                void task.run(async () => {
-                  setConfirm(false)
-                  if (!stopped.parse(await desk.command(view, path + '/stop', {})).stopped) throw new Failure('gone')
-                  return 'taskStopped'
-                })
-              }
-            >
-              {w('confirm')}
-            </button>
-          </div>
-        ) : (
-          <div className="actions">
-            {running && (
-              <button
-                ref={stopButton}
-                type="button"
-                className="danger"
-                disabled={task.busy}
-                onClick={() => setConfirm(true)}
-              >
-                <Icon name="square" size={13} />
-                {w('stop')}
-              </button>
-            )}
-            <button className="primary" type="submit" disabled={task.busy || draft.waiting || !text.trim() || large}>
-              <Icon name={running ? 'list-plus' : 'arrow-up'} size={17} />
-              {w(running ? 'enqueue' : 'send')}
-            </button>
-          </div>
-        )}
-      </div>
-    </form>
+    <footer className="row strip">
+      <small role="alert">{w('screenUnavailable')}</small>
+      <button onClick={() => retry((n) => n + 1)}>{w('tryAgain')}</button>
+    </footer>
   )
 }

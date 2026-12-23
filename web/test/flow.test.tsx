@@ -12,7 +12,7 @@ import { loadSize, saveSize } from '../src/flowStubs/panelSize'
 import { t, w } from '../src/i18n'
 import { flowReply, titles } from './flowFixture'
 import { roomForDiagram } from './flowSetup'
-import { openDesk } from './render'
+import { deskWords, openDesk } from './render'
 
 beforeAll(() => roomForDiagram())
 afterEach(() => {
@@ -162,7 +162,7 @@ test('a computer with the flow shows it first, and the switch keeps the composer
   expect(within(views).getByText(w('flowView')).closest('button')?.getAttribute('aria-pressed')).toBe('true')
   await screen.findByTestId('mighty-diagram')
   expect(screen.getByText(t('flowTrimmed', { count: '2' }))).toBeTruthy()
-  expect(screen.getByRole('textbox', { name: w('yourTask') })).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: deskWords('composer.input.name') })).toBeTruthy()
   expect(screen.queryByText('bubble text')).toBeNull()
   await user.type(screen.getByRole('textbox'), 'keep this')
   await user.click(within(views).getByText(w('chatView')))
@@ -192,7 +192,7 @@ test('a pane the computer has no flow for keeps the conversation without the swi
   await user.click(screen.getByText(session.title))
   expect(await screen.findByText('bubble text')).toBeTruthy()
   expect(screen.queryByRole('group', { name: w('viewSwitch') })).toBeNull()
-  expect(screen.getByRole('textbox', { name: w('yourTask') })).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: deskWords('composer.input.name') })).toBeTruthy()
 })
 
 test('an older computer keeps the conversation and is never asked for the flow', async () => {

@@ -10,10 +10,9 @@ import { deskWords as t } from './deskWords'
 import { language, w } from './i18n'
 import { draft, loop, type Draft } from './loopData'
 import { Failure, label } from './protocol'
-import { useTask, type Screen } from './ui'
+import { useTask, type Screen, type Seed } from './ui'
 
 const goalLimit = 20_000
-export type Seed = { workspaceId?: string; goal?: string }
 type Sheet = { screen: Screen; services: AppServices; close: () => void }
 
 export function LoopCreate({ screen, services, seed, close }: Sheet & { seed: Seed }) {

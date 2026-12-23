@@ -9,6 +9,7 @@ const withWords = async <T,>(file: Promise<T>) =>
   (await Promise.all([file, import('./deskWords').then((words) => words.loadDeskWords())]))[0]
 const Loops = lazy(() => withWords(import('./Loops')).then((file) => ({ default: file.Loops })))
 const Bots = lazy(() => withWords(import('./Bots')).then((file) => ({ default: file.Bots })))
+const DeskSidebar = lazy(() => withWords(import('./DeskSidebar')).then((file) => ({ default: file.DeskSidebar })))
 
 /** A section whose file cannot be fetched (an update replaced it, or the network dropped) or that fails; the menu stays. */
 class Section extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -25,6 +26,12 @@ class Section extends Component<{ children: ReactNode }, { failed: boolean }> {
     )
   }
 }
+
+export const sidebar = (screen: Screen) => (
+  <Section>
+    <DeskSidebar screen={screen} />
+  </Section>
+)
 
 export function content(screen: Screen) {
   switch (screen.route.section) {

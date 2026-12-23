@@ -58,14 +58,16 @@ export class Desk {
   // Every form on screen for a draft redraws when it changes, even when a form the user left changed it.
   readonly draftWatchers = new Set<() => void>()
   readonly routes = new Map<string, Route>()
-  // Which left columns are folded, for every computer in this tab (MC-504). Not in web storage.
-  readonly folded = { menu: false, list: false }
+  // Whether the sidebar is folded, for every computer in this tab (MC-504), and the workspaces closed in it. Not in web storage.
+  readonly folded = { sidebar: false }
+  readonly closed = new Map<string, ReadonlySet<string>>()
   constructor(private connect: Connect) {}
   forget = () => {
     this.receipts.clear()
     this.drafts.clear()
     for (const notify of this.draftWatchers) notify()
     this.routes.clear()
+    this.closed.clear()
   }
 
   snapshot = () => this.view

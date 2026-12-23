@@ -556,6 +556,21 @@ pub struct RemoteServer {
     pub ssh: bool,
 }
 
+fn pane_meta(locale: &Locale, kind: &str, provider: Option<&str>, detail: &str) -> String {
+    match provider {
+        None => kind_words(locale, kind),
+        Some(_) if detail.is_empty() => String::new(),
+        Some(_) => format!("· {detail}"),
+    }
+}
+
+/// MC-524: [`PaneInfo::meta`] as a browser may read it: the same line without the failed tool's name or the error's own text, which
+/// stay on this computer.
+pub fn browser_pane_meta(locale: &Locale, s: &RunSession, attention: Attention, now: DateTimeOffset) -> String {
+    let card = Card { activity_is_error: false, last_activity: None, tool: None, ..make_card(s, attention) };
+    pane_meta(locale, s.kind(), sidebar_provider(s), &sidebar_detail(locale, &card, now))
+}
+
 /// C# `MainWindow.WebPaneInfo`.
 pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: DateTimeOffset) -> PaneInfo {
     let shown = display_status(s.status(), attention.total());
@@ -584,11 +599,7 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
         settled: matches!(tone, Tone::Done | Tone::Stop | Tone::Idle),
         agent: provider.map(str::to_string),
         agent_label: provider.map(|p| provider_label(p).to_string()),
-        meta: match provider {
-            None => kind_words(locale, s.kind()),
-            Some(_) if detail.is_empty() => String::new(),
-            Some(_) => format!("· {detail}"),
-        },
+        meta: pane_meta(locale, s.kind(), provider, &detail),
         wait: wait_text(locale, attention),
         tab_mark: is_counted(s.kind()) && tone != Tone::Idle,
         waiting: attention.total(),
@@ -714,7 +725,7 @@ pub enum ChildState {
 }
 
 impl ChildState {
-    fn word_key(self) -> &'static str {
+    pub fn word_key(self) -> &'static str {
         match self {
             ChildState::Creating => "delegation.child.state.creating",
             ChildState::Running => "delegation.child.state.running",
@@ -730,7 +741,7 @@ impl ChildState {
     }
 
     /// `DelegationSidebar.Tone`.
-    fn tone(self) -> Tone {
+    pub fn tone(self) -> Tone {
         match self {
             ChildState::Creating | ChildState::Running => Tone::Run,
             ChildState::Waiting => Tone::Wait,

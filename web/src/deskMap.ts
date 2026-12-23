@@ -1,24 +1,140 @@
 // A computer's reply in the shapes the desktop's own loop and bot screens read (MC-522). What an app does not send stays out of the
 // record, so its screen leaves that part out; nothing is guessed. Every text passes `visible` first.
+import type { MenuRow, Pills } from '../../native/windows/web/src/composer/menus'
+import type { ComposerState } from '../../native/windows/web/src/composer/types'
 import type { LoopRecord } from '../../native/windows/web/src/loops/types'
 import type { LoopRound, LoopRoundsAnswer } from '../../native/windows/web/src/loops/rounds'
 import type { BotHomeModel } from '../../native/windows/web/src/shell/botHomeRules'
 import type { BotReport } from '../../native/windows/web/src/shell/reportRules'
-import type { PaneInfo, SidebarBot, Tone } from '../../native/windows/web/src/shell/types'
-import type { AppSnapshot } from '../../native/windows/web/src/store/models'
+import type { Counts, PaneInfo, ShellModel, SidebarBot, SidebarItem, SidebarWorkspace, Tone } from '../../native/windows/web/src/shell/types'
+import type { AppSnapshot, RunSession } from '../../native/windows/web/src/store/models'
 import type { Bot, Bots, Report } from './botData'
 import { visible } from './deskPage'
+import { date, w } from './i18n'
 import type { Loop, Rounds } from './loopData'
 import type { Session, State } from './protocol'
+import type { Detail, PaneSettings } from './sessions'
+import { needsYou } from './ui'
 
+/** What the page around the desktop's screens knows: the pane and workspace shown, and the colours drawn. */
+export interface Shown {
+  paneId?: string
+  workspaceId?: string
+  theme?: 'light' | 'dark'
+  bots?: boolean
+}
 /** The panes and workspaces this browser sees, as much of the desktop's snapshot as the screens read. */
-export function snapshotOf(data: State): AppSnapshot {
+export function snapshotOf(data: State, shown: Shown = { workspaceId: data.workspaces[0]?.id }): AppSnapshot {
   return {
     version: 1,
     workspaces: data.workspaces.map((item) => ({ id: item.id, name: visible(item.name), path: '', createdAt: '' })),
     sessions: data.sessions.map((item) => ({ id: item.id, workspaceId: item.workspaceId, title: visible(item.title), provider: item.provider, status: item.status })),
-    activeWorkspaceId: data.workspaces[0]?.id,
+    activeWorkspaceId: shown.workspaceId,
+    activeSessionId: shown.paneId,
+    theme: shown.theme,
+    botsEnabled: shown.bots,
   } as unknown as AppSnapshot
+}
+
+const settledTone = { completed: 'done', error: 'err', stopped: 'stop', idle: 'idle', running: 'run' } as const
+const toneOf = (session: Session): Tone => (needsYou(session) ? 'wait' : settledTone[session.status])
+
+/** One pane as the desktop's sidebar row reads it. An app from before MC-524 sends no row: its state, agent and last change are said. */
+export function paneInfo(item: Session, sessions: readonly Session[]): PaneInfo {
+  const session = visible(item)
+  const { row } = session
+  const source = row?.forkedFrom && sessions.find((other) => other.id === row.forkedFrom)
+  return {
+    id: item.id,
+    workspaceId: item.workspaceId,
+    title: session.title || session.provider,
+    help: '',
+    kind: 'claude',
+    provider: session.provider,
+    beta: row?.beta ?? false,
+    tone: row?.tone ?? toneOf(item),
+    word: '',
+    settled: row?.settled ?? !['wait', 'run', 'err'].includes(toneOf(item)),
+    agent: row?.agent ?? session.provider,
+    agentLabel: row?.agentLabel ?? session.provider,
+    meta: row?.meta ?? '· ' + date(session.updatedAt),
+    wait: row?.wait ?? (!row && needsYou(item) ? w('waiting') : undefined),
+    tabMark: false,
+    waiting: 0,
+    dashMeta: '',
+    activityError: false,
+    worktree: row?.worktree,
+    bot: row?.bot,
+    ...(source ? { forkedFrom: { paneId: source.id, title: visible(source.title) } } : {}),
+  }
+}
+
+/** A workspace's marks, counted as the desktop counts them (shell.rs `badges`). */
+export function countsOf(sessions: readonly Session[]): Counts {
+  const counts: Counts = { questions: 0, permissions: 0, errors: 0, running: 0, done: 0, stopped: 0, idle: 0 }
+  const names = { err: 'errors', run: 'running', done: 'done', stop: 'stopped', idle: 'idle' } as const
+  for (const session of sessions) {
+    counts.questions += session.pendingQuestions
+    counts.permissions += session.pendingPermissions
+    const tone = session.row?.tone ?? toneOf(session)
+    if (tone !== 'wait') counts[names[tone]]++
+  }
+  return counts
+}
+
+/** The panes under each workspace in the app's order: a delegated child stands under its parent, whichever workspace it works in. */
+export function sidebarWorkspaces(data: State, closed: ReadonlySet<string>): SidebarWorkspace[] {
+  const ids = new Set(data.sessions.map((item) => item.id))
+  const top = new Map<string, Session[]>(data.workspaces.map((item) => [item.id, []]))
+  const under = new Map<string, Session[]>()
+  const own = new Map<string, Session[]>(data.workspaces.map((item) => [item.id, []]))
+  for (const session of data.sessions) {
+    own.get(session.workspaceId)?.push(session)
+    const parent = session.row?.child?.parent
+    if (parent && parent !== session.id && ids.has(parent)) under.set(parent, [...(under.get(parent) ?? []), session])
+    else top.get(session.workspaceId)?.push(session)
+  }
+  const place = (session: Session, depth: number, seen: ReadonlySet<string>): SidebarItem[] => {
+    if (seen.has(session.id)) return []
+    const child = visible(session.row?.child)
+    const next = new Set(seen).add(session.id)
+    return [
+      { type: 'pane', id: session.id, depth, ...(depth && child ? { stateWord: child.word, stateTone: child.tone } : {}) },
+      ...(under.get(session.id) ?? []).flatMap((item) => place(item, 1, next)),
+    ]
+  }
+  return data.workspaces.map((item) => {
+    const expanded = !closed.has(item.id)
+    return {
+      id: item.id,
+      name: visible(item.name),
+      path: '',
+      local: true,
+      counts: countsOf(own.get(item.id) ?? []),
+      expanded,
+      items: expanded ? (top.get(item.id) ?? []).flatMap((session) => place(session, 0, new Set())) : undefined,
+    }
+  })
+}
+
+/** The desktop's frame, as much of it as its sidebar reads. */
+export function shellOf(data: State, bots: Bots | undefined, closed: ReadonlySet<string>, version = ''): ShellModel {
+  const rows = bots ? botRows(bots, data.sessions) : { bots: [], panes: [] }
+  const states = new Map(rows.panes.map((item) => [item.id, item]))
+  const known = new Set(data.sessions.map((item) => item.id))
+  const panes = data.sessions.map((item) => {
+    const info = paneInfo(item, data.sessions)
+    const bot = states.get(item.id)
+    return bot ? { ...info, tone: bot.tone, attention: bot.attention, activity: bot.activity } : info
+  })
+  return {
+    version,
+    panes: [...panes, ...rows.panes.filter((item) => !known.has(item.id))],
+    entry: countsOf(data.sessions),
+    workspaces: sidebarWorkspaces(data, closed),
+    bots: rows.bots,
+    automationPaused: bots?.paused ?? false,
+  } as unknown as ShellModel
 }
 
 const ended = ['passed', 'failed', 'stopped']
@@ -184,4 +300,127 @@ export function botReports(answer: Bots, id: string): BotReport[] {
 function reportCard(report: Report, zone: string): BotReport {
   const { runId, repeat, read, run: _, ...rest } = visible(report)
   return { ...rest, at: onClock(report.at, zone), read: read ?? true, repeat: repeat ?? 1, run: runId }
+}
+
+/** What the page knows of the pane's words besides the computer's reply: the draft, and whether it may change or go. */
+export interface Writing {
+  text: string
+  /** The draft may go: it is not too long, and no earlier send waits for its answer. */
+  free: boolean
+  stopping: boolean
+}
+/**
+ * The desktop's input box state (mighty-composer composer.rs `composer_state`) from what a pane's reply says. The page has no
+ * runtime, attachments or worktree to say anything of. `undefined` settings and values (an app from before MC-524) leave the pills out.
+ */
+export function composerState(data: Detail, { text, free, stopping }: Writing): ComposerState {
+  const busy = data.session.status === 'running'
+  const written = text.trim().length > 0
+  const primary = !busy ? 'send' : written ? 'queue' : 'stop'
+  return {
+    paneId: data.session.id,
+    kind: 'claude',
+    busy,
+    starting: false,
+    stopping,
+    canSend: !busy && written && free,
+    checkingModels: false,
+    attachmentsLoading: false,
+    placeholderKey: busy ? 'composer.placeholder.busyQueue' : 'composer.placeholder.idle',
+    blocked: null,
+    install: false,
+    hold: null,
+    primary,
+    primaryEnabled: primary === 'stop' ? !stopping : written && free,
+    worktree: false,
+    worktreeEnabled: false,
+    queue: {
+      held: [],
+      items: data.queued.map((item) => ({ id: item.id, text: visible(item.text), attachments: [], runNow: null })),
+      waitsOnBackground: null,
+      // The rows are the computer's: they are read here, not changed.
+      remote: { actions: false },
+    },
+    attachments: [],
+    attachmentError: null,
+    attachmentsAllowed: false,
+    pills: composerPills(data),
+    header: { word: '', tone: '', timed: false, rest: '', help: '' },
+    worktreeAgents: [],
+  }
+}
+
+/** The toolbar's values: the app's own words for them, or on an older app the names of the choices it lets this browser make. */
+function composerPills({ composer, settings, session }: Detail): Pills | null {
+  if (!composer && !settings) return null
+  const named = (list: { id: string; label: string }[], id: string) => list.find((option) => option.id === id)?.label ?? id
+  const shown = visible(composer) ?? {
+    model: visible(named(settings!.options.models, settings!.model)),
+    permission: visible(named(settings!.options.permissionModes, settings!.permissionMode)),
+    unlocked: settings!.permissionMode === 'fullAccess',
+    showsEffort: false,
+    effort: '',
+    showsFast: false,
+    fast: false,
+  }
+  const locked = lockedSettings(settings, session)
+  return {
+    ...shown,
+    provider: session.provider,
+    modelTip: [shown.model, locked].filter(Boolean).join('\n'),
+    permissionHelp: [shown.permission, locked].filter(Boolean).join('\n'),
+    // Effort and Fast are read here, never changed.
+    effortEnabled: false,
+    effortTip: shown.effort,
+    fastEnabled: false,
+    moreOn: false,
+    contextPercent: shown.contextPercent ?? null,
+    resuming: false,
+  }
+}
+
+/** Why the pane's model and permission mode cannot change now, for a browser the computer lets change them. */
+export function lockedSettings(settings: Detail['settings'], session: Session): string | undefined {
+  if (!settings) return undefined
+  // A pane in full access stays the desktop's to change, whatever an older host says about `editable`.
+  if (settings.permissionMode === 'fullAccess') return w('fullAccessDesktop')
+  return session.status === 'running' || !settings.editable ? w('settingsWhileRunning') : undefined
+}
+
+export type SettingChange = { model: string } | { permissionMode: string }
+type Asked = { row: MenuRow; ask?: SettingChange }
+/**
+ * A pill's menu, and what each of its rows asks for. The narrow toolbar has one menu (`options`): the thinking effort, read only,
+ * and the permission modes. Rows are off where this browser may not change them, or not now.
+ */
+export function settingRows(data: Detail, menu: string, mayChange: boolean, effort: string): { rows: MenuRow[]; asks: (SettingChange | undefined)[] } {
+  const { settings, composer, session } = data
+  const locked = lockedSettings(settings, session)
+  const model = menu === 'model'
+  const shown = visible(composer)
+  const current = model ? settings?.model : settings?.permissionMode
+  const list = (model ? settings?.options.models : settings?.options.permissionModes) ?? []
+  const asked: Asked[] = []
+  const read = (text: string) => asked.push({ row: { kind: 'choice', text, enabled: false, checked: true } })
+  if (!model && shown?.showsEffort) {
+    asked.push({ row: { kind: 'header', text: effort } })
+    read(shown.effort)
+  }
+  asked.push({ row: { kind: 'header', text: w(model ? 'model' : 'permission') } })
+  // A mode this browser cannot choose is still the one in effect.
+  if (!list.some((option) => option.id === current)) read((model ? shown?.model : shown?.permission) ?? visible(current ?? ''))
+  for (const { id, label } of list) {
+    const checked = id === current
+    const ask = checked ? undefined : model ? { model: id } : { permissionMode: id }
+    asked.push({ row: { kind: 'choice', text: visible(label), enabled: mayChange && !locked, checked }, ask })
+  }
+  if (locked) asked.push({ row: { kind: 'note', text: locked } })
+  return { rows: asked.map((item) => item.row), asks: asked.map((item) => item.ask) }
+}
+
+/** The pane as the desktop's input box reads it: its first words, and the requests ↑ and ↓ walk through. */
+export function composerSession(data: Detail, draft: string): RunSession {
+  const { id, workspaceId, provider, status, title } = data.session
+  const asked = data.entries.filter((entry) => entry.kind === 'user').map((entry) => ({ id: entry.id, input: entry.text }))
+  return { id, workspaceId, provider, status, title: visible(title), kind: 'claude', draft, graphRuns: asked } as unknown as RunSession
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { useAccount } from './AccountPanel'
 import { administer, type Account } from './account'
 import { Admin } from './Admin'
-import { content } from './Dashboard'
+import { content, sidebar } from './Dashboard'
 import { Desk } from './desk'
 import { Shell } from './Shell'
 import { Failure, reason, type Computer, type Problem } from './protocol'
@@ -142,6 +142,7 @@ export function App() {
         </>
       }
       content={content}
+      sidebar={sidebar}
       manage={admin ? (close) => <Admin admin={admin} close={close} /> : undefined}
     />
   )

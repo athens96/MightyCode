@@ -237,6 +237,11 @@ pub trait PhoneDesk: Send + Sync {
     fn web_host_only(&self, _id: &str) -> bool {
         false
     }
+    /// MC-524: what the desktop's composer shows of the pane's model, permission mode, effort, Fast and context. Read only: the
+    /// router sends the browser only the fields it names.
+    fn web_pills(&self, _pane: &RunSession) -> Option<mighty_composer::composer::Pills> {
+        None
+    }
     /// Recent edits in this pane, relative to its own local checkout. No file content.
     fn web_changes(&self, _pane: &RunSession) -> Vec<String> {
         Vec::new()

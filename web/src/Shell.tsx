@@ -1,23 +1,23 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import logo from '../../native/windows/web/src/assets/app-icon.png'
 import { date, t, w } from './i18n'
 import { label, type Computer } from './protocol'
-import { choose, subscribe, theme, themes, type Theme } from './theme'
-import { ListFold, needsYou, type Route, type Screen } from './ui'
+import { useBots } from './botData'
+import { useLoops } from './loopData'
+import { chosen, type Route, type Screen } from './ui'
 import type { Connected, Desk } from './desk'
 import { pageUpdates, startScreen } from './update'
 
 declare const __WEB_BUILD__: string
 declare const __WEB_VERSION__: string
 // Language files load after this module. Read the titles when the connected view renders.
-export const sections = {
-  workspaces: { title: () => t('sidebar.workspacesHeader'), icon: 'folder' },
-  bots: { title: () => t('phone.tabs.bots'), icon: 'bot' },
-  loops: { title: () => t('loop.ui.tab'), icon: 'refresh-cw' },
-  inbox: { title: () => w('inbox'), icon: 'bell' },
-} as const
-export type Section = keyof typeof sections
+const sections = {
+  workspaces: () => t('sidebar.workspacesHeader'),
+  bots: () => t('phone.tabs.bots'),
+  loops: () => t('loop.ui.tab'),
+  inbox: () => w('inbox'),
+}
 /** The page's name in the tab and history, after the screen's own (MC-515). */
 const pageName = () => 'Mighty Code · ' + w('web')
 interface Props {
@@ -25,14 +25,16 @@ interface Props {
   computers: Computer[]
   start: ReactNode
   content(screen: Screen): ReactNode
+  sidebar?(screen: Screen): ReactNode
   /** The administrator's screen (MC-509), given only to an administrator's account. */
   manage?: (close: () => void) => ReactNode
 }
 
-export function Shell({ desk, computers, start, content, manage }: Props) {
+export function Shell({ desk, computers, start, content, sidebar, manage }: Props) {
   useEffect(desk.watch, [desk])
   const view = useSyncExternalStore(desk.subscribe, desk.snapshot)
   const [managing, setManaging] = useState(false)
+  const [folded, fold] = useState(() => desk.folded.sidebar)
   const admin = !!manage
   useEffect(() => {
     if (!admin) setManaging(false)
@@ -58,6 +60,18 @@ export function Shell({ desk, computers, start, content, manage }: Props) {
   return (
     <>
       <header className="top">
+        {view.kind === 'online' && !managing && (
+          <button
+            className="plain iconBtn fold"
+            aria-expanded={!folded}
+            aria-controls="sidebar"
+            aria-label={w(folded ? 'expandMenu' : 'collapseMenu')}
+            title={w(folded ? 'expandMenu' : 'collapseMenu')}
+            onClick={() => fold((desk.folded.sidebar = !folded))}
+          >
+            <Icon name="panel-left" size={18} />
+          </button>
+        )}
         <button
           className="brand plain"
           onClick={() => {
@@ -183,7 +197,7 @@ export function Shell({ desk, computers, start, content, manage }: Props) {
           </section>
         </main>
       ) : view.kind === 'online' ? (
-        <WorkspaceFrame key={view.epoch} view={view} desk={desk} content={content} />
+        <WorkspaceFrame key={view.epoch} view={view} desk={desk} content={content} sidebar={sidebar} folded={folded} />
       ) : (
         <main className="empty">
           <Icon name={view.kind === 'error' ? 'monitor-x' : 'hourglass'} size={35} />
@@ -219,7 +233,7 @@ export function Shell({ desk, computers, start, content, manage }: Props) {
   )
 }
 
-function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'> & { view: Connected }) {
+function WorkspaceFrame({ view, desk, content, sidebar, folded }: Pick<Props, 'desk' | 'content' | 'sidebar'> & { view: Connected; folded: boolean }) {
   // A reconnect to the same computer returns to the screen it left, where useDraft keeps the text.
   const serverId = view.host.serverId
   const [route, show] = useState<Route>(() => desk.routes.get(serverId) ?? { section: 'workspaces' })
@@ -230,108 +244,56 @@ function WorkspaceFrame({ view, desk, content }: Pick<Props, 'desk' | 'content'>
     },
     [desk, serverId],
   )
+  // The sidebar counts the bots and loops on every screen, so the frame reads them once for all of them.
+  const read: Screen = { view, desk, route, go }
+  const bots = useBots(read)
+  const loops = useLoops(read)
+  const screen = { ...read, bots, loops }
   const { section } = route
-  // The menu and the list fold apart from each other; a folded menu keeps its icons (MC-504).
-  const [menu, toggleMenu] = useFold(desk, 'menu')
-  const [list, toggleList] = useFold(desk, 'list')
-  const fold = useMemo(() => ({ folded: list, toggle: toggleList }), [list, toggleList])
-  const menuName = w(menu ? 'expandMenu' : 'collapseMenu')
-  // MC-515: what waits on a person, shown on the menu so it is seen from every screen.
-  const waiting = view.data.sessions.reduce((sum, s) => sum + needsYou(s), 0)
   const hostName = label(view.host)
   useEffect(() => {
-    document.title = [sections[section].title(), hostName, pageName()].join(' · ')
+    document.title = [sections[section](), hostName, pageName()].join(' · ')
   }, [section, hostName])
+  const side = useRef<HTMLElement>(null)
+  useRowFocus(route, side)
   return (
-    <main className={'frame' + (menu ? ' menu-folded' : '') + (list ? ' list-folded' : '')}>
-      <nav aria-label={w('nav')}>
-        <button
-          className="plain iconBtn fold"
-          aria-expanded={!menu}
-          aria-label={menuName}
-          title={menuName}
-          onClick={toggleMenu}
-        >
-          <Icon name="panel-left" size={18} />
-        </button>
-        {Object.entries(sections).map(([key, item]) => {
-          const count = key === 'inbox' ? waiting : 0
-          const title = item.title()
-          const name = count ? title + ', ' + w('inboxCount', { count: String(count) }) : title
-          return (
-            <button
-              key={key}
-              aria-current={key === section ? 'page' : undefined}
-              aria-label={menu || count ? name : undefined}
-              title={menu || count ? name : undefined}
-              className="plain"
-              onClick={() => {
-                if (key === 'workspaces' || key === 'bots' || key === 'loops' || key === 'inbox') go({ section: key })
-              }}
-            >
-              <Icon name={item.icon} size={18} />
-              <span className="label">{title}</span>
-              {count > 0 && (
-                <span className="navCount" aria-hidden="true">
-                  <span className="dot" />
-                  {count}
-                </span>
-              )}
-            </button>
-          )
-        })}
-        <div className="spacer" />
-        {!view.info.access.execute && !view.info.access.respond && <small>{w('viewOnly')}</small>}
-        <ThemeButton />
-        <button
-          className="plain"
-          onClick={() => void desk.refresh()}
-          aria-label={w('refresh')}
-          title={menu ? w('refresh') : undefined}
-        >
-          <Icon name="rotate-ccw" />
-          <span className="label">{w('refresh')}</span>
-        </button>
-      </nav>
+    <main className={'frame' + (folded ? ' folded' : '') + (chosen(route) ? ' active' : '')}>
+      <aside ref={side} id="sidebar" className="side" aria-label={w('nav')}>
+        {sidebar?.(screen)}
+      </aside>
       <div className="page">
-        <h1 className="sr-only">{sections[section].title() + ' · ' + hostName}</h1>
+        <h1 className="sr-only">{sections[section]() + ' · ' + hostName}</h1>
         <ReceiptList view={view} desk={desk} go={go} />
         <section key={section} className="screen">
-          <ListFold.Provider value={fold}>{content({ view, desk, route, go })}</ListFold.Provider>
+          {content(screen)}
         </section>
       </div>
     </main>
   )
 }
 
-const themeIcon = { system: 'monitor', light: 'sun', dark: 'moon' } as const
-const themeWord = { system: 'themeSystem', light: 'themeLight', dark: 'themeDark' } as const
-
-/** MC-506: the page's colours, in turn the system's, light and dark. */
-function ThemeButton() {
-  const current = useSyncExternalStore(subscribe, theme, theme)
-  const next: Theme = themes[(themes.indexOf(current) + 1) % themes.length]!
-  const name = w('theme') + ': ' + w(themeWord[current])
-  return (
-    <button
-      className="plain"
-      onClick={() => choose(next)}
-      aria-label={name}
-      title={name + ' → ' + w(themeWord[next])}
-    >
-      <Icon name={themeIcon[current]} />
-      <span className="label">{w(themeWord[current])}</span>
-    </button>
-  )
+/** The sidebar row a screen was opened from. */
+function rowOf(side: HTMLElement, from: Route): HTMLElement | undefined {
+  const find = (selector: string, ok: (row: HTMLElement) => boolean = () => true) => [...side.querySelectorAll<HTMLElement>(selector)].find(ok)
+  if (from.section === 'inbox') return find('[data-testid="sidebar-inbox"]')
+  if (from.section === 'loops') return find('[data-loop-id]', (row) => row.dataset.loopId === from.id)
+  if (from.section === 'bots') return find('[data-testid="sidebar-bot"]', (row) => row.dataset.sessionId === from.id)
+  return from.createIn
+    ? find('[data-testid="sidebar-add"]', (row) => row.closest<HTMLElement>('[data-workspace-id]')?.dataset.workspaceId === from.createIn)
+    : find('[data-testid="sidebar-pane"]', (row) => row.dataset.sessionId === from.sessionId)
 }
-
-function useFold(desk: Desk, column: keyof Desk['folded']) {
-  const [folded, show] = useState(() => desk.folded[column])
-  const toggle = useCallback(() => {
-    desk.folded[column] = !desk.folded[column]
-    show(desk.folded[column])
-  }, [desk, column])
-  return [folded, toggle] as const
+/** MC-515: Back returns focus to the row its screen came from, or to the search when that row is gone. A phone hid it meanwhile. */
+function useRowFocus(route: Route, side: RefObject<HTMLElement | null>) {
+  const from = useRef<Route>(undefined)
+  const key = chosen(route)
+  useLayoutEffect(() => {
+    const last = from.current
+    from.current = key ? route : undefined
+    if (key || !last || !side.current) return
+    const row = rowOf(side.current, last)
+    if (row && !(row as HTMLButtonElement).disabled) row.focus()
+    else side.current.querySelector<HTMLElement>('input[type="search"]')?.focus()
+  }, [key])
 }
 
 function ReceiptList({ desk, view, go }: Pick<Screen, 'view' | 'desk' | 'go'>) {

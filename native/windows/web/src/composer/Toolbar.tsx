@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePopover } from '../shell/popover';
 import { useServices } from '../app/context';
+import { useOffers } from '../app/offers';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { clearUnsupported, contextLabel, unsupportedSettings, type MenuName, type MenuRow, type Pills, type RunSettingsInfo, type RunSettingsValues, type SessionInfo } from './menus';
 import { usePageOverlay } from '../shell/overlay';
@@ -361,6 +362,7 @@ const EMPTY_WORKTREE_AGENTS: readonly WorktreeAgent[] = [];
 
 export const Toolbar = memo(function Toolbar({ paneId, pills, busy, showUsage, onUsageShown, resumed = false, worktreeAgents = EMPTY_WORKTREE_AGENTS, busySend = null }: { paneId: string; pills: Pills; busy: boolean; showUsage: boolean; onUsageShown: () => void; resumed?: boolean; worktreeAgents?: readonly WorktreeAgent[]; busySend?: string | null }) {
   const { bridge, t } = useServices();
+  const offers = useOffers();
   const [open, setOpen] = useState<Open>(null);
   const [narrow, setNarrow] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -402,33 +404,38 @@ export const Toolbar = memo(function Toolbar({ paneId, pills, busy, showUsage, o
 
   // M/ComposerControls.swift ComposerPill: a glyph, the words and a small chevron on a white capsule; the accent while it is on.
   const pill = (name: MenuName, label: ReactNode, title: string, enabled = true, on = false) => (
-    <button type="button" className={'composer-pill' + (on ? ' on' : '')} data-pill={name} title={title} aria-haspopup="menu" disabled={busy || !enabled} onClick={() => void openMenu(name)}>
+    <button type="button" className={'composer-pill' + (on ? ' on' : '')} data-pill={name} title={title} aria-haspopup="menu" disabled={busy || !enabled || offers.off('composerMenu', name)} onClick={() => void openMenu(name)}>
       {label}<Icon name="chevron-down" size={8} weight={3} className="pill-chevron" />
     </button>
   );
+  const contextTip = pills.contextPercent === null ? t('tooltip.composer.contextUnavailable') : t('tooltip.composer.contextRing', { percent: contextLabel(pills.contextPercent) });
   const glyph = (name: IconName) => <Icon name={name} size={13} weight={1.75} className="pill-glyph" />;
 
   return (
     <div ref={host} className="composer-pills">
-      {pill('model', <><span className="pill-glyph"><ProviderMark provider={pills.provider} size={12} /></span><span className="pill-text">{pills.model}</span></>, pills.modelTip)}
+      {offers.has('composerMenu', 'model') && pill('model', <><span className="pill-glyph"><ProviderMark provider={pills.provider} size={12} /></span><span className="pill-text">{pills.model}</span></>, pills.modelTip)}
       {!narrow && pills.showsEffort && pill('effort', <>{glyph('brain')}<span className="pill-text">{pills.effort}</span></>, pills.effortTip, pills.effortEnabled)}
-      {!narrow && pill('permission', <>{glyph(pills.unlocked ? 'lock-open' : 'shield-half')}<span className="pill-text">{pills.permission}</span></>, pills.permissionHelp, true, pills.unlocked)}
+      {!narrow && offers.has('composerMenu', 'permission') && pill('permission', <>{glyph(pills.unlocked ? 'lock-open' : 'shield-half')}<span className="pill-text">{pills.permission}</span></>, pills.permissionHelp, true, pills.unlocked)}
       {!narrow && pills.showsFast && (
         <button type="button" className={'composer-pill' + (pills.fast ? ' on' : '')} aria-pressed={pills.fast} title={t('composer.fast.tooltip')} disabled={busy || !pills.fastEnabled} onClick={() => void bridge.call('toggleFast', { paneId }).catch(fail)}>
           <Icon name="zap" size={13} weight={1.75} className="pill-glyph" fill={pills.fast} /><span className="pill-text">Fast</span>
         </button>
       )}
-      {narrow ? (
-        <button type="button" className={'composer-pill compact' + (pills.unlocked || pills.fast ? ' on' : '')} data-pill="options" aria-haspopup="menu" disabled={busy}
+      {narrow && offers.has('composerMenu', 'options') ? (
+        <button type="button" className={'composer-pill compact' + (pills.unlocked || pills.fast ? ' on' : '')} data-pill="options" aria-haspopup="menu" disabled={busy || offers.off('composerMenu', 'options')}
           title={t('composer.effort.label') + ' · ' + t('composer.label.permission') + ' · ' + t('settings.run.title')} onClick={() => void openMenu('options')}><Icon name="sliders-horizontal" size={13} weight={1.75} /></button>
-      ) : (
+      ) : offers.has('runSettings') && (
         <button type="button" className={'composer-pill compact' + (pills.moreOn ? ' on' : '')} data-pill="more" aria-label={t('composer.more')} title={t('tooltip.composer.more')} onClick={() => void openRunSettings()} onContextMenu={(event) => { event.preventDefault(); void openMenu('actions'); }}><Icon name="ellipsis" size={14} weight={2.4} /></button>
       )}
       <span className="composer-pills-end">
         {resumed && <span className="composer-resume" title={t('composer.resume.help')} aria-label={t('composer.resume.name')}><Icon name="split" size={13} weight={1.75} /></span>}
-        <button type="button" className="context-ring" data-testid="context-ring" aria-label={t('composer.sessionInfo.title') + ' · ' + contextLabel(pills.contextPercent)} title={pills.contextPercent === null ? t('tooltip.composer.contextUnavailable') : t('tooltip.composer.contextRing', { percent: contextLabel(pills.contextPercent) })} data-high={pills.contextPercent !== null && pills.contextPercent >= 95 ? '' : undefined} onClick={() => void openSessionInfo()}>
-          <ContextRing percent={pills.contextPercent} size={24} />
-        </button>
+        {offers.has('sessionInfo') ? (
+          <button type="button" className="context-ring" data-testid="context-ring" aria-label={t('composer.sessionInfo.title') + ' · ' + contextLabel(pills.contextPercent)} title={contextTip} data-high={pills.contextPercent !== null && pills.contextPercent >= 95 ? '' : undefined} onClick={() => void openSessionInfo()}>
+            <ContextRing percent={pills.contextPercent} size={24} />
+          </button>
+        ) : (
+          <span className="context-ring" role="img" aria-label={contextTip} title={contextTip}><ContextRing percent={pills.contextPercent} size={24} /></span>
+        )}
       </span>
       {problem && <span className="composer-pill-problem" role="alert">{problem}</span>}
       {open?.kind === 'menu' && (

@@ -4,7 +4,7 @@ import { act, cleanup, screen } from '@testing-library/react'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { t, w } from '../src/i18n'
 import { Failure } from '../src/protocol'
-import { openDesk } from './render'
+import { openDesk, primary } from './render'
 
 afterEach(cleanup)
 
@@ -31,7 +31,7 @@ test('a failed detail refresh hides the composer and retry restores the unsent d
   await user.click(screen.getByLabelText(w('refresh')))
   await screen.findByText(w('timeout'))
   expect(screen.queryByRole('textbox')).toBeNull()
-  expect(screen.queryByText(w('enqueue'))).toBeNull()
+  expect(screen.queryByTestId('composer-primary')).toBeNull()
   unavailable = false
   await user.click(screen.getByText(w('tryAgain')))
   expect(await screen.findByRole('textbox')).toHaveProperty('value', 'keep this draft')
@@ -50,19 +50,19 @@ test('retrying a failed read during submission keeps the draft locked until its 
       return reply.promise
     }
     if (path === '/m1/state') return fixture.state
-    if (++reads === 2) throw new Failure('timeout')
+    if (path === '/m1/sessions/s1' && ++reads === 2) throw new Failure('timeout')
     return detail
   })
   await user.click(screen.getByText(session.title))
   await user.type(await screen.findByRole('textbox'), 'send once')
-  await user.click(screen.getByText(w('enqueue')))
+  await user.click(primary())
   await user.click(screen.getByLabelText(w('refresh')))
   await user.click(await screen.findByText(w('tryAgain')))
   const composer = await screen.findByRole('textbox')
   // The text only reads while locked, so it keeps focus (MC-515).
   expect(composer).toHaveProperty('readOnly', true)
   expect(composer).toHaveProperty('value', 'send once')
-  await user.click(screen.getByText(w('enqueue')))
+  await user.click(primary())
   reply.resolve({ accepted: 'queued' })
   await screen.findByText(w('taskQueued'))
   expect(composer).toHaveProperty('value', '')

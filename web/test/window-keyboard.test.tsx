@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'vitest'
 import { act, cleanup, fireEvent, screen } from '@testing-library/react'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { w } from '../src/i18n'
-import { openDesk } from './render'
+import { deskWords, inboxRow, openDesk, stop } from './render'
 
 afterEach(cleanup)
 
@@ -61,7 +61,7 @@ test('Back lands on search if the original window disappeared', async () => {
 test('Back can find the matching window even when the conversation was opened from a result', async () => {
   const { user } = await windows()
   await user.click(screen.getByText(w('inbox')))
-  await user.click(await screen.findByText('Build'))
+  await user.click(await inboxRow('Build'))
   await screen.findByRole('textbox')
   const back = screen.getByRole('button', { name: w('goBack') })
   back.focus()
@@ -71,8 +71,7 @@ test('Back can find the matching window even when the conversation was opened fr
 
 test('each New window button names its workspace and gets focus back after cancelling', async () => {
   const { user } = await windows()
-  const create = screen.getByRole('button', { name: /Pluto/ })
-  expect(create.textContent).toContain(w('newWindow'))
+  const create = screen.getByRole('button', { name: deskWords('workspace.addPaneAccessibility', { workspace: 'Pluto' }) })
   await user.click(create)
   expect(document.activeElement).toBe(screen.getByRole('region', { name: /Pluto/ }))
   await user.click(screen.getByRole('button', { name: w('cancel') }))
@@ -84,7 +83,6 @@ test('a stop confirmation focuses Cancel and Escape returns to Stop without send
   await user.click(screen.getByText('Review'))
   const composer = await screen.findByRole('textbox')
   await user.type(composer, 'unfinished task')
-  const stop = () => screen.getByRole('button', { name: w('stop') })
   stop().focus()
   await user.keyboard('{Enter}')
   expect(document.activeElement).toBe(screen.getByRole('button', { name: w('cancel') }))
@@ -104,7 +102,7 @@ test('pressing Enter after clicking Cancel cannot send an unfinished task', asyn
   await user.click(screen.getByText('Review'))
   const composer = await screen.findByRole('textbox')
   await user.type(composer, 'unfinished task')
-  await user.click(screen.getByText(w('stop')))
+  await user.click(stop())
   await user.click(screen.getByText(w('cancel')))
   await user.keyboard('{Enter}')
   expect(posts).toEqual([])

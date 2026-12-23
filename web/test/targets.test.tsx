@@ -23,7 +23,7 @@ test('the target carries the pane and exact job key independently of the display
   })
   await user.click(screen.getByText(t('phone.tabs.bots')))
   await user.click(await screen.findByText('@helper'))
-  await user.click(screen.getByText(w('runNow')))
+  await user.click(await screen.findByText(w('runNow')))
   await user.click(screen.getByText(w('confirm')))
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0]).toEqual({
@@ -65,7 +65,7 @@ test('an invalid loop cost cannot reach the host, a lower limit is submitted in 
   })
   await user.click(screen.getByText(t('loop.ui.tab')))
   await user.click(await screen.findByTestId('sidebar-start-loop'))
-  await user.type(screen.getByLabelText(en['loop.ui.create.goal']), goal)
+  await user.type(await screen.findByLabelText(en['loop.ui.create.goal']), goal)
   await user.click(screen.getByText(w('draft')))
   const cost = await screen.findByRole('spinbutton', { name: (name) => name.startsWith(w('maxCost')) })
   const start = screen.getByText(en['loop.ui.create.start'])

@@ -64,7 +64,7 @@ test.each([
     fireEvent.click(screen.getByText(w('reconnect')))
   })
   expect(screen.queryByText(w('revoked'))).toBeNull()
-  expect(screen.getByText('Review')).toBeTruthy()
+  expect(await screen.findByText('Review')).toBeTruthy()
   const proofs = vi.mocked(openTunnel).mock.calls.map(([call]) => call.proof)
   expect(proofs).toHaveLength(2)
   expect(proofs[1]).toBe(proofs[0])

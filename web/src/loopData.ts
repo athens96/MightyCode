@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { MobileLoopLimits } from '../../mobile/src/api/types'
-import { useRead, type Screen } from './ui'
+import { useRead, type Read, type Screen } from './ui'
 import { t } from './i18n'
 
 const id = z.string().min(1)
@@ -154,14 +154,13 @@ const round = z.object({
 })
 export const rounds = z.object({ rounds: z.record(z.string(), round), live: round.nullish() })
 export type Rounds = z.infer<typeof rounds>
-export function useLoops(screen: Screen) {
+export type LoopRead = Read<z.infer<typeof list>> & { supported: boolean; control: boolean }
+/** The loops, read once for the whole frame (`screen.loops`). */
+export function useLoops(screen: Screen): LoopRead {
   const { info, data } = screen.view
   const supported = info.capabilities.includes('loops')
-  return {
-    supported,
-    control: info.capabilities.includes('loopControl'),
-    ...useRead(screen, supported ? '/m1/loops' : undefined, data.loopsRevision, list),
-  }
+  const own = useRead(screen, supported && !screen.loops ? '/m1/loops' : undefined, data.loopsRevision, list)
+  return screen.loops ?? { supported, control: info.capabilities.includes('loopControl'), ...own }
 }
 export function loopStatus(item: Loop) {
   return t('loop.ui.state.' + (item.pausing ? 'pausing' : item.state))

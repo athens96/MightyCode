@@ -23,7 +23,7 @@ async function createLoop() {
   })
   await user.click(screen.getByText(t('loop.ui.tab')))
   await user.click(await screen.findByText(en['loop.ui.startButton']))
-  const goal = screen.getByLabelText(en['loop.ui.create.goal'])
+  const goal = await screen.findByLabelText(en['loop.ui.create.goal'])
   const review = screen.getByRole('button', { name: w('draft') })
   return { user, posts, goal, review }
 }

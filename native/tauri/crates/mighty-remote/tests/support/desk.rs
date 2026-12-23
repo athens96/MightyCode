@@ -113,6 +113,8 @@ pub struct Calls {
     pub rounds: Option<Value>,
     /// The agents a browser may start.
     pub agents: Vec<String>,
+    /// MC-524: the pane's composer pills (None: a desk that sends none).
+    pub pills: Option<mighty_composer::composer::Pills>,
 }
 
 pub type MobideskAction = MobileDesktopAction;
@@ -476,6 +478,9 @@ impl PhoneDesk for Desk {
         drop(calls);
         let pane = self.service.snapshot().session(id).filter(|p| p.kind() == "claude").cloned()?;
         Some(project_flow(&pane, skip))
+    }
+    fn web_pills(&self, _pane: &RunSession) -> Option<mighty_composer::composer::Pills> {
+        self.calls().pills.clone()
     }
     fn web_agents(&self) -> Vec<String> {
         self.calls().agents.clone()

@@ -11,19 +11,20 @@ afterEach(() => {
   choose('system')
 })
 
-// MC-506: the menu's theme button turns the page light, dark, or back to the system's choice.
-test('the theme button cycles system, light and dark and sets the page theme', async () => {
+// MC-506, MC-524: the sidebar's own button turns the page light or dark; the one beside it goes back to the system's choice.
+test('the theme buttons switch light and dark, go back to the system, and set the page theme', async () => {
   const { user } = await openDesk((_, __, path) => (path === '/m1/state' ? fixture.state : undefined))
   const root = document.documentElement
-  const button = () => screen.getByRole('button', { name: new RegExp('^' + w('theme') + ': ') })
-  expect(button().getAttribute('aria-label')).toBe(w('theme') + ': ' + w('themeSystem'))
-  await user.click(button())
-  expect(button().getAttribute('aria-label')).toBe(w('theme') + ': ' + w('themeLight'))
-  expect(root.dataset.theme).toBe('light')
-  await user.click(button())
-  expect(button().getAttribute('aria-label')).toBe(w('theme') + ': ' + w('themeDark'))
-  expect(root.dataset.theme).toBe('dark')
-  await user.click(button())
-  expect(button().getAttribute('aria-label')).toBe(w('theme') + ': ' + w('themeSystem'))
+  const toggle = () => screen.getByTestId('theme-toggle')
+  const system = () => screen.getByRole('button', { name: w('theme') + ': ' + w('themeSystem') })
+  expect(system().getAttribute('aria-pressed')).toBe('true')
+  const first = root.dataset.theme === 'dark' ? 'light' : 'dark'
+  await user.click(toggle())
+  expect(root.dataset.theme).toBe(first)
+  expect(system().getAttribute('aria-pressed')).toBe('false')
+  await user.click(toggle())
+  expect(root.dataset.theme).toBe(first === 'dark' ? 'light' : 'dark')
+  await user.click(system())
+  expect(system().getAttribute('aria-pressed')).toBe('true')
   expect(localStorage.length + sessionStorage.length).toBe(0)
 })

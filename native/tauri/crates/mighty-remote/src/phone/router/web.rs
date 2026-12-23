@@ -6,6 +6,7 @@ use crate::web::{Intent, Scope, Target};
 
 pub(super) mod flow;
 mod loops;
+pub(super) mod row;
 pub(super) use loops::loop_list;
 
 /// While the host signals nothing, a browser's state is still read this often: a bot, loop or approval can change without a run event.
@@ -402,7 +403,17 @@ fn project_detail(data: &mut Value, settings: bool) {
     fields.retain(|k, _| {
         matches!(
             k.as_str(),
-            "protocol" | "revision" | "session" | "entries" | "hasOlder" | "hasMore" | "permissions" | "queued" | "changes" | "hostOnly"
+            "protocol"
+                | "revision"
+                | "session"
+                | "entries"
+                | "hasOlder"
+                | "hasMore"
+                | "permissions"
+                | "queued"
+                | "changes"
+                | "hostOnly"
+                | "composer"
         ) || (settings && k == "settings")
     });
     // MC-506: the model and the permission mode, and every mode but full access.
