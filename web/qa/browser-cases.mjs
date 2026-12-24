@@ -15,7 +15,7 @@ const scope = { workspaces: ['w'], bots: [], read: true, execute: true, respond:
 /** A computer with one workspace and one finished window. A case names only what differs. */
 const quiet = {
   workspaces: [{ id: 'w', name: 'Atlas' }], sessions: [pane('one', 'Login fix')], running: [], permissions: [], queued: {}, settings: {},
-  capabilities: ['bots', 'loops', 'loopControl'], agents: ['claude', 'codex'], changes: [], flow: false, 
+  capabilities: ['bots', 'loops', 'loopControl'], agents: ['claude', 'codex'], changes: [], flow: false,
   bots: { bots: [], approvals: [], reports: [], paused: false, timeZone: 'UTC+09:00' }, loops: { enabled: true, loops: [] }, rounds: null, scope,
 }
 const long = 'Averyveryverylongwordwithoutanyspaces'.repeat(6)
@@ -100,7 +100,8 @@ function hands(page) {
     focus: () => page.evaluate(() => document.activeElement?.dataset.sessionId ?? document.activeElement?.dataset.testid ?? document.activeElement?.tagName),
     async disabled(control) {
       await control.first().waitFor()
-      assert.ok(await control.first().isDisabled(), 'Enabled: ' + (await control.first().textContent()))
+      const node = await control.first().elementHandle()
+      await page.waitForFunction((it) => it.matches(':disabled'), node).catch(async () => assert.fail('Enabled: ' + (await control.first().textContent())))
     },
   }
 }
@@ -173,7 +174,53 @@ export const deskCases = {
     await d.openPane('one')
     await d.write('And then this')
     await d.says('taskQueued')
+    assert.equal(await d.id('composer-input').inputValue(), '')
+    assert.deepEqual((await d.asked()).actions.map(([action, id, body]) => [action, id, body.text]), [['web-submit', 'one', 'And then this']])
     await d.every('queued', true)
+  },
+  async 'conversation: a request whose answer was lost is looked up after reconnecting, never sent again'(d) {
+    await d.has()
+    await d.openPane('one')
+    // Everything the window needs has arrived; only the answer to the request gets lost.
+    await d.said('First answer')
+    await d.id('composer-input').waitFor()
+    d.wire.deaf = true
+    try {
+      await d.write('Only once')
+      const sent = []
+      for (const end = Date.now() + 15_000; !sent.length; await d.page.waitForTimeout(50)) {
+        assert.ok(Date.now() < end, 'The request never reached the computer')
+        sent.push(...(await d.asked()).actions)
+      }
+      assert.deepEqual(sent.map(([action, id, body]) => [action, id, body.text]), [['web-submit', 'one', 'Only once']])
+    } finally {
+      for (const socket of d.sockets) socket.close()
+      d.wire.deaf = false
+    }
+    await d.press('reconnect')
+    const receipts = d.page.locator('.receipts')
+    await d.says('received', receipts)
+    await d.said('Done: Only once', d.page.locator('.transcript'))
+    await d.page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value === '')
+    assert.deepEqual((await d.asked()).actions, [])
+    await d.every('receipt', true)
+    await d.press('dismiss', receipts)
+    await receipts.waitFor({ state: 'detached' })
+  },
+  async 'conversation: without a network the page says so, and comes back by itself with the unsent text'(d) {
+    await d.has()
+    await d.openPane('one')
+    await d.id('composer-input').fill('Half a thought')
+    await d.context.setOffline(true)
+    try {
+      await d.button('reconnect').waitFor()
+      await d.every('offline')
+    } finally {
+      await d.context.setOffline(false)
+    }
+    await d.id('composer-input').waitFor()
+    assert.equal(await d.id('composer-input').inputValue(), 'Half a thought')
+    assert.deepEqual((await d.asked()).actions, [])
   },
   async 'conversation: stopping asks first, and Cancel stops nothing'(d) {
     await d.has({ sessions: [pane('one', 'Login fix', { status: 'running' })], running: ['one'] })
@@ -263,6 +310,12 @@ export const deskCases = {
       assert.ok((await pill.getAttribute('title')).includes(label('settingsWhileRunning')))
     }
   },
+  async 'new window: a computer with no agent to offer says so'(d) {
+    await d.has({ agents: [] })
+    await d.id('sidebar-add').first().click()
+    await d.says('noAgent')
+    await d.disabled(d.page.locator('form button[type=submit]'))
+  },
   async 'new window: it opens with the chosen agent'(d) {
     await d.has()
     await d.id('sidebar-add').first().click()
@@ -279,6 +332,16 @@ export const deskCases = {
     await d.page.locator('input[type=search]').fill('Borealis')
     await d.none(d.id('sidebar').getByText('Login fix'))
     await d.said('Billing', d.id('sidebar'))
+    await d.page.locator('input[type=search]').fill('')
+    await d.said('Login fix', d.id('sidebar'))
+    // One workspace folds; the other stays open.
+    const fold = d.page.locator('[data-workspace-id="w"] .sidebar-disclosure')
+    await fold.click()
+    await d.none(d.id('sidebar').getByText('Login fix'))
+    assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+    await d.said('Billing', d.id('sidebar'))
+    await fold.click()
+    await d.said('Login fix', d.id('sidebar'))
     await d.has({ workspaces: [], sessions: [], scope: { ...scope, workspaces: [] } })
     await d.says('empty')
     await d.every('empty')
@@ -286,6 +349,7 @@ export const deskCases = {
   async 'workspaces: a window outside this browser’s share is not listed, and one that closes says so'(d) {
     await d.has({ workspaces: [{ id: 'w', name: 'Atlas' }, { id: 'v', name: 'Secret' }], sessions: [pane('one', 'Login fix'), pane('two', 'Hidden', { workspaceId: 'v' })] })
     await d.openPane('one')
+    await d.said('First answer')
     assert.equal(await d.page.getByText(/Hidden|Secret/).count(), 0)
     await d.fixture({ sessions: [] })
     await d.says('gone')
@@ -298,9 +362,14 @@ export const deskCases = {
     assert.equal(await d.page.locator('.sidebar-review-count').textContent(), '1')
     await d.page.locator('.listing .item').first().click()
     const part = (n) => d.page.locator('fieldset').nth(n)
+    const submit = d.button('phone.questionnaire.submit')
+    await d.disabled(submit)
+    await part(0).getByRole('radio', { name: /Postgres/ }).check()
     await part(0).getByRole('radio', { name: /SQLite/ }).check()
     await part(1).getByRole('checkbox', { name: /Postgres/ }).check()
     await part(1).getByRole('checkbox', { name: /SQLite/ }).check()
+    // Not every question has an answer yet.
+    await d.disabled(submit)
     await part(2).getByRole('textbox').fill('atlas-db')
     await d.every('question')
     await d.press('phone.questionnaire.submit')
@@ -370,6 +439,14 @@ export const deskCases = {
     await d.page.locator('.listing .item').nth(29).waitFor()
     await d.every('results')
   },
+  async 'inbox: a loop that ended is a result, which opens its report'(d) {
+    await d.has(withLoops(loop({ state: 'failed', stopReason: 'maxIterations', phase: 'done', criteria: criteria('failed'), guard, finishedAt: at(-1) })))
+    await d.id('sidebar-inbox').click()
+    const item = d.page.locator('.listing .item').filter({ hasText: label('loop.ui.state.failed') })
+    await d.says('loop.ui.stop.maxIterations', item)
+    await item.click()
+    await d.page.locator('[data-testid="loop-detail"][data-loop-id="loop"]').waitFor()
+  },
   async 'inbox: a bot’s job is approved, and a report opens the run it came from'(d) {
     await d.has({ bots: bots('to-approve'), sessions: botPanes() })
     await d.id('sidebar-inbox').click()
@@ -422,12 +499,38 @@ export const deskCases = {
     await d.press('chat')
     await d.said('First answer', d.page.locator('.transcript'))
   },
+  async 'bots: a report reads in full, its links open only web addresses, and the list’s own menu puts a bot to sleep'(d) {
+    const data = bots()
+    data.reports[0].items = [{ text: 'The pull request', url: 'https://example.test/pull/5' }, { text: 'A trap', url: 'javascript:alert(1)' }]
+    await d.has({ bots: data, sessions: botPanes() })
+    await d.page.evaluate(() => {
+      window.qaOpened = []
+      window.open = (...asked) => (window.qaOpened.push(asked), null)
+    })
+    await d.id('sidebar-tab-bots').click()
+    const row = d.page.locator('[data-testid="sidebar-bot"][data-session-id="s1"]')
+    await row.click()
+    const reports = d.id('bot-home-reports')
+    await reports.locator('.report-card-head').click()
+    await d.said('Check 3 failed', reports)
+    await d.every('bot-report')
+    await reports.getByRole('button', { name: 'A trap' }).click()
+    await reports.getByRole('button', { name: 'The pull request' }).click()
+    await d.page.waitForFunction(() => window.qaOpened.length > 0)
+    assert.deepEqual(await d.page.evaluate(() => window.qaOpened), [['https://example.test/pull/5', '_blank', 'noopener,noreferrer']])
+    await row.click({ button: 'right' })
+    await d.page.getByRole('menuitem', { name: label('bot.menu.sleep') }).click()
+    await d.sure()
+    await d.page.locator('[data-testid="bot-home-sleep"]:checked:enabled').waitFor()
+    assert.deepEqual((await d.asked()).bots.map(([route]) => route[2]), ['sleep'])
+  },
   async 'bots: a computer without bots says so, and one that shares none has no tab'(d) {
     await d.has({ bots: { ...bots(), bots: [], approvals: [], reports: [] } })
     await d.id('sidebar-tab-bots').click()
     await d.said(label('bot.sidebar.empty'))
     await d.has({ capabilities: [] })
     await d.openPane('one')
+    await d.said('First answer')
     assert.equal(await d.id('sidebar-tab-bots').count(), 0)
     assert.equal(await d.id('sidebar-tab-loops').count(), 0)
   },
@@ -492,12 +595,13 @@ export const deskCases = {
     ]
     await d.has(withLoops(...list))
     await d.id('sidebar-tab-loops').click()
-    for (const { id, state } of list) {
+    for (const { id, state, stopReason } of list) {
       const row = d.page.locator(`[data-testid="sidebar-loop-row"][data-loop-id="${id}"]`)
       if (!(await row.count())) await d.id('sidebar-loop-group-completed').getByRole('button').first().click()
       await row.click()
       await d.page.locator(`[data-testid="loop-detail"][data-loop-id="${id}"]`).waitFor()
       await d.said(label('loop.ui.state.' + state), d.id('loop-detail-state'))
+      if (stopReason !== 'passed') await d.said(label('loop.ui.stop.' + stopReason), d.id('loop-detail'))
       for (const control of ['loop-stop', 'loop-pause', 'loop-resume', 'loop-note-input', 'loop-discard', 'loop-delete']) assert.equal(await d.id(control).count(), 0, id + ' ' + control)
     }
     await d.every('loop-ended')
@@ -565,6 +669,9 @@ export const deskCases = {
     assert.equal(await theme(), 'light')
     await d.has()
     assert.equal(await theme(), 'light')
+    await d.page.emulateMedia({ colorScheme: 'dark' })
+    await d.page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
+    await d.page.emulateMedia({ colorScheme: 'light' })
   },
   async 'page: the keyboard opens a window, and Back on a phone returns to its row'(d) {
     await d.has({ sessions: [pane('one', 'Login fix'), pane('two', 'Billing')] })
@@ -630,8 +737,14 @@ export const accountCases = {
     assert.equal(await a.page.locator('input[name=code]').inputValue(), 'ABCD-1234')
     await a.code('ABCU-1234')
     await a.said(label('codeLetters', { letters: 'U' }))
-    await a.disabled(a.button('inspect')).catch(() => {})
+    assert.equal(await a.page.locator('input[name=code]').getAttribute('aria-invalid'), 'true')
+    // Backspace after the dash takes the letter before it, and the caret stays there.
     await a.code('ABCD-1234')
+    await a.page.locator('input[name=code]').evaluate((box) => (box.focus(), box.setSelectionRange(5, 5)))
+    await a.page.keyboard.press('Backspace')
+    assert.equal(await a.page.locator('input[name=code]').inputValue(), 'ABC1-234')
+    await a.page.keyboard.press('d')
+    assert.equal(await a.page.locator('input[name=code]').inputValue(), 'ABCD-1234')
     await a.press('inspect')
     await a.says('linkExpired')
     assert.equal(await a.page.locator('input[name=code]').inputValue(), 'ABCD-1234')
@@ -777,7 +890,7 @@ export const accountCases = {
     await a.every('pending')
     a.member(a.account, 'waiting@example.test', 'blocked')
     await a.press('refresh')
-    await a.button('login').or(a.page.getByText(label('signinBlocked'))).first().waitFor()
+    await a.says('signinBlocked')
     assert.equal(await a.button('addComputer').count(), 0)
     await a.context.close()
   },

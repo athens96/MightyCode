@@ -6,7 +6,7 @@
 // or outside host.
 //   node web/qa/browser.mjs [chromium|webkit] [--shots <folder>] [--case <part of a name>]
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { accountCases, deskCases, runCases } from './browser-cases.mjs'
 import { label, origin, sizes, start } from './browser-harness.mjs'
@@ -24,6 +24,16 @@ assert.ok(
   engines.every((name) => ['chromium', 'webkit'].includes(name)),
   'Usage: browser.mjs [chromium|webkit] [--shots <folder>] [--case <part of a name>]',
 )
+assert.ok(only === undefined || Object.keys({ ...deskCases, ...accountCases }).some((name) => name.includes(only)), 'No case is named ' + only)
+// The page is checked as it was last built: an older build than its sources would pass or fail for what is no longer there.
+const root = resolve(import.meta.dirname, '../..')
+const built = statSync(join(root, 'web/dist/index.html'), { throwIfNoEntry: false })?.mtimeMs ?? 0
+const newer = ['web/src', 'locales', 'native/windows/web/src'].flatMap((folder) =>
+  readdirSync(join(root, folder), { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile() && !/\.test\.tsx?$/.test(file.name) && statSync(join(file.parentPath, file.name)).mtimeMs > built)
+    .map((file) => join(file.parentPath, file.name)),
+)
+assert.deepEqual(newer.slice(0, 3), [], 'Build the page again (in web/): MIGHTY_WEB_BUILD=preflight node_modules/.bin/vite build')
 if (shots) mkdirSync(shots, { recursive: true })
 
 async function journey({ engine, version, command, machines, problems, sockets, opened, open, everySize, signUp }, shown) {

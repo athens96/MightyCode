@@ -112,6 +112,8 @@ export async function start(engine, { shots, admin } = {}) {
   /** The last calls to the account server, told with a case that fails. */
   const calls = []
   const sockets = new Set()
+  /** `deaf`: what the computers say no longer arrives, as when a line drops while a request is on its way. */
+  const wire = { deaf: false }
   const opened = []
   const shot = (tab, name) => shots && tab.screenshot({ path: join(shots, `${engine}-${name}.png`) })
   async function stop() {
@@ -181,7 +183,7 @@ export async function start(engine, { shots, admin } = {}) {
         peer.binaryType = 'arraybuffer'
         const waiting = []
         peer.onopen = () => waiting.splice(0).forEach((data) => peer.send(data))
-        peer.onmessage = ({ data }) => socket.send(typeof data === 'string' ? data : Buffer.from(data))
+        peer.onmessage = ({ data }) => wire.deaf || socket.send(typeof data === 'string' ? data : Buffer.from(data))
         peer.onclose = ({ code, reason }) => {
           sockets.delete(peer)
           void socket.close({ code: code === 1000 || code >= 3000 ? code : 1000, reason }).catch(() => {})
@@ -245,7 +247,7 @@ export async function start(engine, { shots, admin } = {}) {
       await tab.getByRole('button', { name: label('login'), exact: true }).waitFor()
       await tab.evaluate(joinWithPasskey)
     }
-    return { engine, version: browser.version(), auth, command, machines, problems, calls, sockets, opened, open, everySize, signUp, newClient, shot, stop }
+    return { engine, version: browser.version(), auth, command, machines, problems, calls, sockets, wire, opened, open, everySize, signUp, newClient, shot, stop }
   } catch (error) {
     await stop().catch(() => {})
     throw error
