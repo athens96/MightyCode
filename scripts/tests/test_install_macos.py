@@ -202,7 +202,7 @@ if [ -f "$FIXTURE_GATE" ]; then printf '%s\n' "$binary --server"; fi''',
             source_binary = source / "Contents/MacOS/MightyCode"
             source_binary.parent.mkdir(parents=True)
             # The build's own binary answers --verify-resources here.
-            source_binary.write_text('#!/bin/bash\n[ "$1" = --verify-resources ] && exit "$FIXTURE_RESOURCES"\n')
+            source_binary.write_text('#!/bin/bash\n[ "$1" = --verify-resources ] && echo "what is missing" && exit "$FIXTURE_RESOURCES"\n')
             source_binary.chmod(0o700)
             for name, body in {
                 "ps": "exit 0",
@@ -232,7 +232,11 @@ if [ -f "$FIXTURE_GATE" ]; then printf '%s\n' "$binary --server"; fi''',
 
             for signature, resources in (("1", "0"), ("0", "3")):
                 with self.subTest(signature=signature, resources=resources):
-                    self.assertNotEqual(install(signature, resources).returncode, 0)
+                    refused = install(signature, resources)
+                    self.assertNotEqual(refused.returncode, 0)
+                    if resources != "0":
+                        self.assertIn("what is missing", refused.stdout)
+                        self.assertIn("설치 거부", refused.stderr)
                     self.assertEqual(binary.read_text(), "old")
                     self.assertEqual(list(folder.glob("backup-*")), [])
                     self.assertFalse(launched.exists())
