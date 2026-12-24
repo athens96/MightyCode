@@ -88,6 +88,7 @@ async fn the_browser_draws_the_pane_the_desktop_draws() {
     let (status, info) = get(&router, "/m1/info").await;
     assert_eq!(status, 200);
     assert!(info["capabilities"].as_array().unwrap().contains(&json!("flow")), "{info}");
+    assert!(info["capabilities"].as_array().unwrap().contains(&json!("flowTimeline")), "{info}");
     let (_, state) = get(&router, "/m1/state").await;
     let (status, flow) = get(&router, "/m1/sessions/p/mighty").await;
     assert_eq!(status, 200, "{flow}");
@@ -128,6 +129,36 @@ async fn the_browser_draws_the_pane_the_desktop_draws() {
 }
 
 #[tokio::test]
+async fn the_browser_asks_for_the_view_it_shows_and_the_pane_keeps_its_own() {
+    let world = world("web-flow-view", vec![sample()]);
+    let router = browser(&world);
+    // The desktop shows the diagram, so the reply without a view has no timeline (MC-538).
+    let (_, own) = get(&router, "/m1/sessions/p/mighty").await;
+    assert_eq!(own["mighty"]["timeline"], Value::Null);
+    let (status, asked) = get(&router, "/m1/sessions/p/mighty?view=timeline").await;
+    assert_eq!(status, 200, "{asked}");
+    assert_eq!(asked["session"]["graphViewMode"], "timeline");
+    let groups = asked["mighty"]["timeline"].as_array().expect("the timeline's groups");
+    assert_eq!(groups.iter().map(|g| g["runId"].as_str().unwrap()).collect::<Vec<_>>(), ["r1", "r2"]);
+    let rows = groups[0]["rows"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row.to_string().contains("Find the login code")), "the sub-agent's row: {rows:?}");
+    let pane = world.desk.service.snapshot().session("p").cloned().unwrap();
+    assert_eq!(pane.graph_view_mode, None, "the pane itself still shows what the desktop chose");
+
+    // And the other way round: the desktop on the timeline, the browser on the diagram.
+    world.desk.set_sessions(vec![RunSession { graph_view_mode: Some("timeline".into()), ..sample() }]);
+    assert!(get(&router, "/m1/sessions/p/mighty").await.1["mighty"]["timeline"].is_array());
+    let (_, diagram) = get(&router, "/m1/sessions/p/mighty?view=diagram").await;
+    assert_eq!((&diagram["session"]["graphViewMode"], &diagram["mighty"]["timeline"]), (&json!("diagram"), &Value::Null));
+    let seen: Vec<_> = world.desk.calls().web_mighty.iter().map(|(_, view)| view.clone()).collect();
+    assert_eq!(seen, [None, Some("timeline".into()), None, Some("diagram".into())]);
+    for query in ["view=", "view=list", "view=timeline&since=1", "view=%74imeline", "timeline"] {
+        assert_eq!(get(&router, &format!("/m1/sessions/p/mighty?{query}")).await.0, 400, "{query}");
+    }
+    assert_eq!(get(&router, "/m1/sessions/p?view=timeline").await.0, 400, "only the flow has views");
+}
+
+#[tokio::test]
 async fn a_pane_the_browser_does_not_see_is_not_found() {
     let mut shell = pane("shell", "w");
     shell.kind = Some("shell".into());
@@ -142,11 +173,11 @@ async fn a_pane_the_browser_does_not_see_is_not_found() {
     assert_eq!(get(&router, "/m1/sessions/p/mighty?since=1").await.0, 400);
     let none = WebRouter::new(&world.router, Scope { workspaces: vec!["elsewhere".into()], ..Scope::read_only() });
     assert_eq!(get(&none, "/m1/sessions/p/mighty").await.0, 404);
-    assert_eq!(world.desk.calls().web_mighty, Vec::<usize>::new(), "never projected for a pane out of reach");
+    assert_eq!(world.desk.calls().web_mighty, [], "never projected for a pane out of reach");
     // A host that does not offer it neither says so nor answers.
     world.desk.calls().web_flow = false;
     let (_, info) = get(&router, "/m1/info").await;
-    assert!(!info["capabilities"].as_array().unwrap().contains(&json!("flow")));
+    assert!(!info["capabilities"].as_array().unwrap().iter().any(|c| c == "flow" || c == "flowTimeline"));
     assert_eq!(get(&router, "/m1/sessions/p/mighty").await.0, 404);
 }
 

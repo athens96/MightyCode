@@ -36,13 +36,15 @@ export MIGHTY_WEB_BUILD="$(git rev-parse --short=12 HEAD)"
 node scripts/install-web.mjs web
 node scripts/install-web.mjs auth
 node --test scripts/tests/install-web.test.mjs
-(cd web && node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build && node_modules/.bin/vitest run)
+(cd web && node_modules/.bin/tsc --noEmit && MIGHTY_WEB_BUILD=preflight node_modules/.bin/vite build && node_modules/.bin/vitest run)
 (cd auth && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings \
   && cargo build --locked --bins && cargo test --locked \
   && node_modules/.bin/tsc --noEmit && node --test test/*.test.ts)
 node web/qa/bundle.mjs
 node web/qa/loopback.mjs
 node web/qa/journey.mjs
+node web/node_modules/playwright/cli.js install webkit   # 처음 한 번. MIGHTY_CHROME_FOR_TESTING이 없으면 chromium도
+node web/qa/browser.mjs
 node auth/deploy/oracle/runtime-check.mjs
 (cd native/tauri && cargo test)
 python3 -B -m unittest discover -s auth/deploy/oracle/tests
@@ -52,7 +54,9 @@ MC-516부터 계정 API 검사와 화면 연결 검사는 [Rust 서버](../auth/
 
 [번들 검사기](../web/qa/bundle.mjs)는 빌드한 진입점을 네 언어로 실행한다. 로그인 화면과 인증 장애 안내, 잘못된 연결 정보 제출 후 입력란, 주소, 방문 기록과 저장소를 검사한다. [화면 연결 검사](../web/qa/journey.mjs)는 한국어 배포 화면에서 패스키 등록, 로그아웃과 로그인, 두 컴퓨터의 지문 확인, 전환, 작업 전송, 권한 승인, 재접속과 해제까지 확인한다. 이 검사는 브라우저 실기 판정에 포함하지 않았다.
 
-[연결 검사기](../web/qa/loopback.mjs)는 웹 클라이언트와 [Rust 호스트](../native/tauri/crates/mighty-remote/examples/web_qa.rs)를 로컬 소켓으로 연결한다. 소프트웨어 패스키, 임시 SQLite, 가상 브라우저 저장소를 쓴다. [동시 연결 검사](../native/tauri/crates/mighty-remote/tests/web_coexistence.rs)는 폰과 컴퓨터의 실제 프로토콜을 쓴다. HTTPS 검사와 두 빌드 복원은 [운영 절차](web-oracle.md#로컬-검증)를 따른다.
+[실제 브라우저 검사](../web/qa/browser.mjs)는 빌드한 화면을 Playwright로 Chromium과 WebKit에서 연다(MC-532). 같은 흐름에 더해 여섯 창 크기(1280~360px)와 밝은·어두운 화면에서 옆으로 넘치는 상자와 창 밖으로 나간 단추, 입력창 위치, 서버의 보안 헤더 위반, 연결 끊김과 새로고침을 확인한다. 이어서 [화면별 사례](../web/qa/browser-cases.mjs) 48개를 브라우저마다 따로 확인한다. 컴퓨터 화면 36개(목록, 결과, 질문과 승인, 봇, 루프, 흐름 보기, 권한과 모델 바꾸기 등)와 계정 화면 12개(연결, 해제, 관리자, 새 버전 안내 등)다. 실패한 사례는 이름과 이유, 마지막 계정 요청을 보여 주고 나머지는 계속 돈다. 두 브라우저에 1분 남짓 걸리고, 6분이 넘으면 스스로 멈춘다. `--shots <폴더>`는 화면을 저장하고, `--case <이름 일부>`는 맞는 사례만 돌리며, 맞는 이름이 없으면 실패한다. 화면은 `MIGHTY_WEB_BUILD=preflight`로 빌드해야 새 버전 안내를 확인할 수 있다. 화면 코드가 빌드보다 새것이면 다시 빌드하라고 알리고 멈춘다. WebKit은 사파리와 같은 엔진이지만 사파리 자체는 아니므로, 사파리와 아이폰은 따로 확인한다.
+
+[연결 검사기](../web/qa/loopback.mjs)는 웹 클라이언트와 [Rust 호스트](../native/tauri/crates/mighty-remote/examples/web_qa.rs)를 로컬 소켓으로 연결한다. 소프트웨어 패스키, 임시 SQLite, 가상 브라우저 저장소를 쓴다. 연결 검사, 화면 연결 검사, 실제 브라우저 검사는 CI에서 돌지 않고, 릴리스 PR을 열기 전에 `python scripts/release.py preflight`가 돌린다(MC-532). [동시 연결 검사](../native/tauri/crates/mighty-remote/tests/web_coexistence.rs)는 폰과 컴퓨터의 실제 프로토콜을 쓴다. HTTPS 검사와 두 빌드 복원은 [운영 절차](web-oracle.md#로컬-검증)를 따른다.
 
 기존 회귀 검사로 각 디렉터리에서 `npm test`를 실행했다. `mobile` 2,127건, `phone-updates` 50건, `relay` 112건, `relay/cloudflare` 49건, `mods/mighty-bridge/tests` 14건이 통과했다. 모바일 타입 검사와 `native/windows/web`의 타입 검사 및 테스트 1,359건도 통과했다. Rust는 4,204건이 통과했고 실패와 필터링은 0건이었다. 기존 수동 벤치마크와 브라우저 검사 10건은 기본 실행 대상에서 제외돼 있다. 포맷과 Clippy 검사도 통과했다.
 

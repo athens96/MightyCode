@@ -84,6 +84,8 @@ pub struct Calls {
     pub actions: Vec<MobideskAction>,
     pub permissions: Vec<ToolPermissionRequest>,
     pub answered: Vec<(String, String, String)>,
+    /// What each questionnaire or plan answer said: `{question: [options, own words]}` or the feedback.
+    pub answers: Vec<Value>,
     pub running: HashSet<String>,
     pub held: HashMap<String, Vec<DelegationDeliveryItem>>,
     /// The sidebar's delegated children (`child_rows`).
@@ -101,7 +103,7 @@ pub struct Calls {
     pub bot_requests: Vec<mighty_remote::phone::desk::MobileBotRequest>,
     /// MC-503: the desk draws a pane's diagram for the browser ([`project_flow`]); the projections asked, by how many runs they left out.
     pub web_flow: bool,
-    pub web_mighty: Vec<usize>,
+    pub web_mighty: Vec<(usize, Option<String>)>,
     /// The browser's bots payload (None: a desk without bots), the browser's bot actions and their answer (`{ok:true}` when unset).
     pub web_bots: Option<Value>,
     pub web_bot_requests: Vec<MobileBotRequest>,
@@ -115,6 +117,8 @@ pub struct Calls {
     pub agents: Vec<String>,
     /// MC-524: the pane's composer pills (None: a desk that sends none).
     pub pills: Option<mighty_composer::composer::Pills>,
+    /// The files the pane's last requests changed, as a browser reads them.
+    pub web_changes: Vec<String>,
 }
 
 pub type MobideskAction = MobileDesktopAction;
@@ -311,7 +315,10 @@ impl PhoneDesk for Desk {
         request_id: &str,
         answers: IndexMap<String, UserQuestionAnswer>,
     ) -> BoxFuture<'_, Result<(), MobileError>> {
-        self.calls().answered.push((session_id.into(), request_id.into(), format!("{} answers", answers.len())));
+        let said = answers.iter().map(|(question, a)| (question.clone(), serde_json::json!([a.selected_options, a.custom_text]))).collect();
+        let mut calls = self.calls();
+        calls.answered.push((session_id.into(), request_id.into(), format!("{} answers", answers.len())));
+        calls.answers.push(Value::Object(said));
         Box::pin(async { Ok(()) })
     }
     fn answer_plan(
@@ -320,7 +327,9 @@ impl PhoneDesk for Desk {
         request_id: &str,
         decision: PlanDecision,
     ) -> BoxFuture<'_, Result<Option<PlanRecord>, MobileError>> {
-        self.calls().answered.push((session_id.into(), request_id.into(), decision.kind));
+        let mut calls = self.calls();
+        calls.answered.push((session_id.into(), request_id.into(), decision.kind));
+        calls.answers.push(serde_json::json!(decision.feedback));
         Box::pin(async { Ok(None) })
     }
     fn run_folder(&self, session_id: &str) -> Option<String> {
@@ -469,15 +478,18 @@ impl PhoneDesk for Desk {
     fn web_flow(&self) -> bool {
         self.calls().web_flow
     }
-    fn web_mighty(&self, id: &str, skip: usize) -> Option<Value> {
+    fn web_mighty(&self, id: &str, skip: usize, view: Option<&str>) -> Option<Value> {
         let mut calls = self.calls();
         if !calls.web_flow {
             return None;
         }
-        calls.web_mighty.push(skip);
+        calls.web_mighty.push((skip, view.map(str::to_owned)));
         drop(calls);
         let pane = self.service.snapshot().session(id).filter(|p| p.kind() == "claude").cloned()?;
-        Some(project_flow(&pane, skip))
+        Some(project_flow(&pane, skip, view))
+    }
+    fn web_changes(&self, _pane: &RunSession) -> Vec<String> {
+        self.calls().web_changes.clone()
     }
     fn web_pills(&self, _pane: &RunSession) -> Option<mighty_composer::composer::Pills> {
         self.calls().pills.clone()
@@ -516,11 +528,14 @@ impl PhoneDesk for Desk {
 
 /// MC-503: the app's `web_mighty` without the app (src-tauri mighty.rs): the pane, `skip` of its oldest runs left out and its draft
 /// cleared, projected by mighty-graph from a fresh view state with nothing read from disk (English words).
-pub fn project_flow(pane: &RunSession, skip: usize) -> Value {
+pub fn project_flow(pane: &RunSession, skip: usize, view: Option<&str>) -> Value {
     use mighty_graph::view::{MightyPane, NoDashboard, Sources, project};
     let start = skip.min(pane.graph_runs().len().saturating_sub(1));
     let mut window = pane.with_windows(0, start);
     window.draft = None;
+    if let Some(view) = view {
+        window = MightyPane::set_presentation(&window, view);
+    }
     let locate = |_: &str, _: Option<&str>| mighty_graph::images::AgentImageLocation::Refused;
     let (tails, definitions) = (HashMap::new(), HashMap::new());
     let sources = Sources {

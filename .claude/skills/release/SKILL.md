@@ -39,7 +39,8 @@ this step only when there is nothing on `main` past `origin/main` and no unrelea
 3. Then run every local check in one go: `python scripts/release.py preflight` as a background command. Each fix commit on an
    open PR restarts its CI (~90 minutes; 0.7.6 restarted four times for the style freeze, cargo fmt, the Mac build and Tauri).
    It runs the style freeze, locales, design tokens, help build, the scripts' tests, the page's typecheck and tests, the Claude
-   mod, the source guards, cargo fmt, clippy and cargo test, and the phone and relay checks when their folders changed. It runs
+   mod, the source guards, cargo fmt, clippy and cargo test, the phone, relay, web and account server checks when
+   their folders changed, and the web-to-computer connection checks (e2e, MC-532), which no CI job runs. It runs
    them all and prints what failed, with the CI job each mirrors and its log in `release/preflight/`. Fix, commit and run it
    again until it passes. Run it in full before the PR: `--skip-tests` (no cargo test) is only for a quick rerun after a fix
    that cannot touch Rust tests. While it fails, do not push and do not open the PR.

@@ -48,6 +48,7 @@ test('a challenge signature and handshake proof verify with the advertised P-256
       cache: 'no-store',
       redirect: 'error',
       mode: 'same-origin',
+      referrerPolicy: 'same-origin', // else Safari sends `Origin: null` and the server refuses it (MC-534)
     })
     expect(path).not.toContain('?')
     if (offline) throw new TypeError()

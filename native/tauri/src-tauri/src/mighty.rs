@@ -164,17 +164,26 @@ fn projection(host: &Arc<Host>, view: &mut View, pane: &Arc<RunSession>) -> Opti
 
 /// MC-503: an agent pane's diagram for the browser, `{session, mighty, trimmed}` (mighty-remote's `flow_model`), projected from a copy
 /// of the desktop's view state (a pane the desktop never showed: a fresh one), so the browser sees the blocks the desktop opened and
-/// the desktop's state never moves. None: no such agent pane.
-pub fn web_flow(host: &Arc<Host>, id: &str, skip: usize) -> Option<Value> {
+/// the desktop's state never moves. `shown`: the presentation the browser shows, else the pane's own. None: no such agent pane.
+pub fn web_flow(host: &Arc<Host>, id: &str, skip: usize, shown: Option<&str>) -> Option<Value> {
     // A pane whose body is still on disk is read first, as the phone's routes read it.
     crate::bodies::ensure(host, &[id]);
     let projected = {
         let view = host.view();
         let pane = view.snapshot.session(id).filter(|p| p.kind() == "claude").cloned()?;
+        let pane = presented(pane, shown);
         let mut state = view.panes.get(id).map(|ui| ui.mighty.clone()).unwrap_or_default();
         project_for(host, &view, &pane, &mut state, Reader::Web { skip })
     };
     Some(mighty_remote::phone::router::flow_model(&projected.pane, &projected.model, projected.trimmed))
+}
+
+/// MC-538: the pane as the browser presents it: a copy, so the desktop keeps the view it shows.
+fn presented(pane: Arc<RunSession>, shown: Option<&str>) -> Arc<RunSession> {
+    match shown {
+        Some(mode) if mighty_graph::timeline::mode(&pane) != mode => Arc::new(MightyPane::set_presentation(&pane, mode)),
+        _ => pane,
+    }
 }
 
 /// The projection of `pane` over `state` for `reader`, with the view locked by the caller.
@@ -485,7 +494,22 @@ pub fn register(methods: &mut Registry) {
 
 #[cfg(test)]
 mod tests {
-    use super::web_start;
+    use std::sync::Arc;
+
+    use mighty_core::model::RunSession;
+
+    use super::{presented, web_start};
+
+    #[test]
+    fn the_browsers_view_is_a_copy_of_the_pane() {
+        let pane = Arc::new(RunSession { kind: Some("claude".into()), provider: Some("claude".into()), ..RunSession::default() });
+        let mode = |pane: &RunSession| mighty_graph::timeline::mode(pane).to_owned();
+        assert_eq!(mode(&presented(pane.clone(), Some("timeline"))), "timeline");
+        assert_eq!(mode(&pane), "diagram", "the desktop's pane keeps its own");
+        assert!(Arc::ptr_eq(&presented(pane.clone(), None), &pane), "without a view, the pane as it is");
+        let timeline = Arc::new(RunSession { graph_view_mode: Some("timeline".into()), ..(*pane).clone() });
+        assert_eq!(mode(&presented(timeline, Some("diagram"))), "diagram");
+    }
 
     #[test]
     fn the_browsers_window_starts_past_the_pages_and_keeps_the_newest_run() {

@@ -16,9 +16,10 @@ interface Settings {
   signing: string
   proxy?: boolean
   signup?: boolean
+  admins?: string
 }
 
-export async function launch({ origin, port, db, signing, proxy, signup }: Settings) {
+export async function launch({ origin, port, db, signing, proxy, signup, admins }: Settings) {
   assert.ok(Number.isInteger(port) && port > 0 && port < 65536)
   const url = 'http://127.0.0.1:' + port
   const child = spawn(binary('auth'), [], {
@@ -32,6 +33,7 @@ export async function launch({ origin, port, db, signing, proxy, signup }: Setti
       PORT: String(port),
       ...(signup && { MC_PASSKEY_SIGNUP: '1' }),
       ...(proxy && { MC_TRUST_PROXY: '1' }),
+      ...(admins && { MC_ADMINS: admins }),
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
