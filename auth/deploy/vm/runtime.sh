@@ -106,13 +106,22 @@ remote_create_key() {
   echo "서명 키를 만들었습니다 (P-256, $APP_DIR/data/signing.pem, 600)"
 }
 
+# One read-only query as the service user. python3 comes with the VM; the sqlite3 command may not be installed there (MC-529).
+remote_sql() { # $1: database, $2: query
+  sudo -u "$APP_USER" python3 -I -c '
+import sqlite3, sys
+from urllib.parse import quote
+db = sqlite3.connect("file:" + quote(sys.argv[1]) + "?mode=ro", uri=True)
+for row in db.execute(sys.argv[2]): print(*row, sep="|")' "$1" "$2"
+}
+
 # MC-510 added client and ticket to linking. A Node build from before it inserts nine unnamed values,
 # so on the wider table its /healthz is fine while every host/begin fails (MC-520).
 remote_can_link() { # $1: the auth folder of a release
   local added
   if [ ! -f "$1/src/main.ts" ] || grep -rqsE 'INSERT INTO linking\([^)]*client[^)]*ticket' "$1/src"; then return 0; fi
   # The table is still the old one if only such builds have run. When it cannot be read, assume it is not.
-  added="$(sudo -u "$APP_USER" sqlite3 -readonly "$APP_DIR/data/account.sqlite" \
+  added="$(remote_sql "$APP_DIR/data/account.sqlite" \
     "SELECT count(*) FROM pragma_table_info('linking') WHERE name IN ('client','ticket')" 2>/dev/null)" || return 1
   [ "$added" = 0 ]
 }
@@ -264,7 +273,7 @@ remote_drill() (
   sudo -u "$APP_USER" "$tool" restore "$APP_DIR/backups/$newest" "$dir/restored.sqlite" ||
     { echo "! $newest 를 복원하지 못했습니다" >&2; exit 1; }
   # Checked again by another program than the one that wrote it. Its errors could quote the data.
-  result="$(sudo -u "$APP_USER" sqlite3 -readonly "$dir/restored.sqlite" "
+  result="$(remote_sql "$dir/restored.sqlite" "
     SELECT (SELECT group_concat(integrity_check) FROM pragma_integrity_check)
       || ' ' || (SELECT count(*) FROM pragma_foreign_key_check)
       || ' ' || (SELECT count(*) FROM accounts)

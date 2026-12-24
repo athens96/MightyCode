@@ -33,7 +33,7 @@ sudo() {
     *) echo "unexpected sudo $*" >&2; exit 2 ;;
   esac
 }
-sqlite3() { python3 -I "$HOME/sqlite.py" "$@"; }
+sqlite3() { echo "the VM may have no sqlite3 command" >&2; return 127; }
 remote_create_key() { printf "key fixture" > "$APP_DIR/data/signing.pem"; }
 remote_wait() {
   [ "$(cat release)" != unhealthy ]
@@ -62,13 +62,6 @@ class Deploy(unittest.TestCase):
         for directory in [self.service.parent, self.headers.parent, self.key.parent,
                           self.root / "backups", self.root / "stage/web", self.root / "bins"]:
             directory.mkdir(parents=True)
-        # Stands in for the sqlite3 command, which a test machine may not have.
-        (self.root / "sqlite.py").write_text(
-            "import sqlite3, sys\n"
-            "flag, path, query = sys.argv[1:]\n"
-            "assert flag == '-readonly'\n"
-            "db = sqlite3.connect('file:' + path + '?mode=ro', uri=True)\n"
-            "for row in db.execute(query): print(*row, sep='|')\n")
         for name in ["mighty-code-auth", "mighty-code-backup"]:
             binary = self.root / "bins" / name
             binary.write_text(
