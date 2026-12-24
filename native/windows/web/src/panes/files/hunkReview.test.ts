@@ -54,6 +54,7 @@ describe('the keys', () => {
     expect(key('a', { target: { tagName: 'DIV', isContentEditable: true } })).toBeNull();
     expect(key('a', { metaKey: true })).toBeNull();
     expect(key(']', { ctrlKey: true })).toBeNull();
+    expect(key('x', { altKey: true })).toBeNull();
     expect(key('a', { target: { tagName: 'BUTTON' } })).toBe('accept');
     expect(key('x', { target: { tagName: 'INPUT', type: 'checkbox' } })).toBe('discard');
   });
