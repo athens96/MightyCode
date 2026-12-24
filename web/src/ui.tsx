@@ -220,6 +220,22 @@ const usable = (element: HTMLElement) =>
   element.isConnected && !(element as HTMLButtonElement).disabled && !element.closest('fieldset:disabled')
 
 /**
+ * MC-536: Safari does not focus a button that is clicked; the focus falls to the page or a region around it, and whatever returns
+ * the focus later returns it there. So the button gets it, as in the other browsers, before its own click handler runs. A field
+ * that keeps its focus (a tap on a phone) is left alone.
+ */
+if (typeof document !== 'undefined')
+  document.addEventListener(
+    'click',
+    (event) => {
+      const control = event.target instanceof Element ? event.target.closest<HTMLElement>('button, a[href], summary') : null
+      const focused = document.activeElement
+      if (control && control !== focused && (!focused || focused.contains(control))) control.focus({ preventScroll: true })
+    },
+    true,
+  )
+
+/**
  * MC-515: puts focus back where it was once `ready`, when it fell to the page meanwhile because the control it was on went
  * away or was disabled. `remember` takes the element to return to (by default the focused one); `fallback` is asked when that
  * element is gone.

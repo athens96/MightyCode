@@ -1537,6 +1537,8 @@ WEB_PATHS = ("web/", "locales/", "native/windows/web/src/", "native/windows/web/
              "native/licenses/lucide-LICENSE", "native/contracts/fixtures/", "mobile/src/api/", "scripts/install-web.mjs",
              ".github/workflows/web.yml")
 AUTH_PATHS = ("auth/", "scripts/deploy-web.sh", "scripts/install-web.mjs", ".github/workflows/web.yml")
+# MC-532: the web-to-computer connection checks also run the desktop relay host (mighty-remote's web_qa example and its crates).
+CONNECTION_PATHS = WEB_PATHS + AUTH_PATHS + ("native/tauri/crates/", "native/tauri/Cargo.")
 PREFLIGHT_LOG_LINES = 30
 
 
@@ -1641,6 +1643,25 @@ def web_check(project, steps):
     return install + [(args, cwd) for args in steps]
 
 
+def connection_check(changed):
+    """MC-532: the built web client against the real account server and two real Rust hosts. Release-time only, by the user's choice:
+    no workflow runs it. It builds what it runs, as a Rust-only change skips the web and account server checks. Those two install
+    their own packages when they run, so this installs only for one that is skipped."""
+    install = [cmd for project, paths in (("web", WEB_PATHS), ("auth", AUTH_PATHS)) if not touches(changed, paths)
+               for cmd in web_check(project, [])]
+    # The browsers of the Playwright version in web/package-lock.json; nothing to do when they are there. Chromium is the Chrome for
+    # Testing the other checks use, when this computer has it.
+    chrome = os.environ.get("MIGHTY_CHROME_FOR_TESTING")
+    engines = ["webkit"] if chrome and os.path.exists(chrome) else ["webkit", "chromium"]
+    return install + [(args, ROOT) for args in (
+        ["node", "web/node_modules/vite/bin/vite.js", "build", "web"],
+        ["cargo", "build", "--locked", "--bins", "--manifest-path", "auth/Cargo.toml"],
+        ["node", "web/qa/loopback.mjs"],
+        ["node", "web/qa/journey.mjs"],
+        ["node", "web/node_modules/playwright/cli.js", "install", *engines],
+        ["node", "web/qa/browser.mjs"])]
+
+
 # The npm CI's `npm ci` runs: setup-node's Node 22 (mobile-relay-scripts.yml) bundles npm 10.9. npm 11 here accepts a lock file
 # npm 10 refuses (0.8.8: a Dependabot lock dropped a nested typescript entry and only CI's `npm ci` saw it, MC-493).
 CI_NPM = "10.9.9"
@@ -1706,6 +1727,12 @@ def preflight_checks(a, changed, log_dir):
                                             ["node", "--test", "test/*.test.ts"]])
          + [(["node", "auth/deploy/oracle/runtime-check.mjs"], ROOT),
             ([sys.executable, "-B", "-m", "unittest", "discover", "-s", "auth/deploy/oracle/tests"], ROOT)]},
+        {"name": "웹·컴퓨터 연결 (e2e)", "ci": "없음, 릴리스 전 로컬에서만", "paths": CONNECTION_PATHS,
+         "hint": "로그의 'Timed out at …'이 멈춘 단계입니다. 따로 돌리기: node web/qa/loopback.mjs, node web/qa/journey.mjs, "
+                 "node web/qa/browser.mjs [chromium|webkit] --shots <폴더>(화면 저장) --case <이름 일부>(그 사례만)",
+         # The browser cases need a page that knows its own build: one without an ID never offers an update.
+         "env": {"MIGHTY_WEB_BUILD": "preflight"},
+         "cmds": lambda: connection_check(changed)},
         {"name": "Tauri 소스 가드", "ci": "native-tauri.yml guards", "cmds": lambda: guard_cmds(log_dir)},
     ]
     if not shutil.which("pwsh"):

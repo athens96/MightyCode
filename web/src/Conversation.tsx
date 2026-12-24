@@ -1,6 +1,6 @@
 import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
-import { flow, flowWords } from './flowData'
+import { flow, flowWords, type Flow } from './flowData'
 import { date, language, t, w, type Word } from './i18n'
 import { pathId, type Session } from './protocol'
 import { detail, page, type Detail, type Page } from './sessions'
@@ -39,8 +39,13 @@ export function Conversation({ screen, session, source, back }: Props) {
   const [noFlow, setNoFlow] = useState<string>()
   const [broken, setBroken] = useState(false)
   const offered = view.info.capabilities.includes('flow') && noFlow !== session.id && !broken
+  // The computer makes the timeline only for the view that shows it, so the view chosen here is asked for (MC-538). Without a
+  // choice it sends the view the pane has there. An older computer knows no other: the switch is away when it sent no timeline.
+  const views = view.info.capabilities.includes('flowTimeline')
+  const [look, setLook] = useState<string>()
+  const flowPath = path + '/mighty' + (views && look ? '?view=' + (look === 'timeline' ? 'timeline' : 'diagram') : '')
   // The whole diagram comes again for each read: while the pane keeps moving, at most one every few seconds (MC-514).
-  const flowRead = useRead(screen, offered && mode === 'flow' ? path + '/mighty' : undefined, session.revision, flow, FLOW_EVERY)
+  const flowRead = useRead(screen, offered && mode === 'flow' ? flowPath : undefined, session.revision, flow, FLOW_EVERY)
   const gone = flowRead.error === 'gone'
   // The view's code and words load while its reply is on the way, not after it (MC-514). A failure shows when the view mounts.
   useEffect(() => {
@@ -52,7 +57,14 @@ export function Conversation({ screen, session, source, back }: Props) {
     if (gone) setNoFlow(session.id)
   }, [gone, session.id])
   const shown = offered && !gone ? mode : 'chat'
-  const reply = flowRead.data?.session.id === session.id ? flowRead.data : undefined
+  const fresh = flowRead.data?.session.id === session.id ? flowRead.data : undefined
+  // The reply shown stays while the other view's is on its way.
+  const last = useRef<{ key: string; reply: Flow }>(undefined)
+  const flowKey = session.id + '/' + view.epoch
+  useEffect(() => {
+    if (fresh) last.current = { key: flowKey, reply: fresh }
+  }, [fresh, flowKey])
+  const reply = fresh ?? (look && !flowRead.error && last.current?.key === flowKey ? last.current.reply : undefined)
   return (
     <article className="conversation">
       <header className="row strip">
@@ -85,7 +97,14 @@ export function Conversation({ screen, session, source, back }: Props) {
               )}
               <FlowBoundary failed={() => setBroken(true)}>
                 <Suspense fallback={<Loading />}>
-                  <FlowView paneId={session.id} reply={reply} language={language} key={session.id + '/' + view.epoch} />
+                  <FlowView
+                    paneId={session.id}
+                    reply={reply}
+                    language={language}
+                    onLook={setLook}
+                    fixed={!views && !reply.mighty.timeline}
+                    key={flowKey}
+                  />
                 </Suspense>
               </FlowBoundary>
             </>

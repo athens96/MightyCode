@@ -23,6 +23,8 @@ export interface ExtrasInput {
   resultSize: GraphBlockSize | undefined;
   planText: string | undefined;
   latest: string | null;
+  /** The sizes the user gave blocks: a result without one is measured (MC-531). */
+  blockSizes?: Readonly<Record<string, GraphBlockSize>> | null;
   /** The runs whose request's changes the review can show (`runChangesRuns`): their results get its button. */
   changedRuns?: ReadonlySet<string>;
   /** The result blocks drawn as their header alone (layout emptyResultIds). */
@@ -31,7 +33,7 @@ export interface ExtrasInput {
   verify?: VerifyPane;
 }
 
-export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSize, planText, latest, changedRuns, emptyResults, verify }: ExtrasInput, previous: ReadonlyMap<string, BlockExtra>): Map<string, BlockExtra> {
+export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSize, planText, latest, blockSizes, changedRuns, emptyResults, verify }: ExtrasInput, previous: ReadonlyMap<string, BlockExtra>): Map<string, BlockExtra> {
   const byRun = new Map(runs.map((r) => [r.id, r]));
   // A run whose file lookup found nothing and one not looked up yet draw the same: an empty list is no list, so the lookup
   // coming back empty does not draw every settled result again.
@@ -60,7 +62,10 @@ export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSi
       case 'agent': { const agent = run?.agents.find((a) => 'agent:' + a.id === suffix); extra = { input: agent?.input, entries: agent?.entries }; break; }
       case 'result': {
         const files = filesOf(run);
-        extra = { entries: run?.resultEntries, finalOutput: run?.finalOutput, files, filesOpen: inputs?.resultFilesRunID === run?.id, fitted: layout.fittedResultID === node.id && !resultSize, measure: node.id === latest };
+        // Every result is as tall as its answer, not only the newest (MC-531), unless the user gave an earlier one a size.
+        const own = node.id !== latest && blockSizes?.[node.id] !== undefined;
+        const fitted = node.id === latest ? layout.fittedResultID === node.id && !resultSize : !own;
+        extra = { entries: run?.resultEntries, finalOutput: run?.finalOutput, files, filesOpen: inputs?.resultFilesRunID === run?.id, fitted, measure: !own };
         // The request's last result gathers what each of its steps changed (its 결과물 list, rollup.ts).
         const progress = run && run.status === 'completed' ? rollUp(runs, run) : [];
         if (progress.length > 0) extra.progress = progress;

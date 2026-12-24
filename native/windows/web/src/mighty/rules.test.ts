@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MightyGraphRun } from '../store/models';
 import { PendingNodeID, ResultHeadHeight, emptyResultIds, imagesHeight, makeLayout, nodeId, resultCap, resultDrag, resultFitSize, resultSize, resultViewportLimit, runOf, suffixOf } from './layout';
-import {
+import { heldShift,
   arrivedResult, resultCamera, cameraOffset, centredX, progressSafeLeft, ProgressSafeLeft,
   DotsMargin, FollowWatch, WheelGestureGapMs, ZoomMax, activityPhase, barHeight, cameraTween, dashFitting, dashForCard, dotFirst, dotRadius, dotStep, dotsShift, dotsShown, followTargetID, isAtNewest, outlineOf,
   perimeter, runsChanged, scrollsBy, wheelPan, wheelRoute, wheelScrollTarget, zoomAnchored, zoomIn, zoomLabel, zoomOut,
@@ -60,6 +60,40 @@ describe('layout with the 실행 block (splitsExecution)', () => {
     expect(frame(layout, id)).toMatchObject({ w: 1400, h: 140 });
     expect(frame(layout, nodeId('r4', 'result'))).toMatchObject({ w: 952, h: 652 });
     expect(layout.fittedResultID).toBe(nodeId('r4', 'result'));
+  });
+
+  it('keeps a result its size when the next request has one (MC-531)', () => {
+    const viewport = { w: 1000, h: 700 };
+    const first = nodeId('r1', 'result');
+    const heights = { [first]: 1830.4 };
+    const alone = makeLayout([run('r1', 'completed')], '', false, new Set(), { splitsExecution: true, viewport, zoom: 1, resultContentHeight: heights[first], resultHeights: heights });
+    expect(frame(alone, first)).toMatchObject({ w: 952, h: 1831 });
+    const both = [run('r1', 'completed'), run('r2', 'completed')];
+    const next = makeLayout(both, '', false, new Set(), { splitsExecution: true, viewport, zoom: 1, resultHeights: heights });
+    expect(frame(next, first)).toEqual(frame(alone, first));
+    // The size the user dragged the newest result to stays on it too.
+    const sharedResultSize = { width: 700, height: 400 };
+    expect(frame(makeLayout(both, '', false, new Set(), { splitsExecution: true, viewport, zoom: 1, sharedResultSize, resultHeights: heights }), first)).toMatchObject({ w: 700, h: 1831 });
+    // Its own saved size wins; one not drawn yet is as wide, and no taller than a block that has not been measured.
+    const blockSizes = { [first]: { width: 600, height: 300 } };
+    expect(frame(makeLayout(both, '', false, new Set(), { splitsExecution: true, viewport, zoom: 1, blockSizes, resultHeights: heights }), first)).toMatchObject({ w: 600, h: 300 });
+    expect(frame(makeLayout(both, '', false, new Set(), { splitsExecution: true, viewport, zoom: 1, resultHeights: {} }), first)).toMatchObject({ w: 952, h: 200 });
+  });
+
+  it('holds what is on screen while an earlier result above it is measured', () => {
+    const viewport = { w: 1000, h: 700 };
+    const both = [run('r1', 'completed'), run('r2', 'completed')];
+    const at = (resultHeights: Record<string, number>) => makeLayout(both, '', false, new Set(), { splitsExecution: true, viewport, zoom: 1, resultContentHeight: 300, resultHeights });
+    const before = at({});
+    const after = at({ [nodeId('r1', 'result')]: 900 });
+    const request = nodeId('r2', 'request');
+    // The end of the first result and the second request are in view.
+    const camera = { x: 0, y: 100 - frame(before, request)!.y };
+    const shift = heldShift(before, after, camera, viewport, 1);
+    expect(shift.y).toBe(-700);
+    expect(frame(after, request)!.y + camera.y + shift.y).toBe(100);
+    // One below the view moves nothing.
+    expect(heldShift(before, after, { x: 0, y: 0 }, viewport, 1)).toEqual({ x: 0, y: 0 });
   });
 });
 

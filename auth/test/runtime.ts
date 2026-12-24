@@ -24,7 +24,7 @@ async function localPort() {
 
 export async function startServer(
   origin: string,
-  { trustProxy = false, passkeySignup = true, database = '' } = {},
+  { trustProxy = false, passkeySignup = true, database = '', admin = '' } = {},
 ) {
   const port = await localPort()
   const signing = signingPair()
@@ -43,7 +43,9 @@ export async function startServer(
   }
   try {
     writeFileSync(key, signing.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
-    const server = await launch({ origin, port, db: file, signing: key, proxy: trustProxy, signup: passkeySignup })
+    const admins = admin && join(dir, 'admins')
+    if (admins) writeFileSync(admins, admin + '\n', { mode: 0o600 })
+    const server = await launch({ origin, port, db: file, signing: key, proxy: trustProxy, signup: passkeySignup, admins })
     stop = server.stop
     connection = new DatabaseSync(file)
     connection.exec('PRAGMA busy_timeout=3000')
