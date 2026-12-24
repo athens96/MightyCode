@@ -448,7 +448,7 @@ fn an_answer_for_a_spent_or_forgotten_code_pairs_nothing() {
     assert_eq!(identity.register(&two).unwrap(), refused, "another device took the code");
     assert_eq!(asks(&code, &second), refused);
     let AuthDecision::Pending(waiting) = asks(&next, &third) else { panic!("the new code asks") };
-    assert_eq!(identity.revoke(&first).unwrap(), [first.clone()]);
+    assert_eq!(identity.revoke(&first).unwrap(), std::slice::from_ref(&first));
     assert_eq!(asks(&next, &first), refused, "the code the unpaired device may have seen is forgotten");
     identity.pairing_code(PairingKind::Phone);
     assert_eq!(identity.register(&waiting).unwrap(), refused, "a device was unpaired meanwhile");
