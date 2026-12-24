@@ -512,6 +512,24 @@ mod tests {
         assert!(serde_json::from_value::<Link>(saved).unwrap() == link);
     }
 
+    /// The one-time code and the browser's own request each end at their time, whatever the person answers.
+    #[test]
+    fn a_code_or_a_request_past_its_end_lets_nobody_in() {
+        // Nothing is let in, so nothing is written there.
+        let unused = std::env::temp_dir().join(format!("mighty-web-{}/web.json", uuid::Uuid::new_v4()));
+        let access = Access::open(unused, "computer").unwrap();
+        access.lock().saved.enabled = true;
+        let ask = |ends: i64| {
+            access.lock().code = Some((hash("code"), ends));
+            access.admit(Credentials::Pair { code: "code".into(), name: "Browser".into() })
+        };
+        assert!(matches!(ask(now()), Err(Refusal::Invalid)));
+        let Ok(Admission::Pending(mut pending)) = ask(now() + 60) else { panic!("still good") };
+        pending.expires = now();
+        assert!(matches!(access.grant(pending, true), Err(Refusal::Timeout)));
+        assert!(access.browsers().is_empty());
+    }
+
     /// Raw `r ‖ s` signatures made outside this crate (OpenSSL, through Python's `cryptography`), as Web Crypto signs: one with S high
     /// and one with S low. A p256 or ecdsa update that changes what verifies fails here.
     #[test]

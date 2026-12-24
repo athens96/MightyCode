@@ -429,6 +429,33 @@ fn a_computers_token_is_bound_to_its_role() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// The person's "allow" counts only for the code that device came with: not once another device took it or a device was unpaired, even
+/// though Settings draws a new code by then.
+#[test]
+fn an_answer_for_a_spent_or_forgotten_code_pairs_nothing() {
+    let folder = temp("pair-stale");
+    let identity = identity_in(&folder);
+    let asks = |code: &str, id: &str| {
+        let auth = json!({"type":"auth","pairingKey":code,"clientId":id});
+        identity.authorize(&AuthRequest::from_json(&auth), AuthPolicy::default()).unwrap()
+    };
+    let refused = AuthDecision::Refused(AuthRefusal::PairingKey);
+    let code = identity.pairing_code(PairingKind::Phone).to_string();
+    let (first, second, third) = (new_client_id(), new_client_id(), new_client_id());
+    let (AuthDecision::Pending(one), AuthDecision::Pending(two)) = (asks(&code, &first), asks(&code, &second)) else { panic!("both ask") };
+    assert!(matches!(identity.register(&one).unwrap(), AuthDecision::Accepted { .. }));
+    let next = identity.pairing_code(PairingKind::Phone).to_string();
+    assert_eq!(identity.register(&two).unwrap(), refused, "another device took the code");
+    assert_eq!(asks(&code, &second), refused);
+    let AuthDecision::Pending(waiting) = asks(&next, &third) else { panic!("the new code asks") };
+    assert_eq!(identity.revoke(&first).unwrap(), [first.clone()]);
+    assert_eq!(asks(&next, &first), refused, "the code the unpaired device may have seen is forgotten");
+    identity.pairing_code(PairingKind::Phone);
+    assert_eq!(identity.register(&waiting).unwrap(), refused, "a device was unpaired meanwhile");
+    assert!(identity.devices().is_empty());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A pairing code lives while it is shown and runs out after: each draw keeps it alive for its lifetime from then (here 2 s), a
 /// code not drawn for longer pairs nothing, the next draw makes a new one, and the key-only legacy auth is refused while legacy apps
 /// are off (the default). No step hangs on a fixed sleep being on time (MC-254): a redraw is compared only when it came well inside
