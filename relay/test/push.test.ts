@@ -20,8 +20,11 @@ function identity(label: string): { serverId: string; hostToken: string } {
 class FakeSender implements PushSender {
   readonly sent: Array<{ token: string; data: Readonly<Record<string, string>> }> = [];
   next: PushSendResult = { kind: 'sent' };
+  /** Runs while a send is out, before FCM's answer. */
+  meanwhile: (() => Promise<void>) | undefined;
   async send(token: string, data: Readonly<Record<string, string>>): Promise<PushSendResult> {
     this.sent.push({ token, data });
+    await this.meanwhile?.();
     return this.next;
   }
 }
@@ -289,6 +292,23 @@ describe('push send', () => {
     sender.next = { kind: 'invalid-token' };
     expect((await send(base, identity('host-a'), made.handle)).status).toBe(410);
     expect((await send(base, identity('host-a'), made.handle)).status).toBe(404);
+  });
+
+  it('keeps a handle whose token the phone replaced while the old one was being refused', async () => {
+    const { base, sender } = await relay();
+    const made = await register(base);
+    const fresh = 'fcm-token-bbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    sender.next = { kind: 'invalid-token' };
+    sender.meanwhile = async () => {
+      expect((await call(base, 'PUT', `/push/v1/handles/${made.handle}`, { fcmToken: fresh }, made.secret)).status).toBe(204);
+    };
+    const res = await send(base, identity('host-a'), made.handle);
+    expect(res.status).toBe(502);
+    expect(res.headers.get('retry-after')).toBe('1');
+    sender.next = { kind: 'sent' };
+    sender.meanwhile = undefined;
+    expect((await send(base, identity('host-a'), made.handle)).status).toBe(202);
+    expect(sender.sent.at(-1)?.token).toBe(fresh);
   });
 
   it('keeps a handle FCM refuses for a setup reason and logs only the FCM code', async () => {
