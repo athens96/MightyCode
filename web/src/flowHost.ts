@@ -50,6 +50,8 @@ export class FlowHost {
   /** The reply as it came, before `visible`. */
   private shown: Flow | undefined
   private readonly local: Local = { flipped: new Set() }
+  /** Told which view this tab shows now, so the page asks the computer for that view's model (MC-538). */
+  onLook: ((mode: string) => void) | undefined
 
   constructor(
     readonly paneId: string,
@@ -70,6 +72,7 @@ export class FlowHost {
       case 'mightySetPresentation':
         this.local.presentation = typeof args.mode === 'string' ? args.mode : 'diagram'
         this.draw()
+        this.onLook?.(this.local.presentation)
         return null
       case 'mightySaveSize': {
         const pane = this.reply?.session

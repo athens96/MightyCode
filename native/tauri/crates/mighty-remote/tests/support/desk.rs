@@ -103,7 +103,7 @@ pub struct Calls {
     pub bot_requests: Vec<mighty_remote::phone::desk::MobileBotRequest>,
     /// MC-503: the desk draws a pane's diagram for the browser ([`project_flow`]); the projections asked, by how many runs they left out.
     pub web_flow: bool,
-    pub web_mighty: Vec<usize>,
+    pub web_mighty: Vec<(usize, Option<String>)>,
     /// The browser's bots payload (None: a desk without bots), the browser's bot actions and their answer (`{ok:true}` when unset).
     pub web_bots: Option<Value>,
     pub web_bot_requests: Vec<MobileBotRequest>,
@@ -478,15 +478,15 @@ impl PhoneDesk for Desk {
     fn web_flow(&self) -> bool {
         self.calls().web_flow
     }
-    fn web_mighty(&self, id: &str, skip: usize) -> Option<Value> {
+    fn web_mighty(&self, id: &str, skip: usize, view: Option<&str>) -> Option<Value> {
         let mut calls = self.calls();
         if !calls.web_flow {
             return None;
         }
-        calls.web_mighty.push(skip);
+        calls.web_mighty.push((skip, view.map(str::to_owned)));
         drop(calls);
         let pane = self.service.snapshot().session(id).filter(|p| p.kind() == "claude").cloned()?;
-        Some(project_flow(&pane, skip))
+        Some(project_flow(&pane, skip, view))
     }
     fn web_changes(&self, _pane: &RunSession) -> Vec<String> {
         self.calls().web_changes.clone()
@@ -528,11 +528,14 @@ impl PhoneDesk for Desk {
 
 /// MC-503: the app's `web_mighty` without the app (src-tauri mighty.rs): the pane, `skip` of its oldest runs left out and its draft
 /// cleared, projected by mighty-graph from a fresh view state with nothing read from disk (English words).
-pub fn project_flow(pane: &RunSession, skip: usize) -> Value {
+pub fn project_flow(pane: &RunSession, skip: usize, view: Option<&str>) -> Value {
     use mighty_graph::view::{MightyPane, NoDashboard, Sources, project};
     let start = skip.min(pane.graph_runs().len().saturating_sub(1));
     let mut window = pane.with_windows(0, start);
     window.draft = None;
+    if let Some(view) = view {
+        window = MightyPane::set_presentation(&window, view);
+    }
     let locate = |_: &str, _: Option<&str>| mighty_graph::images::AgentImageLocation::Refused;
     let (tails, definitions) = (HashMap::new(), HashMap::new());
     let sources = Sources {

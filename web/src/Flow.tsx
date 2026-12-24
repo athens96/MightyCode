@@ -24,7 +24,15 @@ async function lookup(language: string): Promise<Translate> {
   return made
 }
 
-type Props = { paneId: string; reply: Flow; language: string }
+type Props = {
+  paneId: string
+  reply: Flow
+  language: string
+  /** The view chosen in this tab. */
+  onLook?: (mode: string) => void
+  /** The computer sends only its own view: nothing to switch to. */
+  fixed?: boolean
+}
 export default function FlowView(props: Props) {
   const [t, setT] = useState(() => lookups.get(props.language))
   useEffect(() => {
@@ -39,29 +47,32 @@ export default function FlowView(props: Props) {
   return t ? <Host {...props} t={t} /> : null
 }
 
-function Host({ paneId, reply, t }: Props & { t: Translate }) {
+function Host({ paneId, reply, t, onLook, fixed }: Props & { t: Translate }) {
   const [host] = useState(() => {
     const made = new FlowHost(paneId, t)
     made.show(reply)
     return made
   })
   useEffect(() => host.show(reply), [host, reply])
+  useEffect(() => {
+    host.onLook = onLook
+  }, [host, onLook])
   return (
     <ServicesContext.Provider value={host.services}>
       <div className="desk-flow" data-testid="desk-flow">
         <ErrorBoundary scope="pane">
-          <Pane paneId={paneId} />
+          <Pane paneId={paneId} fixed={fixed} />
         </ErrorBoundary>
       </div>
     </ServicesContext.Provider>
   )
 }
 
-function Pane({ paneId }: { paneId: string }) {
+function Pane({ paneId, fixed }: Pick<Props, 'paneId' | 'fixed'>) {
   const session = useStoreSelector((state) => state.snapshot?.sessions.find((pane) => pane.id === paneId))
-  return session ? <Shown session={session} /> : null
+  return session ? <Shown session={session} fixed={fixed} /> : null
 }
 
-function Shown({ session }: { session: RunSession }) {
-  return <MightyView session={useShownSession(session)} />
+function Shown({ session, fixed }: { session: RunSession; fixed: boolean | undefined }) {
+  return <MightyView session={useShownSession(session)} fixed={fixed} />
 }

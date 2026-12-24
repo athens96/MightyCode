@@ -159,6 +159,24 @@ export const deskCases = {
     await d.press('flowView')
     await d.said('Fix it and add a test', d.id('desk-flow'))
   },
+  async 'flow: the timeline shows every request, and the computer keeps its own view'(d) {
+    await d.has({ flow: true, running: ['flow'], sessions: [flowPane()] })
+    await d.openPane('flow')
+    const look = (mode) => d.id('mighty').locator(`.mighty-switch [data-presentation=${mode}]`)
+    await look('timeline').click()
+    const timeline = d.id('mighty-timeline')
+    await timeline.locator('[data-run-id]').nth(1).waitFor()
+    assert.deepEqual(await timeline.locator('[data-run-id]').evaluateAll((all) => all.map((one) => one.dataset.runId)), ['r1', 'r2'])
+    await d.said('Find where the login fails', timeline)
+    await d.said('Fix it and add a test', timeline)
+    await d.every('timeline', true)
+    await look('diagram').click()
+    await d.said('Find the login code', d.id('mighty-diagram'))
+    // Another visit starts from the view the computer shows: this tab's choice never reached it.
+    await d.has({ flow: true, running: ['flow'], sessions: [flowPane()] })
+    await d.openPane('flow')
+    await d.id('mighty-diagram').waitFor()
+  },
   async 'conversation: a request is sent once and answered, and the box is empty again'(d) {
     await d.has()
     await d.openPane('one')
@@ -650,8 +668,7 @@ export const deskCases = {
     // The computer ends the link at once. Joined again, the page may only look.
     await d.says('revoked')
     await d.every('revoked')
-    await d.press('phone.questionnaire.back')
-    await d.page.locator('.hosts select').selectOption(d.mac)
+    await d.press('reconnect')
     await d.says('lockedHelp')
     await d.disabled(d.id('sidebar-add'))
   },
@@ -812,6 +829,8 @@ export const accountCases = {
     shown(page)
     const h = hands(page)
     await page.goto(origin)
+    // The sign-in card comes when the server has answered and moves what is under it: a press before that can miss.
+    await page.getByRole('button', { name: label('login'), exact: true }).waitFor()
     await page.getByText(label('oneTime')).first().click()
     const paste = async (text) => {
       await page.locator('input[name=details]').fill(text)
