@@ -400,11 +400,10 @@ fn html_frames_serve_their_folder_only() {
     assert!(serve("GET", "/fits.bin").is_some());
 }
 
-/// A served folder is read through its root at every request: once a folder on its way is swapped for a junction out of the root,
-/// nothing is served from it.
-#[cfg(windows)]
+/// A served folder is read through its root at every request: once a folder on its way is swapped for a link (on Windows a
+/// junction, which any account may make) out of the root, nothing is served from it.
 #[test]
-#[allow(clippy::disallowed_methods, reason = "the check's own mklink, no child of the app")]
+#[cfg_attr(windows, allow(clippy::disallowed_methods, reason = "the check's own mklink, no child of the app"))]
 fn a_frame_folder_swapped_for_a_link_serves_nothing() {
     let parent = Temp::new("frame-swap");
     let (root, outside) = (parent.path().join("workspace"), parent.path().join("outside"));
@@ -417,6 +416,9 @@ fn a_frame_folder_swapped_for_a_link_serves_nothing() {
     let (served_root, folder) = hosts.folder(host).unwrap();
     assert_eq!(frames::serve(&served_root, &folder, "GET", "/page.html").unwrap().bytes, b"<h1>inside</h1>");
     std::fs::remove_dir_all(root.join("site")).unwrap();
+    #[cfg(unix)]
+    let made = common::link(&root.join("site"), &outside, true);
+    #[cfg(windows)]
     let made = std::process::Command::new("cmd")
         .arg("/c")
         .arg("mklink")
@@ -426,7 +428,7 @@ fn a_frame_folder_swapped_for_a_link_serves_nothing() {
         .output()
         .is_ok_and(|o| o.status.success());
     if !made {
-        eprintln!("  (junction check skipped: no junction could be made here)");
+        eprintln!("  (link check skipped: no link could be made here)");
         return;
     }
     assert!(frames::serve(&served_root, &folder, "GET", "/page.html").is_none(), "the folder now leaves the root: nothing is served");

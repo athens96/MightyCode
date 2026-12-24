@@ -216,6 +216,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn save_keeps_the_files_permissions_and_leaves_nothing_beside_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = temp_workspace("mode");
+        for (name, mode) in [("run.sh", 0o755), ("private.env", 0o600)] {
+            let file = root.join("src").join(name);
+            std::fs::write(&file, "old\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            save(&root, &format!("src/{name}"), "new\n", Some(&disk_hash(b"old\n")), false).unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), b"new\n");
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, mode, "{name}");
+        }
+        assert_eq!(std::fs::read_dir(root.join("src")).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn save_preserves_cp949_and_rejects_symlinks_or_traversal() {
         let root = temp_workspace("encoding-sec");
@@ -234,6 +251,10 @@ mod tests {
         let bad = save(&root, "src/korean.txt", "이모지 🚀\n", Some(&ok.disk_hash), false);
         assert_eq!(bad, Err(SaveRefusal::EncodingUnsupported { encoding: "CP949 (EUC-KR)" }));
         assert_eq!(decode_text(&std::fs::read(&cp949_file).unwrap(), false).unwrap().text, "반가워 세상\n");
+
+        // Text the pane could not open again (a NUL makes the file binary) is refused as well.
+        let binary = save(&root, "src/korean.txt", "a\0b\n", Some(&ok.disk_hash), false);
+        assert!(matches!(binary, Err(SaveRefusal::EncodingUnsupported { .. })), "{binary:?}");
 
         // Path traversal is rejected.
         assert_eq!(save(&root, "../outside.txt", "x", None, true), Err(SaveRefusal::Missing));

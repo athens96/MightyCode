@@ -213,6 +213,36 @@ fn a_hunk_changed_after_the_review_read_it_is_refused() {
     assert_eq!(read(&root, "a.txt").unwrap(), format!("new top\n{original}").as_bytes());
 }
 
+/// A folder where an agent writes the file between the review's read and the revert's write.
+struct ChangedMeanwhile(&'static str);
+
+impl revert::ReviewFiles for ChangedMeanwhile {
+    fn regular(&self, _: &str) -> bool {
+        true
+    }
+    fn current(&self, _: &str) -> Option<String> {
+        Some(self.0.into())
+    }
+    fn write_if(&self, _: &str, _: &str, expected: Option<&str>) -> Result<bool, String> {
+        Ok(expected.is_none_or(|text| text == self.0))
+    }
+    fn trash(&self, _: &str) -> Result<(), String> {
+        panic!("nothing is trashed")
+    }
+}
+
+#[test]
+fn a_hunk_is_not_written_over_a_file_that_changed_since_it_was_read() {
+    let base = revert::Base { text: "one\ntwo\n".into(), created: false };
+    let read = "one\nTWO\n";
+    let (_, prints) = mighty_files::hunks::hunks(&base.text, read).unwrap();
+    let discard = |files: &ChangedMeanwhile| {
+        revert::discard_on(files, "a.txt", &base, Some(read.into()), |_| revert::Later::Nothing, &prints[0], None, None)
+    };
+    assert_eq!(discard(&ChangedMeanwhile(read)), Outcome::Reverted);
+    assert_eq!(discard(&ChangedMeanwhile("one\nTWO\nand the agent's line\n")), Outcome::Refused(Refusal::Conflict));
+}
+
 #[test]
 fn a_later_run_blocks_only_the_hunks_whose_lines_it_changed() {
     let (_base, root, store) = setup("hunk-later");

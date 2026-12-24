@@ -427,6 +427,17 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_kitty_notifications_do_not_pile_up() {
+        let mut scanner = OscScanner::new(Kinds::ALL);
+        for id in 0..=KITTY_PENDING {
+            assert!(scanner.feed(format!("\x1b]99;i={id}:d=0;Title {id}\x1b\\").as_bytes()).is_empty());
+        }
+        assert_eq!(scanner.feed(b"\x1b]99;i=0:p=body;late\x1b\\"), [notify("", "late")], "the oldest was let go");
+        let newest = format!("\x1b]99;i={KITTY_PENDING}:p=body;done\x1b\\");
+        assert_eq!(scanner.feed(newest.as_bytes()), [notify(&format!("Title {KITTY_PENDING}"), "done")]);
+    }
+
+    #[test]
     fn a_scanner_reports_only_its_kinds() {
         let mut scanner = OscScanner::new(Kinds::KITTY);
         assert!(scanner.feed(b"\x07\x1b]9;x\x07\x1b]777;notify;a;b\x07").is_empty());
