@@ -1677,7 +1677,11 @@ class PreflightTests(unittest.TestCase):
         """MC-532: they run before a release, not in CI, and build what they run."""
         steps = ["node web/node_modules/vite/bin/vite.js build web",
                  "cargo build --locked --bins --manifest-path auth/Cargo.toml",
-                 "node web/qa/loopback.mjs", "node web/qa/journey.mjs"]
+                 "node web/qa/loopback.mjs", "node web/qa/journey.mjs",
+                 "node web/node_modules/playwright/cli.js install webkit chromium", "node web/qa/browser.mjs"]
+        chrome = patch.dict(os.environ, {"MIGHTY_CHROME_FOR_TESTING": ""})
+        chrome.start()
+        self.addCleanup(chrome.stop)
         for changed in (["web/src/App.tsx"], ["auth/src/server.rs"], ["native/tauri/crates/mighty-remote/src/lib.rs"], None):
             self.ran.clear()
             self.run_preflight(("preflight", "--skip-tests"), changed=changed)
@@ -1686,6 +1690,11 @@ class PreflightTests(unittest.TestCase):
         self.run_preflight(("preflight", "--skip-tests"), changed=["docs/release.md", "mobile/app.json"])
         self.assertFalse(set(steps) & set(self.commands()))
         self.assertIn("웹·컴퓨터 연결 (e2e) — 건너뜀", "\n".join(self.said))
+
+        # With a Chrome for Testing on this computer, only WebKit is fetched.
+        with patch.dict(os.environ, {"MIGHTY_CHROME_FOR_TESTING": sys.executable}):
+            self.run_preflight(("preflight", "--skip-tests"), changed=["web/src/App.tsx"])
+        self.assertIn("node web/node_modules/playwright/cli.js install webkit", self.commands())
 
         # A Rust-only change skips the web and account server checks, so this one installs their packages.
         for folder in ("web", "auth"):

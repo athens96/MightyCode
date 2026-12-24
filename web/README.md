@@ -17,11 +17,13 @@ node scripts/install-web.mjs auth
 node web/qa/bundle.mjs
 node web/qa/loopback.mjs
 node web/qa/journey.mjs
+node web/node_modules/playwright/cli.js install webkit
+node web/qa/browser.mjs
 ```
 
 서버와 백업 도구는 [Rust로 빌드](../auth/README.md)한다. 설치 도구는 브라우저와 계정 테스트에 필요한 패키지를 각 폴더의 `package-lock.json`으로 확인한다. 배포 서버에는 Rust 실행 파일 두 개만 설치한다.
 
-번들 검사는 빌드한 웹 화면의 첫 진입과 인증 장애 안내를 네 언어로 확인한다. 마지막 두 검사는 임시 계정 서버, 두 개의 임시 호스트와 로컬 릴레이를 사용한다. 연결 검사는 요청과 응답을 직접 대조하고 화면 검사는 빌드된 UI에서 같은 이름의 두 컴퓨터를 번갈아 선택한다. 테스트용 키와 코드가 오가는 내부 파이프의 내용을 출력하지 않는다.
+번들 검사는 빌드한 웹 화면의 첫 진입과 인증 장애 안내를 네 언어로 확인한다. `loopback.mjs`, `journey.mjs`, `browser.mjs`는 임시 계정 서버, 두 개의 임시 호스트와 로컬 릴레이를 사용한다. 연결 검사는 요청과 응답을 직접 대조하고 화면 검사는 빌드된 UI에서 같은 이름의 두 컴퓨터를 번갈아 선택한다. `browser.mjs`는 실제 Chromium과 WebKit에서 화면 크기, 색, 보안 정책까지 확인한다. 테스트용 키와 코드가 오가는 내부 파이프의 내용을 출력하지 않는다.
 
 ## 화면 개발
 

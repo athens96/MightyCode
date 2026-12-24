@@ -1649,11 +1649,17 @@ def connection_check(changed):
     their own packages when they run, so this installs only for one that is skipped."""
     install = [cmd for project, paths in (("web", WEB_PATHS), ("auth", AUTH_PATHS)) if not touches(changed, paths)
                for cmd in web_check(project, [])]
+    # The browsers of the Playwright version in web/package-lock.json; nothing to do when they are there. Chromium is the Chrome for
+    # Testing the other checks use, when this computer has it.
+    chrome = os.environ.get("MIGHTY_CHROME_FOR_TESTING")
+    engines = ["webkit"] if chrome and os.path.exists(chrome) else ["webkit", "chromium"]
     return install + [(args, ROOT) for args in (
         ["node", "web/node_modules/vite/bin/vite.js", "build", "web"],
         ["cargo", "build", "--locked", "--bins", "--manifest-path", "auth/Cargo.toml"],
         ["node", "web/qa/loopback.mjs"],
-        ["node", "web/qa/journey.mjs"])]
+        ["node", "web/qa/journey.mjs"],
+        ["node", "web/node_modules/playwright/cli.js", "install", *engines],
+        ["node", "web/qa/browser.mjs"])]
 
 
 # The npm CI's `npm ci` runs: setup-node's Node 22 (mobile-relay-scripts.yml) bundles npm 10.9. npm 11 here accepts a lock file
@@ -1722,7 +1728,8 @@ def preflight_checks(a, changed, log_dir):
          + [(["node", "auth/deploy/oracle/runtime-check.mjs"], ROOT),
             ([sys.executable, "-B", "-m", "unittest", "discover", "-s", "auth/deploy/oracle/tests"], ROOT)]},
         {"name": "웹·컴퓨터 연결 (e2e)", "ci": "없음, 릴리스 전 로컬에서만", "paths": CONNECTION_PATHS,
-         "hint": "로그의 'Timed out at …'이 멈춘 단계입니다. 따로 돌리기: node web/qa/loopback.mjs, node web/qa/journey.mjs",
+         "hint": "로그의 'Timed out at …'이 멈춘 단계입니다. 따로 돌리기: node web/qa/loopback.mjs, node web/qa/journey.mjs, "
+                 "node web/qa/browser.mjs [chromium|webkit] --shots <폴더>(화면 저장)",
          "cmds": lambda: connection_check(changed)},
         {"name": "Tauri 소스 가드", "ci": "native-tauri.yml guards", "cmds": lambda: guard_cmds(log_dir)},
     ]
