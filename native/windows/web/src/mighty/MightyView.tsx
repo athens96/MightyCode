@@ -43,7 +43,11 @@ export function useViewSwitch(paneId: string): (choice: ViewChoice) => void {
  * The pane's Mighty view in place of its conversation: the bar (diagram | timeline, the style title, the pane's
  * totals) over the chosen view. While it is on the page the host pushes its model (`mightyVisible`).
  */
-export function MightyView({ session }: { session: RunSession }) {
+export function MightyView({ session, fixed = false }: {
+  session: RunSession;
+  /** Only the view the pane shows is there (the web, on a computer that cannot send the other): no switch. */
+  fixed?: boolean;
+}) {
   const { bridge, store, t } = useServices();
   const { mightyPane, pendingList, own, steered, noticeAim } = useStoreSelector(
     (state) => ({
@@ -117,7 +121,7 @@ export function MightyView({ session }: { session: RunSession }) {
   return (
     <div className="mighty" data-testid="mighty" data-presentation={presentation}>
       <div className="mighty-bar">
-        <span className="mighty-switch" role="group" aria-label={t('graph.view.switch')}>
+        {!fixed && <span className="mighty-switch" role="group" aria-label={t('graph.view.switch')}>
           {(['diagram', 'timeline'] as const).map((mode) => (
             <button key={mode} type="button" className={mode === presentation ? 'on' : ''} data-presentation={mode}
               title={t(mode === 'diagram' ? 'tooltip.mighty.modeDiagram' : 'tooltip.mighty.modeTimeline')}
@@ -125,7 +129,7 @@ export function MightyView({ session }: { session: RunSession }) {
               <Icon name={mode === 'diagram' ? 'share-2' : 'list'} size={12} weight={2} />{t('graph.view.' + mode)}
             </button>
           ))}
-        </span>
+        </span>}
         <span className="mighty-header" title={t('tooltip.mighty.header')}>{mighty.inputs?.header ?? t('graph.view.mighty')}</span>
         <span className="mighty-summary" title={mighty.inputs?.summaryHelp} data-testid="mighty-summary">{mighty.inputs?.summary ?? ''}</span>
       </div>

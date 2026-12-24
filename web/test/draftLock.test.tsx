@@ -2,10 +2,11 @@
 // MC-501: Send stays locked while a lost reply is checked, also on a form the user left and came back to while the request was
 // on its way (desk.drafts holds the request; the form on screen reads it).
 import { afterEach, expect, test } from 'vitest'
-import { act, cleanup, screen } from '@testing-library/react'
+import { act, cleanup, renderHook, screen } from '@testing-library/react'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { w } from '../src/i18n'
 import { Failure } from '../src/protocol'
+import { useDraft, type Screen } from '../src/ui'
 import { openDesk, primary } from './render'
 
 afterEach(() => cleanup())
@@ -47,4 +48,25 @@ test('Send stays locked when the reply is lost after the user looked at another 
   expect(screen.queryByText(w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') }))).toBeTruthy()
   expect(send.disabled).toBe(true)
   expect(posts).toHaveLength(1)
+})
+
+test('two sends of one draft before the page draws again send one request', async () => {
+  const { desk } = await openDesk(() => fixture.state)
+  const view = desk.snapshot() as Screen['view']
+  const { result } = renderHook(() => useDraft({ desk, view }, '/m1/sessions/s1/submit'))
+  const reply = Promise.withResolvers<string>()
+  let sent = 0
+  const work = () => {
+    sent++
+    return reply.promise
+  }
+  const { send } = result.current
+  await act(async () => {
+    const one = send(work)
+    const two = send(work)
+    reply.resolve('taken')
+    expect(await two).toBeUndefined()
+    expect(await one).toBe('taken')
+  })
+  expect(sent).toBe(1)
 })

@@ -5,11 +5,11 @@ import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import FlowView from '../src/Flow'
-import { flow, type Flow } from '../src/flowData'
+import { flow, flowWords, type Flow } from '../src/flowData'
 import { translate, visible } from '../src/deskPage'
 import { FlowHost, localCalls } from '../src/flowHost'
 import { loadSize, saveSize } from '../src/flowStubs/panelSize'
-import { t, w } from '../src/i18n'
+import { language, t, w } from '../src/i18n'
 import { flowReply, titles } from './flowFixture'
 import { roomForDiagram } from './flowSetup'
 import { deskWords, openDesk } from './render'
@@ -173,6 +173,76 @@ test('a computer with the flow shows it first, and the switch keeps the composer
   await screen.findByTestId('mighty-diagram')
   expect(screen.getByRole('textbox')).toHaveProperty('value', 'keep this')
   expect(reads).toContain('/m1/sessions/s1/mighty')
+})
+
+/** A computer whose pane shows the diagram: `later` holds back the timeline's reply. */
+async function openLook(capabilities: string[], later: Promise<void> = Promise.resolve(), spoil = false) {
+  const session = fixture.state.sessions[0]!
+  const { Failure } = await import('../src/protocol')
+  const reads: string[] = []
+  const opened = await openDesk(
+    async (_, __, path) => {
+      if (path === '/m1/state') return fixture.state
+      if (path === '/m1/sessions/s1') return { protocol: 1, revision: session.revision, session, entries: [], permissions: [], queued: [] }
+      if (!path.startsWith('/m1/sessions/s1/mighty')) throw new Error('unexpected read ' + path)
+      reads.push(path)
+      const reply = wire()
+      const asked = path.split('?view=')[1]
+      reply.revision = session.revision
+      reply.session = { ...reply.session, id: 's1', graphViewMode: asked ?? 'diagram' }
+      if (asked === 'timeline') {
+        await later
+        if (spoil) throw new Failure('failed')
+      } else reply.mighty.timeline = null
+      return reply
+    },
+    fixture.info.access,
+    [...fixture.info.capabilities, ...capabilities],
+  )
+  await opened.user.click(screen.getByText(session.title))
+  await screen.findByTestId('mighty-diagram')
+  return { ...opened, reads }
+}
+const deskLook = async () => translate((await flowWords(language)).default)
+const looks = (words: (key: string) => string) => screen.queryByRole('group', { name: words('graph.view.switch') })
+
+test('the timeline is asked for when it is chosen, and never looks empty while it is on its way (MC-538)', async () => {
+  const words = await deskLook()
+  const answer = Promise.withResolvers<void>()
+  const { user, reads } = await openLook(['flow', 'flowTimeline'], answer.promise)
+  expect(reads).toEqual(['/m1/sessions/s1/mighty'])
+  await user.click(within(looks(words)!).getByText(words('graph.view.timeline')))
+  expect(reads).toEqual(['/m1/sessions/s1/mighty', '/m1/sessions/s1/mighty?view=timeline'])
+  const timeline = await screen.findByTestId('mighty-timeline')
+  expect(within(timeline).getByRole('status').textContent).toBe(words('graph.rollUp.loading'))
+  await act(async () => answer.resolve())
+  expect((await within(timeline).findAllByText(titles.request1)).length).toBeGreaterThan(0)
+  expect(within(timeline).queryByText(words('graph.rollUp.loading'))).toBeNull()
+  // The conversation and back: the view chosen in this tab is still the one asked for and drawn.
+  const views = screen.getByRole('group', { name: w('viewSwitch') })
+  await user.click(within(views).getByText(w('chatView')))
+  await user.click(within(views).getByText(w('flowView')))
+  expect((await within(await screen.findByTestId('mighty-timeline')).findAllByText(titles.request1)).length).toBeGreaterThan(0)
+  await user.click(within(looks(words)!).getByText(words('graph.view.diagram')))
+  await screen.findByTestId('mighty-diagram')
+  expect(reads.at(-1)).toBe('/m1/sessions/s1/mighty?view=diagram')
+})
+
+test('a timeline that cannot be read says so and can be asked for again', async () => {
+  const words = await deskLook()
+  const { user, reads } = await openLook(['flow', 'flowTimeline'], undefined, true)
+  await user.click(within(looks(words)!).getByText(words('graph.view.timeline')))
+  expect(await screen.findByText(w('failed'))).toBeTruthy()
+  expect(screen.queryByTestId('mighty')).toBeNull()
+  await user.click(screen.getByText(w('tryAgain')))
+  expect(reads.filter((path) => path.endsWith('?view=timeline'))).toHaveLength(2)
+})
+
+test('a computer that sends only its own view has nothing to switch to', async () => {
+  const words = await deskLook()
+  const { reads } = await openLook(['flow'])
+  expect(looks(words)).toBeNull()
+  expect(reads).toEqual(['/m1/sessions/s1/mighty'])
 })
 
 test('a pane the computer has no flow for keeps the conversation without the switch', async () => {

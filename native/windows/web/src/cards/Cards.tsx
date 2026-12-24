@@ -4,6 +4,7 @@ import { Icon } from '../icons/Icon';
 import { backgroundRowOpens } from '../mighty/background';
 import { useServices } from '../app/context';
 import { usePaneStoreSelector } from '../pane/shown';
+import { composing } from '../composer/keys';
 import { Markdown } from '../conversation/MarkdownView';
 import { cardKey, forwardIndex, restoreIndex } from './keys';
 import * as draftOf from './questionnaire';
@@ -679,7 +680,7 @@ const TerminalPrompt = memo(function TerminalPrompt({ card, reply }: { card: Ter
               placeholder={t(card.input === 'secret' ? 'terminalPrompt.secretPlaceholder' : 'terminalPrompt.textPlaceholder')}
               aria-label={t(card.input === 'secret' ? 'terminalPrompt.secretPlaceholder' : 'terminalPrompt.textPlaceholder')}
               onChange={(event) => setText(event.target.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); send(); } }}
+              onKeyDown={(event) => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); send(); } }}
             />
             {card.input === 'text' && <button type="button" className="card-button small" title={t('tooltip.card.terminalEnter')} disabled={sending} onClick={() => answer('enter')}>{t('terminalPrompt.enterOnly')}</button>}
             <button type="button" className="card-button small accent" title={t('tooltip.card.terminalSend')} disabled={sending || text === ''} onClick={send}>{t('terminalPrompt.send')}</button>
@@ -767,7 +768,7 @@ const Login = memo(function Login({ card, call }: { card: LoginCard; call: Call 
           <input type="password" autoComplete="off" maxLength={4096} value={code} placeholder={t('loginRecovery.codePlaceholder')}
             aria-label={t('loginRecovery.codePlaceholder')} title={t('loginRecovery.codePrompt')} onChange={event => setCode(event.target.value)}
             onKeyDown={event => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              if (event.key === 'Enter' && !composing(event)) {
                 event.preventDefault();
                 event.stopPropagation();
                 submit();

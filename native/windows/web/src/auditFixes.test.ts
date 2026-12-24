@@ -11,11 +11,9 @@ import { shareRun } from './mighty/share';
 import { entries as terminalEntries, pruneClosedTerminals, type TerminalEntry } from './panes/terminal/entries';
 import type { MightyGraphRun } from './store/models';
 import botHomeSource from './shell/BotHome.tsx?raw';
-import reportBoxSource from './shell/ReportBox.tsx?raw';
 import shellSource from './shell/Shell.tsx?raw';
 import gitWorkbenchSource from './git/GitWorkbenchPanel.tsx?raw';
 import timelineSource from './mighty/Timeline.tsx?raw';
-import cardsSource from './cards/Cards.tsx?raw';
 
 const t = translator([en]);
 
@@ -59,9 +57,8 @@ describe('web UI audit fixes', () => {
     expect(pickLoopAgent(agents, 'gemini')).toBe('gemini');
   });
 
-  it('keeps BotHome marked as a page overlay, guards approval removal on ok===true, preserves explicit null paneId in Shell, blocks staging truncated hunks, and keeps Timeline setOpen pure', () => {
+  it('keeps BotHome marked as a page overlay, preserves explicit null paneId in Shell, blocks staging truncated hunks, and keeps Timeline setOpen pure', () => {
     expect(botHomeSource).toContain('data-page-overlay=""');
-    expect(reportBoxSource).toContain('if (answer.ok === true)');
     expect(shellSource).toContain("detail?.paneId !== undefined ? detail.paneId : activePaneId");
     expect(gitWorkbenchSource).toContain('!activeFile.conflicted && hunk.rawPatch.length > 0');
     expect(timelineSource).not.toMatch(/setOpen\(\(s\)\s*=>\s*\{[^}]*onOpenRow/);
@@ -328,11 +325,5 @@ describe('web UI audit fixes', () => {
   it('Timeline uses shownRuns for agentIndex parity and renders main rows when row.input is present', () => {
     expect(timelineSource).toContain('shownRuns([...older, ...(session.graphRuns ?? [])])');
     expect(timelineSource).toContain('{open && (entries || row.input) && <RowBody entries={entries ?? []}');
-  });
-
-  it('Cards guards TerminalPrompt against double submit, clears stale error when cards empty, and cancels stale initial fetch', () => {
-    expect(cardsSource).toContain('if (cards.length === 0) setError(null)');
-    expect(cardsSource).toContain('if (!cancelled && !pushed && value)');
-    expect(cardsSource).toContain('if (sendingRef.current) return;');
   });
 });

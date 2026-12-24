@@ -257,6 +257,9 @@ export interface MakeOptions {
   retainedStart?: number;
   history?: boolean;
   resultContentHeight?: number | null;
+  /** MC-531: the results' measured heights by node id. Given, a result the user gave no size keeps the newest result's width and its own height
+   *  once a later request has one; absent, it falls back to the plain block as the Core layout does. */
+  resultHeights?: Readonly<Record<string, number>> | null;
   blockSizes?: Readonly<Record<string, GraphBlockSize>> | null;
   planRunID?: string | null;
   planRecords?: readonly { runID: string; recordID: string }[];
@@ -298,6 +301,13 @@ export function makeLayout(given: readonly MightyGraphRun[], draft: string, runn
     const custom = normalizedSizeFor(options.blockSizes?.[id], id);
     return custom ? { w: custom.width, h: custom.height } : { w, h };
   };
+  /** An earlier result: as the newest is sized, but unmeasured (off screen until now) it stands no taller than a plain block. */
+  const resultSizeOf = (run: MightyGraphRun, id: string, h: number): Size => {
+    if (!options.resultHeights || !viewport || id === latest || normalizedSizeFor(options.blockSizes?.[id], id)) return sizeOf(id, RequestWidth, h);
+    const open = run.id === resultFilesRunID && run.status === 'completed';
+    const cap = resultCap(shared ?? resultFitSize(viewport, open), zoom !== null ? resultViewportLimit(viewport, zoom, open) : null);
+    return resultSize({ w: cap.w, h: 200 }, options.resultHeights[id]);
+  };
 
   const trees: Tree[] = [];
   let planFit: ReturnType<typeof planSize> | null = null;
@@ -309,8 +319,8 @@ export function makeLayout(given: readonly MightyGraphRun[], draft: string, runn
     const workSize = splitsExecution ? sizeOf(workID, RequestWidth, expanded.has(workID) ? 540 : 280) : null;
     const resultID = runNodeId(run, 'result');
     const resSize = options.emptyResults?.has(resultID)
-      ? { w: sizeOf(resultID, RequestWidth, 200).w, h: ResultHeadHeight }
-      : sizeOf(resultID, RequestWidth, expanded.has(resultID) ? 440 : 200);
+      ? { w: resultSizeOf(run, resultID, 200).w, h: ResultHeadHeight }
+      : resultSizeOf(run, resultID, expanded.has(resultID) ? 440 : 200);
     const runFinished = finished(run);
     const runResult = hasResult(run);
 

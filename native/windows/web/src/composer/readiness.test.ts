@@ -98,3 +98,43 @@ it('explains the paused queue after an error without automatically restarting it
   expect(container.textContent).toContain(ko['queue.afterError']);
   expect(call).toHaveBeenCalledTimes(1);
 });
+
+const type = (value: string) => act(() => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), value);
+  input().dispatchEvent(new Event('input', { bubbles: true }));
+});
+const drafts = (call: ReturnType<typeof vi.fn>) => call.mock.calls.filter(([method]) => method === 'updateDraft').map(([, args]) => args.text);
+
+it('keeps the words of a request the host did not start, though its answer holds none', async () => {
+  const call = vi.fn().mockResolvedValueOnce(state).mockResolvedValue({ state, outcome: 'notStarted', draft: '' });
+  await mount(call);
+  await act(async () => { input().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' })); });
+  expect(input().value).toBe(session.draft);
+  expect(drafts(call)).toEqual([session.draft]);
+});
+
+it('never writes the draft of words already sent after them', async () => {
+  const call = vi.fn().mockResolvedValueOnce(state).mockResolvedValue({ state, outcome: 'started', draft: '' });
+  await mount(call);
+  type('보낼 말');
+  await act(async () => { input().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' })); });
+  act(() => vi.advanceTimersByTime(5000));
+  expect(input().value).toBe('');
+  expect(drafts(call)).toEqual([]);
+});
+
+it('writes what was typed when its pane goes before the draft was saved', async () => {
+  const call = vi.fn().mockResolvedValue(state);
+  await mount(call);
+  type('쓰던 말');
+  expect(drafts(call)).toEqual([]);
+  act(() => root.render(null));
+  expect(drafts(call)).toEqual(['쓰던 말']);
+});
+
+it('stops the run with the button that shows Stop, sending nothing', async () => {
+  const call = vi.fn().mockResolvedValue({ ...state, busy: true, primary: 'stop' });
+  await mount(call, { ...session, draft: '' });
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="composer-primary"]')!.click());
+  expect(call.mock.calls.map(([method]) => method).filter((method) => method === 'stop' || method === 'send')).toEqual(['stop']);
+});

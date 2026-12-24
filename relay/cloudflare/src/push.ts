@@ -354,6 +354,8 @@ export class PushStore extends DurableObject<PushEnv> {
         console.log(`[${short}] push sent`);
         return reply(202, { ok: true });
       case 'invalid-token':
+        // The phone replaced the token while this send was out: the handle is good, only this send was not.
+        if ((this.#row(handle)?.fcm_token ?? row.fcm_token) !== row.fcm_token) return failure(502, 'fcm-failed', 1);
         this.#sql.exec('DELETE FROM handles WHERE handle = ?', handle);
         console.log(`[${short}] push token gone; handle dropped`);
         return failure(410, 'token-gone');
@@ -415,6 +417,7 @@ export class PushStore extends DurableObject<PushEnv> {
       case 'sent':
         return reply(202, { ok: true });
       case 'invalid-token':
+        if ((this.#row(handle)?.live_token ?? row.live_token) !== row.live_token) return failure(502, 'fcm-failed', 1);
         this.#sql.exec('UPDATE handles SET live_token = NULL WHERE handle = ?', handle);
         console.log(`[${short}] live activity token gone; forgotten`);
         return failure(410, 'live-activity-gone');

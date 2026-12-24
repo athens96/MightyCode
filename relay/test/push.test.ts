@@ -20,8 +20,11 @@ function identity(label: string): { serverId: string; hostToken: string } {
 class FakeSender implements PushSender {
   readonly sent: Array<{ token: string; data: Readonly<Record<string, string>> }> = [];
   next: PushSendResult = { kind: 'sent' };
+  /** Runs while a send is out, before FCM's answer. */
+  meanwhile: (() => Promise<void>) | undefined;
   async send(token: string, data: Readonly<Record<string, string>>): Promise<PushSendResult> {
     this.sent.push({ token, data });
+    await this.meanwhile?.();
     return this.next;
   }
 }
@@ -154,6 +157,23 @@ describe('push limits', () => {
     expect((await registerFrom(base, '2001:db8:1:3::1')).status).toBe(201);
   });
 
+  it('counts tries against a handle secret in the same budget', async () => {
+    const { base } = await relay({ pushMaxHandleOpsPerIp: 2 });
+    const made = await register(base);
+    const guess = () => call(base, 'DELETE', `/push/v1/handles/${made.handle}`, undefined, 'x'.repeat(43));
+    expect((await guess()).status).toBe(404);
+    expect((await guess()).status).toBe(429);
+  });
+
+  it('rate-limits sends per IP whichever host they come from', async () => {
+    const { base } = await relay({ pushMaxSendPerIp: 1 });
+    const made = await register(base);
+    expect((await send(base, identity('ip-a'), made.handle)).status).toBe(202);
+    const res = await send(base, identity('ip-b'), made.handle);
+    expect(res.status).toBe(429);
+    expect(Number(res.headers.get('retry-after'))).toBeGreaterThan(0);
+  });
+
   it('counts an IPv4-mapped address as its IPv4 address', async () => {
     const { base } = await relay({ trustProxy: true, pushMaxHandleOpsPerIp: 1 });
     expect((await registerFrom(base, '203.0.113.7')).status).toBe(201);
@@ -272,6 +292,23 @@ describe('push send', () => {
     sender.next = { kind: 'invalid-token' };
     expect((await send(base, identity('host-a'), made.handle)).status).toBe(410);
     expect((await send(base, identity('host-a'), made.handle)).status).toBe(404);
+  });
+
+  it('keeps a handle whose token the phone replaced while the old one was being refused', async () => {
+    const { base, sender } = await relay();
+    const made = await register(base);
+    const fresh = 'fcm-token-bbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    sender.next = { kind: 'invalid-token' };
+    sender.meanwhile = async () => {
+      expect((await call(base, 'PUT', `/push/v1/handles/${made.handle}`, { fcmToken: fresh }, made.secret)).status).toBe(204);
+    };
+    const res = await send(base, identity('host-a'), made.handle);
+    expect(res.status).toBe(502);
+    expect(res.headers.get('retry-after')).toBe('1');
+    sender.next = { kind: 'sent' };
+    sender.meanwhile = undefined;
+    expect((await send(base, identity('host-a'), made.handle)).status).toBe(202);
+    expect(sender.sent.at(-1)?.token).toBe(fresh);
   });
 
   it('keeps a handle FCM refuses for a setup reason and logs only the FCM code', async () => {

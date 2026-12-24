@@ -197,6 +197,15 @@ describe('showPush', () => {
     expect(m.notifee.createChannel).toHaveBeenCalledWith(expect.objectContaining({ visibility: 0 }));
   });
 
+  it('opens the push of a pairing that has a client id of its own with that id', async () => {
+    const { runtime, m } = load();
+    pair(m, 'pair-b', true);
+    m.lease.state['clientId'] = 'the-id-other-pairings-use';
+    m.lease.state['clientIds'] = { 'pair-b': seal.clientId };
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: seal.envelope } });
+    expect(m.notifee.displayNotification).toHaveBeenCalledTimes(1);
+  });
+
   it('drops a push for no pairing, of another version, tampered with, or of a kind switched off', async () => {
     const { runtime, m } = load();
     pair(m, 'pair-b', true);

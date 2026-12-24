@@ -168,9 +168,14 @@ export class PushHandleStore {
     return { kind: 'ok', fcmToken: record.fcmToken };
   }
 
-  async drop(handle: string): Promise<void> {
-    if (!this.#records.delete(handle)) return;
+  /** Drops a handle FCM called gone; false (and kept) when the phone has given it another token than `token` since. */
+  async drop(handle: string, token: string): Promise<boolean> {
+    const record = this.#records.get(handle);
+    if (record === undefined) return true;
+    if (record.fcmToken !== token) return false;
+    this.#records.delete(handle);
     await this.#save();
+    return true;
   }
 
   async flush(): Promise<void> {

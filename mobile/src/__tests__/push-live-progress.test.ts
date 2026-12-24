@@ -720,6 +720,27 @@ describe('runtime end-to-end live progress flow', () => {
     expect(nativeMock!.shown[2]!.ongoing).toBe(false);
     expect(nativeMock!.shown[2]!.autoCancel).toBe(true);
     expect(nativeMock!.shown[2]!.channelId).toBe('work');
+
+    // 4. A `stopped` that comes after the result does not take the result away.
+    const cancelled = nativeMock!.cancelled.length;
+    const lateStop = sealMessage(
+      {
+        v: 1,
+        id: 'progress:pane-1:1:9:stopped',
+        kind: 'progress',
+        hostId: 'host-1',
+        hostName: 'Mac Studio',
+        workspace: 'mightycode',
+        title: 'Claude 1',
+        summary: '',
+        sessionId: 'pane-1',
+        progress: { percent: 45, phase: 'stopped' },
+        at: '2026-12-02T03:02:05Z',
+      },
+      0x5a,
+    );
+    await runtime.showPush({ data: { v: '1', h: seal.handle, p: lateStop } });
+    expect(nativeMock!.cancelled).toHaveLength(cancelled);
   });
 
   it('cancels live notification on stopped phase and drops progress pushes when disabled', async () => {

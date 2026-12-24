@@ -42,7 +42,11 @@ describe('the current hunk', () => {
 });
 
 describe('the keys', () => {
-  const key = (k: string, extra: object = {}) => hunkKey({ key: k, ctrlKey: false, metaKey: false, altKey: false, target: null, ...extra });
+  const key = (k: string, extra: object = {}) => hunkKey({ key: k, ctrlKey: false, metaKey: false, altKey: false, repeat: false, target: null, ...extra });
+
+  it('take or put back one hunk however long the key is held, and go on moving', () => {
+    expect([']', '[', 'a', 'x'].map((k) => key(k, { repeat: true }))).toEqual(['next', 'previous', null, null]);
+  });
 
   it('move with ] and [, take with a and put back with x', () => {
     expect([key(']'), key('['), key('a'), key('x'), key('A'), key('X'), key('b')]).toEqual(['next', 'previous', 'accept', 'discard', 'accept', 'discard', null]);
@@ -54,6 +58,7 @@ describe('the keys', () => {
     expect(key('a', { target: { tagName: 'DIV', isContentEditable: true } })).toBeNull();
     expect(key('a', { metaKey: true })).toBeNull();
     expect(key(']', { ctrlKey: true })).toBeNull();
+    expect(key('x', { altKey: true })).toBeNull();
     expect(key('a', { target: { tagName: 'BUTTON' } })).toBe('accept');
     expect(key('x', { target: { tagName: 'INPUT', type: 'checkbox' } })).toBe('discard');
   });

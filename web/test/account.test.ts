@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto'
 import { expect, test, beforeEach, vi, afterEach } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { digest, identity, pin } from '../src/identity'
-import { administer, google, loadAccount, takeSignInResult } from '../src/account'
+import { startAuthentication } from '@simplewebauthn/browser'
+import { administer, google, loadAccount, signIn, takeSignInResult } from '../src/account'
 import { computer } from '../src/protocol'
+
+vi.mock('@simplewebauthn/browser', () => ({ startAuthentication: vi.fn(async () => ({})), startRegistration: vi.fn() }))
 
 beforeEach(() => {
   vi.stubGlobal('indexedDB', new IDBFactory())
@@ -48,6 +52,7 @@ test('a challenge signature and handshake proof verify with the advertised P-256
       cache: 'no-store',
       redirect: 'error',
       mode: 'same-origin',
+      referrerPolicy: 'same-origin', // else Safari sends `Origin: null` and the server refuses it (MC-534)
     })
     expect(path).not.toContain('?')
     if (offline) throw new TypeError()
@@ -198,4 +203,81 @@ test('the administrator calls send exactly the bodies the account server expects
     ['/api/admin/signup', { mode: 'closed' }],
     ['/api/admin/account', { id: 'owner', action: 'block' }],
   ])
+})
+
+/** An account server for one active account with the fixture's computer; `reply` answers what a test is about. */
+function active(reply: (path: string, body: Record<string, unknown>) => Response | undefined) {
+  return server((path, body) => {
+    const own = reply(path, body)
+    if (own) return own
+    if (path === '/api/profile') return Response.json({ ...profile, computers: [{ ...host, fingerprint: hostPrint }] })
+    if (path === '/api/device/register') return Response.json({ id: createHash('sha256').update(Buffer.from(String(body.key), 'base64url')).digest('base64url') })
+    if (path === '/api/certificate') return Response.json({ certificate: 'a.b', expires: Math.floor(Date.now() / 1000) + 100 })
+    throw Error('unexpected call ' + path)
+  })
+}
+const hostPrint = createHash('sha256').update(Buffer.from(host.publicKey, 'base64')).digest('base64url')
+async function signedIn() {
+  const login = await loadAccount()
+  if (login.status !== 'active') throw Error('expected an active account')
+  return login
+}
+
+test('a call is never repeated for another account that signed in meanwhile', async () => {
+  let other = false
+  const api = active((path) => {
+    if (path === '/api/device/revoke') return Response.json({}, { status: 401 })
+    if (path === '/api/profile' && other) return Response.json({ ...profile, account: 'b'.repeat(43) })
+  })
+  const login = await signedIn()
+  other = true
+  await expect(login.revoke('d'.repeat(43))).rejects.toMatchObject({ reason: 'signInAgain' })
+  expect(api.mock.calls.filter(([path]) => path === '/api/device/revoke')).toHaveLength(1)
+})
+
+test('a computer other than the one chosen from the nearby list is not added', async () => {
+  const other = computer.parse(fixture.computers[1])
+  active((path) => {
+    if (path !== '/api/link/claim') return
+    const { lastSeen: _, ...rest } = other
+    return Response.json({ ...rest, fingerprint: createHash('sha256').update(Buffer.from(other.publicKey, 'base64')).digest('base64url') })
+  })
+  const login = await signedIn()
+  await expect(login.claim('t'.repeat(43), hostPrint)).rejects.toMatchObject({ reason: 'keyChanged' })
+})
+
+test('a refused certificate is not replaced by the one kept for when the account server is away', async () => {
+  let refused = false
+  active((path) => (path === '/api/certificate' && refused ? Response.json({}, { status: 403 }) : undefined))
+  const login = await signedIn()
+  await login.proof(host)
+  refused = true
+  await expect(login.proof(host)).rejects.toMatchObject({ reason: 'revoked' })
+})
+
+test('a computer that answers for another browser, or hands out a token of its own, is refused', async () => {
+  active(() => undefined)
+  const login = await signedIn()
+  const proof = await login.proof(host)
+  const auth = { type: 'auth_ok', role: 'web', id: login.device, expires: 1 } as const
+  expect(() => proof.remember(auth)).not.toThrow()
+  expect(() => proof.remember({ ...auth, id: 'b'.repeat(43) })).toThrow('protocol')
+  expect(() => proof.remember({ ...auth, token: 't'.repeat(43) })).toThrow('protocol')
+})
+
+test('an account server that registers another device key is refused', async () => {
+  active((path) => (path === '/api/device/register' ? Response.json({ id: 'b'.repeat(43) }) : undefined))
+  await expect(loadAccount()).rejects.toMatchObject({ reason: 'revoked' })
+})
+
+test('a passkey is asked for on this site only', async () => {
+  vi.stubGlobal('location', { hostname: 'mighty.example' })
+  let rpId = 'other.example'
+  const api = server((path) => Response.json(path === '/api/login' ? { ok: true } : { challenge: 'c', rpId, userVerification: 'required' }))
+  await expect(signIn()).rejects.toBeTruthy()
+  expect(startAuthentication).not.toHaveBeenCalled()
+  rpId = 'mighty.example'
+  await signIn()
+  expect(startAuthentication).toHaveBeenCalledOnce()
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['/api/login/options', '/api/login/options', '/api/login'])
 })

@@ -7,7 +7,7 @@ import type { Bridge } from '../bridge/bridge';
 import type { GraphBlockSize, MightyGraphRun, RunSession } from '../store/models';
 import { Block, type BlockActions, type BlockExtra } from './Block';
 import {
-  FollowWatch, aimLanding, arrivedResult, cameraOffset, cameraTween, centredX, progressSafeLeft, ProgressFoldWidth, dotRadius, dotStep, dotsShift, dotsShown, followTargetID, resultCamera, runsChanged, scrollsBy, showsTop, trimAnchor,
+  FollowWatch, aimLanding, arrivedResult, cameraOffset, cameraTween, centredX, progressSafeLeft, ProgressFoldWidth, dotRadius, dotStep, dotsShift, dotsShown, followTargetID, heldShift, resultCamera, runsChanged, scrollsBy, showsTop, trimAnchor,
   wheelRoute, wheelScrollTarget, WheelGestureGapMs, zoomAnchored, zoomIn, zoomLabel, zoomOut, ZoomDefault, ZoomMax, ZoomMin, type Point,
 } from './camera';
 import {
@@ -266,6 +266,7 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
     retainedStart: inputs?.retainedStart ?? 0,
     history: inputs?.history !== undefined,
     resultContentHeight: latest && !live ? measured[latest] ?? null : null,
+    resultHeights: measured,
     blockSizes,
     planRunID: inputs?.planRunID ?? null,
     planRecords: inputs?.planRecords ?? [],
@@ -276,6 +277,8 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
     fanOut: fanOut ? { opened } : null,
     emptyResults,
   }), [runs, session.draft, session.status, expanded, inputs, viewport, zoom, live, session.graphResultSize, session.graphPlanSize, latest, measured, blockSizes, fanOut, opened, emptyResults]);
+  /** What the camera was last placed over (the layout effect below). */
+  const laidOut = useRef<{ layout: Layout; measured: Readonly<Record<string, number>>; zoom: number } | null>(null);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   // Whether the progress panel is drawn this pass: the camera keeps its room on the left (set where the panel is worked out, below).
@@ -409,6 +412,16 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
   // ── follow and the run-id rules after every layout pass (MightyGraphFollow, AimGraphCamera) ──
   useLayoutEffect(() => {
     if (viewport.w <= 0 || viewport.h <= 0) return;
+    // An earlier result was measured as it was drawn (MC-531): what is on screen stays there, a move under way goes on as far as it did.
+    const drawn = laidOut.current;
+    laidOut.current = { layout, measured, zoom };
+    if (drawn && drawn.measured !== measured && drawn.zoom === zoom && !held.current && !pin.current
+      && layout.nodes.some((n) => n.kind === 'result' && n.id !== latest && drawn.measured[n.id] !== measured[n.id])) {
+      const { y } = heldShift(drawn.layout, layout, camera.current, viewport, zoom);
+      const by = (p: Point): Point => ({ x: p.x, y: p.y + y });
+      camera.current = by(camera.current);
+      if (tween.current) { tween.current.from = by(tween.current.from); tween.current.to = by(tween.current.to); }
+    }
     // Where the camera stands before this pass: an own send moves from here (a move under way, from where it is now).
     const before = { ...camera.current };
     const ownSend = own !== ownSeen.current;
@@ -800,10 +813,10 @@ export function Diagram({ session, mighty, memory, aim, onAimed, pending: reques
   // ── each block's own parts, kept while they do not change ──
   const extrasCache = useRef<ReadonlyMap<string, BlockExtra>>(new Map());
   const extras = useMemo(() => {
-    const next = blockExtras({ layout, runs, inputs, draft: session.draft, planHistory: session.planHistory, resultSize: session.graphResultSize, planText, latest, changedRuns, emptyResults, verify }, extrasCache.current);
+    const next = blockExtras({ layout, runs, inputs, draft: session.draft, planHistory: session.planHistory, resultSize: session.graphResultSize, planText, latest, blockSizes, changedRuns, emptyResults, verify }, extrasCache.current);
     extrasCache.current = next;
     return next;
-  }, [layout, runs, inputs, session.draft, session.planHistory, session.graphResultSize, planText, latest, changedRuns, emptyResults, verify]);
+  }, [layout, runs, inputs, session.draft, session.planHistory, session.graphResultSize, planText, latest, blockSizes, changedRuns, emptyResults, verify]);
 
   // The sent request's block carries its pending mark (전송 중, or its failure) in place of a pill.
   const drawnExtras = useMemo(() => {

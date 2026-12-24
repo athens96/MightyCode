@@ -4,6 +4,7 @@
 // the popup standard's alert (A) or form sheet (B) (DialogShell.tsx).
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
+import { composing } from '../composer/keys';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { BetaBadge, MiddlePath } from '../shell/parts';
 import { Icon } from '../icons/Icon';
@@ -75,7 +76,7 @@ function Rename({ id, dialog, answer }: { id: number; dialog: Extract<DialogRequ
         <button type="button" className="btn primary" disabled={!check.valid} onClick={save} data-testid="rename-save">{dialog.save}</button>
       </>}>
       <input ref={field} className="dialog-field" data-autofocus placeholder={dialog.field} aria-label={dialog.field} value={name} data-testid="rename-field"
-        onChange={(event) => setName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); save(); } }} />
+        onChange={(event) => setName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); save(); } }} />
       <div className="sheet-caption">{dialog.hint}</div>
       {check.messages.map((message) => <div key={message} className="sheet-caption tone-text-err">{message}</div>)}
     </Sheet>
@@ -183,7 +184,7 @@ function PaneWorktreeText({ id, dialog, answer }: { id: number; dialog: Extract<
       </>}>
       <p className="dialog-message">{dialog.message}</p>
       <input className="dialog-field" data-autofocus placeholder={dialog.placeholder} aria-label={dialog.title} value={text} data-testid="pane-worktree-text"
-        onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); answer(text); } }} />
+        onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); answer(text); } }} />
     </Sheet>
   );
 }
@@ -227,12 +228,16 @@ function PaneWorktreeChanges({ id, dialog, answer }: { id: number; dialog: Extra
   const editor = (line: number | null) => {
     if (picked) void bridge.call('openInEditor', { source: 'worktree', id: dialog.paneId, path: picked, ...(line ? { line } : {}) }).catch(() => {});
   };
+  const shown = useRef(picked);
+  shown.current = picked;
   const take = useCallback((path: string, next: WorktreeHunkAnswer) => {
+    const here = path === shown.current; // another file may have been picked while the answer was on its way
     if (next.review !== undefined) {
-      setReview(next.review);
+      if (here) setReview(next.review);
       const now = next.review;
       if (now && !now.refusal) setProgress((before) => ({ ...before, [path]: { handled: now.handled, total: now.total, reviewed: now.handled === now.total } }));
     }
+    if (!here) return;
     const outcome = next.outcome;
     setMessage(outcome?.kind === 'refused' ? t(RefusalText[outcome.refusal]) : outcome?.kind === 'failed' ? t('runChanges.outcome.failed', { error: outcome.error }) : null);
   }, [t]);
