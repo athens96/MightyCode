@@ -51,7 +51,8 @@ test('loading, awaiting approval, empty and lost access are distinct states', as
       throw new Failure(problem)
     })
     await failing.select(pc)
-    expect(failing.snapshot()).toMatchObject({ kind: 'error', problem })
+    // A first connection that failed is not tried again by itself.
+    expect(failing.snapshot()).toMatchObject({ kind: 'error', problem, reconnect: false })
     expect(failing.snapshot()).not.toHaveProperty('data')
   }
 })
