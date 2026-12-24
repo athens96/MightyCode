@@ -1,13 +1,16 @@
-// MC-394: looks at the public web service from outside, as .github/workflows/web-watch.yml does every half hour. It reads three public
+// MC-394: looks at the public web service from outside, as .github/workflows/web-watch.yml does. It reads three public
 // answers (/healthz, / and the certificate's end) and sends nothing but the requests. Exit 1 when a person has to act: GitHub then
 // mails the repository's owner.
-//   node scripts/web/watch.mjs [https://host]
+//   node scripts/web/watch.mjs [https://host] [--minutes N]
+// With --minutes it looks again every ten minutes until N minutes have passed, and ends at the first outage (MC-530).
 import tls from 'node:tls'
 import { pathToFileURL } from 'node:url'
+import { parseArgs } from 'node:util'
 
 export const CERT_DAYS = 14
 const TRIES = 3
 const GAP = 60_000
+const EVERY = 10 * 60_000
 const TIMEOUT = 15_000
 
 /** What is wrong with one look at the service; empty when nothing is. */
@@ -22,6 +25,8 @@ export function problems({ health, build, certificateEnds, now }) {
   if (!(days >= CERT_DAYS)) found.push(`the certificate ends in ${days} days`)
   return found
 }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const certificateEnds = (host) =>
   new Promise((resolve, reject) => {
@@ -49,7 +54,7 @@ async function look(origin) {
 }
 
 /** Looks up to three times, a minute apart: one lost request is not an outage. */
-export async function watch(origin, { see = look, wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+export async function watch(origin, { see = look, wait = sleep } = {}) {
   let found
   for (let turn = 1; turn <= TRIES; turn++) {
     try {
@@ -64,10 +69,28 @@ export async function watch(origin, { see = look, wait = (ms) => new Promise((r)
   return { found }
 }
 
+/** Looks every ten minutes until `minutes` have passed, at least once. Ends at the first look that found a problem. */
+export async function keepWatch(origin, minutes, { see = look, wait = sleep, clock = Date.now, seen = () => {} } = {}) {
+  const end = clock() + minutes * 60_000
+  for (;;) {
+    const start = clock()
+    const result = await watch(origin, { see, wait })
+    if (result.found.length) return result
+    seen(result)
+    const next = Math.max(start + EVERY, clock())
+    if (next > end) return result
+    await wait(next - clock())
+  }
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const origin = new URL(process.argv[2] ?? 'https://mightycode.duckdns.org').origin
-  const { found, build } = await watch(origin)
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { minutes: { type: 'string', default: '0' } } })
+  const minutes = Number(values.minutes)
+  if (!(minutes >= 0 && minutes <= 350)) throw new Error('--minutes takes 0 to 350')
+  const origin = new URL(positionals[0] ?? 'https://mightycode.duckdns.org').origin
+  const { found } = await keepWatch(origin, minutes, {
+    seen: ({ build }) => console.log(`${new Date().toISOString()} ${origin} is up (build ${build})`),
+  })
   for (const problem of found) console.error(`::error title=Web service::${problem}`)
   if (found.length) process.exitCode = 1
-  else console.log(`${origin} is up (build ${build})`)
 }

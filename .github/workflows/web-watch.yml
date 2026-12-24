@@ -1,22 +1,29 @@
 name: Web service watch
-# MC-394: looks at https://mightycode.duckdns.org from outside twice an hour: /healthz (with the age of the newest backup), the page's
+# MC-394: looks at https://mightycode.duckdns.org from outside every ten minutes: /healthz (with the age of the newest backup), the page's
 # build and the certificate's end. A failed run is the alert: GitHub mails the owner. It holds no secret and changes nothing.
-# GitHub stops schedules after 60 days without a commit, and may start one late: this is a reminder, not a pager.
+# MC-530: GitHub starts a schedule hours late (4 to 6 in December 2026), so one run keeps looking for 340 minutes and the next one due waits
+# in the concurrency group for its end. After a failed run nothing looks until GitHub starts the next.
+# GitHub stops schedules after 60 days without a commit: this is a reminder, not a pager.
 on:
   schedule:
     - cron: '13,43 * * * *'
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to keep looking (0 looks once)
+        default: '0'
 permissions:
   contents: read
 concurrency:
-  group: web-watch
+  # A look asked for by hand does not wait for the long run.
+  group: web-watch-${{ github.event_name }}
   cancel-in-progress: false
 jobs:
   watch:
     name: Public web service
     if: github.repository == 'athens96/MightyCode'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,4 +32,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node scripts/web/watch.mjs
+      - run: node scripts/web/watch.mjs --minutes "$MINUTES"
+        env:
+          MINUTES: ${{ inputs.minutes || '340' }}
