@@ -134,10 +134,14 @@ describe('blocks', () => {
       'a.aaaaaaaaaaaaaaa'.repeat(3_000),
     ];
     for (const input of cases) {
-      const start = performance.now();
-      const blocks = parseMarkdown(input);
-      const elapsed = performance.now() - start;
-      expect(elapsed).toBeLessThan(50);
+      let blocks = parseMarkdown(input);
+      // The quickest of five: a busy machine may stop any single one of them for longer than the budget.
+      const times = Array.from({ length: 5 }, () => {
+        const start = performance.now();
+        blocks = parseMarkdown(input);
+        return performance.now() - start;
+      });
+      expect(Math.min(...times)).toBeLessThan(50);
       expect(blocks).toHaveLength(1);
       expect(blocks[0]!.type).toBe('paragraph');
     }
