@@ -133,6 +133,17 @@ it('types a secret into the terminal once, and keeps it out of the field from th
   expect(field.value).toBe('');
 });
 
+it.each([{ isComposing: true }, { keyCode: 229 }])('leaves an Enter of the input method (%o) to the word being composed', async (extra) => {
+  await draw();
+  await push({ ...terminal, input: 'text' });
+  await type('한');
+  const enter = (init: object) => act(async () => { host.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init })); });
+  await enter(extra);
+  expect(sent()).toEqual([]);
+  await enter({});
+  expect(sent()).toEqual([['terminalPromptAnswer', { paneId: 'p', promptId: 't1', answer: 'text', text: '한' }]]);
+});
+
 it('answers yes or no in the terminal once for two quick presses', async () => {
   await draw();
   await push({ ...terminal, input: 'yesNo' });

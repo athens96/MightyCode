@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-// Putting back what a request changed: only the checked files, and only after the confirmation.
+// Putting back what a request changed: only the checked files, and only after the confirmation; one hunk at a time, of the file on screen.
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ServicesContext, type AppServices } from '../app/context';
 import { Store } from '../store/store';
 import { RunChangesDialog } from './RunChanges';
+
+// The diff renderer draws in a browser only.
+vi.mock('../panes/files/DiffView', () => ({ DiffView: () => null }));
 
 const host = document.createElement('div');
 const call = vi.fn<(method: string, args?: Record<string, unknown>) => Promise<unknown>>();
@@ -45,4 +48,27 @@ it('puts back the checked files only, once the person confirmed', async () => {
   await press('run-changes-confirm-revert');
   expect(reverts()).toEqual([{ paneId: 'p', runId: 'r', paths: ['b.ts'] }]);
   expect(find('run-changes-row-b.ts')).toBeNull();
+});
+
+it('keeps a late answer about one file out of the file picked meanwhile', async () => {
+  const hunk = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ op: '+', text: 'a' }] };
+  const changes = { base: 'main', added: 1, removed: 0, truncated: false, unchanged: false, hunks: [hunk] };
+  const review = (fingerprint: string) => ({ changes, hunks: [{ fingerprint }], handled: 0, total: 1 });
+  let done = (_: unknown) => {};
+  call.mockImplementation((method, args) => {
+    if (method === 'runChangesHunks') return Promise.resolve(review('of ' + args!.path));
+    if (method === 'runChangesHunk') return new Promise((resolve) => { done = resolve; });
+    return Promise.resolve(null);
+  });
+  const row = (path: string) => find('run-changes-row-' + path);
+  const key = (name: string) => act(async () => { row('a.ts').dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })); });
+  const pick = (path: string) => act(async () => { (row(path).querySelector<HTMLElement>('button') ?? row(path)).click(); });
+  await pick('b.ts');
+  await pick('a.ts');
+  await key('a');
+  await pick('b.ts');
+  await act(async () => done({ review: review('late'), outcome: { kind: 'refused', refusal: 'conflict' }, items }));
+  expect(document.body.textContent).not.toContain('hunks.refusal.conflict');
+  await key('x');
+  expect(call.mock.calls.at(-1)).toEqual(['runChangesHunk', { paneId: 'p', runId: 'r', path: 'b.ts', action: 'discard', fingerprints: ['of b.ts'], hunk }]);
 });

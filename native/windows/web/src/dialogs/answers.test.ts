@@ -95,3 +95,22 @@ it('discards a worktree hunk once while the first answer is on its way, and acce
   await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="worktree-changes-accept-rest"]')!.click());
   expect(acts().at(-1)).toEqual({ id: 'p', action: 'acceptAll', paths: ['a.ts'] });
 });
+
+it('keeps a late answer about one file out of the file picked meanwhile', async () => {
+  const hunk = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ op: '+', text: 'a' }] };
+  const changes = { base: 'main', added: 1, removed: 0, truncated: false, unchanged: false, hunks: [hunk] };
+  const review = (fingerprint: string) => ({ changes, hunks: [{ fingerprint }], handled: 0, total: 1 });
+  let done = (_: unknown) => {};
+  call.mockImplementation((method, args) => {
+    if (method === 'paneWorktreeHunks') return Promise.resolve(review('of ' + args!.path));
+    if (method === 'paneWorktreeHunk') return new Promise((resolve) => { done = resolve; });
+    return Promise.resolve(null);
+  });
+  await open({ type: 'paneWorktreeChanges', title: '변경', paneId: 'p', files: ['a.ts', 'b.ts'].map((path) => ({ path, status: 'M' })), none: '', pick: '' });
+  await key('a');
+  await act(async () => document.querySelector<HTMLButtonElement>('button[title="b.ts"]')!.click());
+  await act(async () => done({ review: review('late'), outcome: { kind: 'refused', refusal: 'conflict' } }));
+  expect(document.body.textContent).not.toContain('hunks.refusal.conflict');
+  await act(async () => document.querySelector('[role="dialog"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })));
+  expect(call.mock.calls.at(-1)).toEqual(['paneWorktreeHunk', { id: 'p', path: 'b.ts', action: 'discard', fingerprints: ['of b.ts'], hunk }]);
+});
