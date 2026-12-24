@@ -355,6 +355,21 @@ class CiManifestTests(unittest.TestCase):
         self.assertEqual(self.state["data"]["manifestRun"], 101)
         self.assertIn("manifest", self.state["done"])
 
+    def test_a_package_changed_after_download_or_an_apk_of_another_tree_is_never_signed(self):
+        import zipfile
+        apk = os.path.join(self.temp.name, "app.apk")
+        with zipfile.ZipFile(apk, "w") as z:
+            z.writestr("assets/fingerprint", "c" * 40)
+        with self.fake_gh(), patch.object(release, "PUBLIC_KEY", self.public), patch.object(release, "phone_fingerprint", return_value="d" * 40):
+            with self.assertRaisesRegex(release.ReleaseError, "런타임 지문"):
+                self.manifest("--apk", apk)
+            with open(os.path.join(self.folder, "MightyCode-macos.zip"), "ab") as f:
+                f.write(b"!")
+            with self.assertRaisesRegex(release.ReleaseError, "MightyCode-macos.zip.*download 뒤에 바뀌었습니다"):
+                self.manifest()
+        self.assertEqual(self.calls, [])
+        self.assertNotIn("manifest", self.state["done"])
+
     def test_a_local_sign_key_signs_without_ci(self):
         with self.fake_gh(), patch.object(release, "PUBLIC_KEY", self.public):
             self.manifest("--sign-key", self.key)
@@ -397,10 +412,21 @@ class StateTests(unittest.TestCase):
         state = release.load_state("0.4.48")
         state["data"]["commit"] = "abc"
         args = release.parser().parse_args(["push"])
-        with patch.object(release, "sh", return_value=""), patch.object(release, "sh_ok", return_value=False):
+        with patch.object(release, "sh", return_value="") as sh, patch.object(release, "sh_ok", return_value=False):
             with self.assertRaisesRegex(release.ReleaseError, "--yes"):
                 release.step_push(state, args)
+        self.assertFalse([c for c in sh.call_args_list if c.args[0][:2] == ["git", "push"]])
         self.assertNotIn("push", state["done"])
+
+    def test_no_step_runs_before_the_ones_ahead_of_it(self):
+        for step in release.STEPS[1:]:
+            state = release.load_state("0.4.48")
+            state["done"] = {s: "x" for s in release.STEPS if s != release.STEPS[release.STEPS.index(step) - 1] and s != step}
+            ran = []
+            with self.subTest(step), patch.dict(release.HANDLERS, {step: lambda *_: ran.append(1)}):
+                with self.assertRaises(release.ReleaseError):
+                    release.run_step(step, state, release.parser().parse_args([step, "--yes"]))
+                self.assertEqual(ran, [])
 
     def fake_git_and_gh(self, conclusions, run_ids=(7, 8)):
         def sh(args, **_):
@@ -448,6 +474,39 @@ class StateTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, "먼저 main에 push"):
                 release.step_ci(state, args)
         self.assertFalse([c for c in sh.call_args_list if c.args[0][:2] == ["gh", "run"]])  # no waiting at all
+
+    def test_a_ci_fix_must_follow_the_release_commit_and_keep_its_version(self):
+        state = release.load_state("0.4.48")
+        state["data"]["commit"] = "c0ffee"
+        args = release.parser().parse_args(["ci", "--commit", "fix"])
+        green = {"native-macos.yml": "success", "native-windows.yml": "success"}
+
+        def not_after_the_release(command):
+            return command[3:] != ["c0ffee", "fix"]
+        with patch.object(release, "sh_ok", side_effect=not_after_the_release), self.fake_git_and_gh(green):
+            with self.assertRaisesRegex(release.ReleaseError, "릴리스 커밋 뒤의 커밋이 아닙니다"):
+                release.step_ci(state, args)
+        state["version"] = "0.4.49"  # the fake's commit holds VERSION 0.4.48
+        with patch.object(release, "sh_ok", return_value=True), self.fake_git_and_gh(green):
+            with self.assertRaisesRegex(release.ReleaseError, "VERSION이 0.4.49이 아닙니다"):
+                release.step_ci(state, args)
+        self.assertNotIn("ci", state["done"])
+
+    def test_a_cancelled_run_is_not_the_commits_run(self):
+        def run(number, conclusion, created):
+            return {"databaseId": number, "status": "completed", "conclusion": conclusion, "headBranch": "main", "createdAt": created}
+        listed = json.dumps([run(1, "success", "a"), run(2, "cancelled", "b")])
+        with patch.object(release, "sh", side_effect=lambda args, **_: listed if "push" in args else "[]"):
+            self.assertEqual(release.find_run("native-macos.yml", "c0ffee")["databaseId"], 1)
+
+    def test_a_run_that_skipped_every_build_made_no_package(self):
+        def skipped(*conclusions):
+            jobs = [{"name": "changes", "conclusion": "success"}] + [{"name": f"b{i}", "conclusion": c} for i, c in enumerate(conclusions)]
+            with patch.object(release, "sh", return_value=json.dumps({"jobs": jobs})):
+                return release.build_skipped(7)
+        self.assertTrue(skipped("skipped", "skipped"))
+        self.assertFalse(skipped("skipped", "success"))
+        self.assertFalse(skipped())
 
     def test_ci_on_another_commit_reopens_download_and_redownloads(self):
         state = release.load_state("0.4.48")
@@ -624,6 +683,72 @@ class PublishTests(unittest.TestCase):
             self.assertIn(f'url={release.PUBLIC_BASE}/"', f.read())
         self.assertIn("upload", self.state["done"])
 
+    def test_upload_sends_nothing_when_the_manifest_or_the_apk_is_not_the_checked_one(self):
+        with self.recording_sh():
+            with patch.object(release, "verify_envelope", side_effect=release.ReleaseError("서명이 맞지 않습니다")):
+                with self.assertRaisesRegex(release.ReleaseError, "서명"):
+                    self.upload("--yes")
+            with open(self.state["data"]["apk"]["path"], "a", encoding="utf-8") as f:
+                f.write("!")
+            with self.assertRaisesRegex(release.ReleaseError, "MightyCode-0.4.48.apk.*sha256"):
+                self.upload("--yes")
+        self.assertEqual(self.calls, [])
+        self.assertNotIn("upload", self.state["done"])
+
+    def test_github_publishes_nothing_with_unfinished_notes_or_a_changed_package(self):
+        args = release.parser().parse_args(["github", "--yes"])
+        with self.recording_sh():
+            with open(os.path.join(self.folder, "MightyCode-macos.zip"), "a", encoding="utf-8") as f:
+                f.write("!")
+            with self.assertRaisesRegex(release.ReleaseError, "MightyCode-macos.zip.*sha256"):
+                release.step_github(self.state, args)
+            with open(release.notes_path("0.4.48"), "a", encoding="utf-8") as f:
+                f.write(release.PLACEHOLDER + "\n")
+            with self.assertRaisesRegex(release.ReleaseError, "채울 곳이 남았습니다"):
+                release.step_github(self.state, args)
+        self.assertEqual(self.calls, [])
+        self.assertNotIn("github", self.state["done"])
+
+    def test_the_page_never_links_a_package_that_does_not_go_up(self):
+        page = '<p class="version">버전 0.4.48</p><a href="0.4.48/MightyCode-linux.zip">'
+        with patch.object(release, "fetch", return_value=LIVE_PAGE.encode("utf-8")), patch.object(release, "render_page", return_value=page):
+            with self.assertRaisesRegex(release.ReleaseError, "MightyCode-linux.zip"):
+                release.step_page(self.state, release.parser().parse_args(["page"]))
+
+    def verify_release(self, version="0.4.48", page_version="0.4.48", wrong_size=None, draft=False, without=None):
+        """step_verify against a public release that is right except for what is named; None, or the error it stops with."""
+        self.state["done"] = {s: "x" for s in release.STEPS[:9]}
+        sizes = {f"{release.PUBLIC_BASE}/0.4.48/{n}": i["size"] for n, i in self.state["data"]["files"].items()}
+        sizes[f"{release.PUBLIC_BASE}/android/MightyCode-android.apk"] = self.state["data"]["apk"]["size"]
+        assets = [{"name": os.path.basename(p)} for p in release.release_assets(self.state) if os.path.basename(p) != without]
+        page = f'<p class="version">버전 {page_version}</p><a href="{page_version}/MightyCode-macos.zip">'
+
+        def verify(envelope, wanted, *_, **__):
+            if envelope["version"] != wanted:
+                raise release.ReleaseError("공개 latest.json이 다른 버전입니다")
+        with patch.object(release, "fetch_json", return_value={"version": version}), patch.object(release, "verify_envelope", side_effect=verify), \
+                patch.object(release, "head_size", side_effect=lambda url: sizes[url] + (url.endswith(wrong_size) if wrong_size else 0)), \
+                patch.object(release, "fetch", return_value=page.encode("utf-8")), \
+                patch.object(release, "sh", return_value=json.dumps({"assets": assets, "isDraft": draft})), \
+                patch.object(release, "emit_release_done") as emitted:
+            try:
+                release.step_verify(self.state, release.parser().parse_args(["verify"]))
+                error = None
+            except release.ReleaseError as raised:
+                error = str(raised)
+        self.assertEqual(emitted.called, error is None)
+        self.assertEqual("verify" in self.state["done"], error is None)
+        return error
+
+    def test_verify_ends_the_release_only_when_all_that_is_public_is_right(self):
+        self.assertIsNone(self.verify_release())
+        self.assertIn("다른 버전", self.verify_release(version="0.4.47"))
+        self.assertIn("MightyCode-macos.zip 크기", self.verify_release(wrong_size="MightyCode-macos.zip"))
+        self.assertIn("MightyCode-android.apk 크기", self.verify_release(wrong_size="MightyCode-android.apk"))
+        self.assertIn("내려받기 페이지", self.verify_release(page_version="0.4.47"))
+        self.assertIn("초안", self.verify_release(draft=True))
+        self.assertIn("없는 첨부: MightyCode-macos.zip", self.verify_release(without="MightyCode-macos.zip"))
+
     def test_upload_stops_at_the_first_failure(self):
         with self.recording_sh(fail=lambda args: True):
             with self.assertRaisesRegex(release.ReleaseError, "세 번 실패"):
@@ -680,6 +805,19 @@ class PublishTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, "300 MiB"):
                 release.step_download(state, release.parser().parse_args(["download"]))
         self.assertEqual(self.calls, [])  # the files were already there from the same runs
+        self.assertNotIn("download", state["done"])
+
+    def test_download_refuses_a_package_its_sha256_file_does_not_name(self):
+        runs = {"macos": 1, "windows": 2}
+        state = {"version": "0.4.48", "done": {},
+                 "data": {"runs": runs, "sources": {a: runs[w] for a, (w, _) in release.ARTIFACTS.items()}}}
+        sums = [name for _, names in release.ARTIFACTS.values() for name in names if name.endswith(".sha256")]
+        for name in sums:
+            with open(os.path.join(self.folder, name), "w", encoding="ascii") as f:
+                f.write("0" * 64 + "  x\n")
+        with self.recording_sh(), patch.object(release, "check_mac_package"):
+            with self.assertRaisesRegex(release.ReleaseError, "sha256 파일과 다릅니다"):
+                release.step_download(state, release.parser().parse_args(["download"]))
         self.assertNotIn("download", state["done"])
 
     def test_github_without_yes_only_shows_the_draft_then_publish(self):
@@ -1111,7 +1249,7 @@ class PhoneTests(unittest.TestCase):
         self.calls, self.dispatches, self.folder = [], [], None
 
     def run_phone(self, *flags, live=LIVE, local="a" * 40, dirty="", on_main=True, built_runtime="a" * 40,
-                  conclusion="success", worker=None):
+                  built_commit=None, conclusion="success", worker=None):
         """worker(envelope): the Worker's (status, headers, body); default the uploaded envelope served as it should be."""
         tool = release.phone_update_module()
 
@@ -1136,7 +1274,7 @@ class PhoneTests(unittest.TestCase):
             if args[:3] == ["gh", "run", "download"]:
                 self.assertEqual(args[args.index("-n") + 1], "MightyCode-phone-update")
                 self.folder = args[args.index("-D") + 1]
-                tool.build(self.dist, self.config, built_runtime, "0.7.5", self.dispatches[-1]["commit"], self.key, self.cert,
+                tool.build(self.dist, self.config, built_runtime, "0.7.5", built_commit or self.dispatches[-1]["commit"], self.key, self.cert,
                            self.folder)
                 return ""
             if args[0] == "wrangler":
@@ -1234,6 +1372,10 @@ class PhoneTests(unittest.TestCase):
     def test_a_build_for_another_runtime_is_refused(self):
         error = self.run_phone("--yes", built_runtime="b" * 40)
         self.assertIn("믿을 수 없습니다", error)
+        self.assertEqual(self.puts(), [])
+
+    def test_a_build_of_another_commit_is_refused(self):
+        self.assertIn(self.OLD, self.run_phone("--yes", built_commit=self.OLD))
         self.assertEqual(self.puts(), [])
 
     def test_a_build_signed_with_another_key_is_refused(self):
@@ -1504,6 +1646,57 @@ class UnpushedReleasePrTests(unittest.TestCase):
         state, said = self.run_check(ahead="0", pr={}, checks=[check("macos", "fail")])
         self.assertIn("check", state["done"], said)
         self.assertIn("[v] push 안 된 로컬 커밋 없음", said)
+
+
+class CheckAndVersionTests(unittest.TestCase):
+    """check marks itself done only with every guard met, and version commits only on a clean main."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        for name, value in (("ROOT", self.temp.name), ("RELEASE_ROOT", os.path.join(self.temp.name, "release"))):
+            patcher = patch.object(release, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        Path(self.temp.name, "VERSION").write_bytes(b"0.4.61\n")
+        self.calls = []
+
+    def git(self, branch="main", status="", behind="0"):
+        def sh(args, **_):
+            self.calls.append(list(args))
+            return {"rev-parse": branch, "status": status, "log": "work"}.get(args[1], behind if args[-1] == "HEAD..origin/main" else "0")
+        return patch.object(release, "sh", side_effect=sh)
+
+    def check(self, live="0.4.61", signed_in=True, **git):
+        """The unmet items of `check` for 0.5.0."""
+        said, state = [], release.load_state("0.5.0")
+        state["done"].pop("check", None)
+        with self.git(**git), patch.object(release, "sh_ok", return_value=signed_in), patch.object(release.shutil, "which", return_value="/w"), \
+                patch.object(release, "fetch_json", return_value={"version": live}), patch.object(release, "say", side_effect=said.append):
+            try:
+                release.step_check(state, release.parser().parse_args(["check"]))
+            except release.ReleaseError:
+                pass
+        unmet = [line for line in said if line.startswith("  [ ]")]
+        self.assertEqual("check" in state["done"], not unmet)
+        return "\n".join(unmet)
+
+    def test_check_passes_only_a_clean_up_to_date_main_with_a_newer_version(self):
+        self.assertEqual(self.check(), "")
+        self.assertIn("main 브랜치", self.check(branch="feature"))
+        self.assertIn("작업 트리", self.check(status=" M VERSION"))
+        self.assertIn("뒤처지지", self.check(behind="2"))
+        self.assertIn("gh 로그인", self.check(signed_in=False))
+        self.assertIn("공개 latest.json 0.5.0", self.check(live="0.5.0"))
+        self.assertIn("공개 latest.json 0.5.1", self.check(live="0.5.1"))
+
+    def test_version_commits_nothing_off_main_or_with_other_changes(self):
+        for git in ({"branch": "feature"}, {"status": " M mobile/app.json"}):
+            with self.subTest(git), self.git(**git):
+                with self.assertRaises(release.ReleaseError):
+                    release.step_version(release.load_state("0.5.0"), argparse.Namespace(summary="s", co_author=None))
+        self.assertFalse([c for c in self.calls if c[1] in ("add", "commit")])
+        self.assertEqual(Path(self.temp.name, "VERSION").read_bytes(), b"0.4.61\n")
 
 
 class PushTests(unittest.TestCase):

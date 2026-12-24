@@ -116,6 +116,22 @@ class Container(unittest.TestCase):
         self.assertNotIn("mighty-code-backup backup", fresh)
         self.assertIn(" up ", fresh)
 
+    def test_existing_accounts_without_their_signing_key_or_under_another_domain_are_never_switched(self):
+        for name, broken in [("signing.pem", None), ("signing.pem", ""), ("domain", None), ("domain", "other.example")]:
+            path = self.root / name
+            whole = path.read_text()
+            if broken is None:
+                path.unlink()
+            else:
+                path.write_text(broken)
+            for action in ["deploy", "rollback"]:
+                with self.subTest(name=name, broken=broken, action=action):
+                    log = self.run_kit(action, expect_failure=True)
+                    self.assertNotIn(" build", log)
+                    self.assertNotIn(" up ", log)
+            path.write_text(whole)
+        self.assertIn(" up ", self.run_kit("deploy"))
+
     def test_partial_release_header_is_rejected(self):
         self.run_kit("check", suffix="-other-release", expect_failure=True)
 

@@ -208,6 +208,18 @@ describe('a new browser allowed on the phone (MC-393)', () => {
     expect(JSON.stringify(renderer.toJSON())).not.toContain(t('settings.mobileRemote.approval.allow'));
   });
 
+  it('keeps a newer browser when an older ask is dropped, and forgets the browser of a removed computer', async () => {
+    const store = useWebApprovalsStore.getState();
+    store.set('h1', parseWaiting(answer('ask-new'), Date.now()));
+    store.set('h2', parseWaiting(answer(), Date.now()));
+    store.drop('h1', 'ask-old');
+    expect(useWebApprovalsStore.getState().waiting['h1']?.id).toBe('ask-new');
+    store.close('h1', 'ask-new');
+    await act(async () => useHostsStore.getState().removeHost('h1'));
+    expect(Object.keys(useWebApprovalsStore.getState().waiting)).toEqual(['h2']);
+    expect(useWebApprovalsStore.getState().closed).toEqual({});
+  });
+
   it('asks nothing of a host without the capability', async () => {
     mockCapabilities = ['bots'];
     await render();

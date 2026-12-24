@@ -620,6 +620,20 @@ test('a language listed as complete in scripts/locale-languages.json must carry 
   }
 });
 
+test('a complete language with other placeholders than en, or a key en has not got, fails', () => {
+  const dir = tmpDir();
+  try {
+    setup(dir, { koJson: KO, enJson: EN, zhJson: { 'a.one': '一 {count}', 'a.two': '二' }, jaJson: { 'a.one': '一 {n}', 'a.two': '二', 'a.three': '三' }, files: USED });
+    fs.writeFileSync(path.join(dir, 'scripts/locale-languages.json'), JSON.stringify({ complete: ['ko', 'en', 'zh', 'ja'], translations: [] }));
+    const r = run(['--root', dir]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /a\.one의 자리표가 다릅니다: zh \{count\} \/ en \{n\}/);
+    assert.match(r.stderr, /ja\.json의 a\.three/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ── Rust locale key references: catch missing keys without false positives ────
 test('Rust locale calls (locale.get, self.locale().get, l.get, get_with) fail --check on missing keys', () => {
   for (const [label, snippet, key] of [
