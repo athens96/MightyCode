@@ -1,5 +1,5 @@
 use mighty_code_auth::store::{
-    digest, random, Refusal, Store, ACCESS_LIFE, CERTIFICATE_LIFE, DAY, SESSION_LIFE,
+    digest, random, Refusal, Store, ACCESS_LIFE, CERTIFICATE_LIFE, DAY, REFRESH_GRACE, SESSION_LIFE,
 };
 use mighty_code_auth::{Error, Result};
 use rusqlite::{params, Connection};
@@ -90,11 +90,94 @@ fn earlier_session_format_is_read_and_rotated_in_place() -> Result<()> {
 }
 
 #[test]
+fn a_reloaded_page_keeps_its_session_only_for_a_moment() -> Result<()> {
+    let (db, clock, id) = fixture();
+    let replays = || {
+        db.db.query_row(
+            "SELECT count(*) FROM audit WHERE event='refresh-replay'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    let first = db.start(&id)?;
+    // The answer is lost, twice: the page still holds the token it sent.
+    let lost = db.rotate(&first.refresh)?;
+    clock.fetch_add(REFRESH_GRACE / 2, Ordering::SeqCst);
+    let lost_again = db.rotate(&first.refresh)?;
+    clock.fetch_add(REFRESH_GRACE - REFRESH_GRACE / 2, Ordering::SeqCst);
+    let kept = db.rotate(&first.refresh)?;
+    for old in [&first.access, &lost.access, &lost_again.access] {
+        assert!(db.authenticate(old).is_err(), "one access token at a time");
+    }
+    assert_eq!(db.authenticate(&kept.access)?.account, id);
+    assert_eq!(replays()?, 0);
+    // Using it again did not make its time longer. A second later it is a replay, and the whole family ends.
+    clock.fetch_add(1, Ordering::SeqCst);
+    assert!(matches!(db.rotate(&first.refresh), Err(Error::Status(401))));
+    assert!(db.authenticate(&kept.access).is_err());
+    assert!(db.rotate(&kept.refresh).is_err());
+    assert_eq!(replays()?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_used_token_never_brings_back_an_ended_session() -> Result<()> {
+    let (db, clock, id) = fixture();
+    let ended = db.start(&id)?;
+    let next = db.rotate(&ended.refresh)?;
+    db.logout(&next.access, &next.refresh)?;
+    assert!(db.rotate(&ended.refresh).is_err(), "signed out");
+    let expired = db.start(&id)?;
+    db.rotate(&expired.refresh)?;
+    db.db.execute("UPDATE sessions SET expires=?", [db.now()])?;
+    assert!(db.rotate(&expired.refresh).is_err(), "expired");
+    // The grace never carries a session past its last sign-in's limit.
+    let long = db.start(&id)?;
+    db.rotate(&long.refresh)?;
+    db.db
+        .execute("UPDATE sessions SET fresh=fresh-?", [SESSION_LIFE])?;
+    clock.fetch_add(1, Ordering::SeqCst);
+    assert!(
+        db.rotate(&long.refresh).is_err(),
+        "past the last sign-in's limit"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_token_used_before_the_update_gets_no_second_use() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("account.sqlite");
+    let store = Store::open(&file)?;
+    store
+        .db
+        .execute("INSERT INTO accounts VALUES('a','r','p','k',0)", [])?;
+    let first = store.start("a")?;
+    let next = store.rotate(&first.refresh)?;
+    // The table as the build before this one made it.
+    store
+        .db
+        .execute_batch("ALTER TABLE consumed DROP COLUMN at;")?;
+    drop(store);
+    let store = Store::open(&file)?;
+    assert!(store.authenticate(&next.access).is_ok());
+    // That build, started again on this database, still writes its row.
+    store.db.execute(
+        "INSERT INTO consumed(hash,family) SELECT 'x',family FROM consumed",
+        [],
+    )?;
+    assert!(store.rotate(&first.refresh).is_err());
+    assert!(store.authenticate(&next.access).is_err());
+    Ok(())
+}
+
+#[test]
 fn reuse_revokes_only_the_affected_family_and_pruning_removes_its_consumed_tokens() -> Result<()> {
     let (db, clock, id) = fixture();
     let one = db.start(&id)?;
     let other = db.start(&id)?;
     let new = db.rotate(&one.refresh)?;
+    clock.fetch_add(REFRESH_GRACE + 1, Ordering::SeqCst);
     assert!(matches!(db.rotate(&one.refresh), Err(Error::Status(401))));
     assert!(db.authenticate(&new.access).is_err());
     assert!(db.rotate(&new.refresh).is_err());

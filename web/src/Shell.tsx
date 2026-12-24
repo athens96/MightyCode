@@ -41,6 +41,12 @@ export function Shell({ desk, computers, start, content, sidebar, manage }: Prop
   }, [admin])
   const close = useCallback(() => setManaging(false), [])
   const host = view.kind === 'start' ? undefined : view.host
+  // MC-537: the computer ends the link when its access changes. A computer the page still knows can be joined again at once; a
+  // one-time link is over (App.tsx forgets it).
+  const again =
+    view.kind === 'error' &&
+    (['offline', 'busy', 'timeout', 'slow', 'authOffline'].includes(view.problem) ||
+      (view.problem === 'revoked' && computers.some((c) => c.serverId === view.host.serverId)))
   const list = host && !computers.some((c) => c.serverId === host.serverId) ? [...computers, host] : computers
   useLayoutEffect(() => {
     if (managing && admin) return
@@ -220,7 +226,7 @@ export function Shell({ desk, computers, start, content, sidebar, manage }: Prop
           )}
           {view.kind === 'error' && view.unconfirmed && <p role="alert">{w('unknown')}</p>}
           <div className="actions">
-            {view.kind === 'error' && ['offline', 'busy', 'timeout', 'slow', 'authOffline'].includes(view.problem) && (
+            {again && (
               <button className="primary" onClick={() => void desk.select(view.host)}>
                 {w('reconnect')}
               </button>
