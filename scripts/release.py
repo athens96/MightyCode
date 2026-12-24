@@ -1729,7 +1729,9 @@ def preflight_checks(a, changed, log_dir):
             ([sys.executable, "-B", "-m", "unittest", "discover", "-s", "auth/deploy/oracle/tests"], ROOT)]},
         {"name": "웹·컴퓨터 연결 (e2e)", "ci": "없음, 릴리스 전 로컬에서만", "paths": CONNECTION_PATHS,
          "hint": "로그의 'Timed out at …'이 멈춘 단계입니다. 따로 돌리기: node web/qa/loopback.mjs, node web/qa/journey.mjs, "
-                 "node web/qa/browser.mjs [chromium|webkit] --shots <폴더>(화면 저장)",
+                 "node web/qa/browser.mjs [chromium|webkit] --shots <폴더>(화면 저장) --case <이름 일부>(그 사례만)",
+         # The browser cases need a page that knows its own build: one without an ID never offers an update.
+         "env": {"MIGHTY_WEB_BUILD": "preflight"},
          "cmds": lambda: connection_check(changed)},
         {"name": "Tauri 소스 가드", "ci": "native-tauri.yml guards", "cmds": lambda: guard_cmds(log_dir)},
     ]

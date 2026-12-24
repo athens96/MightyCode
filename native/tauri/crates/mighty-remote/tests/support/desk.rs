@@ -84,6 +84,8 @@ pub struct Calls {
     pub actions: Vec<MobideskAction>,
     pub permissions: Vec<ToolPermissionRequest>,
     pub answered: Vec<(String, String, String)>,
+    /// What each questionnaire or plan answer said: `{question: [options, own words]}` or the feedback.
+    pub answers: Vec<Value>,
     pub running: HashSet<String>,
     pub held: HashMap<String, Vec<DelegationDeliveryItem>>,
     /// The sidebar's delegated children (`child_rows`).
@@ -115,6 +117,8 @@ pub struct Calls {
     pub agents: Vec<String>,
     /// MC-524: the pane's composer pills (None: a desk that sends none).
     pub pills: Option<mighty_composer::composer::Pills>,
+    /// The files the pane's last requests changed, as a browser reads them.
+    pub web_changes: Vec<String>,
 }
 
 pub type MobideskAction = MobileDesktopAction;
@@ -311,7 +315,10 @@ impl PhoneDesk for Desk {
         request_id: &str,
         answers: IndexMap<String, UserQuestionAnswer>,
     ) -> BoxFuture<'_, Result<(), MobileError>> {
-        self.calls().answered.push((session_id.into(), request_id.into(), format!("{} answers", answers.len())));
+        let said = answers.iter().map(|(question, a)| (question.clone(), serde_json::json!([a.selected_options, a.custom_text]))).collect();
+        let mut calls = self.calls();
+        calls.answered.push((session_id.into(), request_id.into(), format!("{} answers", answers.len())));
+        calls.answers.push(Value::Object(said));
         Box::pin(async { Ok(()) })
     }
     fn answer_plan(
@@ -320,7 +327,9 @@ impl PhoneDesk for Desk {
         request_id: &str,
         decision: PlanDecision,
     ) -> BoxFuture<'_, Result<Option<PlanRecord>, MobileError>> {
-        self.calls().answered.push((session_id.into(), request_id.into(), decision.kind));
+        let mut calls = self.calls();
+        calls.answered.push((session_id.into(), request_id.into(), decision.kind));
+        calls.answers.push(serde_json::json!(decision.feedback));
         Box::pin(async { Ok(None) })
     }
     fn run_folder(&self, session_id: &str) -> Option<String> {
@@ -478,6 +487,9 @@ impl PhoneDesk for Desk {
         drop(calls);
         let pane = self.service.snapshot().session(id).filter(|p| p.kind() == "claude").cloned()?;
         Some(project_flow(&pane, skip))
+    }
+    fn web_changes(&self, _pane: &RunSession) -> Vec<String> {
+        self.calls().web_changes.clone()
     }
     fn web_pills(&self, _pane: &RunSession) -> Option<mighty_composer::composer::Pills> {
         self.calls().pills.clone()

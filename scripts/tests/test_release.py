@@ -1686,6 +1686,8 @@ class PreflightTests(unittest.TestCase):
             self.ran.clear()
             self.run_preflight(("preflight", "--skip-tests"), changed=changed)
             self.assertEqual([c for c in self.commands() if c in steps], steps, changed)
+            # The page the browser cases open knows its own build.
+            self.assertIn({"MIGHTY_WEB_BUILD": "preflight"}, [env for args, _, env in self.ran if " ".join(args) == steps[0]])
         self.ran.clear()
         self.run_preflight(("preflight", "--skip-tests"), changed=["docs/release.md", "mobile/app.json"])
         self.assertFalse(set(steps) & set(self.commands()))
