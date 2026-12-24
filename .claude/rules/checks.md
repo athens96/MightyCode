@@ -12,7 +12,10 @@ briefs use this file. Run each check from the repository root, or from the workt
        --skip a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on \
   && cargo test --workspace --doc)
 (cd native/windows/web && npx tsc --noEmit && npx vitest run)
-(cd mobile && npx tsc --noEmit)          # only when mobile/ changed
+(cd mobile && npx tsc --noEmit && npx jest)          # only when mobile/ changed
+for d in relay relay/cloudflare phone-updates; do (cd $d && npx tsc --noEmit && npm test); done   # only when that folder changed
+(cd mods/mighty-bridge/tests && npm run check)       # only when mods/ changed
+python3 -B -m unittest discover -s scripts/tests     # only when scripts/ changed; test_visual_review needs Pillow
 # web: only when web/ or its inputs changed (see below); auth: when auth/, scripts/deploy-web.sh or its checks changed. Install first in a new worktree.
 node scripts/install-web.mjs web && node scripts/install-web.mjs auth   # web also needs native/windows/web's npm ci
 (cd web && node_modules/.bin/tsc --noEmit && node_modules/.bin/vite build && node_modules/.bin/vitest run) && node web/qa/bundle.mjs
@@ -22,6 +25,7 @@ node scripts/install-web.mjs web && node scripts/install-web.mjs auth   # web al
   && node auth/deploy/oracle/runtime-check.mjs \
   && python3 -B -m unittest discover -s auth/deploy/oracle/tests
 node scripts/check-locales.js --check
+node scripts/check-design-tokens.js --check
 node scripts/help/build.mjs --check
 ```
 
