@@ -214,18 +214,16 @@ test.each(['keyChanged', 'unsupported', 'denied'] as const)('stops on %s without
 test('a ninth request waits in the tab instead of failing, and a baseline read always has a place (MC-514)', async () => {
   const { connect, seen, release, most } = await local('ok')
   const pipe = await connect()
-  const settle = () => new Promise((done) => setTimeout(done, 50))
+  const holds = () => seen.filter((path) => String(path).startsWith('/hold'))
   try {
     const reads = Array.from({ length: 10 }, (_, i) => pipe.request('GET', '/hold/' + i))
-    await settle()
-    // Seven at the computer, three waiting: the eighth place stays free for the state.
-    expect(seen.filter((path) => String(path).startsWith('/hold'))).toHaveLength(7)
     expect(await pipe.request('GET', '/m1/state')).toEqual({ received: undefined })
+    // Seven at the computer, three waiting: the eighth place stays free for the state, which the socket's order puts after them.
+    expect(holds()).toHaveLength(7)
     expect(seen.at(-1)).toBe('/m1/state')
     release()
-    await settle()
+    await vi.waitFor(() => expect(holds()).toHaveLength(10), 5000)
     release()
-    await settle()
     expect(await Promise.all(reads)).toEqual(Array.from({ length: 10 }, (_, i) => '/hold/' + i))
     expect(most()).toBeLessThanOrEqual(8)
   } finally {
@@ -247,7 +245,7 @@ test('a timed-out write still occupies its place until the late reply, reserving
     expect(most()).toBe(8)
     expect(seen).not.toContain('/hold/next')
     release(1)
-    await vi.waitFor(() => expect(seen).toContain('/hold/next'))
+    await vi.waitFor(() => expect(seen).toContain('/hold/next'), 5000)
     release()
     expect(await next).toBe('/hold/next')
     expect((await reads).every((read) => read.status === 'fulfilled')).toBe(true)
@@ -282,10 +280,8 @@ test('the tab tells the computer when it is hidden or shown, in a typed frame (M
   const pipe = await connect()
   pipe.hidden?.(true)
   pipe.hidden?.(false)
-  await new Promise((done) => setTimeout(done, 50))
-  expect(seen).toEqual([
-    { type: 'visibility', hidden: true },
-    { type: 'visibility', hidden: false },
-  ])
+  // Its answer comes after the frames before it arrived.
+  await pipe.request('GET', '/m1/info')
+  expect(seen).toEqual([{ type: 'visibility', hidden: true }, { type: 'visibility', hidden: false }, '/m1/info'])
   pipe.close()
 })
