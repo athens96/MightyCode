@@ -1673,6 +1673,31 @@ class PreflightTests(unittest.TestCase):
         self.run_preflight(("preflight", "--skip-tests"), changed=["scripts/install-web.mjs"])
         self.assertTrue({"web", "auth"} <= {cwd for _, cwd, _ in self.ran})
 
+    def test_the_connection_checks_run_for_the_web_the_account_server_or_a_rust_crate(self):
+        """MC-532: they run before a release, not in CI, and build what they run."""
+        steps = ["node web/node_modules/vite/bin/vite.js build web",
+                 "cargo build --locked --bins --manifest-path auth/Cargo.toml",
+                 "node web/qa/loopback.mjs", "node web/qa/journey.mjs"]
+        for changed in (["web/src/App.tsx"], ["auth/src/server.rs"], ["native/tauri/crates/mighty-remote/src/lib.rs"], None):
+            self.ran.clear()
+            self.run_preflight(("preflight", "--skip-tests"), changed=changed)
+            self.assertEqual([c for c in self.commands() if c in steps], steps, changed)
+        self.ran.clear()
+        self.run_preflight(("preflight", "--skip-tests"), changed=["docs/release.md", "mobile/app.json"])
+        self.assertFalse(set(steps) & set(self.commands()))
+        self.assertIn("웹·컴퓨터 연결 (e2e) — 건너뜀", "\n".join(self.said))
+
+        # A Rust-only change skips the web and account server checks, so this one installs their packages.
+        for folder in ("web", "auth"):
+            shutil.rmtree(os.path.join(self.root, folder, "node_modules"))
+        self.ran.clear()
+        self.failing = {"journey.mjs"}
+        self.assertEqual(self.run_preflight(("preflight", "--skip-tests"), changed=["native/tauri/crates/mighty-remote/src/lib.rs"]), 1)
+        commands = self.commands()
+        for project in ("web", "auth"):
+            self.assertLess(commands.index(f"node scripts/install-web.mjs {project}"), commands.index(steps[0]))
+        self.assertIn("웹·컴퓨터 연결 (e2e)  [CI: 없음", self.said[-1])
+
     def test_web_and_auth_install_with_the_lockfile_tool_and_map_to_the_web_workflow(self):
         shutil.rmtree(os.path.join(self.root, "web", "node_modules"))
         # A merge brought a newer lockfile. Explicit times: "now" for both can land on one clock tick and look up to date.
