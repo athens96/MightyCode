@@ -161,6 +161,10 @@ test('a browser unlink also retires this account’s pending approval before the
   await approve(retry.code)
   await approve(other.code)
   const target = { serverId: pc.machine.serverId }
+  const stranger = client(away)
+  await stranger.register()
+  await stranger.post('unlink', target)
+  await pc.host.post('host/sync', target)
   await me.post('unlink', target)
   await pc.host.post('host/poll', { attempt: retry.attempt }, 404)
   await pc.host.post('host/sync', target, 401)
