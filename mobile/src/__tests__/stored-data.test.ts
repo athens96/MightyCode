@@ -260,6 +260,51 @@ describe('the files (MC-545)', () => {
     expect(names()).toContain('detail-p3.json');
   });
 
+  it('keeps the conversation just written when the clock was set back', async () => {
+    const { files, names } = memoryFiles();
+    const data = createStoredData({ files });
+    for (let i = 0; i < MAX_STORED_DETAILS; i += 1) {
+      jest.setSystemTime(START + i * 1000);
+      data.saveDetail(HOST, `p${i}`, detail(1), Date.now());
+      data.flush();
+    }
+    jest.setSystemTime(START - 3_600_000);
+    data.saveDetail(HOST, 'late', detail(1), Date.now());
+    data.flush();
+    expect(names()).toHaveLength(MAX_STORED_DETAILS);
+    expect(names()).toContain('detail-late.json');
+    expect(names()).not.toContain('detail-p0.json');
+  });
+
+  it('keeps the way back to the chat of a one-time request, and gives none where the host gave none', async () => {
+    const { files } = memoryFiles();
+    const data = createStoredData({ files });
+    const card = { status: 'watching', place: 'site', what: 'watch', untilWords: 'x', question: 'Which one?' };
+    const live = parseBots({
+      bots: [
+        {
+          id: 'b1',
+          handle: 'kong',
+          name: 'Kong',
+          state: 'idle',
+          home: {
+            recent: [],
+            metrics: [],
+            once: [
+              { ...card, key: 'k1', pane: 'pane-7', chatAlive: true },
+              { ...card, key: 'k2', pane: 'pane-8', chatAlive: false },
+            ],
+          },
+        },
+      ],
+    });
+    data.saveList(HOST, 'bots', live, Date.now());
+    data.flush();
+    const back = (await data.readList(HOST, 'bots'))!.data as MobileBots;
+    expect(back.bots[0]!.home!.once).toEqual(live.bots[0]!.home!.once);
+    expect(back.bots[0]!.home!.once!.map((item) => item.pane)).toEqual(['pane-7', undefined]);
+  });
+
   it('cuts a long conversation to its newest part, and keeps a file inside its size', async () => {
     const { files, disk } = memoryFiles();
     const data = createStoredData({ files });

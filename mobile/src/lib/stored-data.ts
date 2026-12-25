@@ -131,10 +131,23 @@ export function cleanInfo(value: unknown): StoredInfo | undefined {
   return info;
 }
 
+/** What is stored was parsed before: a one-time request kept its `pane` only while its chat was there, so it is there. */
+function withChats(value: unknown): unknown {
+  const bot = record(value);
+  const home = record(bot?.home);
+  if (!home || !Array.isArray(home.once)) return value;
+  const once = home.once.map((item) => {
+    const card = record(item);
+    return card?.pane ? { ...card, chatAlive: true } : item;
+  });
+  return { ...bot, home: { ...home, once } };
+}
+
 /** The bots as they are stored: without the approvals and the one-time drafts that wait for an answer. */
 export function cleanBots(value: unknown): MobileBots | undefined {
-  if (!Array.isArray(record(value)?.bots)) return undefined;
-  const data = parseBots(value);
+  const raw = record(value);
+  if (!raw || !Array.isArray(raw.bots)) return undefined;
+  const data = parseBots({ ...raw, bots: raw.bots.map(withChats) });
   return {
     ...data,
     approvals: [],
@@ -419,10 +432,11 @@ export function createStoredData({ files, now = Date.now }: { files: StoredFiles
     quietly(() => files.remove(hostId, `${name}${SUFFIX}`));
   }
 
-  /** Keeps the newest `MAX_STORED_DETAILS` conversations of a host. */
-  function trimDetails(hostId: string): void {
+  /** Keeps the newest `MAX_STORED_DETAILS` conversations of a host. `latest` was just written: a clock set back cannot make it old. */
+  function trimDetails(hostId: string, latest?: string): void {
     const details = files.list(hostId).filter((file) => file.name.startsWith(DETAIL_PREFIX) && file.name.endsWith(SUFFIX));
-    details.sort((a, b) => b.modifiedAt - a.modifiedAt);
+    const first = (name: string) => Number(name === `${latest}${SUFFIX}`);
+    details.sort((a, b) => first(b.name) - first(a.name) || b.modifiedAt - a.modifiedAt);
     for (const file of details.slice(MAX_STORED_DETAILS)) removeFile(hostId, file.name.slice(0, -SUFFIX.length));
   }
 
@@ -451,7 +465,7 @@ export function createStoredData({ files, now = Date.now }: { files: StoredFiles
     const head = JSON.stringify({ version: STORED_VERSION, hostId, name, receivedAt });
     files.write(hostId, `${name}${SUFFIX}`, `${head.slice(0, -1)},"data":${body}}`);
     written.set(path, { mark, at: now() });
-    if (detail && last === undefined) trimDetails(hostId);
+    if (detail && last === undefined) trimDetails(hostId, name);
   }
 
   function queue(hostId: string, name: string, data: unknown, receivedAt: number, clean: (value: unknown) => unknown): void {
