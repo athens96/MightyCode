@@ -4,8 +4,9 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use futures_util::{SinkExt, StreamExt};
 use mighty_core::model::MobileRemoteSettings;
 use mighty_platform::{Os, fake};
+use mighty_remote::direct::admit::MAXIMUM_FAILURES;
 use mighty_remote::direct::listener::{DirectPath, DirectPathOptions, DirectSettings};
-use mighty_remote::direct::wire::GENERIC_REFUSAL;
+use mighty_remote::direct::wire::{GENERIC_REFUSAL, is_direct};
 use mighty_remote::identity::Identity;
 use mighty_remote::relay::cipher::{RelayCipher, public_key};
 use mighty_remote::relay::host::{RelayHost, RelayOptions};
@@ -29,7 +30,7 @@ async fn connect(relay: &PairingRelay, identity: &Identity) -> (Socket, RelayCip
 }
 async fn socket(relay: &PairingRelay, identity: &Identity) -> Socket {
     let url = format!("{}/ws?serverId={}&role=client&connectionId={}&v=1", relay.url, identity.server_id(), uuid::Uuid::new_v4());
-    tokio_tungstenite::connect_async(url).await.unwrap().0
+    tokio_tungstenite::connect_async(&url).await.unwrap().0
 }
 /// A browser's hello and the host's answer to it, with a fresh key of the host's (`fs`) or on its lasting key alone.
 async fn shake(mut socket: Socket, fs: bool) -> (Socket, RelayCipher, Value) {
@@ -168,7 +169,7 @@ async fn a_browser_is_refused_on_the_direct_path_and_without_a_fresh_key() {
         let code = access.issue().unwrap();
         let auth = json!({"type":"auth","role":"web","credentials":{"kind":"pair","code":code.as_str(),"name":"Web"}});
         let url = format!("ws://{}/ws?v=1", direct.endpoints().pop().expect("an endpoint"));
-        let (mut near, cipher, ready) = shake(tokio_tungstenite::connect_async(url).await.unwrap().0, true).await;
+        let (mut near, cipher, ready) = shake(tokio_tungstenite::connect_async(&url).await.unwrap().0, true).await;
         assert!(ready.get("web").is_none(), "the web is not offered there");
         send(&mut near, &cipher, auth.clone()).await;
         let refused = receive(&mut near, &cipher).await;
@@ -190,6 +191,17 @@ async fn a_browser_is_refused_on_the_direct_path_and_without_a_fresh_key() {
         send(&mut good, &cipher, auth).await;
         assert_eq!(receive(&mut good, &cipher).await["type"], "auth_pending");
         assert_eq!(receive(&mut good, &cipher).await["type"], "auth_ok");
+
+        // Each refusal counts against the address, as a phone's wrong key does: it is shut out in the end.
+        drop(near);
+        for _ in 1..MAXIMUM_FAILURES {
+            until(|| !host.connection_ids().iter().any(|id| is_direct(id)), 5000, "the refused browser gone").await;
+            let (mut again, cipher, _) = shake(tokio_tungstenite::connect_async(&url).await.expect("not shut out yet").0, true).await;
+            send(&mut again, &cipher, json!({"type":"auth","role":"web","credentials":{"kind":"pair","code":"wrong","name":"Web"}})).await;
+            assert_eq!(receive(&mut again, &cipher).await["reason"], GENERIC_REFUSAL);
+        }
+        until(|| !host.connection_ids().iter().any(|id| is_direct(id)), 5000, "the last refused browser gone").await;
+        assert!(tokio_tungstenite::connect_async(&url).await.is_err(), "an address that keeps failing is shut out");
         direct.dispose();
         host.dispose().await;
     })

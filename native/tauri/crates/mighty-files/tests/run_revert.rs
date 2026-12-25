@@ -243,6 +243,44 @@ fn a_hunk_is_not_written_over_a_file_that_changed_since_it_was_read() {
     assert_eq!(discard(&ChangedMeanwhile("one\nTWO\nand the agent's line\n")), Outcome::Refused(Refusal::Conflict));
 }
 
+/// A folder whose file an agent writes right after the review read it, checked on the write as the real folders check it.
+struct WrittenAfterRead(std::sync::Mutex<String>);
+
+impl revert::ReviewFiles for WrittenAfterRead {
+    fn regular(&self, _: &str) -> bool {
+        true
+    }
+    fn current(&self, _: &str) -> Option<String> {
+        let mut now = self.0.lock().unwrap();
+        let read = now.clone();
+        now.push_str("the agent's line\n");
+        Some(read)
+    }
+    fn write_if(&self, _: &str, text: &str, expected: Option<&str>) -> Result<bool, String> {
+        let mut now = self.0.lock().unwrap();
+        if expected.is_some_and(|expected| expected != *now) {
+            return Ok(false);
+        }
+        *now = text.into();
+        Ok(true)
+    }
+    fn trash(&self, _: &str) -> Result<(), String> {
+        panic!("nothing is trashed")
+    }
+}
+
+#[test]
+fn a_whole_file_is_not_put_back_over_what_was_written_since_it_was_read() {
+    let (_base, root, store) = setup("file-meanwhile");
+    write(Path::new(&root), "a.txt", b"one\nTWO\n");
+    assert!(capture(&store, "run1", &root, "a.txt", Some("one\ntwo\n")));
+    let kept = revert::LocalOriginals { store: &store, session_id: "pane", root: &root };
+    let files = WrittenAfterRead(std::sync::Mutex::new("one\nTWO\n".into()));
+    let outcomes = revert::apply_on(&kept, &files, "run1", None);
+    assert_eq!(outcomes, [("a.txt".to_string(), Outcome::Refused(Refusal::Conflict))]);
+    assert_eq!(*files.0.lock().unwrap(), "one\nTWO\nthe agent's line\n", "the agent's line stays");
+}
+
 #[test]
 fn a_later_run_blocks_only_the_hunks_whose_lines_it_changed() {
     let (_base, root, store) = setup("hunk-later");

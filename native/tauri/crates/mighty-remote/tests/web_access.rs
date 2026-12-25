@@ -142,6 +142,12 @@ fn a_browser_name_that_could_mislead_the_question_is_refused() {
         let asked = store.admit(Credentials::Pair { code, name: name.into() });
         assert_eq!(matches!(asked, Ok(Admission::Pending(_))), good, "{name:?}");
     }
+    // A refused name does not spend the code: the same one still lets a good name ask, and only once.
+    let code = store.issue().unwrap().to_string();
+    let ask = |name: &str| store.admit(Credentials::Pair { code: code.clone(), name: name.into() });
+    assert!(ask("a\nb").is_err());
+    assert!(matches!(ask("Web"), Ok(Admission::Pending(_))));
+    assert!(ask("Web").is_err());
 }
 
 async fn request(router: &WebRouter, method: &str, path: &str, body: Value) -> (u16, Value) {
