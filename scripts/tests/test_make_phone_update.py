@@ -205,6 +205,42 @@ class MakePhoneUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(tool.UpdateError, "missing"):
             tool.verify_update(self.out, self.cert, RUNTIME)
 
+    def resign(self, change):
+        """Change the manifest with change(manifest) and sign it again, as a faulty build with the real key would."""
+        with open(os.path.join(self.out, "update.json"), encoding="ascii") as f:
+            manifest = self.manifest_of(json.load(f))
+        change(manifest)
+        body = tool.canonical(manifest)
+        header = tool.signature_header(tool.sign(body.encode("ascii"), self.key))
+        self.rewrite(lambda e: e.update(manifest=body, signature=header))
+
+    def test_verify_refuses_an_asset_listed_twice(self):
+        self.build()
+        self.resign(lambda manifest: manifest["assets"].append(manifest["assets"][0]))
+        with self.assertRaisesRegex(tool.UpdateError, "listed twice"):
+            tool.verify_update(self.out, self.cert, RUNTIME)
+
+    def test_verify_refuses_a_link_in_place_of_an_asset(self):
+        manifest = self.manifest_of(self.build())
+        path = os.path.join(self.out, manifest["id"], manifest["assets"][0]["url"].rsplit("/", 1)[1])
+        elsewhere = os.path.join(self.temp, "elsewhere")
+        os.rename(path, elsewhere)
+        os.symlink(elsewhere, path)
+        with self.assertRaisesRegex(tool.UpdateError, "missing"):
+            tool.verify_update(self.out, self.cert, RUNTIME)
+
+    def test_never_writes_into_a_folder_that_already_holds_something(self):
+        os.makedirs(self.out)
+        with open(os.path.join(self.out, "update.json"), "w") as f:
+            f.write("an earlier update")
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), contextlib.redirect_stdout(said):
+            code = tool.main(["--dist", self.dist, "--config", self.config, "--runtime", RUNTIME, "--version", "0.7.4",
+                              "--commit", COMMIT, "--sign-key", self.key, "--cert", self.cert, "--out", self.out])
+        self.assertNotEqual(code, 0)
+        self.assertIn("is not empty", said.getvalue())
+        self.assertEqual(os.listdir(self.out), ["update.json"])
+
     def test_verify_catches_a_tampered_manifest(self):
         self.build()
         self.rewrite(lambda e: e.update(manifest=e["manifest"].replace('"version":"0.7.4"', '"version":"0.7.5"', 1)))

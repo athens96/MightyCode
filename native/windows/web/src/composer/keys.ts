@@ -59,3 +59,8 @@ export function isLoopShortcut(event: EnterKey, mac = false): boolean {
 
 /** The editor's text limit (the WinUI TextBox's MaxLength). */
 export const maximumDraft = 100_000;
+
+/** A key that belongs to an input method (Hangul being composed). WebKit marks the Enter that ends it only with key code 229. */
+export function composing(event: { keyCode: number; nativeEvent: { isComposing: boolean } }): boolean {
+  return event.nativeEvent.isComposing || event.keyCode === 229;
+}

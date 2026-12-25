@@ -248,6 +248,61 @@ describe('pairing', () => {
   });
 });
 
+describe('a paired connection', () => {
+  it('refuses a second client with its connectionId and leaves the pair alone', async () => {
+    const connectionId = 'conn-taken-01';
+    const { client, host } = await pair('taken-client', connectionId);
+    const { serverId } = identity('taken-client');
+    expect(await closeCode(socket(relay, { serverId, role: 'client', connectionId, v: '1' }))).toBe(4400);
+    host.send('still-paired');
+    expect((await nextFrame(client)).data.toString('utf8')).toBe('still-paired');
+  });
+
+  it('refuses a second host data socket, so the client keeps the host it has', async () => {
+    const connectionId = 'conn-taken-02';
+    const { client, host } = await pair('taken-host', connectionId);
+    const { serverId, hostToken } = identity('taken-host');
+    const second = socket(relay, { serverId, role: 'server', connectionId, v: '1', hostToken });
+    expect(await closeCode(second)).toBe(4404);
+    client.send('to-the-first');
+    expect((await nextFrame(host)).data.toString('utf8')).toBe('to-the-first');
+  });
+
+  it('outlives the attach deadline it met', async () => {
+    await ownRelay({ attachTimeoutMs: 200 }, async (handle) => {
+      const { serverId, hostToken } = identity('attach-met');
+      const control = socket(handle, { serverId, role: 'server', v: '1', hostToken });
+      await opened(control);
+      const client = socket(handle, { serverId, role: 'client', connectionId: 'conn-attach-1', v: '1' });
+      await opened(client);
+      const host = socket(handle, { serverId, role: 'server', connectionId: 'conn-attach-1', v: '1', hostToken });
+      await opened(host);
+      // Opened later and never attached: once it is closed, the first one's deadline is past too.
+      const alone = socket(handle, { serverId, role: 'client', connectionId: 'conn-attach-2', v: '1' });
+      expect(await closeCode(alone, 3000)).toBe(4504);
+      client.send('past-the-deadline');
+      expect((await nextFrame(host)).data.toString('utf8')).toBe('past-the-deadline');
+    });
+  });
+
+  it('is kept while its sockets answer pings, and a socket that stops answering is dropped', async () => {
+    await ownRelay({ pingIntervalMs: 200 }, async (handle) => {
+      const { serverId, hostToken } = identity('keepalive');
+      const control = socket(handle, { serverId, role: 'server', v: '1', hostToken });
+      await opened(control);
+      const live = socket(handle, { serverId, role: 'client', connectionId: 'conn-ping-01', v: '1' });
+      await opened(live);
+      const dead = new WebSocket(url(handle, { serverId, role: 'client', connectionId: 'conn-ping-02', v: '1' }), { autoPong: false });
+      open.push(dead);
+      expect(await closeCode(dead, 3000)).toBe(1006);
+      const host = socket(handle, { serverId, role: 'server', connectionId: 'conn-ping-01', v: '1', hostToken });
+      await opened(host);
+      live.send('still-here');
+      expect((await nextFrame(host)).data.toString('utf8')).toBe('still-here');
+    });
+  });
+});
+
 describe('control socket', () => {
   it('closes the previous control socket with 4409 and inherits pending state', async () => {
     const { serverId, hostToken } = identity('dup-control');
@@ -677,9 +732,10 @@ describe('turn credentials', () => {
     ctrl.send(Buffer.from([0x00, 0x01, 0x02, 0x03]));
     ctrl.send(JSON.stringify({ type: 'unknown-relay-message', data: 'ignored' }));
 
-    // Control socket must still be open.
-    await new Promise((r) => setTimeout(r, 30));
-    expect(ctrl.readyState).toBe(ctrl.OPEN);
+    // The control socket stays open, and the first thing it hears is the next client, not an answer to those.
+    const first = nextJson(ctrl);
+    await opened(socket(relay, { serverId, role: 'client', connectionId: 'conn-blind-01', v: '1' }));
+    expect(await first).toEqual({ type: 'connected', connectionId: 'conn-blind-01' });
   });
 
   it('defaults the credential lifetime to ~1 h', async () => {
@@ -956,6 +1012,14 @@ describe('turn credentials', () => {
 });
 
 describe('limits', () => {
+  it('closes 1009 a socket that sends a frame over 1 MiB', async () => {
+    const { client, host } = await pair('frame-too-big', 'conn-big-01');
+    const hostClosed = closeCode(host, 3000);
+    client.send(Buffer.alloc(1024 * 1024 + 1));
+    expect(await closeCode(client, 3000)).toBe(1009);
+    expect(await hostClosed).not.toBe('open');
+  });
+
   it('rejects the 33rd concurrent connection with 4429', async () => {
     const { serverId, hostToken } = identity('cap-1');
     const control = socket(relay, { serverId, role: 'server', v: '1', hostToken });
@@ -1148,6 +1212,10 @@ describe('host-auth frame (token out of the URL)', () => {
     await opened(garbage);
     garbage.send('{"type":"host-auth","hostToken":"zz"}');
     expect(await closeCode(garbage)).toBe(4401);
+    const oversized = socket(relay, { serverId, role: 'server', v: '1' });
+    await opened(oversized);
+    oversized.send(hostAuth(identity('frame-wrong').hostToken).padEnd(513));
+    expect(await closeCode(oversized)).toBe(4401);
     const silentHost = socket(relay, { serverId, role: 'server', v: '1' });
     await opened(silentHost);
     expect(await closeCode(silentHost, 2000)).toBe(4401);

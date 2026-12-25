@@ -17,6 +17,10 @@ import { x25519 } from '@noble/curves/ed25519';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
+  PING_INTERVAL_MS,
+  PONG_DEADLINE_MS,
+  RECONNECT_MAX_MS,
+  RECONNECT_MIN_MS,
   RelayConnection,
   RelayError,
   buildRelayUrl,
@@ -67,7 +71,7 @@ interface FakeOptions {
    * goes out at once, the answer after `afterMs` (left out, the fake answers at once and
    * says nothing, as an older host does).
    */
-  approval?: { afterMs: number; allow: boolean };
+  approval?: { afterMs: number; allow: boolean; timeout?: number };
   /** Answers every `auth` only after this long (a slow host that says nothing meanwhile). */
   answerAfterMs?: number;
   /** Negotiates `fs: 1` when `hello.fs === 1` by returning `ready.ephemeralKey`. */
@@ -88,6 +92,8 @@ interface FakeRelay {
   queries: URLSearchParams[];
   /** Plays a tunnel the relay has already dropped while the phone still thinks it open. */
   ignorePings: (value: boolean) => void;
+  /** Cuts every tunnel that is open now; new ones still get in. */
+  dropTunnels: () => void;
   stop: () => Promise<void>;
 }
 
@@ -261,8 +267,8 @@ async function startFakeRelay(options: FakeOptions = {}): Promise<FakeRelay> {
         // A token is only issued to an app that identified itself.
         const token = message.clientId ? options.issueDeviceToken : undefined;
         if (options.approval && message.clientId) {
-          const { afterMs, allow } = options.approval;
-          socket.send(cipher.sealJson({ type: 'auth_pending', timeout: 1 }));
+          const { afterMs, allow, timeout = 1 } = options.approval;
+          socket.send(cipher.sealJson({ type: 'auth_pending', timeout }));
           setTimeout(() => (allow ? accept(token) : reject('approval-denied')), afterMs);
           return;
         }
@@ -279,7 +285,8 @@ async function startFakeRelay(options: FakeOptions = {}): Promise<FakeRelay> {
         return;
       }
 
-      if (typeof message.id === 'string') {
+      // A path with "silent" in it is heard and never answered.
+      if (typeof message.id === 'string' && !message.path?.includes('silent')) {
         const missing = message.path?.includes('missing') ?? false;
         socket.send(
           cipher.sealJson({
@@ -312,6 +319,9 @@ async function startFakeRelay(options: FakeOptions = {}): Promise<FakeRelay> {
     queries,
     ignorePings: (value) => {
       pingsIgnored = value;
+    },
+    dropTunnels: () => {
+      for (const client of server.clients) client.terminate();
     },
     stop: () =>
       new Promise<void>((resolve) => {
@@ -439,6 +449,60 @@ describe('mapCloseCode', () => {
   });
 });
 
+describe('dialling again', () => {
+  afterEach(() => jest.useRealTimers());
+
+  /** A connection whose sockets the test opens, answers and closes by hand. */
+  function byHand() {
+    jest.useFakeTimers();
+    const sockets: RelaySocket[] = [];
+    const foreground = manualForeground();
+    const connection = track(
+      new RelayConnection(
+        {
+          serverId: SERVER_ID,
+          relayUrl: 'wss://relay.example.invalid',
+          hostPublicKeyB64: toBase64(generateKeyPair().publicKey),
+          pairingKey: PAIRING_KEY,
+        },
+        {
+          clientName: 'Test Phone',
+          autoReconnect: true,
+          foreground: foreground.signal,
+          createSocket: () => {
+            const socket = { send: jest.fn(), close: jest.fn() } as unknown as RelaySocket;
+            sockets.push(socket);
+            return socket;
+          },
+        },
+      ),
+    );
+    return { connection, sockets, foreground };
+  }
+
+  it('stops for good once the host is not the one that was paired, even when the app returns', async () => {
+    const { connection, sockets, foreground } = byHand();
+    const failed = connection.ready().catch((caught: unknown) => caught);
+    const [socket] = sockets;
+    socket!.onopen?.({} as never);
+    const stranger = { type: 'ready', v: 1, serverKey: toBase64(generateKeyPair().publicKey), nonce: toBase64(generateHandshakeNonce()) };
+    socket!.onmessage?.({ data: JSON.stringify(stranger) } as never);
+    expect(await failed).toMatchObject({ failure: 'unpaired' });
+    jest.advanceTimersByTime(RECONNECT_MAX_MS * 3);
+    foreground.fire();
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('goes on after a host that is only offline', async () => {
+    const { connection, sockets } = byHand();
+    const failed = connection.ready().catch((caught: unknown) => caught);
+    sockets[0]!.onclose?.({ code: 4404 } as never);
+    expect(await failed).toMatchObject({ failure: 'host-offline' });
+    jest.advanceTimersByTime(RECONNECT_MIN_MS);
+    expect(sockets).toHaveLength(2);
+  });
+});
+
 describe('RelayConnection against a fake host', () => {
   jest.setTimeout(15_000);
 
@@ -511,6 +575,50 @@ describe('RelayConnection against a fake host', () => {
     expect(relay.queries).toHaveLength(2);
   });
 
+  it('fails a request in flight when the tunnel drops and never sends it again on the next one', async () => {
+    const relay = await startFakeRelay();
+    const connection = connect(relay, { autoReconnect: true });
+    await connection.ready();
+    const sent = connection.request('POST', '/m1/sessions/silent/submit', { text: 'once' });
+    const outcome = sent.catch((caught: unknown) => caught);
+    await waitFor(() => relay.received.length === 2);
+
+    relay.dropTunnels();
+    expect(await outcome).toMatchObject({ failure: 'closed' });
+    await waitFor(() => connection.state === 'ready');
+    await connection.request('GET', '/m1/info');
+    const paths = relay.received.map((message) => (message as { path?: string }).path).filter(Boolean);
+    expect(paths).toEqual(['/m1/sessions/silent/submit', '/m1/info']);
+  });
+
+  it('never sends a request that timed out while it waited for the tunnel', async () => {
+    const relay = await startFakeRelay({ answerAfterMs: 300 });
+    const connection = connect(relay);
+    await expect(connection.request('POST', '/m1/sessions/a/submit', { text: 'late' }, 50)).rejects.toMatchObject({
+      failure: 'timeout',
+    });
+    await connection.ready();
+    await connection.request('GET', '/m1/info');
+    const paths = relay.received.map((message) => (message as { path?: string }).path).filter(Boolean);
+    expect(paths).toEqual(['/m1/info']);
+  });
+
+  it('drops a tunnel whose pings went unanswered past the deadline', async () => {
+    const relay = await startFakeRelay();
+    jest.useFakeTimers({ doNotFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const connection = connect(relay);
+      await connection.ready();
+      relay.ignorePings(true);
+      jest.advanceTimersByTime(PONG_DEADLINE_MS);
+      expect(connection.state).toBe('ready');
+      jest.advanceTimersByTime(PING_INTERVAL_MS);
+      expect(connection.state).toBe('closed');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('shares a photo and PDF with the selected bot over the encrypted upload and submit routes', async () => {
     const relay = await startFakeRelay({ uploadTickets: true });
     const connection = connect(relay);
@@ -576,7 +684,8 @@ describe('RelayConnection against a fake host', () => {
     expect((error as RelayError).message).toBe('재페어링 필요');
     expect((error as RelayError).needsRepair).toBe(true);
 
-    await expect(connection.request('GET', '/m1/info')).rejects.toBeInstanceOf(RelayError);
+    // Refused at once: queued, it would only end at its own deadline.
+    await expect(connection.request('GET', '/m1/info')).rejects.toMatchObject({ failure: 'unpaired' });
 
     connection.close();
     await relay.stop();
@@ -677,6 +786,12 @@ describe('RelayConnection against a fake host', () => {
     expect(asked).toEqual([1]);
     expect(info.deviceToken).toBe('token-9');
     expect(connection.state).toBe('ready');
+  });
+
+  it('waits its longest, not no time at all, for a computer that names an absurd approval time', async () => {
+    const relay = await startFakeRelay({ issueDeviceToken: 'token-9', approval: { afterMs: 100, allow: true, timeout: 1e9 } });
+    const info = await connect(relay, { clientId: 'client-9' }).ready();
+    expect(info.deviceToken).toBe('token-9');
   });
 
   it('gives up on a host that says nothing within the deadline', async () => {

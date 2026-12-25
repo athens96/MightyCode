@@ -244,7 +244,8 @@ export class PushRoutes {
         this.#log(`[${shortId(serverId)}] push sent`);
         return reply(res, 202, { ok: true });
       case 'invalid-token':
-        await this.#store.drop(handle);
+        // The phone replaced the token while this send was out: the handle is good, only this send was not.
+        if (!(await this.#store.drop(handle, bound.fcmToken))) return failure(res, 502, 'fcm-failed', 1);
         this.#log(`[${shortId(serverId)}] push token gone; handle dropped`);
         return failure(res, 410, 'token-gone');
       case 'retry':

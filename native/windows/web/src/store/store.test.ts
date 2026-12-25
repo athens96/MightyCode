@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { devSnapshot } from '../bridge/devHost';
 import type { AppState, RunSession, ToolPermissionRequest } from './models';
 import type { ComposerState } from '../composer/types';
@@ -186,6 +186,10 @@ describe('the frame', () => {
 
 describe('sent requests and view choices (natural submit)', () => {
   const at = Date.now();
+  // The clock stands at Enter: a stand-in shown longer than its delay is held for its shortest time, which a busy machine would reach.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: at }); });
+  afterEach(() => { vi.useRealTimers(); });
+
   const add = (state = loaded()) => {
     const session = selectedSession(state.snapshot)!;
     return { session, state: reduce(state, { kind: 'pending', action: 'add', paneId: session.id, request: newPendingRequest(session, 'c1', 'store request words', at) }) };

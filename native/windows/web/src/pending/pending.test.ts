@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
 import type { LogEntry, RunSession } from '../store/models';
@@ -20,6 +20,10 @@ const services = {
 const render = (props: Parameters<typeof Pending>[0]) => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(Pending, props)));
 
 describe('<Pending>', () => {
+  // The clock stands: a busy machine may take longer to draw than the delay the first test is about.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
   it('draws nothing for an action that has just begun, so a quick answer never flashes', () => {
     expect(render({ state: { kind: 'pending', since: Date.now() } })).toBe('');
     expect(render({ busy: true })).toBe('');

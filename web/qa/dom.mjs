@@ -39,6 +39,7 @@ export function productionPage(language) {
     FormData: window.FormData,
     MutationObserver: window.MutationObserver,
     BroadcastChannel: undefined,
+    Element: window.Element,
     HTMLElement: window.HTMLElement,
     HTMLButtonElement: window.HTMLButtonElement,
     HTMLTextAreaElement: window.HTMLTextAreaElement,
