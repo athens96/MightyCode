@@ -13,6 +13,7 @@ use mighty_core::locale::Locale;
 use mighty_delegation::git::{Git, run};
 use serde_json::json;
 
+use crate::disk_cleanup::{has_changes, held_elsewhere};
 use crate::host::Host;
 
 const GIT_TIMEOUT: f64 = 30.0;
@@ -244,11 +245,17 @@ async fn look(git: &Git, leftover: &mut Leftover) {
         leftover.unmerged =
             run(git, &["merge-base", "--is-ancestor", branch, "HEAD"], repo, GIT_TIMEOUT).await.is_none_or(|r| r.exit_code != 0);
     }
-    if let Some(folder) = leftover.folder.as_deref().filter(|f| Path::new(f).join(".git").exists()) {
-        // `--untracked-files=normal`: a never committed file is work too, even where `status.showUntrackedFiles` is `no`.
-        leftover.uncommitted = run(git, &["status", "--porcelain", "--untracked-files=normal"], folder, GIT_TIMEOUT)
-            .await
-            .is_none_or(|r| r.exit_code != 0 || !r.stdout.trim().is_empty());
+    let Some(folder) = leftover.folder.as_deref() else { return };
+    if Path::new(folder).join(".git").exists() {
+        leftover.uncommitted = has_changes(git, folder).await;
+        // Its HEAD may be on no branch, or on another than its own.
+        leftover.unmerged |= !held_elsewhere(git, folder).await;
+    } else {
+        // No git to ask: whatever is in it counts as work.
+        leftover.uncommitted = match std::fs::read_dir(folder) {
+            Ok(mut entries) => entries.next().is_some(),
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        };
     }
 }
 
@@ -408,7 +415,45 @@ mod tests {
         assert_eq!(marks("mighty/aaaaaaaa-1111").await, (false, true), "a new file, though the repository hides them");
         std::fs::write(folder.join(".git"), "gitdir: /nowhere\n").unwrap();
         assert_eq!(marks("mighty/no-such-branch").await, (true, true), "git could not say");
+        // MC-548: no `.git` at all, so nobody can say what is in it.
+        std::fs::remove_file(folder.join(".git")).unwrap();
+        assert_eq!(marks("mighty/aaaaaaaa-1111").await, (false, true), "files without a repository");
+        std::fs::remove_file(folder.join("draft.txt")).unwrap();
+        assert_eq!(marks("mighty/aaaaaaaa-1111").await, (false, false), "an empty folder holds nothing");
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(marks("mighty/aaaaaaaa-1111").await, (false, false), "a folder already gone");
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// MC-548: commits only the worktree's detached HEAD holds go with it, though its branch is merged.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn commits_on_a_detached_head_are_warned_of() {
+        let parent = std::env::temp_dir().join(format!("mighty-leftovers-head-{}", uuid::Uuid::new_v4().simple()));
+        let (repo, folder) = (parent.join("repo"), parent.join("aaaaaaaa-1111"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let git = Git::new(crate::platform::process_host(), parent.join("hooks"));
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one"];
+        for (place, args) in [
+            (&repo, &["init", "-q", "-b", "main"][..]),
+            (&repo, &commit),
+            (&repo, &["worktree", "add", "-q", "-b", "mighty/aaaaaaaa-1111", &text(&folder), "main"]),
+            (&folder, &["checkout", "-q", "--detach"]),
+            (&folder, &commit),
+        ] {
+            assert_eq!(run(&git, args, &text(place), GIT_TIMEOUT).await.unwrap().exit_code, 0);
+        }
+        let mut leftover = Leftover {
+            id: "aaaaaaaa-1111".into(),
+            repo: Some(text(&repo)),
+            folder: Some(text(&folder)),
+            branch: Some("mighty/aaaaaaaa-1111".into()),
+            unmerged: false,
+            uncommitted: false,
+        };
+        look(&git, &mut leftover).await;
+        let _ = std::fs::remove_dir_all(&parent);
+        assert_eq!((leftover.unmerged, leftover.uncommitted), (true, false));
     }
 
     /// Removing takes the worktree, its files and its branch; a folder outside the worktree root and every other branch stay.

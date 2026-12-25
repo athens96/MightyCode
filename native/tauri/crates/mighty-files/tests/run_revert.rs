@@ -226,7 +226,7 @@ impl revert::ReviewFiles for ChangedMeanwhile {
     fn write_if(&self, _: &str, _: &str, expected: Option<&str>) -> Result<bool, String> {
         Ok(expected.is_none_or(|text| text == self.0))
     }
-    fn trash(&self, _: &str) -> Result<(), String> {
+    fn trash(&self, _: &str, _: Option<&str>) -> Result<bool, String> {
         panic!("nothing is trashed")
     }
 }
@@ -264,7 +264,7 @@ impl revert::ReviewFiles for WrittenAfterRead {
         *now = text.into();
         Ok(true)
     }
-    fn trash(&self, _: &str) -> Result<(), String> {
+    fn trash(&self, _: &str, _: Option<&str>) -> Result<bool, String> {
         panic!("nothing is trashed")
     }
 }
@@ -279,6 +279,43 @@ fn a_whole_file_is_not_put_back_over_what_was_written_since_it_was_read() {
     let outcomes = revert::apply_on(&kept, &files, "run1", None);
     assert_eq!(outcomes, [("a.txt".to_string(), Outcome::Refused(Refusal::Conflict))]);
     assert_eq!(*files.0.lock().unwrap(), "one\nTWO\nthe agent's line\n", "the agent's line stays");
+}
+
+/// MC-548: a local folder whose file an agent writes right after the review read it.
+struct FolderWrittenAfterRead<'a>(revert::FolderFiles<'a>);
+
+impl revert::ReviewFiles for FolderWrittenAfterRead<'_> {
+    fn regular(&self, path: &str) -> bool {
+        self.0.regular(path)
+    }
+    fn current(&self, path: &str) -> Option<String> {
+        let read = self.0.current(path);
+        write(Path::new(self.0.root), path, b"made\nthe agent's line\n");
+        read
+    }
+    fn write_if(&self, path: &str, text: &str, expected: Option<&str>) -> Result<bool, String> {
+        self.0.write_if(path, text, expected)
+    }
+    fn trash(&self, path: &str, expected: Option<&str>) -> Result<bool, String> {
+        self.0.trash(path, expected)
+    }
+}
+
+#[test]
+fn a_new_file_written_since_it_was_read_is_not_trashed() {
+    let (_base, root, store) = setup("trash-meanwhile");
+    write(Path::new(&root), "new.txt", b"made\n");
+    assert!(capture(&store, "run1", &root, "new.txt", None));
+    let files = || FolderWrittenAfterRead(revert::FolderFiles { root: &root, store: Some(&store), trash: &remove });
+    let kept = revert::LocalOriginals { store: &store, session_id: "pane", root: &root };
+    let conflict = Outcome::Refused(Refusal::Conflict);
+    assert_eq!(revert::apply_on(&kept, &files(), "run1", None), [("new.txt".to_string(), conflict.clone())]);
+    assert_eq!(read(&root, "new.txt").unwrap(), b"made\nthe agent's line\n");
+    // The last hunk of a new file put back would trash it too.
+    write(Path::new(&root), "new.txt", b"made\n");
+    let name = prints(&store, "run1", &root, "new.txt").remove(0);
+    assert_eq!(revert::discard_hunk_on(&kept, &files(), "run1", "new.txt", &name, None), conflict);
+    assert_eq!(read(&root, "new.txt").unwrap(), b"made\nthe agent's line\n");
 }
 
 #[test]

@@ -443,7 +443,7 @@ fn measure_all(paths: &[PathBuf]) -> Vec<measure::Measured> {
 }
 
 /// Files changed and not committed in the worktree (an unknown answer counts as changed).
-async fn has_changes(git: &Git, folder: &str) -> bool {
+pub(crate) async fn has_changes(git: &Git, folder: &str) -> bool {
     // `--untracked-files=normal`: a never committed file is work too, even where `status.showUntrackedFiles` is `no`.
     run(git, &["status", "--porcelain", "--untracked-files=normal"], folder, GIT_TIMEOUT)
         .await
@@ -452,7 +452,7 @@ async fn has_changes(git: &Git, folder: &str) -> bool {
 
 /// Whether a branch other than the worktree's own and the app's `mighty/*` ones (or a remote's) holds its HEAD, so its commits
 /// outlive its branch.
-async fn held_elsewhere(git: &Git, folder: &str) -> bool {
+pub(crate) async fn held_elsewhere(git: &Git, folder: &str) -> bool {
     let own = run(git, &["symbolic-ref", "-q", "HEAD"], folder, GIT_TIMEOUT).await.map(|r| r.stdout.trim().to_string()).unwrap_or_default();
     let Some(holders) =
         run(git, &["for-each-ref", "--contains", "HEAD", "--format=%(refname)", "refs/heads", "refs/remotes"], folder, GIT_TIMEOUT)

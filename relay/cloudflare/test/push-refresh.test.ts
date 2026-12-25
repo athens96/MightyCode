@@ -75,3 +75,14 @@ describe.each([
     expect((await post(handle)).status).toBe(202);
   });
 });
+
+it('keeps the Live Activity token when the phone replaced only its FCM token while a live send was out (MC-548)', async () => {
+  const { handle, secret } = await register();
+  fcm.answer = async () => {
+    expect((await call('PUT', `handles/${handle}`, secret, { ...OLD, fcmToken: NEW.fcmToken })).status).toBe(204);
+    return { kind: 'invalid-token' };
+  };
+  expect((await live(handle)).status).toBe(502);
+  fcm.answer = async () => ({ kind: 'sent' });
+  expect((await live(handle)).status).toBe(202);
+});

@@ -230,8 +230,8 @@ impl ReviewFiles for RemoteReview {
         write_current(self.exec.as_ref(), &self.dir, &self.currents, self.file(path), path, text, expected)
     }
 
-    fn trash(&self, path: &str) -> Result<(), String> {
-        trash_current(self.exec.as_ref(), &self.dir, &self.currents, self.file(path), path)
+    fn trash(&self, path: &str, expected: Option<&str>) -> Result<bool, String> {
+        trash_current(self.exec.as_ref(), &self.dir, &self.currents, self.file(path), path, expected)
     }
 }
 
@@ -295,8 +295,12 @@ fn trash_current(
     currents: &Mutex<HashMap<String, Current>>,
     read: Option<Current>,
     path: &str,
-) -> Result<(), String> {
+    expected: Option<&str>,
+) -> Result<bool, String> {
     let Some(Current::File { bytes, .. }) = read else { return Err("revert target is not a regular file".into()) };
+    if expected.is_some_and(|expected| decode_text(&bytes, false).is_none_or(|d| d.text != expected)) {
+        return Ok(false);
+    }
     let tag = uuid::Uuid::new_v4().simple().to_string();
     let command =
         snapshots::trash_script(dir, path, &tag, remote_files::cksum(&bytes)).ok_or_else(|| "the path cannot be moved".to_string())?;
@@ -305,9 +309,9 @@ fn trash_current(
     match code {
         0 => {
             lock(currents).insert(path.to_string(), Current::Missing);
-            Ok(())
+            Ok(true)
         }
-        7 => Err("the file changed on the SSH machine".into()),
+        7 => Ok(false),
         other => Err(format!("the SSH machine did not move the file ({other})")),
     }
 }
@@ -371,7 +375,7 @@ impl ReviewFiles for RemoteFolder {
         write_current(self.exec.as_ref(), &self.dir, &self.currents, self.file(path), path, text, expected)
     }
 
-    fn trash(&self, path: &str) -> Result<(), String> {
-        trash_current(self.exec.as_ref(), &self.dir, &self.currents, self.file(path), path)
+    fn trash(&self, path: &str, expected: Option<&str>) -> Result<bool, String> {
+        trash_current(self.exec.as_ref(), &self.dir, &self.currents, self.file(path), path, expected)
     }
 }

@@ -416,11 +416,16 @@ export class PushStore extends DurableObject<PushEnv> {
     switch (result.kind) {
       case 'sent':
         return reply(202, { ok: true });
-      case 'invalid-token':
-        if ((this.#row(handle)?.live_token ?? row.live_token) !== row.live_token) return failure(502, 'fcm-failed', 1);
+      case 'invalid-token': {
+        // A live send carries both tokens, and the answer does not say which one is gone: either may have been replaced meanwhile.
+        const current = this.#row(handle) ?? row;
+        if (current.live_token !== null && (current.live_token !== row.live_token || current.fcm_token !== row.fcm_token)) {
+          return failure(502, 'fcm-failed', 1);
+        }
         this.#sql.exec('UPDATE handles SET live_token = NULL WHERE handle = ?', handle);
         console.log(`[${short}] live activity token gone; forgotten`);
         return failure(410, 'live-activity-gone');
+      }
       case 'retry':
         return failure(502, 'fcm-failed', clampRetryAfter(result.retryAfterSecs));
       case 'failed':

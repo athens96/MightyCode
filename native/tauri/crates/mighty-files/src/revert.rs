@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use mighty_composer::text::{TextEncodingKind, byte_order_mark, decode_text};
+use mighty_composer::text::{DecodedText, TextEncodingKind, byte_order_mark, decode_text};
 use mighty_core::workspace_files;
 use serde_json::{Map, Value, json};
 
@@ -151,8 +151,9 @@ pub trait ReviewFiles {
     /// `text` written in place of `path` in the encoding it is in now, its permissions kept; with `expected`, nothing is written
     /// (`Ok(false)`) when the file no longer reads as it.
     fn write_if(&self, path: &str, text: &str, expected: Option<&str>) -> Result<bool, String>;
-    /// A file the run made, moved out of the way (the Trash locally).
-    fn trash(&self, path: &str) -> Result<(), String>;
+    /// A file the run made, moved out of the way (the Trash locally); with `expected`, it stays (`Ok(false)`) when it no longer reads as
+    /// it.
+    fn trash(&self, path: &str, expected: Option<&str>) -> Result<bool, String>;
 }
 
 /// The local store's originals of one pane under one folder.
@@ -198,9 +199,15 @@ impl ReviewFiles for FolderFiles<'_> {
         let file = regular_file(path, self.root).ok_or_else(|| "revert target is not a regular file".to_string())?;
         write_if(text, &file, expected).map_err(|e| e.to_string())
     }
-    fn trash(&self, path: &str) -> Result<(), String> {
+    fn trash(&self, path: &str, expected: Option<&str>) -> Result<bool, String> {
         let file = regular_file(path, self.root).ok_or_else(|| "revert target is not a regular file".to_string())?;
-        (self.trash)(&file)
+        if let Some(expected) = expected {
+            let (_, now) = read_regular(&file).map_err(|e| e.to_string())?;
+            if now.is_none_or(|d| d.text != expected) {
+                return Ok(false);
+            }
+        }
+        (self.trash)(&file).map(|()| true)
     }
 }
 
@@ -258,13 +265,14 @@ pub fn apply_on(kept: &dyn ReviewOriginals, files: &dyn ReviewFiles, run_id: &st
             outcomes.push((path, Outcome::Refused(Refusal::Missing)));
             continue;
         }
-        let outcome = match planned.action {
-            Action::Trash => files.trash(&path).map_or_else(Outcome::Failed, |()| Outcome::Reverted),
-            Action::Restore => match files.write_if(&path, &original.text, read.as_deref()) {
-                Ok(true) => Outcome::Reverted,
-                Ok(false) => Outcome::Refused(Refusal::Conflict),
-                Err(error) => Outcome::Failed(error),
-            },
+        let done = match planned.action {
+            Action::Trash => files.trash(&path, read.as_deref()),
+            Action::Restore => files.write_if(&path, &original.text, read.as_deref()),
+        };
+        let outcome = match done {
+            Ok(true) => Outcome::Reverted,
+            Ok(false) => Outcome::Refused(Refusal::Conflict),
+            Err(error) => Outcome::Failed(error),
         };
         outcomes.push((path, outcome));
     }
@@ -409,7 +417,7 @@ pub fn discard_on(
     let Some(next) = hunks::discard(&current, &hunk, &base.text) else { return Outcome::Refused(Refusal::Conflict) };
     let whole = hunks::same_text(&next, &base.text);
     let done = if whole && base.created {
-        files.trash(path).map(|()| true)
+        files.trash(path, Some(&current))
     } else {
         files.write_if(path, if whole { &base.text } else { &next }, Some(&current))
     };
@@ -647,10 +655,8 @@ pub(crate) fn encode(text: &str, encoding: TextEncodingKind) -> Option<Vec<u8>> 
     Some(out)
 }
 
-/// Writes `text` in place of the file at `path` in the encoding the file is in now, keeping its permissions: to a temporary name beside
-/// it, then moved over. Refused, the file untouched, when `path` is a symlink/non-regular file, exceeds [`MAXIMUM_BYTES`], or when the
-/// bytes would not read back as `text`. With `expected`, nothing is written either (`Ok(false)`) when the file no longer reads as it.
-pub(crate) fn write_if(text: &str, path: &Path, expected: Option<&str>) -> std::io::Result<bool> {
+/// The permissions and text (None when binary or undecodable) of the regular file at `path`, up to [`MAXIMUM_BYTES`].
+fn read_regular(path: &Path) -> std::io::Result<(std::fs::Permissions, Option<DecodedText>)> {
     let meta = std::fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.file_type().is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "revert target is not a regular file"));
@@ -669,7 +675,14 @@ pub(crate) fn write_if(text: &str, path: &Path, expected: Option<&str>) -> std::
     if current.len() as u64 > MAXIMUM_BYTES {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "revert target exceeds maximum size"));
     }
-    let decoded = decode_text(&current, false);
+    Ok((permissions, decode_text(&current, false)))
+}
+
+/// Writes `text` in place of the file at `path` in the encoding the file is in now, keeping its permissions: to a temporary name beside
+/// it, then moved over. Refused, the file untouched, when `path` is a symlink/non-regular file, exceeds [`MAXIMUM_BYTES`], or when the
+/// bytes would not read back as `text`. With `expected`, nothing is written either (`Ok(false)`) when the file no longer reads as it.
+pub(crate) fn write_if(text: &str, path: &Path, expected: Option<&str>) -> std::io::Result<bool> {
+    let (permissions, decoded) = read_regular(path)?;
     if let Some(expected) = expected
         && decoded.as_ref().is_none_or(|d| d.text != expected)
     {
