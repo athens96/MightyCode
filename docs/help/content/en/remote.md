@@ -34,6 +34,7 @@ For one tab only, open {{ui:settings.web.otherWays}} in the app and select {{ui:
 
 - Check the computer name and operating system at the top before sending a request. The selected computer runs the task. Closing the tab leaves accepted work running. Questions and approvals wait for a reply.
 - If the computer sleeps or the app quits, you cannot send a request. Wake the computer, open the app, and select Reconnect on the web. If you didn't allow the browser within 60 seconds, also select Reconnect, then allow it in the window on the computer's screen or on a connected phone.
+- When you choose a computer, the web first shows what it received last time and replaces it once connected. Until then you can only read it. The browser stores this encrypted and deletes it when you sign out, so sign out on a shared computer.
 - If the web can't confirm that the computer received a request, it locks sending in that window. Select Check receipt in the receipt bar at the top, or, once the run history shows it did not run, select Dismiss to unlock. Your text stays.
 - When a window waits for an answer or approval, the Inbox item in the menu shows how many.
 - In the app, change what a browser can access or select {{ui:settings.web.revoke}} for that browser. Turn off {{ui:settings.web.toggle}} to revoke all browsers. Stop running tasks separately in the app.
