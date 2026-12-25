@@ -4685,6 +4685,51 @@ mod tests {
         );
     }
 
+    fn kept(id: &str, pane: &str, state: LoopState) -> LoopRecord {
+        let mut record = LoopRecord::draft(id.into(), pane, "w", "goal", vec![]);
+        record.state = state;
+        record
+    }
+
+    /// Past the most loops kept, a completed one goes first, then the oldest finished; one still running or paused never does.
+    #[test]
+    fn a_full_list_drops_completed_then_finished_loops_and_never_a_live_one() {
+        let mut store = Store::default();
+        keep_record(&mut store, &kept("oldest-paused", "p", LoopState::Paused));
+        keep_record(&mut store, &kept("old-passed", "p", LoopState::Passed));
+        let mut completed = kept("completed", "p", LoopState::Passed);
+        completed.completed_at = Some("2026-12-01T00:00:00Z".into());
+        keep_record(&mut store, &completed);
+        for n in store.loops.len()..loops::MAXIMUM_LOOPS_KEPT {
+            assert!(keep_record(&mut store, &kept(&format!("r{n}"), "p", LoopState::Running)).is_empty());
+        }
+        assert_eq!(keep_record(&mut store, &kept("n1", "p", LoopState::Running)), ["completed"]);
+        assert_eq!(keep_record(&mut store, &kept("n2", "p", LoopState::Running)), ["old-passed"]);
+        assert!(keep_record(&mut store, &kept("n3", "p", LoopState::Running)).is_empty(), "only live ones are left");
+        assert!(store.loops.iter().any(|l| l.id == "oldest-paused"));
+        assert_eq!(store.loops.len(), loops::MAXIMUM_LOOPS_KEPT + 1);
+    }
+
+    /// A pane with a running or paused loop takes no second one; only a running loop's turns are the loop's own.
+    #[test]
+    fn a_pane_with_a_running_or_paused_loop_has_a_loop() {
+        let states = [
+            ("draft", LoopState::Draft, (false, false)),
+            ("running", LoopState::Running, (true, true)),
+            ("paused", LoopState::Paused, (true, false)),
+            ("passed", LoopState::Passed, (false, false)),
+            ("stopped", LoopState::Stopped, (false, false)),
+        ];
+        let pane = |name: &str| format!("pane-has-loop-{name}");
+        STORE.with_state(Path::new("not-written"), false, |s| {
+            s.loops.extend(states.iter().map(|(name, state, _)| kept(name, &pane(name), *state)));
+            ((), false)
+        });
+        for (name, _, expected) in states {
+            assert_eq!((has_loop(&pane(name)), occupies(&pane(name))), expected, "{name}");
+        }
+    }
+
     /// MC-274 review: a failed setup's output is masked whole before its end is kept: a private key whose header lies above the last
     /// 40 lines is still masked to its last line, and so is a `worktree.env` value.
     #[test]

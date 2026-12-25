@@ -331,6 +331,32 @@ mod tests {
         }
     }
 
+    /// Where a bot works, what it may spend and what each trigger reads are on the sheet whole.
+    #[test]
+    fn the_sheet_shows_the_folder_the_budget_and_what_each_trigger_reads() {
+        let long = "y".repeat(200);
+        let spec = BotSpec::parse(
+            &serde_json::json!({ "name": "a", "folder": "/Users/kim/Private", "budgetPerDay": 12.5, "triggers": [
+                { "name": "page", "on": { "type": "web", "url": format!("https://example.com/{long}/PAGE") }, "prompt": "p" },
+                { "name": "drop", "on": { "type": "folder", "path": format!("/Users/kim/{long}/DROP") }, "prompt": "p" },
+                { "name": "tool", "on": { "type": "mcp", "server": "s", "tool": "t", "args": { "query": format!("{long} ARGS") }, "everyMinutes": 5 },
+                  "prompt": "p" }] })
+            .to_string(),
+        )
+        .unwrap();
+        for language in mighty_core::locale::LANGUAGES {
+            let l = Locale::new(language);
+            let all = lines(&l, &spec, "an agent", "manual", "/Users/kim", &[]);
+            let place = l.get_with("bot.approve.folder", &[("folder", "/Users/kim/Private")]);
+            assert!(all.contains(&place), "{language}: {all:?}");
+            assert!(all.contains(&format!("{}: $12.50", l.get("bot.dialog.budget"))), "{language}: {all:?}");
+            let text = all.join("\n");
+            for part in [format!("🌐 https://example.com/{long}/PAGE"), format!("📁 /Users/kim/{long}/DROP"), format!("{long} ARGS")] {
+                assert!(text.contains(&part), "{language}: {part}\n{text}");
+            }
+        }
+    }
+
     /// MC-187: the sheet lists every step of a recipe, in order, with its command and gate.
     #[test]
     fn the_sheet_shows_every_step() {

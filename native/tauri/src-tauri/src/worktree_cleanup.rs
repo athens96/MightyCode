@@ -350,6 +350,8 @@ mod tests {
             "/home/u/.mightycode/worktrees/bbbbbbbb-2222".to_string(),
             "/home/u/.mightycode/worktrees/dddddddd-4444".to_string(),
             "/home/u/.mightycode/worktrees/.DS_Store".to_string(),
+            // A folder the person put there: no id of the app's.
+            "/home/u/.mightycode/worktrees/notes".to_string(),
         ];
         let branches = vec![
             ("/repo".to_string(), "mighty/bbbbbbbb-2222".to_string()),
@@ -363,6 +365,50 @@ mod tests {
         assert_eq!(found[0].branch.as_deref(), Some("mighty/bbbbbbbb-2222"), "its branch goes with it");
         assert!(found[1].repo.is_none() && found[1].branch.is_none(), "a folder no repository lists");
         assert!(found[2].folder.is_none() && found[2].repo.as_deref() == Some("/repo"), "a branch alone");
+    }
+
+    /// Removing takes the worktree, its files and its branch; a folder outside the worktree root and every other branch stay.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn removing_leftovers_stays_inside_the_worktree_root() {
+        let parent = std::env::temp_dir().join(format!("mighty-leftovers-{}", uuid::Uuid::new_v4().simple()));
+        let (repo, root, outside) = (parent.join("repo"), parent.join("worktrees"), parent.join("outside-1111"));
+        for folder in [&repo, &root, &outside, &root.join("bbbbbbbb-2222")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let root = std::fs::canonicalize(&root).unwrap();
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let git = Git::new(crate::platform::process_host(), parent.join("hooks"));
+        let listed = root.join("aaaaaaaa-1111");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one"],
+            &["branch", "mighty/cccccccc-3333"],
+            &["worktree", "add", "-q", "-b", "mighty/aaaaaaaa-1111", &text(&listed), "main"],
+        ] {
+            assert_eq!(run(&git, args, &text(&repo), GIT_TIMEOUT).await.unwrap().exit_code, 0);
+        }
+        std::fs::write(listed.join("draft.txt"), "x").unwrap();
+        std::fs::write(outside.join("mine.txt"), "x").unwrap();
+        let leftover = |folder: &Path, repo: Option<&Path>, branch: Option<&str>| Leftover {
+            id: folder.file_name().unwrap().to_string_lossy().into_owned(),
+            repo: repo.map(text),
+            folder: Some(text(folder)),
+            branch: branch.map(str::to_string),
+            unmerged: false,
+            uncommitted: false,
+        };
+        let found = [
+            leftover(&listed, Some(&repo), Some("mighty/aaaaaaaa-1111")),
+            leftover(&root.join("bbbbbbbb-2222"), None, None),
+            leftover(&std::fs::canonicalize(&outside).unwrap(), None, None),
+        ];
+        let failed = remove(&git, &text(&root), &found).await;
+        let branches = run(&git, &["for-each-ref", "--format=%(refname:short)", "refs/heads"], &text(&repo), GIT_TIMEOUT).await.unwrap();
+        let left = (listed.exists(), root.join("bbbbbbbb-2222").exists(), outside.join("mine.txt").exists());
+        let _ = std::fs::remove_dir_all(&parent);
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(left, (false, false, true), "only what lies directly under the root goes");
+        assert_eq!(branches.stdout.lines().collect::<Vec<_>>(), ["main", "mighty/cccccccc-3333"]);
     }
 
     #[test]
