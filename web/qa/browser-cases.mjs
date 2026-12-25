@@ -894,8 +894,9 @@ export const accountCases = {
     shown(page)
     const h = hands(page)
     await page.goto(origin)
-    // The sign-in card comes when the server has answered and moves what is under it: a press before that can miss.
-    await page.getByRole('button', { name: label('login'), exact: true }).waitFor()
+    // The server's answer moves what is under the sign-in card, so a press as it lands can miss. The card's buttons are there before
+    // it, disabled: only an enabled one says it has come.
+    await page.getByRole('button', { name: label('login'), exact: true, disabled: false }).waitFor()
     await page.getByText(label('oneTime')).first().click()
     const paste = async (text) => {
       await page.locator('input[name=details]').fill(text)
