@@ -432,13 +432,15 @@ impl Access {
                 if now() >= *expires || !bool::from(hash(&code).as_bytes().ct_eq(expected.as_bytes())) {
                     return Err(Refusal::Invalid);
                 }
+                // A name nobody can be asked about does not spend the code.
+                let name = browser_name(&name)?;
                 // Claim before waiting so concurrent registrations cannot share an approval.
                 let code = state.code.take().ok_or(Refusal::Invalid)?;
                 let expires = code.1;
                 let token = Zeroizing::new(random_token());
                 let browser = Browser {
                     id: random_token(),
-                    name: browser_name(&name)?,
+                    name,
                     scope: state.saved.initial.clone(),
                     token_hash: Some(hash(&token)),
                     generation: random_token(),

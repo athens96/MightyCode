@@ -433,6 +433,12 @@ mod outside_tests {
         assert_eq!(outside(&mock), None, "a folder is not a file");
         assert_eq!(outside(&mock.join("missing.html")), None);
         assert_eq!(outside(&home.join(".ssh/id_ed25519")), None, "never a private folder");
+        for private in PRIVATE {
+            let nested = home.join(private).join("deeper/still");
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::write(nested.join("secret.txt"), "key").unwrap();
+            assert_eq!(outside(&nested.join("secret.txt")), None, "nor below {private}");
+        }
         assert_eq!(outside(&home.join("notes.txt")), None, "never the home folder itself");
         #[cfg(unix)]
         {

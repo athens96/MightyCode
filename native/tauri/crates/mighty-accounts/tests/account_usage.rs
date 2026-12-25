@@ -820,12 +820,10 @@ fn scenarios() -> Vec<Scenario> {
     ]
 }
 
-fn scenario_http(scenario: &Scenario, posts: Arc<AtomicUsize>) -> impl HttpsSend + use<> {
+fn scenario_http(scenario: &Scenario) -> impl HttpsSend + use<> {
     let (cedar, juniper) = (scenario.cedar.clone(), scenario.juniper.clone());
     HttpFn(move |request: &AccountUsageHttpRequest| {
         guarded(request)?;
-        // The port has GET alone: no other method can reach a transport, so `posts` stays 0.
-        let _ = &posts;
         assert_eq!(
             header(request, "Authorization"),
             Some(format!("Bearer {FIXTURE_TOKEN}").as_str()),
@@ -839,76 +837,15 @@ fn scenario_http(scenario: &Scenario, posts: Arc<AtomicUsize>) -> impl HttpsSend
     })
 }
 
-async fn one_state(name: &str) {
-    common::korean();
-    let all = scenarios();
-    let scenario = all.iter().find(|s| s.name == name).unwrap();
-    let posts = Arc::new(AtomicUsize::new(0));
-    let http = scenario_http(scenario, posts.clone());
-    let deadline = ResetReadDeadlineBox::new();
-    let snapshot =
-        read_claude(&env(&[]), || Some(credential()), &http, instant() + TimeDelta::seconds(10), &deadline, None).await.expect("read");
-    assert_eq!(posts.load(Ordering::SeqCst), 0, "usageReset {name}: no POST exists in this app");
-    let state = |program: &str| snapshot.resets.iter().find(|r| r.program == program).map(|r| r.state.clone()).unwrap();
-    assert_eq!(state(ResetProgram::CEDAR_EMBER), scenario.cedar_state, "cedar_ember state in {name}");
-    assert_eq!(state(ResetProgram::JUNIPER_TIDE), scenario.juniper_state, "juniper_tide state in {name}");
-    for row in ClaudeResetEntitlements::rows(Some(&snapshot), true) {
-        assert!(!row.text.is_empty() && !row.text.starts_with("usage.reset."), "state {name} renders through a shared key that resolved");
-    }
-}
-
-/// AccountUsageVerification.cs:462 `UsageResetUnknown`.
-#[tokio::test]
-async fn usage_reset_unknown() {
-    one_state("unknown").await;
-}
-
-/// AccountUsageVerification.cs:463 `UsageResetIneligible`.
-#[tokio::test]
-async fn usage_reset_ineligible() {
-    one_state("ineligible").await;
-}
-
-/// AccountUsageVerification.cs:464 `UsageResetNone`.
-#[tokio::test]
-async fn usage_reset_none() {
-    one_state("none").await;
-}
-
-/// AccountUsageVerification.cs:465 `UsageResetExhausted`.
-#[tokio::test]
-async fn usage_reset_exhausted() {
-    one_state("exhausted").await;
-}
-
-/// AccountUsageVerification.cs:466 `UsageResetCooldown`.
-#[tokio::test]
-async fn usage_reset_cooldown() {
-    one_state("cooldown").await;
-}
-
-/// AccountUsageVerification.cs:467 `UsageResetHeld`.
-#[tokio::test]
-async fn usage_reset_held() {
-    one_state("held").await;
-}
-
-/// AccountUsageVerification.cs:468 `UsageResetAvailable`.
-#[tokio::test]
-async fn usage_reset_available() {
-    one_state("available").await;
-}
-
-/// AccountUsageVerification.cs:569 `UsageResetRendersSevenStates`.
+/// AccountUsageVerification.cs:462-468 (`UsageResetUnknown` to `UsageResetAvailable`) and :569 `UsageResetRendersSevenStates`.
 #[tokio::test]
 async fn usage_reset_renders_seven_states() {
     common::korean();
     let mut seen = std::collections::HashSet::new();
-    let posts = Arc::new(AtomicUsize::new(0));
     let mut clock = instant();
     let deadline = ResetReadDeadlineBox::new();
     for scenario in scenarios() {
-        let http = scenario_http(&scenario, posts.clone());
+        let http = scenario_http(&scenario);
         clock += TimeDelta::seconds(61);
         let snapshot = read_claude(&env(&[]), || Some(credential()), &http, clock, &deadline, None).await.expect("read");
         assert!(
@@ -973,7 +910,6 @@ async fn usage_reset_renders_seven_states() {
         );
     }
     assert!(ResetState::ALL.iter().all(|s| seen.contains(*s)) && seen.len() == 7, "all seven states are covered: {seen:?}");
-    assert_eq!(posts.load(Ordering::SeqCst), 0, "no POST exists in this app");
 
     // The clock, not the wall time, decides when a grant window has closed.
     let closing = clock + TimeDelta::seconds(200);

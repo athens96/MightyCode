@@ -159,3 +159,25 @@ async fn the_first_valid_answer_wins_even_with_different_browser_and_action_ids(
     desk.world.desk.calls().permissions.clear();
     assert_eq!(desk.post(ANSWER, answer(json!(true))).await.status, 409);
 }
+
+/// The request ran, but the browser was disconnected meanwhile: it hears nothing of the answer, and what looks like an id but is too
+/// long for one is not kept on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_browser_disconnected_while_its_request_ran_gets_no_answer() {
+    let desk = Subject::new().await;
+    let (store, browser) = (desk.store.clone(), desk.lease.id.clone());
+    let long = "answer text ".repeat(20);
+    let entry = long.clone();
+    desk.world.desk.calls().action = Some(Arc::new(move |_| {
+        store.revoke(&browser).unwrap();
+        Ok(ActionAnswer::Receipt(SubmitReceipt::with_ids("started", Some(&entry), Some("run"))))
+    }));
+    let reply = desk.post(SEND, command(&Uuid::new_v4().to_string(), json!({"text":"once"}))).await;
+    assert_eq!(desk.world.desk.actions().len(), 1);
+    assert_eq!(reply.status, 403);
+    assert!(!reply.body.contains(&long));
+    let files: Vec<_> = std::fs::read_dir(desk.world.temp.path().join("web.requests")).unwrap().collect();
+    assert_eq!(files.len(), 1);
+    let kept = std::fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
+    assert!(kept.contains("\"runId\":\"run\"") && !kept.contains("answer text"), "{kept}");
+}

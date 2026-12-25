@@ -582,6 +582,16 @@ mod tests {
             gone.command.cwd = Some(project.join("gone"));
             assert!(!restore_line(&gone, Some(&project), Path::new("/bin/bash")).unwrap().starts_with("cd "));
 
+            // A saved registration is not trusted: a folder that would end the typed line early is left out, a thread id is checked again.
+            let mut broken = registration.clone();
+            let split = project.join("two\nlines");
+            std::fs::create_dir_all(&split).unwrap();
+            broken.command.cwd = Some(split);
+            let line = restore_line(&broken, Some(&project), Path::new("/bin/zsh")).unwrap();
+            assert!(!line.starts_with("cd ") && !line.contains('\n'), "{line}");
+            broken.command.thread_id = "--last\nrm".into();
+            assert_eq!(restore_line(&broken, Some(&project), Path::new("/bin/zsh")), Err(Refusal::Text));
+
             // The binary replaced after it was registered: nothing runs.
             std::fs::write(&program, "#!/bin/sh\necho other\n").unwrap();
             assert_eq!(restore_line(&registration, Some(&project), Path::new("/bin/zsh")), Err(Refusal::Changed));
@@ -599,6 +609,14 @@ mod tests {
             std::fs::create_dir_all(project.join("sub/bin")).unwrap();
             let inside = executable(&project.join("sub/bin"), "codex", "x");
             assert_eq!(check_program(&inside, &[project.join("sub")]), Err(Refusal::InProject), "inside the git work tree");
+
+            let reported = ResumeCommand {
+                program: inside.clone(),
+                thread_id: "0199a213-81c0-7800".into(),
+                no_daemon: false,
+                cwd: Some(project.join("sub")),
+            };
+            assert_eq!(register(reported, None), Err(Refusal::InProject), "the folder the report names is a project too");
 
             let (_bin, bin) = folder("odd");
             let named = executable(&bin, "not-codex", "x");
@@ -620,6 +638,8 @@ mod tests {
             assert_eq!(check_program(&program, &[]), Err(Refusal::WritableFolder));
             std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(check_program(&program, &[]), Ok(()));
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o757)).unwrap();
+            assert_eq!(check_program(&program, &[]), Err(Refusal::WritableFolder), "anyone may rewrite the program itself");
         }
     }
 

@@ -602,6 +602,47 @@ fn registration_survives_relogin_and_the_certificate_matches_the_desktop_wire() 
 }
 
 #[test]
+fn a_certificate_is_only_for_a_computer_of_the_same_account() {
+    let mut service = Service::new();
+    let owner = service.account();
+    let pc = Computer::new(14);
+    let link = service.approve(&pc, &owner);
+    service.poll(&pc, &link).unwrap();
+    for (account, expected) in [
+        (owner.account, None),
+        (service.account().account, Some(404)),
+    ] {
+        let access = service.store.start(&account).unwrap().access;
+        let user = service.store.authenticate(&access).unwrap();
+        let proof = registration(&SigningKey::generate(), &user);
+        service.browser(&user, "device/register", proof).unwrap();
+        let user = service.store.authenticate(&access).unwrap();
+        let answer = service.browser(&user, "certificate", pc.machine());
+        assert_eq!(answer.err(), expected.map(Error::Status));
+    }
+}
+
+#[test]
+fn revoking_a_browser_in_one_account_leaves_it_in_another() {
+    let mut service = Service::new();
+    let key = SigningKey::generate();
+    let accounts = [service.account().account, service.account().account];
+    let [mine, theirs] = accounts.map(|account| {
+        let access = service.store.start(&account).unwrap().access;
+        let user = service.store.authenticate(&access).unwrap();
+        let device = service
+            .browser(&user, "device/register", registration(&key, &user))
+            .unwrap();
+        (account, access, device["id"].as_str().unwrap().to_owned())
+    });
+    assert_eq!(mine.2, theirs.2, "one browser key is one device id");
+    service.store.revoke(&mine.0, &mine.2).unwrap();
+    assert!(service.store.authenticate(&mine.1).is_err());
+    let other = service.store.authenticate(&theirs.1).unwrap();
+    assert_eq!(service.profile(&other)["devices"][0]["id"], theirs.2);
+}
+
+#[test]
 fn first_host_poll_and_sync_include_only_this_accounts_revocations() {
     let mut service = Service::new();
     let owner = service.account();

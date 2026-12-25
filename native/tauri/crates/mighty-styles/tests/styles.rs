@@ -415,6 +415,66 @@ fn styles_a_styles_own_tools_are_allowed_request_by_request_never_past_a_revocat
     );
 }
 
+/// The grants of a run come from the style of the pane it runs in, and from nowhere else.
+#[test]
+fn styles_a_run_takes_no_grants_from_the_request_or_another_pane() {
+    let root = Temp::new();
+    let (workspace, profile) = (root.join("workspace"), root.join("profile"));
+    let styled = RunSession {
+        id: Some("style-pane".into()),
+        workspace_id: Some("style-workspace".into()),
+        provider: Some("claude".into()),
+        agent_view_mode: Some("mighty".into()),
+        mighty_style: Some("ouroboros".into()),
+        ..RunSession::default()
+    };
+    let bind = |request: StartRunRequest, pane: &RunSession| permissions::bind(request, pane, &profile, &workspace, access(), korean());
+    let request = |pane: &str, workspace: &str| StartRunRequest::new(pane, workspace, "claude", "test");
+    assert!(bind(request("style-pane", "style-workspace"), &styled).is_ok());
+    assert!(bind(request("other-pane", "style-workspace"), &styled).is_err(), "another pane's run");
+    assert!(bind(request("style-pane", "other-workspace"), &styled).is_err(), "another workspace's run");
+    let plain = RunSession { mighty_style: None, ..styled };
+    let claimed = StartRunRequest { style_auto_allow: Some(vec![AUTO_ALLOW_TOOL.into()]), ..request("style-pane", "style-workspace") };
+    assert_eq!(bind(claimed, &plain).expect("bind").style_auto_allow, None, "grants a request brought itself");
+}
+
+/// The store keeps 256 decisions: the oldest approval makes room, a refusal never does. A file others may write is not believed.
+#[test]
+fn styles_a_full_store_keeps_its_refusals_and_a_file_others_may_write_locks_it() {
+    let root = Temp::new();
+    let (workspace, profile) = (root.join("workspace"), root.join("profile"));
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    std::fs::create_dir_all(profile.join("styles")).expect("styles");
+    std::fs::write(profile.join("styles").join("corpus-min.json"), fixture("conformance/valid/minimal.json")).expect("write");
+    let store = trust(&profile);
+    let record = |i: usize, state: &str| {
+        serde_json::json!({"styleId": format!("s{i}"), "source": "user", "path": format!("/styles/{i}.json"), "hash": "a".repeat(64),
+            "state": state, "decidedAt": format!("2026-01-01T00:{:02}:{:02}+00:00", i / 60, i % 60)})
+    };
+    let records: Vec<_> = (0..256).map(|i| record(i, if i == 0 { "revoked" } else { "approved" })).collect();
+    std::fs::create_dir_all(&store.directory).expect("store");
+    std::fs::write(store.file_path(), serde_json::json!({"version": 1, "records": records}).to_string()).expect("write");
+    let style = single(&profile, &workspace, "corpus-min");
+    store.decide(&style, "approved").expect("approve");
+    let kept = store.load().expect("load");
+    assert_eq!(kept.len(), 256);
+    assert_eq!((kept[0].style_id.as_str(), kept[0].state.as_str()), ("s0", "revoked"), "the oldest, but a refusal");
+    assert!(!kept.iter().any(|r| r.style_id == "s1"), "the oldest approval went");
+    assert!(store.state(&style).is_ok_and(|state| state == "approved"));
+
+    struct OthersMayWrite;
+    impl mighty_styles::TrustAccess for OthersMayWrite {
+        fn private(&self, _: &Path, directory: bool) -> bool {
+            directory
+        }
+        fn restrict(&self, _: &Path, _: bool) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let open = StyleTrustStore::new(&store.directory, Arc::new(OthersMayWrite), korean());
+    assert!(open.state(&style).is_err(), "the approval in it may be anyone's");
+}
+
 /// L720 "styles: a run allows its style's tools until the style is revoked": the service's half (C# `DesktopService.ReceiveToolPermission`)
 /// over the real registry and trust store — the approved style's request is answered allowed without reaching the pane and its settling
 /// is no news; once the style is revoked the next request of the same kind waits for the user. (C# drives it through a real child

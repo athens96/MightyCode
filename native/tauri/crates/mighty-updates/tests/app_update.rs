@@ -32,7 +32,9 @@ use mighty_updates::app_update::manifest::{self, Asset, ENVELOPE_FORMAT};
 use mighty_updates::app_update::plan::{self, HELPER_ENVIRONMENT, HELPER_FLAG, InstallPlan, RELAUNCH_FLAG};
 use mighty_updates::app_update::replacement::{self, MOVE_ATTEMPTS, MoveKind, Seams};
 use mighty_updates::app_update::service::{MAX_PACKAGE_BYTES, Service, ServiceError};
-use mighty_updates::app_update::{EXECUTABLE_NAME, Phase, environment, guard, installer_entry, signature, smoke, stage, version};
+use mighty_updates::app_update::{
+    EXECUTABLE_NAME, Phase, UpdateError, environment, guard, installer_entry, signature, smoke, stage, version,
+};
 use tokio_util::sync::CancellationToken;
 
 // — Shared fixtures —
@@ -649,34 +651,35 @@ fn app_update_staging_refuses_an_escaping_entry_or_the_wrong_package() {
     assert!(staged.join("MightyCode.exe").is_file(), "the executable must be staged at the root");
     assert!(staged.join("Assets").join("mightycode.png").is_file(), "a nested file must be staged");
 
-    let refuse = |name: &str, entries: &[Entry], architecture: &str, what: &str| {
+    let refuse = |name: &str, entries: &[Entry], architecture: &str, expected: &str| {
         let folder = directory.path().join(name.trim_end_matches(".zip"));
         std::fs::create_dir_all(&folder).unwrap();
         let path = make_zip(&folder, name, entries);
-        assert!(stage_beside(&path, architecture).is_err(), "{what} must be refused");
+        let refusal = stage_beside(&path, architecture).unwrap_err();
+        assert!(matches!(refusal, UpdateError::Key { key, .. } if key == expected), "{name}: {refusal:?}");
     };
     refuse(
         "escape.zip",
         &[Entry::File("MightyCode.exe", &exe), Entry::File("../escaped.txt", b"nope")],
         "x64",
-        "an entry with a .. segment",
+        "appUpdate.error.entryParent",
     );
     refuse(
         "absolute.zip",
         &[Entry::File("MightyCode.exe", &exe), Entry::File("/etc/evil", b"nope")],
         "x64",
-        "an entry with an absolute path",
+        "appUpdate.error.entryAbsolute",
     );
     // S_IFLNK (0xA000) in the high 16 bits marks a symbolic link.
-    refuse("link.zip", &[Entry::File("MightyCode.exe", &exe), Entry::Link("shortcut", "/etc/passwd")], "x64", "a link entry");
-    refuse("none.zip", &[Entry::File("Readme.txt", b"hello")], "x64", "a package with no MightyCode.exe");
+    refuse("link.zip", &[Entry::File("MightyCode.exe", &exe), Entry::Link("shortcut", "/etc/passwd")], "x64", "appUpdate.error.entryLink");
+    refuse("none.zip", &[Entry::File("Readme.txt", b"hello")], "x64", "appUpdate.error.executableCount");
     refuse(
         "two.zip",
         &[Entry::File("MightyCode.exe", &exe), Entry::File("tools/MightyCode.exe", &exe)],
         "x64",
-        "a package with two executables",
+        "appUpdate.error.executableCount",
     );
-    refuse("deep.zip", &[Entry::File("app/bin/MightyCode.exe", &exe)], "x64", "an executable buried below the expected place");
+    refuse("deep.zip", &[Entry::File("app/bin/MightyCode.exe", &exe)], "x64", "appUpdate.error.executableLocation");
 
     // The real Windows zip may pack the app one folder down; staging then returns that folder, not the extraction root.
     let nested_folder = directory.path().join("nested");
@@ -690,7 +693,7 @@ fn app_update_staging_refuses_an_escaping_entry_or_the_wrong_package() {
     assert_eq!(app_folder.file_name().unwrap(), "native-windows-x64", "staging must return the app folder");
     assert!(app_folder.join("MightyCode.exe").is_file(), "the app folder must hold the executable");
 
-    refuse("arm.zip", &[Entry::File("MightyCode.exe", &fake_executable("arm64"))], "x64", "a package for another architecture");
+    refuse("arm.zip", &[Entry::File("MightyCode.exe", &fake_executable("arm64"))], "x64", "appUpdate.error.architecture");
     let arm_folder = directory.path().join("arm-ok");
     std::fs::create_dir_all(&arm_folder).unwrap();
     let arm_package = make_zip(&arm_folder, "arm-ok.zip", &[Entry::File("MightyCode.exe", &fake_executable("arm64"))]);
@@ -709,7 +712,7 @@ fn app_update_staging_refuses_an_escaping_entry_or_the_wrong_package() {
         "the renamed version's own executable must be the helper"
     );
     // A package of a version from before the rename (MightyClaude.exe only) is no update for this one.
-    refuse("legacy.zip", &[Entry::File("MightyClaude.exe", &exe)], "x64", "a package with only the executable from before the rename");
+    refuse("legacy.zip", &[Entry::File("MightyClaude.exe", &exe)], "x64", "appUpdate.error.executableCount");
 }
 
 // — Replacement —
@@ -2530,13 +2533,22 @@ fn app_update_stage_and_replacement_hardening() {
         let file = std::fs::File::create(&too_many_path).unwrap();
         let mut writer = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        for i in 0..=stage::MAX_ENTRIES {
+        writer.start_file("MightyCode.exe", opts).unwrap();
+        writer.write_all(&fake_executable("x64")).unwrap();
+        for i in 0..stage::MAX_ENTRIES {
             writer.start_file(format!("f{i}.txt"), opts).unwrap();
         }
         writer.finish().unwrap();
     }
     let staged_many = root.path().join("staged-many");
-    assert!(stage::stage(&too_many_path, &staged_many, "x64").is_err(), "zip exceeding MAX_ENTRIES must be rejected");
+    let refusal = stage::stage(&too_many_path, &staged_many, "x64").unwrap_err();
+    assert!(matches!(refusal, UpdateError::Key { key: "appUpdate.error.packageTooLarge", .. }), "{refusal:?}");
+    // Nor is a folder that holds the same files taken for such a zip's.
+    std::fs::write(staged_many.join("MightyCode.exe"), fake_executable("x64")).unwrap();
+    for i in 0..stage::MAX_ENTRIES {
+        std::fs::write(staged_many.join(format!("f{i}.txt")), "").unwrap();
+    }
+    assert!(!stage::verify_staged_tree(&staged_many, &too_many_path).unwrap());
 
     // 2. Symlink at staging destination must be rejected without deleting the link's target.
     #[cfg(unix)]

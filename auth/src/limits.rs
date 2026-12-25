@@ -81,4 +81,32 @@ mod tests {
         attempts.take("another", "host/challenge", 161)?;
         Ok(())
     }
+
+    #[test]
+    fn every_path_that_takes_a_code_or_starts_a_sign_in_has_the_strict_limit() -> Result<()> {
+        for path in [
+            "google/start",
+            "google/callback",
+            "register/options",
+            "register",
+            "login/options",
+            "login",
+            "recover/options",
+            "link/inspect",
+            "link/confirm",
+            "link/claim",
+            "host/begin",
+        ] {
+            let mut attempts = Attempts::default();
+            for _ in 0..20 {
+                attempts.take("client", path, 100)?;
+            }
+            assert_eq!(
+                attempts.take("client", path, 100),
+                Err(Error::Status(429)),
+                "{path}"
+            );
+        }
+        Ok(())
+    }
 }

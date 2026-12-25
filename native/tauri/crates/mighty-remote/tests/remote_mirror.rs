@@ -745,9 +745,10 @@ impl MirrorHost for FakeMirrorHost {
         Box::pin(async move { data })
     }
 
-    fn summaries(&self, workspace_ids: HashSet<String>) -> BoxFuture<'_, Vec<MirrorSummary>> {
+    /// Every pane, whatever was asked for: the host itself leaves out those of a workspace that is not shared.
+    fn summaries(&self, _: HashSet<String>) -> BoxFuture<'_, Vec<MirrorSummary>> {
         let all = [self.summary("pane-1", &self.shared), self.summary("pane-2", &self.shared), self.summary("pane-hidden", &self.hidden)];
-        Box::pin(async move { all.into_iter().filter(|s| workspace_ids.contains(&s.workspace_id)).collect() })
+        Box::pin(async move { all.into_iter().collect() })
     }
     fn detail(&self, session_id: String, _: HashSet<String>) -> BoxFuture<'_, Option<MirrorPane>> {
         let set = self.pane.lock().unwrap().clone().filter(|_| session_id == "pane-1");
