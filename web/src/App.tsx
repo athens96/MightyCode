@@ -7,6 +7,7 @@ import { Desk } from './desk'
 import { Shell } from './Shell'
 import { Failure, reason, type Computer, type Problem } from './protocol'
 import type { Proof } from './relay'
+import { Stock } from './shelf'
 import { t, w } from './i18n'
 
 function Pair({
@@ -66,6 +67,7 @@ export function App() {
   const current = useRef<Account | undefined>(undefined)
   const [hosts, setHosts] = useState<Computer[]>([])
   const [proofs] = useState(() => new Map<string, Proof>())
+  const [stock] = useState(() => new Stock())
   const [desk] = useState(
     () =>
       new Desk(async (host, events, signal) => {
@@ -75,10 +77,14 @@ export function App() {
         const proof = proofs.get(host.serverId) ?? (await account?.proof(host))
         if (signal.aborted) throw new Failure('offline')
         if (!proof) throw new Failure('revoked')
-        const { openTunnel } = await import('./relay')
+        const { openTunnel } = await import('./relay').catch(() => {
+          throw new Failure('offline')
+        })
         if (signal.aborted) throw new Failure('offline')
         return openTunnel({ host, events, signal, proof })
-      }),
+      },
+      // MC-546: only a computer of the signed-in account is stored. A one-time paste is temporary and never is.
+      (host) => (current.current && !proofs.has(host.serverId) ? stock.shelf(current.current, host) : undefined)),
   )
   // The one-time paste: under the add-a-computer card when signed in, on its own otherwise (MC-510).
   const pair = (summary: string) => (
@@ -97,11 +103,22 @@ export function App() {
     () => {
       proofs.clear()
       desk.forget()
+      stock.forget()
       setHosts([])
     },
     pair,
+    () => stock.nobody(),
   )
   current.current = account
+  // What is stored follows the account: opened when its sign-in is confirmed, cut to the computers it has now, gone with it.
+  useEffect(() => {
+    if (account) void stock.use(account)
+    else stock.forget()
+    const view = desk.snapshot()
+    const listed = (host: Computer) =>
+      proofs.has(host.serverId) || account?.computers.some((c) => c.serverId === host.serverId && c.publicKey === host.publicKey)
+    if (view.kind === 'stored' && !listed(view.host)) desk.disconnect()
+  }, [account, stock, desk, proofs])
   const id = account?.admin ? account.account : undefined
   const admin = useMemo(() => id && administer(id), [id])
   const forget = useCallback(

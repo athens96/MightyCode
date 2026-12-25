@@ -80,7 +80,8 @@ export function Decision({
           {action.target && <Text>{action.target}</Text>}
         </div>
       ))}
-      {!view.info.access.respond ? (
+      {/* Without a link what was being answered stays, with its controls off (MC-546). */}
+      {!view.info.access.respond && view.kind === 'online' ? (
         <small>{w('hostOnly')}</small>
       ) : pending.questionnaire ? (
         <QuestionForm data={pending.questionnaire} disabled={locked} send={send} />
@@ -101,6 +102,7 @@ export function Decision({
       ) : (
         <small>{w('hostOnly')}</small>
       )}
+      {view.kind === 'stored' && <small>{t('web.client.awayInbox')}</small>}
       {task.notice}
     </article>
   )

@@ -46,7 +46,8 @@ test('a dropped reply stores only an opaque lookup, reload queries this device o
   await expect(desk.command(old, '/m1/sessions/s1/submit', { text: 'private message' })).rejects.toMatchObject({
     reason: 'unknown',
   })
-  expect(desk.snapshot()).toMatchObject({ kind: 'error', unconfirmed: true })
+  // MC-546: the screens stay, and the warning with them.
+  expect(desk.snapshot()).toMatchObject({ kind: 'stored', link: { problem: 'offline' }, unconfirmed: true })
   expect(storage.size).toBe(1)
   expect([...storage.values()].join()).not.toContain('private message')
   const reloaded = new Desk(connect)

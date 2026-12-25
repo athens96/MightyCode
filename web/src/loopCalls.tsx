@@ -6,7 +6,7 @@ import { useAsk, useDeskServices, useSend } from './DeskScreen'
 import { t, w } from './i18n'
 import { loop, type Loop, type LoopRead } from './loopData'
 import { Failure, label, pathId } from './protocol'
-import type { Screen } from './ui'
+import { barred, type Screen } from './ui'
 
 const verbs = { loopPause: 'pause', loopResume: 'resume', loopStop: 'stop', loopAddNote: 'note' } as const
 const isVerb = (method: string): method is keyof typeof verbs => Object.hasOwn(verbs, method)
@@ -17,7 +17,7 @@ export function loopRights({ view }: Pick<Screen, 'view'>, read: LoopRead) {
   const locked = !read.control
     ? w('loopReadonly')
     : !view.info.access.execute
-      ? w('lockedHelp')
+      ? barred(view)
       : !view.info.agents.length
         ? w('noAgent')
         : !view.data.workspaces.length

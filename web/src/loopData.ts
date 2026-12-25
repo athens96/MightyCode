@@ -1,5 +1,7 @@
+import { useMemo } from 'react'
 import { z } from 'zod'
 import type { MobileLoopLimits } from '../../mobile/src/api/types'
+import { stillLoop } from './away'
 import { useRead, type Read, type Screen } from './ui'
 import { t } from './i18n'
 
@@ -158,9 +160,14 @@ export type LoopRead = Read<z.infer<typeof list>> & { supported: boolean; contro
 /** The loops, read once for the whole frame (`screen.loops`). */
 export function useLoops(screen: Screen): LoopRead {
   const { info, data } = screen.view
+  const at = screen.view.kind === 'stored' ? screen.view.at : undefined
   const supported = info.capabilities.includes('loops')
   const own = useRead(screen, supported && !screen.loops ? '/m1/loops' : undefined, data.loopsRevision, list)
-  return screen.loops ?? { supported, control: info.capabilities.includes('loopControl'), ...own }
+  const shown = useMemo(
+    () => (own.data && at !== undefined ? { ...own.data, loops: own.data.loops.map((loop) => stillLoop(loop, at)) } : own.data),
+    [own.data, at],
+  )
+  return screen.loops ?? { supported, control: info.capabilities.includes('loopControl'), ...own, data: shown }
 }
 export function loopStatus(item: Loop) {
   return t('loop.ui.state.' + (item.pausing ? 'pausing' : item.state))

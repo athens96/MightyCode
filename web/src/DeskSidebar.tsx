@@ -18,7 +18,7 @@ import { useBots } from './botData'
 import { loopRecord, shellOf, snapshotOf } from './deskMap'
 import type { Args } from './deskPage'
 import { DeskBox, useDeskServices, useDeskStore } from './DeskScreen'
-import { w } from './i18n'
+import { t, w } from './i18n'
 import { loopRights, useSteering } from './loopCalls'
 import { useLoops } from './loopData'
 import { choose, scheme, subscribe, theme } from './theme'
@@ -29,6 +29,7 @@ const none: ReadonlySet<string> = new Set()
 export function DeskSidebar({ screen }: { screen: Screen }) {
   const { desk, view, route, go } = screen
   const { data, host, info } = view
+  const away = view.kind === 'stored'
   const bots = useBots(screen)
   const loops = useLoops(screen)
   const colours = useSyncExternalStore(subscribe, scheme, scheme)
@@ -114,13 +115,14 @@ export function DeskSidebar({ screen }: { screen: Screen }) {
   const hidden = useHidden()
   const clocked = data.sessions.some((item) => item.row)
   useEffect(() => {
-    if (hidden || !clocked) return
+    if (hidden || !clocked || away) return
     const timer = setInterval(() => void desk.refresh(false), 60_000)
     return () => clearInterval(timer)
-  }, [desk, hidden, clocked])
+  }, [desk, hidden, clocked, away])
 
   // MC-515: what waits on a person, seen from every screen.
-  const waiting = data.sessions.reduce((sum, item) => sum + needsYou(item), 0)
+  // A count from before may be answered by now, so without a link there is none (MC-546).
+  const waiting = away ? 0 : data.sessions.reduce((sum, item) => sum + needsYou(item), 0)
   const inbox = w('inbox') + (waiting ? ', ' + w('inboxCount', { count: String(waiting) }) : '')
   return (
     <>
@@ -153,8 +155,9 @@ export function DeskSidebar({ screen }: { screen: Screen }) {
             const read = shown === 'bots' ? bots : shown === 'loops' ? loops : undefined
             return (
               <div className="sideNotes">
-                {!info.access.execute && !info.access.respond && <small>{w('viewOnly')}</small>}
+                {!away && !info.access.execute && !info.access.respond && <small>{w('viewOnly')}</small>}
                 {shown === 'loops' && loops.data && rights.locked && <small>{rights.locked}</small>}
+                {read?.absent && <small>{t('web.client.notStored')}</small>}
                 {read?.error && (
                   <small role="alert">
                     {w(read.error)}{' '}
@@ -185,6 +188,7 @@ export function DeskSidebar({ screen }: { screen: Screen }) {
                 className="icon-button sidebar-footer-button"
                 aria-label={w('refresh')}
                 title={w('refresh')}
+                disabled={away}
                 onClick={() => void desk.refresh()}
               >
                 <Icon name="rotate-ccw" size={15} />

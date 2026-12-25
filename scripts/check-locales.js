@@ -93,7 +93,7 @@ function decodeHangulEscapes(source) {
   });
 }
 
-/// The three clients (the budget's areas) and the help pages. `roots` is where literals are
+/// The three clients (the budget's areas), the help pages and the browser client. `roots` is where literals are
 /// counted and key references are found; `copies` are the copies that must be byte-identical
 /// to the original. A `referencesOnly` source holds no app copy: only its `reference` calls
 /// count, as uses and as keys that must exist.
@@ -135,6 +135,15 @@ const CLIENTS = [
     copies: [],
     referencesOnly: true,
     reference: HELP_REFERENCE,
+  },
+  {
+    // MC-546: the browser client (`web/`) calls words by their key too (web/vite.config.mts picks them from the root files), besides
+    // the ones it takes from the desktop page's i18n/browser.ts.
+    label: 'web client',
+    roots: ['web/src'],
+    extensions: ['.ts', '.tsx'],
+    copies: [],
+    referencesOnly: true,
   },
 ];
 

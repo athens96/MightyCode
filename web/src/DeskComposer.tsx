@@ -15,7 +15,7 @@ import { DeskBox, useAsk, useDeskServices, useDeskStore, useSend } from './DeskS
 import { w } from './i18n'
 import { Failure, label } from './protocol'
 import { stopped, submitted, type Detail } from './sessions'
-import { bytes, useDraft, type Screen } from './ui'
+import { barred, bytes, useDraft, type Screen } from './ui'
 
 /** What a request carries at most (the computer refuses more). */
 const maximum = 32768
@@ -24,6 +24,9 @@ type Props = { screen: Screen; data: Detail; path: string; shown: boolean }
 export function DeskComposer({ screen, data, path, shown }: Props) {
   const { view, desk } = screen
   const { access } = view.info
+  // MC-546: without a link the words can be written on, and nothing can be sent, stopped or changed.
+  const away = view.kind === 'stored'
+  const could = away ? view.was : access
   const { session, settings } = data
   const draft = useDraft(screen, path + '/submit')
   const task = useSend(false)
@@ -31,7 +34,7 @@ export function DeskComposer({ screen, data, path, shown }: Props) {
   const { text } = draft
   const large = bytes(text) > maximum
   const free = !draft.waiting && !task.busy && !large
-  const writing = { text, free, stopping: task.busy }
+  const writing = { text, free: free && !away, stopping: task.busy || away }
   const mayChange = access.execute && access.settings === true && !!settings
   const locked = lockedSettings(settings, session)
 
@@ -50,7 +53,7 @@ export function DeskComposer({ screen, data, path, shown }: Props) {
       },
       { kind: 'composer', state: composerState(data, writing) },
     ],
-    [data, text, free, writing.stopping],
+    [data, text, writing.free, writing.stopping],
   )
   const store = useDeskStore(messages)
 
@@ -155,12 +158,12 @@ export function DeskComposer({ screen, data, path, shown }: Props) {
   const services = useDeskServices(store, answer)
   const offers: Offers = {
     has: (method) => {
-      if (method === 'send' || method === 'stop') return access.execute
+      if (method === 'send' || method === 'stop') return could.execute
       return method === 'composerMenu' || method === 'updateDraft'
     },
     off: (method, id) => {
-      if (method === 'send') return !free
-      if (method === 'stop') return session.status !== 'running'
+      if (method === 'send') return !writing.free
+      if (method === 'stop') return away || session.status !== 'running'
       if (method === 'updateDraft') return draft.waiting || task.busy
       // The narrow box's one menu opens to be read; its rows are off instead.
       return method === 'composerMenu' && (task.busy || (id !== 'options' && (!mayChange || !!locked)))
@@ -181,7 +184,7 @@ export function DeskComposer({ screen, data, path, shown }: Props) {
             if (from instanceof HTMLTextAreaElement && from.dataset.testid === 'composer-input' && !from.readOnly) write(from.value)
           }}
         >
-          {!access.execute && <div className="composer-row">{w('lockedHelp')}</div>}
+          {!access.execute && <div className="composer-row">{barred(view)}</div>}
           {large && (
             <div className="composer-row composer-error" role="alert">
               {w('tooLong')}

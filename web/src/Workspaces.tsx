@@ -4,7 +4,7 @@ import { Conversation } from './Conversation'
 import { w } from './i18n'
 import { label, pathId, type State } from './protocol'
 import { created } from './sessions'
-import { Back, chosen, Detail, Empty, useDraft, useTask, type Screen } from './ui'
+import { Back, barred, chosen, Detail, Empty, useDraft, useTask, type Screen } from './ui'
 
 type Workspace = State['workspaces'][number]
 function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Workspace; back: () => void }) {
@@ -60,7 +60,7 @@ function NewWindow({ screen, workspace, back }: { screen: Screen; workspace: Wor
         ) : (
           <small>{w('noAgent')}</small>
         )}
-        {!allowed && <small>{w('lockedHelp')}</small>}
+        {!allowed && <small>{barred(view)}</small>}
         <div className="actions">
           <button
             className="primary"

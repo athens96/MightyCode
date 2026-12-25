@@ -26,6 +26,7 @@ export function Inbox({ screen }: { screen: Screen }) {
   const { view, route, go } = screen
   const bots = useBots(screen)
   const loops = useLoops(screen)
+  const away = view.kind === 'stored'
   const { sessionId, requestId, approvalId, reportId } = route.section === 'inbox' ? route : {}
   const active = !!(sessionId || approvalId || reportId)
   const focus = useDetailFocus(sessionId ?? approvalId ?? reportId)
@@ -94,7 +95,8 @@ export function Inbox({ screen }: { screen: Screen }) {
         <div className="row">
           {!active && <Back className="phoneOnly" onClick={() => go({ section: 'workspaces' })} />}
           <h2>
-            {w('inboxPending')} · {count}
+            {w('inboxPending')}
+            {!away && ' · ' + count}
           </h2>
         </div>
         {waiting.map((s) => (
@@ -130,7 +132,9 @@ export function Inbox({ screen }: { screen: Screen }) {
         ))}
         {bots.supported && !bots.data && <Loading {...bots} />}
         {loops.supported && !loops.data && <Loading {...loops} />}
-        {!count && (!bots.supported || bots.data) && <small>{w('noPending')}</small>}
+        {/* MC-546: what waits for an answer is known only while connected: neither a count nor “nothing waits”. */}
+        {away && <small>{t('web.client.awayInbox')}</small>}
+        {!away && !count && (!bots.supported || bots.data) && <small>{w('noPending')}</small>}
         <h2>{w('results')}</h2>
         {results.slice(0, 40).map((row) => (
           <button
@@ -190,7 +194,7 @@ export function Inbox({ screen }: { screen: Screen }) {
             ) : !sessionId && bots.supported && !bots.data ? (
               <Loading {...bots} />
             ) : (
-              <p role="status">{w('settled')}</p>
+              <p role="status">{away ? t('web.client.awayInbox') : w('settled')}</p>
             )}
           </div>
         )}
@@ -240,7 +244,7 @@ function Requests({
       </header>
       {(session.hostOnly || records?.hostOnly) && <p className="attention">{w('hostOnly')}</p>}
       {path && !records ? (
-        <Loading error={read.data ? 'protocol' : read.error} retry={read.retry} />
+        <Loading error={read.data ? 'protocol' : read.error} retry={read.retry} absent={read.absent} />
       ) : (
         <>
           {records?.permissions.map(
@@ -264,7 +268,7 @@ function Requests({
             />
           ) : (
             (selected || !path || (!records?.permissions.length && !records?.hostOnly)) && (
-              <p role="status">{w('settled')}</p>
+              <p role="status">{screen.view.kind === 'stored' ? t('web.client.awayInbox') : w('settled')}</p>
             )
           )}
         </>

@@ -1,5 +1,6 @@
-import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
+import { stillFlow } from './away'
 import { flow, flowWords, type Flow } from './flowData'
 import { date, language, t, w, type Word } from './i18n'
 import { pathId, type Session } from './protocol'
@@ -34,6 +35,7 @@ export function Conversation({ screen, session, source, back }: Props) {
   const read = useRead(screen, path, session.revision, detail)
   const data = read.data?.session.id === session.id ? read.data : undefined
   const { view } = screen
+  const away = view.kind === 'stored'
   // A computer that sends the flow shows it first; a pane it has none for (not an agent's) keeps the conversation.
   const [mode, setMode] = useState<'flow' | 'chat'>('flow')
   const [noFlow, setNoFlow] = useState<string>()
@@ -56,15 +58,25 @@ export function Conversation({ screen, session, source, back }: Props) {
   useEffect(() => {
     if (gone) setNoFlow(session.id)
   }, [gone, session.id])
+  // MC-546: without a link, a pane whose flow was not stored opens on its conversation. Asked for, the flow says so itself.
+  const asked = useRef(false)
+  const { missing } = flowRead
+  useEffect(() => {
+    if (missing && !asked.current) setMode('chat')
+  }, [missing])
   const shown = offered && !gone ? mode : 'chat'
   const fresh = flowRead.data?.session.id === session.id ? flowRead.data : undefined
   // The reply shown stays while the other view's is on its way.
   const last = useRef<{ key: string; reply: Flow }>(undefined)
-  const flowKey = session.id + '/' + view.epoch
+  const flowKey = session.id + '/' + view.visit
   useEffect(() => {
     if (fresh) last.current = { key: flowKey, reply: fresh }
   }, [fresh, flowKey])
-  const reply = fresh ?? (look && !flowRead.error && last.current?.key === flowKey ? last.current.reply : undefined)
+  const kept = look && (!flowRead.error || missing) && last.current?.key === flowKey ? last.current.reply : undefined
+  const latest = fresh ?? kept
+  const reply = useMemo(() => (latest && away ? stillFlow(latest) : latest), [latest, away])
+  // The frame says when the computer last answered; this pane may have been opened longer ago.
+  const at = away ? (shown === 'flow' ? flowRead.at : read.at) : undefined
   return (
     <article className="conversation">
       <header className="row strip">
@@ -78,7 +90,10 @@ export function Conversation({ screen, session, source, back }: Props) {
         {offered && !gone && (
           <div className="segmented" role="group" aria-label={w('viewSwitch')}>
             {(['flow', 'chat'] as const).map((choice) => (
-              <button key={choice} type="button" aria-pressed={shown === choice} onClick={() => setMode(choice)}>
+              <button key={choice} type="button" aria-pressed={shown === choice} onClick={() => {
+                  asked.current = true
+                  setMode(choice)
+                }}>
                 <Icon name={choice === 'flow' ? 'share-2' : 'message-square'} size={14} />
                 {w(choice === 'flow' ? 'flowView' : 'chatView')}
               </button>
@@ -87,6 +102,7 @@ export function Conversation({ screen, session, source, back }: Props) {
         )}
         <Status session={session} />
       </header>
+      {away && at !== undefined && view.at - at > 60_000 && <small className="trimmed">{t('web.client.receivedAt', { time: date(at) })}</small>}
       {shown === 'flow' ? (
         <>
           {data && <Notices screen={screen} data={data} />}
@@ -102,14 +118,14 @@ export function Conversation({ screen, session, source, back }: Props) {
                     reply={reply}
                     language={language}
                     onLook={setLook}
-                    fixed={!views && !reply.mighty.timeline}
+                    fixed={(!views || away) && !reply.mighty.timeline}
                     key={flowKey}
                   />
                 </Suspense>
               </FlowBoundary>
             </>
           ) : (
-            <Loading error={flowRead.error ?? (flowRead.data ? 'protocol' : undefined)} retry={flowRead.retry} />
+            <Loading error={flowRead.error ?? (flowRead.data ? 'protocol' : undefined)} retry={flowRead.retry} absent={flowRead.absent} />
           )}
         </>
       ) : data ? (
@@ -118,7 +134,7 @@ export function Conversation({ screen, session, source, back }: Props) {
           <Transcript screen={screen} path={path} data={data} key={view.refresh} />
         </>
       ) : (
-        <Loading error={read.error ?? (read.data ? 'protocol' : undefined)} retry={read.retry} />
+        <Loading error={read.error ?? (read.data ? 'protocol' : undefined)} retry={read.retry} absent={read.absent} />
       )}
       <Composer screen={screen} data={data} path={path} />
     </article>
@@ -273,7 +289,7 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
       >
         {before && (
           <div className="center">
-            <button onClick={earlier} disabled={task.busy}>
+            <button onClick={earlier} disabled={task.busy || view.kind === 'stored'}>
               {w('older')}
             </button>
             {task.notice}

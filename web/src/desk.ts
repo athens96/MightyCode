@@ -14,6 +14,7 @@ import {
   type State,
 } from './protocol'
 import { receipt, Receipts, type Result } from './receipts'
+import type { Shelf } from './shelf'
 import type { Route } from './ui'
 
 const hiddenPage = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
@@ -24,9 +25,32 @@ export type Connected = {
   info: Info
   data: State
   epoch: number
+  /** The same while the desk stays with one computer: a lost link and a new one do not change it, so its screens stay in place. */
+  visit: number
   refresh: number
   receipts: Result[]
 }
+/** Where the link of a computer shown without one stands. */
+export type Link =
+  | { kind: 'loading' }
+  | { kind: 'pending'; phone: boolean }
+  | { kind: 'error'; problem: Problem; stage: Stage; reconnect: boolean }
+/**
+ * MC-546: what a computer last sent, shown while there is no link: what this browser stored, or what the tab had when the link
+ * dropped. It reads like a connected one, and nothing can be sent: `info.access` allows nothing whatever the computer said.
+ */
+export type Away = Omit<Connected, 'kind'> & {
+  kind: 'stored'
+  /** When the computer sent it. */
+  at: number
+  link: Link
+  /** A request of this tab whose answer was lost. */
+  unconfirmed: boolean
+  /** What the computer allowed then, for what is drawn only; never a right. */
+  was: Info['access']
+}
+/** A computer's screens, with a link or without. */
+export type Shown = Connected | Away
 // `sending`: a request from this form is on its way, perhaps from a form the user has since left.
 export type Draft = { text: string; actionId?: string; sending?: boolean }
 export type View =
@@ -34,7 +58,13 @@ export type View =
   | { kind: 'loading'; host: Computer }
   | { kind: 'pending'; host: Computer; phone: boolean }
   | { kind: 'error'; host: Computer; problem: Problem; stage: Stage; unconfirmed: boolean; reconnect: boolean }
-  | Connected
+  | Shown
+
+// What is shown stays when the link fails in one of these ways. Any other takes it off the screen.
+const passing: ReadonlySet<Problem> = new Set<Problem>(['offline', 'timeout', 'slow', 'busy', 'authOffline'])
+// The computer no longer lets this browser in, or is another one: what is stored of it goes too.
+const refusals: ReadonlySet<Problem> = new Set<Problem>(['revoked', 'denied', 'keyChanged'])
+const nothing: Info['access'] = { read: true, execute: false, respond: false, settings: false }
 
 // A unique lifetime per selection, including A → B → A. All callbacks carry that lifetime.
 export class Desk {
@@ -42,6 +72,10 @@ export class Desk {
   private current?: AbortController
   private pipe?: Pipe
   private epoch = 0
+  private visit = 0
+  private shelf?: Shelf
+  // The panes of the last state of this link, so what is stored of one that went is deleted.
+  private panes?: ReadonlySet<string>
   private listeners = new Set<() => void>()
   private receipts = new Receipts()
   private updating?: Promise<void>
@@ -61,7 +95,11 @@ export class Desk {
   // Whether the sidebar is folded, for every computer in this tab (MC-504), and the workspaces closed in it. Not in web storage.
   readonly folded = { sidebar: false }
   readonly closed = new Map<string, ReadonlySet<string>>()
-  constructor(private connect: Connect) {}
+  /** `shelves`: the stored data of a computer, only for one linked to the signed-in account (App.tsx). */
+  constructor(
+    private connect: Connect,
+    private shelves: (host: Computer) => Shelf | undefined = () => undefined,
+  ) {}
   forget = () => {
     this.receipts.clear()
     this.drafts.clear()
@@ -86,6 +124,12 @@ export class Desk {
     this.later = undefined
   }
   disconnect = () => {
+    this.end()
+    this.leave()
+    this.show({ kind: 'start' })
+  }
+  /** Ends the link. What is shown next is the caller's. */
+  private end() {
     ++this.epoch
     this.current?.abort()
     this.pipe?.close()
@@ -96,24 +140,81 @@ export class Desk {
     this.early = undefined
     this.cancelRetry()
     this.told = undefined
-    this.show({ kind: 'start' })
+    this.panes = undefined
+  }
+  /** Ends the visit: nothing read for it is shown any more. */
+  private leave() {
+    ++this.visit
+    this.shelf?.close()
+    this.shelf = undefined
+  }
+  private away(view: Shown, link: Link, unconfirmed = false): Away {
+    const stored = view.kind === 'stored' ? view : undefined
+    return {
+      ...view,
+      kind: 'stored',
+      epoch: this.epoch,
+      info: { ...view.info, access: nothing },
+      was: stored?.was ?? view.info.access,
+      at: stored?.at ?? view.host.lastSeen,
+      unconfirmed: unconfirmed || !!stored?.unconfirmed,
+      link,
+    }
   }
   private fail(host: Computer, error: unknown, stage: Stage = 'session') {
     const problem = reason(error)
-    const connected = this.view.kind === 'online'
-    const last = this.view.kind === 'online' ? this.view.host : host
-    const reconnect = connected && problem === 'offline'
-    const unconfirmed = !!this.pipe && this.receipts.entries(this.receipts.key(host, this.pipe)).length > 0
-    this.disconnect()
-    this.show({ kind: 'error', host: last, problem, stage, unconfirmed, reconnect })
+    const view = this.view
+    const shown = view.kind === 'online' || view.kind === 'stored' ? view : undefined
+    const reconnect = view.kind === 'online' && problem === 'offline'
+    const lost = !!this.pipe && this.receipts.entries(this.receipts.key(host, this.pipe)).length > 0
+    const unconfirmed = lost || (view.kind === 'stored' && view.unconfirmed)
+    if (refusals.has(problem)) this.shelf?.drop()
+    this.end()
+    if (passing.has(problem)) {
+      this.shelf?.flush()
+      if (shown) return this.show(this.away(shown, { kind: 'error', problem, stage, reconnect }, unconfirmed))
+    } else this.leave()
+    this.show({ kind: 'error', host: shown?.host ?? host, problem, stage, unconfirmed, reconnect })
+  }
+  /** What this browser stored of the computer, shown until the computer answers. It never takes the place of anything newer. */
+  private async restore(host: Computer) {
+    const { visit, shelf } = this
+    if (!shelf) return
+    const [header, data] = await Promise.all([shelf.get('/m1/info', info), shelf.get('/m1/state', state)])
+    const view = this.view
+    if (!header || !data || visit !== this.visit) return
+    if (view.kind !== 'loading' && view.kind !== 'pending' && view.kind !== 'error') return
+    const { epoch } = this
+    const base: Connected = { kind: 'online', host, info: header.data, data: data.data, epoch, visit, refresh: 0, receipts: [] }
+    const link: Link = view.kind === 'loading' ? { kind: 'loading' } : view
+    this.show({ ...this.away(base, link, view.kind === 'error' && view.unconfirmed), at: data.at })
+  }
+  /** Keeps what the computer just sent, and drops what is stored of panes it no longer shows this browser. */
+  private keep(data: State, capabilities: readonly string[], header?: Info) {
+    const before = this.panes
+    this.panes = new Set(data.sessions.map((pane) => pane.id))
+    if (!this.shelf) return
+    if (header) this.shelf.put('/m1/info', header)
+    this.shelf.put('/m1/state', data)
+    if (!before || header || [...before].some((pane) => !this.panes?.has(pane))) this.shelf.prune(this.panes, capabilities)
   }
   select = async (host: Computer) => {
-    this.disconnect()
+    // The same computer again: its screens stay as they are until it answers.
+    const { view } = this
+    const same = (view.kind === 'online' || view.kind === 'stored') && view.host.serverId === host.serverId && view.host.publicKey === host.publicKey
+    this.end()
+    if (same) this.shelf?.close()
+    else this.leave()
+    this.shelf = this.shelves(host)
     const epoch = this.epoch
     const controller = (this.current = new AbortController())
     const live = () => !controller.signal.aborted
     let stage: Stage = 'account'
-    this.show({ kind: 'loading', host })
+    if (same) this.show(this.away(view, { kind: 'loading' }))
+    else {
+      this.show({ kind: 'loading', host })
+      void this.restore(host)
+    }
     try {
       const pipe = await this.connect(
         host,
@@ -124,7 +225,8 @@ export class Desk {
           pending: (phone = false) => {
             if (live()) {
               stage = 'approval'
-              this.show({ kind: 'pending', host, phone })
+              const { view } = this
+              this.show(view.kind === 'stored' ? { ...view, link: { kind: 'pending', phone } } : { kind: 'pending', host, phone })
             }
           },
           closed: (error) => {
@@ -149,15 +251,19 @@ export class Desk {
       const receipts = this.receipts
         .entries(this.receipts.key(host, pipe))
         .map(({ actionId }): Result => ({ actionId, state: 'pending' }))
+      // Whatever its revision, the computer's answer takes the place of what was stored.
+      const before = this.view
       this.show({
         kind: 'online',
         host: { ...host, lastSeen: Date.now() },
         info: header,
         data,
         epoch,
-        refresh: 0,
+        visit: this.visit,
+        refresh: before.kind === 'stored' ? before.refresh : 0,
         receipts,
       })
+      this.keep(data, header.capabilities, header)
       if (this.early) this.notify(this.early)
       await this.reconcile()
     } catch (error) {
@@ -232,6 +338,7 @@ export class Desk {
           data,
           refresh: view.refresh + Number(full || backwards),
         })
+        this.keep(data, (header ?? view.info).capabilities, header)
         if (full) await this.reconcile()
       }
     } catch (error) {
@@ -253,16 +360,26 @@ export class Desk {
       this.fail(view.host, error, 'state')
     }
   }
-  read = async <T>(view: Connected, path: string, schema: z.ZodType<T>) => {
+  /** Whether this link is still the one open. */
+  linked = (epoch: number) => !!this.active(epoch)
+  read = async <T>(view: Shown, path: string, schema: z.ZodType<T>) => {
+    if (this.view.kind === 'stored' && this.epoch === view.epoch) throw new Failure('offline')
     if (!this.active(view.epoch) || !this.pipe) throw new Failure('gone')
     const result = await this.pipe.request('GET', path)
     if (!this.active(view.epoch)) throw new Failure('gone')
     const parsed = schema.safeParse(result)
     if (!parsed.success) throw new Failure('protocol')
+    this.shelf?.put(path, parsed.data)
     return parsed.data
   }
+  /** The stored reply of `path`, while the computer it was asked for is still the one shown. */
+  stored = async <T>(view: Shown, path: string, schema: z.ZodType<T>) => {
+    if (view.visit !== this.visit) return undefined
+    const found = await this.shelf?.get(path, schema)
+    return view.visit === this.visit ? found : undefined
+  }
   command = async (
-    view: Connected,
+    view: Shown,
     path: string,
     input: unknown,
     permission: 'execute' | 'respond' = 'execute',
@@ -333,7 +450,7 @@ export class Desk {
     }
     this.show({ ...active, receipts: active.receipts.map((old) => (old.actionId === actionId ? result : old)) })
   }
-  dismiss = (view: Connected, id: string) => {
+  dismiss = (view: Shown, id: string) => {
     const active = this.active(view.epoch)
     if (!active || !this.pipe) return
     this.receipts.forget(this.receipts.key(view.host, this.pipe), id)
@@ -343,21 +460,29 @@ export class Desk {
   watch = () => {
     const resume = () => {
       this.tell()
-      if (hiddenPage()) return this.cancelRetry()
+      if (hiddenPage()) {
+        this.shelf?.flush()
+        return this.cancelRetry()
+      }
+      this.shelf?.wake()
       const view = this.view
       if (view.kind === 'online') void this.refresh()
-      if (view.kind === 'error' && view.reconnect && navigator.onLine) void this.select(view.host)
+      const lost = view.kind === 'stored' ? view.link : view
+      if (view.kind !== 'start' && lost.kind === 'error' && lost.reconnect && navigator.onLine) void this.select(view.host)
     }
+    const leaving = () => this.shelf?.flush()
     const offline = () => {
       if (this.view.kind === 'online') this.fail(this.view.host, new Failure('offline'))
     }
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('pageshow', resume)
+    window.addEventListener('pagehide', leaving)
     window.addEventListener('online', resume)
     window.addEventListener('offline', offline)
     return () => {
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('pageshow', resume)
+      window.removeEventListener('pagehide', leaving)
       window.removeEventListener('online', resume)
       window.removeEventListener('offline', offline)
     }

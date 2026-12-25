@@ -10,7 +10,7 @@ import { deskWords as t } from './deskWords'
 import { language, w } from './i18n'
 import { draft, loop, type Draft } from './loopData'
 import { Failure, label } from './protocol'
-import { useTask, type Screen, type Seed } from './ui'
+import { barred, useTask, type Screen, type Seed } from './ui'
 
 const goalLimit = 20_000
 type Sheet = { screen: Screen; services: AppServices; close: () => void }
@@ -21,12 +21,13 @@ export function LoopCreate({ screen, services, seed, close }: Sheet & { seed: Se
   const [workspaceId, select] = useState((workspaces.find((item) => item.id === seed.workspaceId) ?? workspaces[0])?.id)
   const [agent, pick] = useState(view.info.agents[0])
   const [goal, edit] = useState(seed.goal ?? '')
-  const [preview, setPreview] = useState<Draft>()
+  // The computer keeps its proposal for this link only: after another one it is asked again (MC-546).
+  const [preview, setPreview] = useState<Draft & { epoch: number }>()
   const task = useTask()
   const goalId = useId()
   const hintId = useId()
   const workspace = workspaces.find((item) => item.id === workspaceId)
-  const ready = workspace && agent && view.info.agents.includes(agent)
+  const ready = view.info.access.execute && workspace && agent && view.info.agents.includes(agent)
   const trimmed = goal.trim()
   const error = trimmed.includes('\0')
     ? w('goalNull')
@@ -39,10 +40,10 @@ export function LoopCreate({ screen, services, seed, close }: Sheet & { seed: Se
     void task.run(async () => {
       const reply = draft.parse(await desk.command(view, '/m1/loops/draft', { workspaceId, goal: trimmed }))
       if (reply.workspaceId !== workspaceId || reply.goal !== trimmed) throw new Failure('protocol')
-      setPreview(reply)
+      setPreview({ ...reply, epoch: view.epoch })
     })
   }
-  if (preview && ready)
+  if (preview?.epoch === view.epoch && ready)
     return (
       <Review
         screen={screen}
@@ -117,6 +118,7 @@ export function LoopCreate({ screen, services, seed, close }: Sheet & { seed: Se
           </p>
         )}
       </div>
+      {view.kind === 'stored' && <p className="loop-create-hint">{barred(view)}</p>}
       {task.notice}
     </SheetFrame>
   )

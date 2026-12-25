@@ -51,6 +51,12 @@ const labels = languages.map((language) => {
           'phone.pair.connect',
           'phone.composer.stop',
           'phone.questionnaire.back',
+          // MC-546: said of a computer shown without a link.
+          'web.client.lastData',
+          'web.client.receivedAt',
+          'web.client.awayHelp',
+          'web.client.awayInbox',
+          'web.client.notStored',
         ].includes(key),
     ),
   )

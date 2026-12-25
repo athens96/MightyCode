@@ -32,9 +32,14 @@ const signInWords = {
 
 /**
  * The account panel. `other` draws the one-time paste form under a given title, inside the add-a-computer card
- * for a signed-in account (MC-510).
+ * for a signed-in account (MC-510). `onNobody`: the account server says no active account is signed in here (MC-546).
  */
-export function useAccount(desk: Desk, onClear: () => void, other: (summary: string) => ReactNode = () => null) {
+export function useAccount(
+  desk: Desk,
+  onClear: () => void,
+  other: (summary: string) => ReactNode = () => null,
+  onNobody: () => void = () => {},
+) {
   const [account, setAccount] = useState<Account | Standing>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState<ReturnType<typeof reason> | 'linkSlow'>()
@@ -107,6 +112,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
       const next = await loadAccount()
       if (current !== generation.current) return
       if (account && next.account !== account.account) clear()
+      if (next.status !== 'active') onNobody()
       setAccount(next)
       if (linked && next.status === 'active' && next.computers.some((c) => c.serverId === linked.serverId)) {
         setLinked(undefined)
@@ -114,7 +120,7 @@ export function useAccount(desk: Desk, onClear: () => void, other: (summary: str
         setSelect(linked)
       }
     } catch (error) {
-      if (initial && error instanceof Unauthorized) return
+      if (initial && error instanceof Unauthorized) return onNobody()
       throw error
     }
   }

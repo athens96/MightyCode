@@ -12,7 +12,7 @@ import type { z } from 'zod'
 import { Icon, type IconName } from '../../native/windows/web/src/icons/Icon'
 import { t, w, type Word } from './i18n'
 import type { BotRead } from './botData'
-import type { Desk, Connected, Draft } from './desk'
+import type { Desk, Draft, Shown } from './desk'
 import type { LoopRead } from './loopData'
 import { Failure, reason, type Problem, type Session } from './protocol'
 
@@ -22,9 +22,19 @@ export type Route =
   | { section: 'loops'; id?: string; create?: boolean; seed?: Seed }
   | { section: 'inbox'; sessionId?: string; requestId?: string; approvalId?: string; reportId?: string }
 export type Seed = { workspaceId?: string; goal?: string }
-export type Read<T> = { data?: T; error?: Problem; updating: boolean; retry: () => void }
+export type Read<T> = {
+  data?: T
+  error?: Problem
+  updating: boolean
+  retry: () => void
+  /** MC-546: when the computer sent `data`, for a stored one. */
+  at?: number
+  /** Nothing of it is stored, and the computer has not answered yet. `absent`: nor will it, until the link is made again. */
+  missing?: boolean
+  absent?: boolean
+}
 export type Screen = {
-  view: Connected
+  view: Shown
   desk: Desk
   route: Route
   go: (route: Route) => void
@@ -47,7 +57,9 @@ function onVisibility(listener: () => void) {
 /** Whether this tab is hidden (another tab, a minimised window, a locked phone). */
 export const useHidden = () => useSyncExternalStore(onVisibility, pageHidden, () => false)
 
-type Loaded<T> = { key: string; version: string; forced: string; data?: T; error?: Problem }
+type Loaded<T> = { key: string; version: string; forced: string; data?: T; error?: Problem; at?: number }
+/** The version of a stored reply, or of finding none: older than any the computer sends. */
+const kept = 'stored'
 type Reading = { key: string; busy: boolean; started: number }
 /**
  * Reads are scoped to the selected computer, the requested resource, and its revision.
@@ -56,6 +68,9 @@ type Reading = { key: string; busy: boolean; started: number }
  * MC-514: one read of a resource at a time. A revision that moves meanwhile is read when that read returns, and the revisions
  * between are skipped. With `every`, a resource whose revision alone moved is read at most once in that many milliseconds, the
  * last revision always read at the end. Nothing is read while the tab is hidden; showing it reads what moved.
+ *
+ * MC-546: without a link, what was read stays and a resource not read yet comes from this browser's store. Once connected it is read
+ * at once, and the older data stays until that reply lands.
  */
 export function useRead<T>(
   { desk, view }: Pick<Screen, 'desk' | 'view'>,
@@ -63,14 +78,15 @@ export function useRead<T>(
   rev: number | undefined,
   schema: z.ZodType<T>,
   every = 0,
-) {
+): Read<T> {
   const [loaded, setLoaded] = useState<Loaded<T>>()
   const [attempt, retry] = useState(0)
   const [wake, setWake] = useState(0)
   const hidden = useHidden()
-  const key = [view.epoch, path].join('/')
+  const away = view.kind === 'stored'
+  const key = [view.visit, path].join('/')
   // A reconnect, a full refresh or Retry is read at once; a revision that moved waits for `every`.
-  const forced = [view.refresh, attempt].join('/')
+  const forced = [view.epoch, view.refresh, attempt].join('/')
   const version = [rev, forced].join('/')
   const reading = useRef<Reading>(undefined)
   const latest = useRef({ view, schema })
@@ -82,11 +98,23 @@ export function useRead<T>(
     [],
   )
   const match = path && loaded?.key === key ? loaded : undefined
+  // One run per link and resource; another link's run ends unheard.
+  const place = [view.epoch, away, key].join('/')
+  const settled = away ? !!match && (match.data !== undefined || match.version === kept) : hidden || match?.version === version
   useEffect(() => {
-    if (!path || hidden || match?.version === version) return
+    if (!path || settled) return
     let run = reading.current
-    if (run?.key !== key) run = reading.current = { key, busy: false, started: -Infinity }
+    if (run?.key !== place) run = reading.current = { key: place, busy: false, started: -Infinity }
     if (run.busy) return
+    if (away) {
+      run.busy = true
+      void desk.stored(latest.current.view, path, latest.current.schema).then((found) => {
+        run.busy = false
+        const next = { key, version: kept, forced: kept, data: found?.data, at: found?.at }
+        if (reading.current === run) setLoaded((now) => (now?.key === key && now.data !== undefined ? now : next))
+      })
+      return
+    }
     const wait = match?.forced === forced ? run.started + every - Date.now() : 0
     if (wait > 0) {
       const timer = setTimeout(() => setWake((n) => n + 1), wait)
@@ -98,16 +126,25 @@ export function useRead<T>(
       run.busy = false
       if (reading.current === run) setLoaded(next)
     }
+    const { epoch } = latest.current.view
     void desk.read(latest.current.view, path, latest.current.schema).then(
       (data) => done({ data, key, version, forced }),
-      (error) => done({ error: reason(error), key, version, forced }),
+      (error) => {
+        // The link ended under the read: that says nothing about the resource, whose last data stays.
+        if (desk.linked(epoch)) done({ error: reason(error), key, version, forced })
+        else run.busy = false
+      },
     )
-  }, [desk, path, key, version, forced, hidden, match, wake, every])
+  }, [desk, path, key, place, version, forced, settled, away, match, wake, every])
+  const missing = match?.version === kept && match.data === undefined
   return {
     data: match?.data,
-    error: match?.error,
-    updating: match?.version !== version,
+    error: away ? undefined : match?.error,
+    updating: away || match?.version !== version,
     retry: () => retry((v) => v + 1),
+    at: match?.at,
+    missing,
+    absent: missing && away && view.link.kind === 'error',
   }
 }
 
@@ -145,6 +182,7 @@ export function useTask() {
 // After a lost reply the form stays locked until the receipt is accepted (the text is cleared),
 // rejected or dismissed (the text stays). Resending would get a new action ID that no lookup can match.
 export function useDraft({ desk, view }: Pick<Screen, 'desk' | 'view'>, path: string) {
+  const away = view.kind === 'stored'
   const key = view.host.serverId + ' ' + path
   // The desk holds the draft, so a form opened again sees what the form it replaced did after it closed.
   const subscribe = useCallback(
@@ -165,14 +203,15 @@ export function useDraft({ desk, view }: Pick<Screen, 'desk' | 'view'>, path: st
   }
   const result = draft.actionId ? view.receipts.find((item) => item.actionId === draft.actionId) : undefined
   const checking = result?.state === 'unknown' || result?.state === 'pending'
-  const settled = draft.actionId && !checking ? (result?.state ?? 'dismissed') : undefined
+  // Without a link nothing says what became of the request: the form stays locked (MC-546).
+  const settled = !away && draft.actionId && !checking ? (result?.state ?? 'dismissed') : undefined
   useEffect(() => {
     if (settled) save({ text: settled === 'accepted' ? '' : current().text, ...(current().sending ? { sending: true } : {}) })
   }, [settled])
   return {
     text: draft.text,
     // A request still on its way or a lost reply being checked: the form sends nothing.
-    waiting: checking || draft.sending === true,
+    waiting: checking || (away && !!draft.actionId) || draft.sending === true,
     edit: (text: string) => save({ ...current(), text }),
     // Sends once: false when this form, or the one it replaced, has a request on its way or a reply being checked.
     async send<T>(work: () => Promise<T>): Promise<T | undefined> {
@@ -191,13 +230,21 @@ export function useDraft({ desk, view }: Pick<Screen, 'desk' | 'view'>, path: st
       }
     },
     // How to get out: the receipt bar's check or, once the person knows it did not run, its dismiss (MC-515).
-    notice: checking && <small role="status">{w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') })}</small>,
+    notice: checking && !away && <small role="status">{w('sendLocked', { check: w('checkAgain'), dismiss: w('dismiss') })}</small>,
   }
 }
 
 const noDraft: Draft = { text: '' }
 
-export function Loading({ error, retry }: { error?: Problem; retry?: () => void }) {
+export function Loading({ error, retry, absent }: { error?: Problem; retry?: () => void; absent?: boolean }) {
+  // Trying again needs the link, whose button the frame has (MC-546).
+  if (absent)
+    return (
+      <div className="empty">
+        <Icon name="monitor-x" size={24} />
+        <p role="status">{t('web.client.notStored')}</p>
+      </div>
+    )
   return (
     <div className="empty">
       <Icon name={error ? 'triangle-alert' : 'loader-circle'} size={24} />
@@ -316,6 +363,8 @@ export function Back({ onClick, className }: { onClick: () => void; className?: 
     </button>
   )
 }
+/** MC-546: why an action is off: no link now, or no right to it. */
+export const barred = (view: Shown) => (view.kind === 'stored' ? t('web.client.awayHelp') : w('lockedHelp'))
 /** What waits on a person in a window: its questions and permissions, and a step only the computer can show. */
 export const needsYou = (s: Session) => s.pendingPermissions + s.pendingQuestions + Number(s.hostOnly ?? false)
 export function Status({ session }: { session: Session }) {

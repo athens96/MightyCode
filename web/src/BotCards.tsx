@@ -1,7 +1,7 @@
 // A bot's report and approval as the web's inbox shows them.
 import { useState } from 'react'
 import { original, result, type BotApproval, type Report } from './botData'
-import { date, w, type Word } from './i18n'
+import { date, t, w, type Word } from './i18n'
 import { Failure, label, pathId } from './protocol'
 import { Loading, Text, literal, useRead, useTask, type Screen } from './ui'
 
@@ -100,8 +100,9 @@ export function BotDecision({
   const { desk, view } = screen
   const task = useTask()
   const [sent, mark] = useState(false)
+  const off = disabled || !view.info.access.respond
   function answer(action: 'approve' | 'skip') {
-    if (sent || disabled || !view.info.access.respond || (paused && action === 'approve')) return
+    if (sent || off || (paused && action === 'approve')) return
     void task.run(async (): Promise<Word> => {
       try {
         result.parse(
@@ -140,22 +141,23 @@ export function BotDecision({
         <Text>{pending.what}</Text>
       </div>
       {pending.preview && <Text>{pending.preview}</Text>}
-      {view.info.access.respond ? (
+      {view.info.access.respond || view.kind === 'stored' ? (
         <div className="actions">
           <button
             className="primary"
-            disabled={task.busy || sent || disabled || paused}
+            disabled={task.busy || sent || off || paused}
             onClick={() => answer('approve')}
           >
             {w('approveRun')}
           </button>
-          <button disabled={task.busy || sent || disabled} onClick={() => answer('skip')}>
+          <button disabled={task.busy || sent || off} onClick={() => answer('skip')}>
             {w('skipJob')}
           </button>
         </div>
       ) : (
         <small>{w('hostOnly')}</small>
       )}
+      {view.kind === 'stored' && <small>{t('web.client.awayInbox')}</small>}
       {task.notice}
     </article>
   )

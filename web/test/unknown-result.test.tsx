@@ -102,7 +102,9 @@ test('a disconnect keeps the typed draft and the open window for the same comput
   await user.click(screen.getByText(session.title))
   await user.type(await screen.findByRole('textbox'), 'half typed')
   await act(async () => window.dispatchEvent(new Event('offline')))
-  expect(screen.queryByRole('textbox')).toBeNull()
+  // MC-546: the window stays with its words, and nothing can be sent.
+  expect(screen.getByRole('textbox')).toHaveProperty('value', 'half typed')
+  expect(primary().disabled).toBe(true)
   await user.click(screen.getByText(w('reconnect')))
   expect(await screen.findByRole('textbox')).toHaveProperty('value', 'half typed')
 

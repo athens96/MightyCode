@@ -323,6 +323,42 @@ button.brand small {
   min-height: 0;
   overflow: hidden;
 }
+/* MC-546: a computer shown without a link. One even border; the link's state is the dot. */
+.frame.away {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.awayNotice {
+  grid-column: 1 / -1;
+  flex: none;
+  margin: 0.5rem;
+  padding: 0.45rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.awayNotice > [role='status'] {
+  flex: 1 1 16rem;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.6rem;
+}
+.awayNotice strong {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.awayNotice button {
+  min-height: 32px;
+  padding: 0.25rem 0.8rem;
+  font-size: 0.88rem;
+}
+/* What ran then may have ended: its marks stand still. */
+.frame.away .desk-flow *,
+.frame.away .desk-flow *::before,
+.frame.away .desk-flow *::after {
+  animation: none !important;
+}
 /* MC-504, MC-524: one button folds the sidebar away, on wide screens only. */
 .fold {
   color: var(--muted);
@@ -394,6 +430,9 @@ button.brand small {
   }
   .page {
     border-left: 0;
+  }
+  .awayNotice {
+    order: -2;
   }
   .frame:not(.active) .page {
     flex: none;

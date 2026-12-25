@@ -47,7 +47,8 @@ export function Loops({ screen }: { screen: Screen }) {
           </Empty>
         )}
       </Detail>
-      {create && !locked && (
+      {/* A goal being written stays over a lost link (MC-546). */}
+      {create && (!locked || view.kind === 'stored') && (
         <LoopCreate screen={screen} services={services} seed={seed ?? {}} close={() => go({ section: 'loops', id })} />
       )}
     </>

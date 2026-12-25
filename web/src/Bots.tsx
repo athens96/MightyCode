@@ -13,7 +13,7 @@ import { openAddress, visible } from './deskPage'
 import { DeskDetail, useDeskStore } from './DeskScreen'
 import { w } from './i18n'
 import { useLoops } from './loopData'
-import { Back, Detail, Empty, Loading, type Screen } from './ui'
+import { Back, barred, Detail, Empty, Loading, type Screen } from './ui'
 
 const nothing = () => {}
 const none: ReadonlySet<string> = new Set()
@@ -103,8 +103,8 @@ function Home({ screen, store, bot, data, updating, back }: HomeProps) {
                 {w('computerTime')} · {data.timeZone}
               </small>
             )}
-            {!view.info.access.execute && <small>{w('lockedHelp')}</small>}
-            {home.approvals.length > 0 && !view.info.access.respond && <small>{w('hostOnly')}</small>}
+            {!view.info.access.execute && <small>{barred(view)}</small>}
+            {home.approvals.length > 0 && view.kind === 'online' && !view.info.access.respond && <small>{w('hostOnly')}</small>}
             {notice}
           </>
         }

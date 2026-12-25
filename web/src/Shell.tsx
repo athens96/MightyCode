@@ -6,7 +6,7 @@ import { label, type Computer } from './protocol'
 import { useBots } from './botData'
 import { useLoops } from './loopData'
 import { chosen, type Route, type Screen } from './ui'
-import type { Connected, Desk } from './desk'
+import type { Away, Desk, Shown } from './desk'
 import { pageUpdates, startScreen } from './update'
 
 declare const __WEB_BUILD__: string
@@ -41,6 +41,9 @@ export function Shell({ desk, computers, start, content, sidebar, manage }: Prop
   }, [admin])
   const close = useCallback(() => setManaging(false), [])
   const host = view.kind === 'start' ? undefined : view.host
+  // MC-546: a computer's screens stand without a link too, with what it last sent.
+  const framed = view.kind === 'online' || view.kind === 'stored' ? view : undefined
+  const link = view.kind === 'stored' ? view.link.kind : view.kind
   // MC-537: the computer ends the link when its access changes. A computer the page still knows can be joined again at once; a
   // one-time link is over (App.tsx forgets it).
   const again =
@@ -61,12 +64,12 @@ export function Shell({ desk, computers, start, content, sidebar, manage }: Prop
   const hostName = host && label(host)
   useEffect(() => {
     if (managing) document.title = w('manage') + ' · ' + pageName()
-    else if (view.kind !== 'online') document.title = hostName ? hostName + ' · ' + pageName() : pageName()
-  }, [managing, view.kind, hostName])
+    else if (!framed) document.title = hostName ? hostName + ' · ' + pageName() : pageName()
+  }, [managing, !framed, hostName])
   return (
     <>
       <header className="top">
-        {view.kind === 'online' && !managing && (
+        {framed && !managing && (
           <button
             className="plain iconBtn fold"
             aria-expanded={!folded}
@@ -128,12 +131,12 @@ export function Shell({ desk, computers, start, content, sidebar, manage }: Prop
         )}
         {host && (
           <div className="status" role="status">
-            <span className={'dot ' + view.kind} />
-            {view.kind === 'online'
+            <span className={'dot ' + link} />
+            {link === 'online'
               ? t('settings.mobileRemote.connectedBadge')
-              : view.kind === 'error'
+              : link === 'error'
                 ? w('disconnected')
-                : view.kind === 'pending'
+                : link === 'pending'
                   ? w('pendingShort')
                   : w('loading')}
           </div>
@@ -202,8 +205,8 @@ export function Shell({ desk, computers, start, content, sidebar, manage }: Prop
             {start}
           </section>
         </main>
-      ) : view.kind === 'online' ? (
-        <WorkspaceFrame key={view.epoch} view={view} desk={desk} content={content} sidebar={sidebar} folded={folded} />
+      ) : view.kind === 'online' || view.kind === 'stored' ? (
+        <WorkspaceFrame key={view.visit} view={view} desk={desk} content={content} sidebar={sidebar} folded={folded} />
       ) : (
         <main className="empty">
           <Icon name={view.kind === 'error' ? 'monitor-x' : 'hourglass'} size={35} />
@@ -239,7 +242,7 @@ export function Shell({ desk, computers, start, content, sidebar, manage }: Prop
   )
 }
 
-function WorkspaceFrame({ view, desk, content, sidebar, folded }: Pick<Props, 'desk' | 'content' | 'sidebar'> & { view: Connected; folded: boolean }) {
+function WorkspaceFrame({ view, desk, content, sidebar, folded }: Pick<Props, 'desk' | 'content' | 'sidebar'> & { view: Shown; folded: boolean }) {
   // A reconnect to the same computer returns to the screen it left, where useDraft keeps the text.
   const serverId = view.host.serverId
   const [route, show] = useState<Route>(() => desk.routes.get(serverId) ?? { section: 'workspaces' })
@@ -263,18 +266,60 @@ function WorkspaceFrame({ view, desk, content, sidebar, folded }: Pick<Props, 'd
   const side = useRef<HTMLElement>(null)
   useRowFocus(route, side)
   return (
-    <main className={'frame' + (folded ? ' folded' : '') + (chosen(route) ? ' active' : '')}>
+    <main className={'frame' + (view.kind === 'stored' ? ' away' : '') + (folded ? ' folded' : '') + (chosen(route) ? ' active' : '')}>
+      {view.kind === 'stored' && <AwayNotice view={view} desk={desk} />}
       <aside ref={side} id="sidebar" className="side" aria-label={w('nav')}>
         {sidebar?.(screen)}
       </aside>
       <div className="page">
         <h1 className="sr-only">{sections[section]() + ' · ' + hostName}</h1>
-        <ReceiptList view={view} desk={desk} go={go} />
+        {view.kind === 'online' && <ReceiptList view={view} desk={desk} go={go} />}
         <section key={section} className="screen">
           {content(screen)}
         </section>
       </div>
     </main>
+  )
+}
+
+/** MC-546: that these screens are what the computer last sent, from when, and where the link stands. */
+function AwayNotice({ view: { at, host, link, unconfirmed }, desk }: { view: Away; desk: Desk }) {
+  const strip = useRef<HTMLDivElement>(null)
+  return (
+    <div className="awayNotice row spread" ref={strip} tabIndex={-1} data-testid="away">
+      <div role="status">
+        <span className={'dot ' + link.kind} />
+        <strong>{t('web.client.lastData', { time: date(at) })}</strong>
+        <small>
+          {link.kind === 'error'
+            ? w(link.problem)
+            : link.kind === 'pending'
+              ? w(link.phone ? 'pendingPhone' : 'pending')
+              : w('loading')}
+          {link.kind === 'error' && (
+            <>
+              {' '}
+              <code>
+                {link.stage} / {link.problem}
+              </code>
+            </>
+          )}
+        </small>
+      </div>
+      {link.kind === 'error' && (
+        <button
+          className="primary"
+          onClick={() => {
+            // The button goes away as the link opens; focus stays with what it did.
+            strip.current?.focus()
+            void desk.select(host)
+          }}
+        >
+          {w('reconnect')}
+        </button>
+      )}
+      {unconfirmed && <small role="alert">{w('unknown')}</small>}
+    </div>
   )
 }
 
