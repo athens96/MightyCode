@@ -327,7 +327,7 @@ impl LiveActivityBoard {
         Some(LiveActivityUpdate {
             plaintext: self.encode(),
             priority,
-            stale_date: ongoing.then(|| (now_ms + PROGRESS_CARD_TIMEOUT_MS) / 1000),
+            stale_date: ongoing.then_some((now_ms + PROGRESS_CARD_TIMEOUT_MS) / 1000),
             timestamp: now_ms / 1000,
         })
     }

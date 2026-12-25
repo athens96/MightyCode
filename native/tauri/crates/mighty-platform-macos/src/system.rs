@@ -47,7 +47,7 @@ fn cpu_delta(before: Ticks, after: Ticks) -> Option<f64> {
     }
     let idle = libc::CPU_STATE_IDLE as usize;
     let busy = total - u64::from(after[idle] - before[idle]);
-    (total > 0).then(|| 100.0 * busy as f64 / total as f64)
+    (total > 0).then_some(100.0 * busy as f64 / total as f64)
 }
 
 #[derive(Default)]
