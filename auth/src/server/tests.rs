@@ -366,6 +366,40 @@ async fn only_a_recent_live_passkey_session_can_link_an_unused_google_account() 
 }
 
 #[tokio::test]
+async fn an_account_waiting_for_approval_can_still_delete_itself() {
+    let app = local();
+    let mut guest = Client::default();
+    guest.login(&app, "guest", "pending").await;
+    guest
+        .post(&app, "delete", json!({"confirm":true}), 200)
+        .await;
+    let accounts = app.accounts.lock().await;
+    let left: i64 = accounts
+        .store
+        .db
+        .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn a_second_browser_cannot_replace_the_google_account_linked_meanwhile() {
+    let app = local();
+    let mut first = Client::default();
+    let account = first.existing_account(&app, 0).await;
+    let pair = app.accounts.lock().await.store.start(&account).unwrap();
+    let mut second = Client::default();
+    second.0.insert("access".into(), pair.access);
+    second.0.insert("refresh".into(), pair.refresh);
+    let late = second.start(&app, "intruder").await;
+    first.login(&app, "person", "ok").await;
+    second.callback(&app, &late, "taken").await;
+    let mut again = Client::default();
+    again.login(&app, "person", "ok").await;
+    assert_eq!(again.profile(&app).await["account"], account);
+}
+
+#[tokio::test]
 async fn account_routes_keep_browser_and_host_headers_separate() {
     let app = local();
     let mut user = Client::default();
@@ -394,6 +428,53 @@ async fn account_routes_keep_browser_and_host_headers_separate() {
         assert!(!response
             .headers()
             .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    }
+}
+
+#[tokio::test]
+async fn a_call_is_json_of_at_most_32_kib() {
+    let app = local();
+    let padded = |length: usize| format!("{{}}{}", " ".repeat(length - 2));
+    for (kind, body, status) in [
+        ("application/json; charset=utf-8", padded(LIMIT), 200),
+        ("application/json", padded(LIMIT + 1), 413),
+        ("text/plain", padded(2), 415),
+    ] {
+        let request = Request::post("/api/login/options")
+            .header(header::ORIGIN, ORIGIN)
+            .header("X-Mighty-Web", "1")
+            .header(header::CONTENT_TYPE, kind)
+            .body(Body::from(body))
+            .unwrap();
+        let response = Client::default().call(&app, request).await;
+        assert_eq!(response.status().as_u16(), status, "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn a_header_sent_twice_is_refused_rather_than_read_once() {
+    let app = local();
+    for (name, second) in [
+        ("origin", "https://another.example.test"),
+        ("sec-fetch-site", "cross-site"),
+        ("x-mighty-account", "another"),
+    ] {
+        let first = match name {
+            "origin" => ORIGIN,
+            "sec-fetch-site" => "same-origin",
+            _ => "one",
+        };
+        let mut request = Request::post("/api/login/options")
+            .header("X-Mighty-Web", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(name, first)
+            .header(name, second);
+        if name != "origin" {
+            request = request.header(header::ORIGIN, ORIGIN);
+        }
+        let request = request.body(Body::from("{}")).unwrap();
+        let response = Client::default().call(&app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
     }
 }
 

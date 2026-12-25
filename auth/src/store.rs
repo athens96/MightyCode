@@ -14,6 +14,8 @@ pub const MINUTE: i64 = 60;
 pub const DAY: i64 = 86400;
 pub const ACCESS_LIFE: i64 = 15 * MINUTE;
 pub const REFRESH_LIFE: i64 = 30 * DAY;
+/// How long a refresh token still works after its first use, for a page that never got the answer (MC-537).
+pub const REFRESH_GRACE: i64 = 10;
 pub const SESSION_LIFE: i64 = 90 * DAY;
 pub const CERTIFICATE_LIFE: i64 = DAY / 2;
 
@@ -99,13 +101,27 @@ fn schema(db: &Connection) -> Result<()> {
             DROP TABLE hosts_legacy;",
         )?;
     }
-    for (column, sql) in [
-        ("client", "ALTER TABLE linking ADD COLUMN client TEXT"),
-        ("ticket", "ALTER TABLE linking ADD COLUMN ticket TEXT"),
+    // Nullable columns only: the build before them still writes these tables (rollback).
+    for (table, column, sql) in [
+        (
+            "linking",
+            "client",
+            "ALTER TABLE linking ADD COLUMN client TEXT",
+        ),
+        (
+            "linking",
+            "ticket",
+            "ALTER TABLE linking ADD COLUMN ticket TEXT",
+        ),
+        (
+            "consumed",
+            "at",
+            "ALTER TABLE consumed ADD COLUMN at INTEGER",
+        ),
     ] {
         let present: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('linking') WHERE name=?)",
-            [column],
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
+            [table, column],
             |row| row.get(0),
         )?;
         if !present {
@@ -276,9 +292,20 @@ impl Store {
         let hash = digest(previous);
         self.transaction(|| {
             let now = self.now();
-            let row: Option<(String, String, i64)> =
-                self.db.query_row("SELECT family,account,fresh FROM sessions WHERE refreshHash=? AND expires>? AND revoked IS NULL", params![hash, now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
-            let Some((family, account, fresh)) = row else {
+            let live = "SELECT family,account,fresh,refreshHash FROM sessions WHERE expires>?2 AND revoked IS NULL AND";
+            let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+            let mut row: Option<(String, String, i64, String)> =
+                self.db.query_row(&format!("{live} refreshHash=?1"), params![hash, now], read).optional()?;
+            if row.is_none() {
+                // MC-537: a page reloaded while its answer was on the way still holds the token it sent. The time counts from
+                // the token's first use, so asking again never makes it longer. Tokens from before `at` have no such time.
+                row = self.db.query_row(
+                    &format!("{live} family=(SELECT family FROM consumed WHERE hash=?1 AND at>=?3)"),
+                    params![hash, now, now - REFRESH_GRACE],
+                    read,
+                ).optional()?;
+            }
+            let Some((family, account, fresh, current)) = row else {
                 let used: Option<(String, String)> = self.db.query_row("SELECT s.family,s.account FROM consumed c JOIN sessions s ON s.family=c.family WHERE c.hash=?", [&hash], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
                 if let Some((family, owner)) = used {
                     self.end(&family)?;
@@ -296,7 +323,7 @@ impl Store {
                 refresh: random(32),
             };
             self.db.execute("UPDATE members SET seen=? WHERE account=?", params![now, account])?;
-            self.db.execute("INSERT INTO consumed(hash,family) VALUES(?,?)", params![hash, family])?;
+            self.db.execute("INSERT INTO consumed(hash,family,at) VALUES(?,?,?)", params![current, family, now])?;
             self.db.execute("UPDATE sessions SET accessHash=?,accessEnd=?,refreshHash=?,expires=? WHERE family=?", params![digest(&pair.access), (now + ACCESS_LIFE).min(end), digest(&pair.refresh), end, family])?;
             Ok(Some(pair))
         })?

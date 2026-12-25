@@ -64,6 +64,9 @@ async function request<T>(path: string, result: z.ZodType<T>, input: unknown = {
       cache: 'no-store',
       credentials: 'same-origin',
       mode: 'same-origin',
+      // Under the page's no-referrer policy a same-origin POST carries `Origin: null` by the Fetch standard. Safari does so and the
+      // account server refuses it; Chrome sends the origin regardless (MC-534).
+      referrerPolicy: 'same-origin',
       redirect: 'error',
       headers: {
         'Content-Type': 'application/json',

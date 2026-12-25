@@ -2018,12 +2018,12 @@ impl PhoneDesk for Desk {
     fn web_flow(&self) -> bool {
         true
     }
-    fn web_mighty(&self, id: &str, skip: usize) -> Option<Value> {
+    fn web_mighty(&self, id: &str, skip: usize, view: Option<&str>) -> Option<Value> {
         let host = self.host().ok()?;
         if host.closing() {
             return None;
         }
-        crate::mighty::web_flow(&host, id, skip)
+        crate::mighty::web_flow(&host, id, skip, view)
     }
     fn web_bot_action(
         &self,

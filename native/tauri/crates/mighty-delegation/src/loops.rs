@@ -6315,6 +6315,15 @@ mod after_pass_tests {
         /// The guard finds the bot off its branch once this many checks ran.
         flagged_after: Option<usize>,
         steps: Vec<Step>,
+        /// The person sends something while a judge judges.
+        acts_under_judge: bool,
+        /// The person sends something while another agent is looked for at a usage limit.
+        acts_at_limit: bool,
+        acted: bool,
+        /// The person writes the second value once a snapshot of the first was taken.
+        written_after_snapshot: Option<(i32, i32)>,
+        /// Words a judge says that are not for the record.
+        secret: Option<&'static str>,
     }
 
     fn folder(values: &[i32]) -> Folder {
@@ -6341,6 +6350,11 @@ mod after_pass_tests {
             breaks_after: None,
             flagged_after: None,
             steps: vec![],
+            acts_under_judge: false,
+            acts_at_limit: false,
+            acted: false,
+            written_after_snapshot: None,
+            secret: None,
         }
     }
 
@@ -6409,7 +6423,11 @@ mod after_pass_tests {
         }
         fn update(&mut self, _record: &LoopRecord) {}
         async fn snapshot(&mut self) -> Option<String> {
-            self.snapshots.then(|| self.now.to_string())
+            let taken = self.now.to_string();
+            if let Some((_, value)) = self.written_after_snapshot.take_if(|(seen, _)| *seen == self.now) {
+                self.now = value;
+            }
+            self.snapshots.then_some(taken)
         }
         async fn restore(&mut self, snapshot: &str) -> Option<String> {
             if !self.restores {
@@ -6420,10 +6438,18 @@ mod after_pass_tests {
             Some(before)
         }
         fn person_acted(&mut self) -> bool {
-            self.acted_after.is_some_and(|n| self.checks >= n)
+            self.acted || self.acted_after.is_some_and(|n| self.checks >= n)
+        }
+        async fn handle_usage_limit(&mut self, _: &mut LoopRecord, _: &str, _: Option<&str>, _: Option<i64>) -> bool {
+            self.acted |= self.acts_at_limit;
+            false
+        }
+        fn redact(&self, text: &str) -> String {
+            self.secret.map_or_else(|| text.to_string(), |secret| text.replace(secret, "[masked]"))
         }
         async fn judge(&mut self, _record: &LoopRecord) -> Option<Judgement> {
             self.judged_at.push(self.now);
+            self.acted |= self.acts_under_judge;
             if let Some(value) = self.written_under.pop_front() {
                 self.now = value;
             }
@@ -6434,7 +6460,7 @@ mod after_pass_tests {
             Some(Judgement {
                 at: String::new(),
                 verdict,
-                reason: format!("reason {}", self.judged_at.len()),
+                reason: format!("reason {}{}", self.judged_at.len(), self.secret.map(|s| format!(" {s}")).unwrap_or_default()),
                 agent: Some("codex".into()),
                 model: None,
                 same_agent: false,
@@ -6546,6 +6572,25 @@ mod after_pass_tests {
     }
 
     #[test]
+    fn what_a_person_wrote_as_an_improvement_was_cut_off_is_not_taken_back() {
+        let cut = || TurnOutcome::NeedsPerson { run_id: None, cost_usd: None, reason: "accountSwitch".into() };
+        let mut host = folder(&[1]);
+        host.turns.push_back((2, cut()));
+        host.written_after_snapshot = Some((2, 7));
+        let mut record = record(&[Lens::Security], 1, false);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some("filesChanged")));
+        assert_eq!(host.now, 7, "left as the person has it");
+
+        // With nobody writing, what the cut turn changed is taken back.
+        let mut host = folder(&[1]);
+        host.turns.push_back((2, cut()));
+        let mut record = self::record(&[Lens::Security], 1, false);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.pause_reason.as_deref(), host.now), (LoopState::Paused, Some("accountSwitch"), 1));
+    }
+
+    #[test]
     fn what_cannot_be_put_back_is_never_called_a_pass() {
         let mut host = folder(&[1, 2]);
         host.bad = vec![2];
@@ -6574,6 +6619,18 @@ mod after_pass_tests {
         assert!(record.push_agent_note("n1".into(), "peer", None, "heads up", "now".into()));
         run(&mut host, &mut record, goal());
         assert!(!record.agent_notes[0].delivered, "the turn ended without a run, so the note is still pending");
+        // The turn waits for the person, the goal's as an improvement's: the turn that goes on from it carries the note.
+        for (start, lenses) in [(goal(), vec![]), (Start::Check, vec![Lens::Security])] {
+            let mut host = folder(&[]);
+            host.turns
+                .push_back((1, TurnOutcome::NeedsPerson { run_id: Some("r".into()), cost_usd: None, reason: "accountSwitch".into() }));
+            let mut record = self::record(&lenses, 1, false);
+            assert!(record.push_agent_note("n1".into(), "peer", None, "heads up", "now".into()));
+            run(&mut host, &mut record, start);
+            assert_eq!(record.pause_reason.as_deref(), Some("accountSwitch"));
+            assert!(host.prompts[0].contains("heads up"), "{:?}", host.prompts);
+            assert!(!record.agent_notes[0].delivered, "still pending, with improvements {lenses:?}");
+        }
         let mut list = vec![LoopAgentNote {
             id: "a".into(),
             from: "p".into(),
@@ -6665,6 +6722,29 @@ mod after_pass_tests {
         let mut record = self::record(&[Lens::Security], 1, true);
         run(&mut host, &mut record, goal());
         assert_eq!((record.state, record.improvements.len(), record.iterations.len()), (LoopState::Passed, 1, 2));
+    }
+
+    /// MC-527: the criteria passed in between, so the first failure is no failure come back, though what was judged had changed.
+    #[test]
+    fn a_failure_after_a_pass_that_was_judged_is_a_new_one() {
+        let mut host = folder(&[1, 2, 3]);
+        host.bad = vec![1];
+        host.written_under = VecDeque::from([1]);
+        let mut record = record(&[], 0, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, host.judged_at.clone()), (LoopState::Passed, vec![2, 3]), "{:?}", record.stop_detail);
+    }
+
+    #[test]
+    fn a_judges_last_word_is_masked_in_the_stop_detail() {
+        let mut host = folder(&[1]);
+        host.verdicts = VecDeque::from([Verdict::NotMet]);
+        host.secret = Some("sk-the-key");
+        let mut record = record(&[], 0, true);
+        record.limits.max_iterations = 1;
+        run(&mut host, &mut record, goal());
+        assert_eq!(record.stop_reason, Some(LoopStop::MaxIterations));
+        assert_eq!(record.stop_detail.unwrap().message.as_deref(), Some("reason 1 [masked]"));
     }
 
     #[test]
@@ -6862,6 +6942,20 @@ mod after_pass_tests {
         let mut record = self::record(&[Lens::Security], 1, false);
         run(&mut host, &mut record, goal());
         assert_eq!((record.state, outcomes(&record), host.now), (LoopState::Stopped, vec![ImprovementOutcome::Unfinished], 2));
+        // While the judge judged: its yes passes nothing.
+        let mut host = folder(&[1]);
+        host.acts_under_judge = true;
+        let mut record = self::record(&[], 0, true);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.stop_reason), (LoopState::Stopped, Some(LoopStop::Person)));
+        // While another agent was looked for at a usage limit: the loop does not wait to go on by itself.
+        let mut host = folder(&[]);
+        let limit = TurnOutcome::UsageLimit { run_id: None, cost_usd: None, resets_at: None, resets_at_epoch: None };
+        host.turns.push_back((1, limit));
+        host.acts_at_limit = true;
+        let mut record = self::record(&[], 0, false);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.stop_reason), (LoopState::Stopped, Some(LoopStop::Person)));
     }
 
     #[test]

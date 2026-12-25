@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { Translate } from '../i18n/locale';
 import { useServices } from '../app/context';
 import { attachmentRefusal, toBase64 } from '../composer/attachments';
+import { composing } from '../composer/keys';
 import { usePageOverlay } from './overlay';
 import type { SidebarBot } from './types';
 import { openQuickBot, quickBotEvent as quickEvent, type QuickBotDraft as Draft } from './botOpen';
@@ -113,7 +114,7 @@ export function CaptureForm({ initial, bots, t, close, sendRequest, shortcut }: 
         }
       }}
       onKeyDown={e => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
+        if (e.key === 'Enter' && !e.shiftKey && !composing(e)) { e.preventDefault(); void send(); }
       }} />
     {draft.files.map((file, i) => <button className="btn" type="button" disabled={busy} key={i}
       onClick={() => setDraft({ ...draft, files: draft.files.filter((_, n) => n !== i) })}>{file.name} ×</button>)}

@@ -133,6 +133,27 @@ fn decoder_rejects_latest_unallowlisted_hosts_path_traversal_and_duplicate_defau
     assert!(ComputerUseCatalog::decode(&zero_sha).is_err());
 }
 
+/// What a changed catalog may not do to the person's computer, each refused for its own reason.
+#[test]
+fn decoder_names_what_it_refuses_in_a_changed_catalog() {
+    let raw = include_str!("../../../../contracts/fixtures/computer-use-catalog.json");
+    let install = "https://cua.ai/driver/install.sh";
+    for (from, to, reason) in [
+        ("https://github.com/trycua/cua.git", "https://github.com/someone/cua.git", "repository 'someone/cua' is not allowlisted"),
+        (install, "https://evil.example/driver/install.sh", "host 'evil.example' is not allowlisted"),
+        (install, "http://cua.ai/driver/install.sh", "plain https"),
+        (install, "https://user:pass@cua.ai/driver/install.sh", "without credentials"),
+        (install, "https://cua.ai:8443/driver/install.sh", "custom port"),
+        ("\"license\": \"MIT\"", "\"license\": \"MIT\\u202e\"", "forbidden control or format characters"),
+        ("\"license\": \"MIT\"", "\"license\": \"MIT\", \"postInstall\": \"x\"", "unknown key 'postInstall'"),
+        ("libs/cua-driver/rust/Skills/cua-driver", "../outside", "subpath '../outside' is unsafe"),
+    ] {
+        assert!(raw.contains(from), "{from} left the catalog");
+        let refused = ComputerUseCatalog::decode(&raw.replace(from, to)).unwrap_err().to_string();
+        assert!(refused.contains(reason), "{to}: {refused}");
+    }
+}
+
 #[test]
 fn macos_and_windows_install_scripts_place_multi_agent_skills_safely_without_latest() {
     let catalog = ComputerUseCatalog::bundled();

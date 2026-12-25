@@ -406,6 +406,11 @@ impl Connection {
                     id
                 }
                 Err(error) => {
+                    if self.direct
+                        && let Some(peer) = self.peer
+                    {
+                        host.record_direct_failure(peer);
+                    }
                     let reason = if self.direct { GENERIC_REFUSAL } else { error.reason() };
                     self.send_and_wait(serde_json::json!({"type":"auth_error","reason":reason}).to_string().into_bytes()).await;
                     return Err(Ended);

@@ -368,6 +368,12 @@ mod tests {
         let c = Config { token: String::new(), user: 41, gateway: None, targets: HashMap::new() };
         let mut msg = json!({"message":{"from":{"id":41,"is_bot":false},"chat":{"id":41,"type":"private"}}});
         assert!(c.accepts(&msg));
+        // Words someone else wrote, sent on by the person or through another bot, are not the person's.
+        for (key, value) in [("forward_origin", json!({"type":"user"})), ("via_bot", json!({"id":7}))] {
+            let mut passed_on = msg.clone();
+            passed_on["message"][key] = value;
+            assert!(!c.accepts(&passed_on), "{key}");
+        }
         msg["message"]["chat"]["type"] = json!("group");
         assert!(!c.accepts(&msg));
         assert!(!c.accepts(&json!({"callback_query":{"from":{"id":42,"is_bot":false},"message":{"chat":{"id":41,"type":"private"}}}})));

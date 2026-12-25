@@ -221,7 +221,7 @@ pub fn plan_on(kept: &dyn ReviewOriginals, files: &dyn ReviewFiles, run_id: &str
         .filter_map(|path| {
             let original = kept.original(run_id, &path)?;
             let decisions = hunks::decisions_of(&book, &path);
-            Some(item(files, &path, &original, later.iter().any(|p| same_path(p, &path)), &decisions))
+            Some(item(files, &path, &original, later.iter().any(|p| same_path(p, &path)), &decisions).0)
         })
         .collect()
 }
@@ -249,7 +249,7 @@ pub fn apply_on(kept: &dyn ReviewOriginals, files: &dyn ReviewFiles, run_id: &st
             continue;
         }
         let Some(original) = kept.original(run_id, &path) else { continue };
-        let planned = item(files, &path, &original, later.iter().any(|p| same_path(p, &path)), &HashMap::new());
+        let (planned, read) = item(files, &path, &original, later.iter().any(|p| same_path(p, &path)), &HashMap::new());
         if let Some(refusal) = planned.refusal {
             outcomes.push((path, Outcome::Refused(refusal)));
             continue;
@@ -260,7 +260,7 @@ pub fn apply_on(kept: &dyn ReviewOriginals, files: &dyn ReviewFiles, run_id: &st
         }
         let outcome = match planned.action {
             Action::Trash => files.trash(&path).map_or_else(Outcome::Failed, |()| Outcome::Reverted),
-            Action::Restore => match files.write_if(&path, &original.text, None) {
+            Action::Restore => match files.write_if(&path, &original.text, read.as_deref()) {
                 Ok(true) => Outcome::Reverted,
                 Ok(false) => Outcome::Refused(Refusal::Conflict),
                 Err(error) => Outcome::Failed(error),
@@ -591,14 +591,21 @@ pub fn regular_file(relative: &str, root: &str) -> Option<PathBuf> {
     (!meta.file_type().is_symlink() && !is_reparse_point(&meta) && meta.file_type().is_file()).then_some(real)
 }
 
-fn item(files: &dyn ReviewFiles, path: &str, original: &FileOriginal, touched_later: bool, decisions: &HashMap<String, Decision>) -> Item {
+/// What reverting `path` would do, and its text as it was read to say so.
+fn item(
+    files: &dyn ReviewFiles,
+    path: &str,
+    original: &FileOriginal,
+    touched_later: bool,
+    decisions: &HashMap<String, Decision>,
+) -> (Item, Option<String>) {
     let action = if original.created { Action::Trash } else { Action::Restore };
     let gone = hunks::progress(&[], decisions);
     let refused = |refusal| Item { path: path.to_string(), action, restored: 0, removed: 0, refusal: Some(refusal), progress: gone };
     if !files.regular(path) {
-        return refused(Refusal::Missing);
+        return (refused(Refusal::Missing), None);
     }
-    let Some(current) = files.current(path) else { return refused(Refusal::Unreadable) };
+    let Some(current) = files.current(path) else { return (refused(Refusal::Unreadable), None) };
     let reviewed = hunks::hunks(&original.text, &current);
     let progress = reviewed.as_ref().map_or(gone, |(_, prints)| hunks::progress(prints, decisions));
     let changes = reviewed.map(|(changes, _)| changes);
@@ -606,11 +613,11 @@ fn item(files: &dyn ReviewFiles, path: &str, original: &FileOriginal, touched_la
     let refusal = if touched_later {
         Some(Refusal::LaterRun)
     } else if !original.created && current == original.text {
-        return refused(Refusal::Unchanged);
+        return (refused(Refusal::Unchanged), Some(current));
     } else {
         None
     };
-    Item { path: path.to_string(), action, restored, removed, refusal, progress }
+    (Item { path: path.to_string(), action, restored, removed, refusal, progress }, Some(current))
 }
 
 /// Paths a run of the pane newer than `run_id` changed too (kept or refused: either way that run's work is in the file).

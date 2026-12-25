@@ -500,6 +500,47 @@ fn the_helper_starts_detached_from_the_stage_with_only_system_root() {
     assert!(!inside_stage(&folder.join("staged-not").join("MightyCode.exe"), &staged), "a sibling with the same start");
 }
 
+/// The package is checked again right before its helper starts: one that is not the checked update's never does, though the staged
+/// files match it.
+#[test]
+fn a_package_swapped_after_the_check_never_starts_its_helper() {
+    let folder = std::env::temp_dir().join(format!("mighty-app-update-swapped-{}", uuid::Uuid::new_v4().simple()));
+    let (staged, package) = (folder.join(STAGED_FOLDER), folder.join(PACKAGE_NAME));
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("MightyCode.exe"), b"MZ").unwrap();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&package).unwrap());
+    zip.start_file("MightyCode.exe", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut zip, b"MZ").unwrap();
+    zip.finish().unwrap();
+    let started = |sha256: &str| {
+        let processes = FakeProcessHost::default();
+        let plan = InstallPlan::create(&staged, &folder.join("install"), &package, sha256, 1024, 4242, None, Utc::now());
+        let result = launch_helper(&processes, &Locale::new("en"), &plan, &|| {});
+        (result.is_ok(), processes.detached().len())
+    };
+    let own = mighty_updates::app_update::service::sha256(&package).unwrap();
+    let results = (started(&own), started(&"a".repeat(64)));
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!(results, ((true, 1), (false, 0)));
+}
+
+/// Work that began while the countdown ran holds the restart at its very end; input alone does not.
+#[tokio::test(start_paused = true)]
+async fn an_automatic_restart_looks_once_more_for_work_before_it_goes() {
+    local(async {
+        let rig = rig(true, true);
+        rig.automatic_checked_now();
+        rig.core.coordinator.show_for_smoke(rig.ready());
+        lock(&rig.seams.facts).drafts = 1;
+        rig.core.restart_automatically();
+        assert!(lock(&rig.launches).is_empty(), "a draft is being written");
+        *lock(&rig.seams.facts) = IdleFacts { last_user_input: Some((rig.core.clock)()), ..IdleFacts::default() };
+        rig.core.restart_automatically();
+        assert_eq!(lock(&rig.launches).len(), 1);
+    })
+    .await;
+}
+
 /// A smoke never starts the loop, never checks, and its quit installs nothing, whatever the switch, the key and the address say.
 #[tokio::test(start_paused = true)]
 async fn in_a_smoke_begin_the_loop_and_the_quit_do_nothing() {

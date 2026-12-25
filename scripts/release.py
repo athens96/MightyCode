@@ -1522,10 +1522,6 @@ def step_pr_watch(a):
 # The commands are .claude/rules/checks.md's and the workflows' own; what cannot run here (app builds, smokes, Windows-only
 # code, the perf scenario, npm/cargo audits) is listed in docs/release.md.
 
-# The tests that hold a wall-clock bound, skipped in CI and in .claude/rules/checks.md.
-RUST_TEST_SKIPS = ["install_on_quit_waits_for_the_app_but_not_for_its_headless_children",
-                   "a_wake_calls_back_until_the_subscription_ends",
-                   "a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on"]
 # native-tauri.yml's last step: the tests leave the frozen style files as checked out.
 FROZEN_STYLE_PATHS = ["styles", "native/tauri/crates/mighty-styles/bundled", "mobile/src/lib/styles.ts", "docs/mighty-styles.md"]
 # What each path-gated package's checks read beside its own folder (mobile's tests read the contracts' fixtures, the push steps
@@ -1537,6 +1533,8 @@ WEB_PATHS = ("web/", "locales/", "native/windows/web/src/", "native/windows/web/
              "native/licenses/lucide-LICENSE", "native/contracts/fixtures/", "mobile/src/api/", "scripts/install-web.mjs",
              ".github/workflows/web.yml")
 AUTH_PATHS = ("auth/", "scripts/deploy-web.sh", "scripts/install-web.mjs", ".github/workflows/web.yml")
+# MC-532: the web-to-computer connection checks also run the desktop relay host (mighty-remote's web_qa example and its crates).
+CONNECTION_PATHS = WEB_PATHS + AUTH_PATHS + ("native/tauri/crates/", "native/tauri/Cargo.")
 PREFLIGHT_LOG_LINES = 30
 
 
@@ -1641,6 +1639,25 @@ def web_check(project, steps):
     return install + [(args, cwd) for args in steps]
 
 
+def connection_check(changed):
+    """MC-532: the built web client against the real account server and two real Rust hosts. Release-time only, by the user's choice:
+    no workflow runs it. It builds what it runs, as a Rust-only change skips the web and account server checks. Those two install
+    their own packages when they run, so this installs only for one that is skipped."""
+    install = [cmd for project, paths in (("web", WEB_PATHS), ("auth", AUTH_PATHS)) if not touches(changed, paths)
+               for cmd in web_check(project, [])]
+    # The browsers of the Playwright version in web/package-lock.json; nothing to do when they are there. Chromium is the Chrome for
+    # Testing the other checks use, when this computer has it.
+    chrome = os.environ.get("MIGHTY_CHROME_FOR_TESTING")
+    engines = ["webkit"] if chrome and os.path.exists(chrome) else ["webkit", "chromium"]
+    return install + [(args, ROOT) for args in (
+        ["node", "web/node_modules/vite/bin/vite.js", "build", "web"],
+        ["cargo", "build", "--locked", "--bins", "--manifest-path", "auth/Cargo.toml"],
+        ["node", "web/qa/loopback.mjs"],
+        ["node", "web/qa/journey.mjs"],
+        ["node", "web/node_modules/playwright/cli.js", "install", *engines],
+        ["node", "web/qa/browser.mjs"])]
+
+
 # The npm CI's `npm ci` runs: setup-node's Node 22 (mobile-relay-scripts.yml) bundles npm 10.9. npm 11 here accepts a lock file
 # npm 10 refuses (0.8.8: a Dependabot lock dropped a nested typescript entry and only CI's `npm ci` saw it, MC-493).
 CI_NPM = "10.9.9"
@@ -1671,6 +1688,12 @@ def preflight_checks(a, changed, log_dir):
          "cmds": [(["node", "--test", "scripts/tests/check-locales.test.mjs", "scripts/tests/check-design-tokens.test.mjs",
                     "scripts/tests/help-build.test.mjs", "scripts/tests/perf-budget.test.mjs",
                     "scripts/tests/pair-simulator.test.mjs", "scripts/tests/web-watch.test.mjs"], ROOT)]},
+        {"name": "로컬 도구 테스트", "ci": "없음, 릴리스 전 로컬에서만",
+         "cmds": [([sys.executable, "-B", "-m", "unittest", "scripts/tests/test_make_phone_update.py", "scripts/tests/test_diagnose_bedrock.py",
+                    "scripts/tests/test_reset_claude_bedrock.py",
+                    *(["scripts/tests/test_install_macos.py"] if sys.platform == "darwin" else [])], ROOT),
+                  *((["bash", f"scripts/tests/{name}"], ROOT) for name in ("test-ats-plist.sh", "test-turn-live-check.sh")),
+                  (["node", "--test", "scripts/tests/install-web.test.mjs"], ROOT)]},
         {"name": "스크립트 Python 테스트", "ci": "mobile-relay-scripts.yml scripts", "env": {"MIGHTY_SIGNER": "cryptography"},
          "cmds": [([sys.executable, "-m", "unittest", "scripts/tests/test_release.py", "scripts/test_delegation_record.py"], ROOT)]},
         {"name": "릴리스·CI·라이선스 셸 검사", "ci": "mobile-relay-scripts.yml scripts",
@@ -1706,6 +1729,12 @@ def preflight_checks(a, changed, log_dir):
                                             ["node", "--test", "test/*.test.ts"]])
          + [(["node", "auth/deploy/oracle/runtime-check.mjs"], ROOT),
             ([sys.executable, "-B", "-m", "unittest", "discover", "-s", "auth/deploy/oracle/tests"], ROOT)]},
+        {"name": "웹·컴퓨터 연결 (e2e)", "ci": "없음, 릴리스 전 로컬에서만", "paths": CONNECTION_PATHS,
+         "hint": "로그의 'Timed out at …'이 멈춘 단계입니다. 따로 돌리기: node web/qa/loopback.mjs, node web/qa/journey.mjs, "
+                 "node web/qa/browser.mjs [chromium|webkit] --shots <폴더>(화면 저장) --case <이름 일부>(그 사례만)",
+         # The browser cases need a page that knows its own build: one without an ID never offers an update.
+         "env": {"MIGHTY_WEB_BUILD": "preflight"},
+         "cmds": lambda: connection_check(changed)},
         {"name": "Tauri 소스 가드", "ci": "native-tauri.yml guards", "cmds": lambda: guard_cmds(log_dir)},
     ]
     if not shutil.which("pwsh"):
@@ -1737,11 +1766,11 @@ def preflight_checks(a, changed, log_dir):
     if a.skip_tests:
         checks.append({"name": "Rust 테스트", "ci": rust_ci, "skip": "--skip-tests"})
     else:
-        skips = [arg for name in RUST_TEST_SKIPS for arg in ("--skip", name)]
         checks += [
-            # MC-317: as CI runs them, nextest side by side and then the doctests nextest does not run.
+            # MC-317: as CI runs them, nextest side by side and then the doctests nextest does not run. All of them: the three CI
+            # skips (they fail under a hosted runner's load) run here before a release (MC-539).
             {"name": "Rust 테스트", "ci": rust_ci, "env": env,
-             "cmds": [(["cargo", "nextest", "run", "--workspace", "--no-fail-fast", "--"] + skips, rust),
+             "cmds": [(["cargo", "nextest", "run", "--workspace", "--no-fail-fast"], rust),
                       (["cargo", "test", "--workspace", "--doc"], rust)],
              "hint": "cargo-nextest가 없으면 `brew install cargo-nextest` 또는 `cargo install cargo-nextest --locked`로 설치하세요"},
             {"name": "고정 스타일 파일이 그대로", "ci": "native-tauri.yml tauri", "fn": frozen_styles_unchanged},

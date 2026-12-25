@@ -276,6 +276,38 @@ mod tests {
         assert_eq!(depth_of(&chained, "q", Some("go on")), 0);
     }
 
+    /// An event starts only triggers that may run: approved, turned on and without a problem.
+    #[test]
+    fn an_event_reaches_only_triggers_that_may_run() {
+        use mighty_core::automation::spec::TriggerSpec;
+        let job = |name: &str, enabled: bool, approved: bool, error: Option<&str>| Job {
+            key: name.into(),
+            workspace: "w".into(),
+            workspace_name: String::new(),
+            workspace_path: String::new(),
+            origin: super::super::Origin::Yaml,
+            approved,
+            item: Item::Trigger(TriggerSpec {
+                name: name.into(),
+                on: TriggerSource::Event { name: "deploy.*".into() },
+                conditions: vec![],
+                enabled,
+                action: Default::default(),
+                policy: Default::default(),
+            }),
+            error: error.map(str::to_string),
+        };
+        let jobs = [
+            job("on", true, true, None),
+            job("off", false, true, None),
+            job("not-approved", true, false, None),
+            job("broken", true, true, Some("bad")),
+        ];
+        let heard = |name: &str| listening(&jobs, name).into_iter().map(|j| j.key.as_str()).collect::<Vec<_>>();
+        assert_eq!(heard("deploy.done"), ["on"]);
+        assert!(heard("build.done").is_empty());
+    }
+
     #[test]
     fn a_recipe_s_chain_depth_follows_the_prompt_it_really_sent() {
         // `deeper` leaves the words empty for a recipe; the request that goes out fills them, and the depth is then found by them.

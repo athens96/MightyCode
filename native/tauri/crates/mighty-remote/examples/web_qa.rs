@@ -1,4 +1,6 @@
 //! Private pipe peer for web/qa/loopback.mjs. Both simulated computers use temporary profiles and local relays only.
+#[path = "web_qa/fixture.rs"]
+mod fixture;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
@@ -63,6 +65,8 @@ impl HttpsSend for Pipe {
 
 struct Computer {
     account: AccountClient,
+    access: Arc<Access>,
+    fixture: fixture::Fixture,
     platform: &'static str,
     world: World,
     host: RelayHost,
@@ -117,8 +121,8 @@ impl Computer {
         let code = access.issue().unwrap();
         let setup = json!({"url":relay.url,"invitation":{"web":1,"name":"Studio","serverId":identity.server_id(),
             "platform":platform,"relay":DEFAULT_RELAY,"publicKey":identity.public_key(),"code":code.as_str()}});
-        let account = AccountClient::new(identity, access, Arc::new(Pipe));
-        (Self { world, host, account, platform, _relay: relay }, setup)
+        let account = AccountClient::new(identity, access.clone(), Arc::new(Pipe));
+        (Self { world, access, fixture: fixture::Fixture::default(), host, account, platform, _relay: relay }, setup)
     }
 
     fn counts(&self) -> Value {
@@ -139,6 +143,14 @@ async fn main() {
     send(json!([a, b]));
     loop {
         let command = input();
+        // `fixture {…}`: what the named computer has from now on; answered with what the browser asked of it since the last one.
+        if let Some(data) = command.strip_prefix("fixture ") {
+            let data: Value = serde_json::from_str(data).unwrap();
+            let computer = if data["computer"] == "win32" { &pc } else { &mac };
+            send(computer.fixture.apply(&computer.world, &computer.access, &data));
+            computer.host.close_revoked_browsers();
+            continue;
+        }
         let computer = if command.ends_with("-pc") { &pc } else { &mac };
         let account = &computer.account;
         match command.as_str() {

@@ -408,10 +408,12 @@ fn snapshot_shares_mac_os_field_names() {
     assert!(with.version == 1 && back.version == 1, "version stays 1");
 }
 
-// 7. The screen's copy all comes from the locale catalogue (its place between display and styles is W6's SettingsSections).
+// 7. The screen's copy all comes from the locale catalogue (its place between display and styles is W6's SettingsSections), and no
+// two of its rows read alike.
 #[test]
-fn section_registered_in_mac_order() {
+fn the_sections_copy_comes_from_the_locale_catalogue() {
     common::korean();
+    let mut seen = std::collections::BTreeSet::new();
     for text in [
         phase_section::section_title(),
         phase_section::description(),
@@ -425,6 +427,7 @@ fn section_registered_in_mac_order() {
         phase_section::tool_label(phase_section::OUROBOROS_TOOL),
     ] {
         assert!(!text.is_empty() && !text.starts_with("settings."), "screen copy comes from the locale catalogue: {text}");
+        assert!(seen.insert(text.clone()), "said twice: {text}");
     }
 }
 

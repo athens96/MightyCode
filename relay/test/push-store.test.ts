@@ -64,7 +64,9 @@ describe('PushHandleStore', () => {
   it('drops a handle FCM called gone', async () => {
     const store = await PushHandleStore.open(options(''), 0);
     const made = (await store.register(TOKEN_A, 0))!;
-    await store.drop(made.handle);
+    expect(await store.drop(made.handle, TOKEN_B)).toBe(false);
+    expect(store.size).toBe(1);
+    expect(await store.drop(made.handle, TOKEN_A)).toBe(true);
     expect(store.size).toBe(0);
   });
 

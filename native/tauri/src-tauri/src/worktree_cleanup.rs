@@ -232,16 +232,24 @@ pub(crate) async fn find(host: &Arc<Host>, git: &Git, root: &str) -> Vec<Leftove
         .unwrap_or_default();
     let mut found = select(&root_path, &known, &listed, &folders, &branches);
     for leftover in &mut found {
-        if let (Some(repo), Some(branch)) = (&leftover.repo, &leftover.branch) {
-            leftover.unmerged =
-                run(git, &["merge-base", "--is-ancestor", branch, "HEAD"], repo, GIT_TIMEOUT).await.is_some_and(|r| r.exit_code == 1);
-        }
-        if let Some(folder) = leftover.folder.as_deref().filter(|f| Path::new(f).join(".git").exists()) {
-            leftover.uncommitted =
-                run(git, &["status", "--porcelain"], folder, GIT_TIMEOUT).await.is_some_and(|r| !r.stdout.trim().is_empty());
-        }
+        look(git, leftover).await;
     }
     found
+}
+
+/// Marks the work removing `leftover` would take with it. What git could not answer counts as work: the person is warned, never told
+/// there is nothing to lose.
+async fn look(git: &Git, leftover: &mut Leftover) {
+    if let (Some(repo), Some(branch)) = (&leftover.repo, &leftover.branch) {
+        leftover.unmerged =
+            run(git, &["merge-base", "--is-ancestor", branch, "HEAD"], repo, GIT_TIMEOUT).await.is_none_or(|r| r.exit_code != 0);
+    }
+    if let Some(folder) = leftover.folder.as_deref().filter(|f| Path::new(f).join(".git").exists()) {
+        // `--untracked-files=normal`: a never committed file is work too, even where `status.showUntrackedFiles` is `no`.
+        leftover.uncommitted = run(git, &["status", "--porcelain", "--untracked-files=normal"], folder, GIT_TIMEOUT)
+            .await
+            .is_none_or(|r| r.exit_code != 0 || !r.stdout.trim().is_empty());
+    }
 }
 
 fn message(locale: &Locale, found: &[Leftover]) -> String {
@@ -350,6 +358,8 @@ mod tests {
             "/home/u/.mightycode/worktrees/bbbbbbbb-2222".to_string(),
             "/home/u/.mightycode/worktrees/dddddddd-4444".to_string(),
             "/home/u/.mightycode/worktrees/.DS_Store".to_string(),
+            // A folder the person put there: no id of the app's.
+            "/home/u/.mightycode/worktrees/notes".to_string(),
         ];
         let branches = vec![
             ("/repo".to_string(), "mighty/bbbbbbbb-2222".to_string()),
@@ -363,6 +373,86 @@ mod tests {
         assert_eq!(found[0].branch.as_deref(), Some("mighty/bbbbbbbb-2222"), "its branch goes with it");
         assert!(found[1].repo.is_none() && found[1].branch.is_none(), "a folder no repository lists");
         assert!(found[2].folder.is_none() && found[2].repo.as_deref() == Some("/repo"), "a branch alone");
+    }
+
+    /// The question warns of work that would be lost, also where git hides new files or cannot say.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn work_is_warned_of_even_when_git_hides_it_or_cannot_say() {
+        let parent = std::env::temp_dir().join(format!("mighty-leftovers-look-{}", uuid::Uuid::new_v4().simple()));
+        let (repo, folder) = (parent.join("repo"), parent.join("aaaaaaaa-1111"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let git = Git::new(crate::platform::process_host(), parent.join("hooks"));
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "status.showUntrackedFiles", "no"],
+            &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one"],
+            &["worktree", "add", "-q", "-b", "mighty/aaaaaaaa-1111", &text(&folder), "main"],
+        ] {
+            assert_eq!(run(&git, args, &text(&repo), GIT_TIMEOUT).await.unwrap().exit_code, 0);
+        }
+        let marks = async |branch: &str| {
+            let mut leftover = Leftover {
+                id: "aaaaaaaa-1111".into(),
+                repo: Some(text(&repo)),
+                folder: Some(text(&folder)),
+                branch: Some(branch.into()),
+                unmerged: false,
+                uncommitted: false,
+            };
+            look(&git, &mut leftover).await;
+            (leftover.unmerged, leftover.uncommitted)
+        };
+        assert_eq!(marks("mighty/aaaaaaaa-1111").await, (false, false), "nothing to lose");
+        std::fs::write(folder.join("draft.txt"), "x").unwrap();
+        assert_eq!(marks("mighty/aaaaaaaa-1111").await, (false, true), "a new file, though the repository hides them");
+        std::fs::write(folder.join(".git"), "gitdir: /nowhere\n").unwrap();
+        assert_eq!(marks("mighty/no-such-branch").await, (true, true), "git could not say");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// Removing takes the worktree, its files and its branch; a folder outside the worktree root and every other branch stay.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn removing_leftovers_stays_inside_the_worktree_root() {
+        let parent = std::env::temp_dir().join(format!("mighty-leftovers-{}", uuid::Uuid::new_v4().simple()));
+        let (repo, root, outside) = (parent.join("repo"), parent.join("worktrees"), parent.join("outside-1111"));
+        for folder in [&repo, &root, &outside, &root.join("bbbbbbbb-2222")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let root = std::fs::canonicalize(&root).unwrap();
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let git = Git::new(crate::platform::process_host(), parent.join("hooks"));
+        let listed = root.join("aaaaaaaa-1111");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one"],
+            &["branch", "mighty/cccccccc-3333"],
+            &["worktree", "add", "-q", "-b", "mighty/aaaaaaaa-1111", &text(&listed), "main"],
+        ] {
+            assert_eq!(run(&git, args, &text(&repo), GIT_TIMEOUT).await.unwrap().exit_code, 0);
+        }
+        std::fs::write(listed.join("draft.txt"), "x").unwrap();
+        std::fs::write(outside.join("mine.txt"), "x").unwrap();
+        let leftover = |folder: &Path, repo: Option<&Path>, branch: Option<&str>| Leftover {
+            id: folder.file_name().unwrap().to_string_lossy().into_owned(),
+            repo: repo.map(text),
+            folder: Some(text(folder)),
+            branch: branch.map(str::to_string),
+            unmerged: false,
+            uncommitted: false,
+        };
+        let found = [
+            leftover(&listed, Some(&repo), Some("mighty/aaaaaaaa-1111")),
+            leftover(&root.join("bbbbbbbb-2222"), None, None),
+            leftover(&std::fs::canonicalize(&outside).unwrap(), None, None),
+        ];
+        let failed = remove(&git, &text(&root), &found).await;
+        let branches = run(&git, &["for-each-ref", "--format=%(refname:short)", "refs/heads"], &text(&repo), GIT_TIMEOUT).await.unwrap();
+        let left = (listed.exists(), root.join("bbbbbbbb-2222").exists(), outside.join("mine.txt").exists());
+        let _ = std::fs::remove_dir_all(&parent);
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(left, (false, false, true), "only what lies directly under the root goes");
+        assert_eq!(branches.stdout.lines().collect::<Vec<_>>(), ["main", "mighty/cccccccc-3333"]);
     }
 
     #[test]

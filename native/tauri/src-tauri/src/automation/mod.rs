@@ -1580,6 +1580,30 @@ mod held_tests {
             assert!(words(job(true, true, Some("bad cron")), true).is_some_and(|w| w.contains("bad cron")));
         }
     }
+
+    /// A repository's own schedule fires only once the person approved it, and nothing fires while everything is paused.
+    #[test]
+    fn a_schedule_not_approved_turned_off_broken_or_paused_never_fires() {
+        let job = |enabled: bool, approved: bool, error: Option<&str>| Job {
+            key: "k".into(),
+            workspace: "w".into(),
+            workspace_name: String::new(),
+            workspace_path: String::new(),
+            origin: Origin::Yaml,
+            approved,
+            item: Item::Schedule(ScheduleSpec { name: "n".into(), cron: Some("0 9 * * *".into()), enabled, ..ScheduleSpec::default() }),
+            error: error.map(str::to_string),
+        };
+        let fires = |job: Job| slots(&[job]).iter().map(|s| s.enabled).collect::<Vec<_>>();
+        assert_eq!(fires(job(true, true, None)), [true]);
+        assert_eq!(fires(job(true, false, None)), [false], "not approved");
+        assert_eq!(fires(job(false, true, None)), [false], "turned off");
+        assert_eq!(fires(job(true, true, Some("bad"))), [false], "broken");
+        lock(&automation().settings).paused = true;
+        let held = fires(job(true, true, None));
+        lock(&automation().settings).paused = false;
+        assert_eq!(held, [false], "모두 멈춤");
+    }
 }
 
 #[cfg(test)]

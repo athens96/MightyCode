@@ -165,6 +165,26 @@ export function isAtNewest(target: Rect, camera: Point, viewport: Size, zoom: nu
 export const centredX = (viewport: Size, zoom: number, safeLeft = 0) => safeLeft + (viewport.w - safeLeft) / 2 - CentreX * zoom;
 export const followCamera = (target: Rect, viewport: Size, zoom: number, x: number, gap = FollowMargin): Point => ({ x, y: viewport.h - gap - maxY(target) * zoom });
 
+/**
+ * How far the camera moves so that what is on screen stays there when a block above it took another size (MC-531: an earlier result, measured
+ * once it is drawn): the topmost block whose top is in view is held, else the one that covers the view.
+ */
+export function heldShift(before: Layout, after: Layout, camera: Point, viewport: Size, zoom: number): Point {
+  const still = { x: 0, y: 0 };
+  if (!valid(camera, viewport, zoom)) return still;
+  const top = -camera.y / zoom;
+  const bottom = (viewport.h - camera.y) / zoom;
+  let anchor: Layout['nodes'][number] | null = null;
+  for (const node of before.nodes) {
+    if (node.kind === 'history' || node.frame.y >= bottom || maxY(node.frame) <= top) continue;
+    const inView = node.frame.y >= top;
+    const best = anchor !== null && anchor.frame.y >= top;
+    if (anchor === null || (inView && (!best || node.frame.y < anchor.frame.y)) || (!inView && !best && node.frame.y > anchor.frame.y)) anchor = node;
+  }
+  const moved = anchor && after.nodes.find((n) => n.id === anchor!.id);
+  return anchor && moved ? { x: 0, y: (anchor.frame.y - moved.frame.y) * zoom } : still;
+}
+
 export function followOffset(frame: Rect, viewport: Size, zoom: number, alignTop: boolean, alignBottom: boolean, follows: boolean, safeLeft = 0): Point {
   return follows ? followCamera(frame, viewport, zoom, centredX(viewport, zoom, safeLeft)) : cameraOffset(frame, viewport, zoom, alignTop, alignBottom, safeLeft);
 }

@@ -477,6 +477,30 @@ describe('uploadAttachments', () => {
     expect(log.at(-1)).toEqual({ call: 'cancel', uploadId: 'u1' });
   });
 
+  it('does not complete a file whose upload was cancelled while its last chunk was on the way', async () => {
+    const { transport, log } = fakeTransport({ chunkSize: 100 });
+    let sent = 0;
+    const outcome = await uploadAttachments({
+      transport: {
+        ...transport,
+        uploadChunk: async (...args) => {
+          const answer = await transport.uploadChunk(...args);
+          sent += 1;
+          return answer;
+        },
+      },
+      readSlice,
+      sessionId: 's1',
+      files: [file('a.bin', 200)],
+      isCancelled: () => sent === 2,
+    });
+
+    expect(outcome.ok === false && outcome.cancelled).toBe(true);
+    expect(log.filter((entry) => entry.call === 'chunk')).toHaveLength(2);
+    expect(log.filter((entry) => entry.call === 'complete')).toHaveLength(0);
+    expect(log.at(-1)).toEqual({ call: 'cancel', uploadId: 'u1' });
+  });
+
   it('reads the bytes the plan asked for, one chunk at a time', async () => {
     const { transport } = fakeTransport({ chunkSize: 64 });
     const reads: Array<{ offset: number; length: number }> = [];

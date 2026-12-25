@@ -52,10 +52,24 @@ fn parts(path: &str) -> Result<Vec<String>, MobileError> {
     }) {
         return Err(not_found());
     }
-    if !query.is_empty() && !(parts.len() == 4 && parts[1] == "sessions" && parts[3] == "entries") {
+    let asked = match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["m1", "sessions", _, "entries"] => true,
+        ["m1", "sessions", _, "mighty"] => flow_view(path).is_some(),
+        _ => false,
+    };
+    if !query.is_empty() && !asked {
         return Err(MobileError::Invalid);
     }
     Ok(parts)
+}
+
+/// MC-538: the presentation a browser asks the flow for (`?view=timeline`); none is the pane's own.
+fn flow_view(path: &str) -> Option<&'static str> {
+    match path.split_once('?')?.1 {
+        "view=timeline" => Some("timeline"),
+        "view=diagram" => Some("diagram"),
+        _ => None,
+    }
 }
 
 fn check_fields(input: &Map<String, Value>, fields: &[&str]) -> Result<(), MobileError> {
@@ -245,7 +259,7 @@ impl WebRouter {
             ("GET", ["m1", "info"]) => {
                 let mut capabilities: Vec<_> = ["bots", "loops", "loopControl"].into_iter().filter(|c| has(c)).collect();
                 if desk.web_flow() {
-                    capabilities.push("flow");
+                    capabilities.extend(["flow", "flowTimeline"]);
                 }
                 return Ok(value_reply(
                     200,
@@ -286,9 +300,10 @@ impl WebRouter {
                 self.router.changed();
                 self.router.observe();
                 let revision = self.router.session_revision(id);
+                let view = flow_view(path);
                 let (desk, id, names) = (desk.clone(), (*id).to_owned(), self.agent_names(&snapshot));
                 let project = move |skip| {
-                    let mut flow = desk.web_mighty(&id, skip)?;
+                    let mut flow = desk.web_mighty(&id, skip, view)?;
                     if let Some(runs) = flow.pointer_mut("/session/graphRuns") {
                         hide_unseen_agents(runs, &names);
                     }

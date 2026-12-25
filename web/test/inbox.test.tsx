@@ -22,13 +22,13 @@ const details = { protocol: 1, revision: 1, session: fixture.state.sessions[0], 
 const cmd = z.object({ actionId: z.uuidv4(), input: z.unknown() })
 afterEach(cleanup)
 
-async function setup(extra: object = {}, respond = true, expired = false) {
+async function setup(extra: object = {}, respond = true, refusal?: Failure) {
   const posts: unknown[] = []
   const opened = await openDesk(
     (host, method, path, body) => {
       if (method === 'POST') {
         posts.push([host.serverId, path, cmd.parse(body).input])
-        if (expired) throw new Failure('gone', 409)
+        if (refusal) throw refusal
         return { ok: true }
       }
       if (path === '/m1/state') return fixture.state
@@ -100,9 +100,26 @@ test('plans allow feedback or individual confirmation, never blanket access', as
   ])
 })
 test('the computer answered first, so reopening the stale card cannot resubmit in place', async () => {
-  const { user, posts } = await setup({}, true, true)
+  const { user, posts } = await setup({}, true, new Failure('gone', 409))
   await user.click(screen.getByText(t('permission.deny')))
   await screen.findByText(w('gone'))
+  await user.click(screen.getByText(t('permission.allowOnce')))
+  expect(posts).toEqual([[mac.serverId, permission, { ...ids, allow: false }]])
+})
+test('cancelling a plan or a question refuses it', async () => {
+  const plan = await setup({ plan: 'A change to review', canAllow: false })
+  await plan.user.click(screen.getByText(t('plan.card.cancel')))
+  expect(plan.posts).toEqual([[mac.serverId, '/m1/sessions/s1/plan', { ...ids, decision: 'cancel' }]])
+  plan.unmount()
+  const question = { question: 'Where?', header: 'Place', multiSelect: false, options: [] }
+  const { user, posts } = await setup({ canAllow: false, questionnaire: { questions: [question] } })
+  await user.click(screen.getByText(t('phone.questionnaire.cancel')))
+  expect(posts).toEqual([[mac.serverId, permission, { ...ids, allow: false }]])
+})
+test.each([new Failure('timeout'), new Failure('denied', 403)])('an answer that may have gone, or was not allowed, cannot be sent again (%s)', async (refusal) => {
+  const { user, posts } = await setup({}, true, refusal)
+  await user.click(screen.getByText(t('permission.deny')))
+  await screen.findByRole('alert')
   await user.click(screen.getByText(t('permission.allowOnce')))
   expect(posts).toEqual([[mac.serverId, permission, { ...ids, allow: false }]])
 })

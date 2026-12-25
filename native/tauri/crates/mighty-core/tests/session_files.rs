@@ -9,8 +9,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use common::temp_dir;
+use mighty_core::graph::MightyGraphRun;
 use mighty_core::locale::Locale;
-use mighty_core::model::{AppSnapshot, LogEntry, RunSession, SessionDigest};
+use mighty_core::model::{AppSnapshot, LogEntry, RunSession, SessionDigest, TodoItem, TodoProgress};
 use mighty_core::store::{self, Store};
 use serde_json::Value;
 
@@ -151,6 +152,8 @@ fn a_damaged_body_is_set_aside_and_only_its_pane_loses_or_restores_its_history()
     let file = folder.join(store::body_file_name(P1));
 
     fs::write(&file, b"{\"version\":1,\0\0").unwrap();
+    let (cold, _) = store::read_cold_body(&dir, P1).expect("the backup is read while the pane is closed");
+    assert_eq!(cold.iter().map(LogEntry::text).collect::<Vec<_>>(), ["first", "second"]);
     let (restored, reread) = loaded(&dir);
     assert_eq!(texts(&reread, P1), ["first", "second"], "P1 came back from its backup");
     assert_eq!(texts(&reread, P2), ["other"], "P2 was not touched");
@@ -169,6 +172,21 @@ fn a_damaged_body_is_set_aside_and_only_its_pane_loses_or_restores_its_history()
     let (empty, reread) = loaded(&dir);
     assert!(texts(&reread, P2).is_empty());
     assert!(empty.load_notice.is_some());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_body_file_that_is_another_panes_is_never_read_as_this_ones() {
+    let dir = temp_dir("split-other-pane");
+    fs::write(dir.join(store::STATE_FILE), one_file()).unwrap();
+    let (mut store, snapshot) = loaded(&dir);
+    store.save(&snapshot).unwrap();
+    // A second save leaves the first body as P1's backup.
+    store.save(&with_log(&snapshot, P1, "a3", "third")).unwrap();
+    let folder = dir.join(store::SESSIONS_DIR);
+    fs::copy(folder.join(store::body_file_name(P2)), folder.join(store::body_file_name(P1))).unwrap();
+    let (_, reread) = loaded(&dir);
+    assert_eq!(texts(&reread, P1), ["first", "second"], "P1 came back from its backup");
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -343,7 +361,20 @@ fn something_added_to_a_pane_whose_body_is_on_disk_is_laid_over_its_file_never_i
 
     let (mut store, snapshot) = lazy(&dir);
     assert!(snapshot.session(P3).unwrap().body_on_disk);
-    let next = with_log(&snapshot, P3, "note", "a note added before the body was read");
+    let mut next = with_log(&snapshot, P3, "note", "a note added before the body was read");
+    let added = next.sessions_mut().iter_mut().find(|s| s.id() == P3).unwrap();
+    let pane = Arc::make_mut(added);
+    pane.graph_runs = Some(vec![MightyGraphRun {
+        id: Some("run-new".into()),
+        input: Some("added too".into()),
+        status: Some("completed".into()),
+        root_entries: Some(vec![]),
+        result_entries: Some(vec![]),
+        agents: Some(vec![]),
+        ..MightyGraphRun::default()
+    }]);
+    let step = TodoItem { content: Some("a step".into()), status: Some("pending".into()), active_form: None, id: None };
+    pane.todo_progress = Some(TodoProgress { items: Some(vec![step]), run_id: None });
     store.save(&next).unwrap();
     let file = body(&dir, P3);
     assert_eq!(file["bodyRevision"], 2);
@@ -354,6 +385,8 @@ fn something_added_to_a_pane_whose_body_is_on_disk_is_laid_over_its_file_never_i
     let (_, reread) = loaded(&dir);
     assert_eq!(reread.session(P3).unwrap().logs().len(), 14);
     assert_eq!(reread.session(P3).unwrap().logs().last().unwrap().text(), "a note added before the body was read");
+    assert_eq!(reread.session(P3).unwrap().graph_runs().iter().map(|r| r.id()).collect::<Vec<_>>(), ["run-new"]);
+    assert_eq!(reread.session(P3).unwrap().todo_progress.as_ref().unwrap().items.as_ref().unwrap().len(), 1);
     fs::remove_dir_all(dir).unwrap();
 }
 

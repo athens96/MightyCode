@@ -327,7 +327,7 @@ function Body({ recorded, ...props }: BlockProps & { recorded?: PresentedPlanRec
   const { t } = useServices();
   const { kind, extra, copy, paneId, provider, running, actions, id } = props;
   const content = useRef<HTMLDivElement>(null);
-  // The newest result is as tall as its answer (MC-105: however long; the diagram scrolls): its content is measured as drawn.
+  // A result is as tall as its answer (MC-105: however long; the diagram scrolls. MC-531: also once a later request has one): its content is measured as drawn.
   useLayoutEffect(() => {
     if (!extra.measure || !content.current) return;
     const element = content.current;

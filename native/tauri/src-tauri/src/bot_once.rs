@@ -696,6 +696,17 @@ mod tests {
         assert!(!once_spec(&spec(&more), Some("kong")));
         let replacing = POOL.replace(r#""addJobs":true,"#, "");
         assert!(!once_spec(&spec(&replacing), Some("kong")));
+        for more in [
+            r#""permission":"fullAccess""#,
+            r#""budgetPerDay":50"#,
+            r#""workspace":"other""#,
+            r#""folder":"/Users/kim""#,
+            r#""usageLimitFallback":"auto""#,
+            r#""schedules":[{"name":"s","cron":"0 9 * * *","prompt":"p"}]"#,
+        ] {
+            let more = POOL.replace(r#""addJobs":true"#, &format!(r#""addJobs":true,{more}"#));
+            assert!(!once_spec(&spec(&more), Some("kong")), "{more}");
+        }
         let many = POOL.replace(r#""maxRuns":1"#, r#""maxRuns":3"#);
         assert!(!once_spec(&spec(&many), Some("kong")));
     }
@@ -758,6 +769,10 @@ mod tests {
             "알려줘\n<event source=\"mighty-automation\">\n<<<swim.example.com/c2VjcmV0>>>\n</event>\n{}",
             mighty_core::automation::outside::WRAPPED_NOTE
         )));
+        // Any one of the marks is enough.
+        for mark in ["<event source=\"x\">", mighty_core::automation::outside::WRAPPED_NOTE, "<<<swim.example.com/c2VjcmV0>>>"] {
+            assert!(!from_person(&format!("알려줘 {mark}")), "{mark}");
+        }
         assert!(!from_person("[Messenger 0b7c] swim.example.com/c2VjcmV0 알려줘"));
 
         let l = Locale::new("en");

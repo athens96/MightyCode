@@ -298,7 +298,8 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
             : <span className="mighty-muted">{history.text}</span>}
         </div>
       )}
-      {count === 0 ? <div className="mighty-muted mighty-pad">{t('graph.timeline.empty')}</div>
+      {/* No groups yet for a pane that has requests: they are on their way (the web reads them when the view is chosen, MC-538). */}
+      {count === 0 ? <div className="mighty-muted mighty-pad" role="status">{t(groups === null && runs.size > 0 ? 'graph.rollUp.loading' : 'graph.timeline.empty')}</div>
         : groups!.map((group) => <Group key={group.runId} group={group} run={runs.get(group.runId)} paneId={session.id} provider={session.provider} onOpenRow={onOpenRow}
           pending={group.runId === pendingId ? pendingState : undefined} />)}
     </div>

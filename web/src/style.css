@@ -577,6 +577,8 @@ details[open] > summary {
 }
 .listing {
   overflow: auto;
+  /* MC-535: in a list longer than the window, a row's min-height would be all it gets and its words would run over the next. */
+  grid-auto-rows: max-content;
   align-content: start;
   padding: 1.3rem 1rem;
   gap: 1rem;

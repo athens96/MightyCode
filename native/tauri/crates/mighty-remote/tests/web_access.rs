@@ -110,6 +110,46 @@ async fn browser_tokens_survive_host_restart_but_not_revocation_or_key_rotation(
     assert!(restarted.browsers().is_empty());
 }
 
+/// The token of a browser let in with a code ends 12 hours later, also after a restart.
+#[tokio::test]
+async fn a_browser_token_past_its_end_is_refused() {
+    let temp = Temp::new("web-token-end");
+    let path = temp.path().join("web.json");
+    let store = Access::open(path.clone(), "computer").unwrap();
+    store.set_enabled(true).unwrap();
+    let (lease, token) = pair(&store).await;
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let ends = saved["browsers"][&lease.id]["expires"].as_i64().unwrap();
+    assert!((0..=mighty_remote::web::LEASE_SECONDS).contains(&(ends - chrono::Utc::now().timestamp())));
+    saved["browsers"][&lease.id]["expires"] = json!(chrono::Utc::now().timestamp());
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let restarted = Access::open(path, "computer").unwrap();
+    assert!(matches!(restarted.admit(reconnect(&lease.id, &token)), Err(Refusal::Revoked)));
+    assert!(restarted.browsers().is_empty());
+}
+
+/// The name stands in the question the person answers: it may not be empty, long, on two lines or turn the text around.
+#[test]
+fn a_browser_name_that_could_mislead_the_question_is_refused() {
+    let temp = Temp::new("web-name");
+    let store = Access::open(temp.path().join("web.json"), "computer").unwrap();
+    store.set_enabled(true).unwrap();
+    let long = "x".repeat(65);
+    for (name, good) in
+        [("Web · 사파리", true), (" ", false), (&long, false), ("a\nb", false), ("a\u{202e}b", false), ("a\u{2066}b", false)]
+    {
+        let code = store.issue().unwrap().to_string();
+        let asked = store.admit(Credentials::Pair { code, name: name.into() });
+        assert_eq!(matches!(asked, Ok(Admission::Pending(_))), good, "{name:?}");
+    }
+    // A refused name does not spend the code: the same one still lets a good name ask, and only once.
+    let code = store.issue().unwrap().to_string();
+    let ask = |name: &str| store.admit(Credentials::Pair { code: code.clone(), name: name.into() });
+    assert!(ask("a\nb").is_err());
+    assert!(matches!(ask("Web"), Ok(Admission::Pending(_))));
+    assert!(ask("Web").is_err());
+}
+
 async fn request(router: &WebRouter, method: &str, path: &str, body: Value) -> (u16, Value) {
     let reply = router.request("browser", method, path, body.as_object().unwrap().clone()).await;
     (reply.status, serde_json::from_str(&reply.body).unwrap())
