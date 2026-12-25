@@ -1184,6 +1184,8 @@ mod tests {
         {
             std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("src/escaped.txt")).unwrap();
             assert!(read_bounded_lines(&root, "src/escaped.txt", 1, Some(10)).is_err(), "escaping symlink must be refused");
+            std::os::unix::fs::symlink(root.join(".env"), root.join("src/notes.txt")).unwrap();
+            assert!(read_bounded_lines(&root, "src/notes.txt", 1, Some(10)).is_err(), "a link to a secret file inside must be refused");
         }
 
         assert!(read_bounded_lines(&root, "../outside/secret.txt", 1, Some(10)).is_err(), "traversal must be refused");

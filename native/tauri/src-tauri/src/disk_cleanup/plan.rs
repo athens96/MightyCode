@@ -208,6 +208,9 @@ mod tests {
             "largest first; an open pane's worktree is no candidate"
         );
         assert!(rows[3].pinned);
+        // A pinned one stays even when the page names it (a pin set after the list was shown).
+        let named: HashSet<String> = ["wt:merged-1", "wt:bot-1"].map(String::from).into();
+        assert_eq!(to_remove(&rows, &named).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["wt:merged-1"]);
     }
 
     #[test]

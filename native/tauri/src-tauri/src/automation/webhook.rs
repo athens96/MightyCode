@@ -605,6 +605,28 @@ mod tests {
         assert!(!timely("", 0) && !timely("-5", 0) && !timely("1e3", 1000));
     }
 
+    /// MC-144: past its calls an hour the listener refuses, hands nothing on, and remembers nothing of the refused call.
+    #[tokio::test]
+    async fn the_listener_refuses_calls_past_the_hours_limit() {
+        let router = Arc::new(Strict { delivered: Mutex::default(), refused: Mutex::default(), kept: Mutex::default() });
+        let deliveries = Arc::new(Deliveries::default());
+        for _ in 1..MAX_AN_HOUR {
+            deliveries.take("abc", Instant::now());
+        }
+        let (listener, port) = bind(0).await.unwrap();
+        let task = tokio::spawn(serve(listener, router.clone(), deliveries));
+        let now = chrono::Utc::now().timestamp();
+        let last = at("new", now, b"{}", "d-1");
+        assert_eq!(post(port, "/hooks/abc", &last, b"{}", None).await, 202, "the last of the hour");
+        let over = at("new", now, b"[]", "d-2");
+        assert_eq!(post(port, "/hooks/abc", &over, b"[]", None).await, 429);
+        assert_eq!(router.delivered.lock().unwrap().len(), 1);
+        assert_eq!(*router.refused.lock().unwrap(), vec![Refusal::TooMany]);
+        assert!(!router.kept.lock().unwrap().contains(&"d-2".to_string()), "the sender may send it again later");
+        assert_eq!(post(port, "/hooks/other", &over, b"[]", None).await, 202, "another trigger has its own");
+        task.abort();
+    }
+
     #[tokio::test]
     async fn the_listener_binds_loopback_only() {
         let (listener, port) = bind(0).await.unwrap();

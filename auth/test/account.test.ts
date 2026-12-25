@@ -65,7 +65,7 @@ test('passkeys check user, challenge and origin. Recovery is one-use and replace
   await another.post('register', hostile.register(await another.post('register/options')), 401)
 })
 
-test('refresh rotates, reuse revokes the entire family and another login stays valid', async (t) => {
+test('refresh rotates, a page reloaded at once keeps its session, later reuse revokes the entire family and another login stays valid', async (t) => {
   const { client, db } = await fixture(t)
   const first = client(),
     second = client()
@@ -78,6 +78,12 @@ test('refresh rotates, reuse revokes the entire family and another login stays v
   await first.post('refresh')
   await first.post('profile')
   assert.notEqual(first.cookies.get('__Host-mc-refresh'), previous)
+  // A page reloaded while its answer was on the way sends the same token again (MC-537).
+  first.cookies.set('__Host-mc-refresh', previous)
+  await first.post('refresh')
+  await first.post('profile')
+  assert.notEqual(first.cookies.get('__Host-mc-refresh'), previous)
+  db.exec('UPDATE consumed SET at = at - 60')
   const replay = client()
   replay.cookies.set('__Host-mc-refresh', previous)
   await replay.post('refresh', {}, 401)

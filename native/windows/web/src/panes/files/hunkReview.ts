@@ -85,8 +85,8 @@ export function keepCurrent(before: readonly HunkState[], after: readonly HunkSt
   return firstOpen(after, Math.min(same >= 0 ? same : current, Math.max(after.length - 1, 0)));
 }
 
-/** What a key does in the review (none while typing, or with a modifier held). */
-export function hunkKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey'> & { target: EventTarget | null }): 'next' | 'previous' | HunkAction | null {
+/** What a key does in the review (none while typing, or with a modifier held). A held key only moves: each hunk is taken or put back by its own press. */
+export function hunkKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'repeat'> & { target: EventTarget | null }): 'next' | 'previous' | HunkAction | null {
   if (event.ctrlKey || event.metaKey || event.altKey) return null;
   const target = event.target as { tagName?: string; type?: string; isContentEditable?: boolean } | null;
   const tag = target?.tagName?.toLowerCase();
@@ -95,8 +95,8 @@ export function hunkKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey'
   switch (event.key) {
     case ']': return 'next';
     case '[': return 'previous';
-    case 'a': case 'A': return 'accept';
-    case 'x': case 'X': return 'discard';
+    case 'a': case 'A': return event.repeat ? null : 'accept';
+    case 'x': case 'X': return event.repeat ? null : 'discard';
     default: return null;
   }
 }

@@ -922,6 +922,27 @@ mod tests {
         assert!(old_secret_of("damaged", now).is_none() && old_secret_of(&kept.replace("old", ""), now).is_none());
     }
 
+    /// A deleted or changed trigger's watch is stopped, not only forgotten: left running it would fire beside the new one.
+    #[tokio::test]
+    async fn the_watch_of_a_deleted_or_changed_trigger_is_stopped() {
+        let watch = |shape: &str| {
+            let (held, ended) = tokio::sync::oneshot::channel::<()>();
+            let task = tauri::async_runtime::spawn(async move {
+                std::future::pending::<()>().await;
+                drop(held);
+            });
+            ((shape.to_string(), task), ended)
+        };
+        let ((deleted, deleted_ends), (changed, changed_ends)) = (watch("a"), watch("b"));
+        let mut tasks = HashMap::from([("deleted".to_string(), deleted), ("changed".to_string(), changed)]);
+        retain_active_tasks(&mut tasks, &[("changed", "b2".to_string())]);
+        assert!(tasks.is_empty(), "sync starts the changed one anew");
+        for (name, ends) in [("deleted", deleted_ends), ("changed", changed_ends)] {
+            let ended = tokio::time::timeout(Duration::from_secs(5), ends).await;
+            assert!(matches!(ended, Ok(Err(_))), "the {name} trigger's watch went on");
+        }
+    }
+
     /// MC-178: a folder watcher that exited early (e.g. missing folder at start) is dropped by sync so it restarts.
     #[tokio::test]
     async fn finished_watcher_handle_is_dropped_so_sync_restarts_it() {

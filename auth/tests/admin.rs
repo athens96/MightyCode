@@ -38,6 +38,10 @@ fn operator_is_bound_to_a_verified_subject_even_after_address_reassignment() -> 
     let other = member(&db, "owner@example.test", "second", "active")?;
     assert!(!operator.claim(&db, "owner@example.test", "second")?);
     assert!(!operator.is_admin(&db, &other)?);
+    let list = operator.accounts(&db)?;
+    for row in list["accounts"].as_array().unwrap() {
+        assert_eq!(row["admin"], row["id"] == owner);
+    }
     let restarted = admin(&db);
     assert!(restarted.is_admin(&db, &owner)?);
     assert!(!restarted.is_admin(&db, &other)?);
@@ -92,7 +96,16 @@ fn account_actions_require_confirmation_and_revoke_sessions_and_devices() -> Res
         "INSERT INTO devices VALUES(?,?,'one','key',10,NULL)",
         params![id, random(32)],
     )?;
+    db.db.execute(
+        "INSERT INTO linking(codeHash,attempt,serverId,name,platform,publicKey,secretHash,expires,account)
+         VALUES('code','attempt','id','machine','linux','key','secret',4000000000,?)",
+        [&id],
+    )?;
     action("block")?;
+    let waiting: i64 = db
+        .db
+        .query_row("SELECT COUNT(*) FROM linking", [], |r| r.get(0))?;
+    assert_eq!(waiting, 0, "a computer it approved can no longer link");
     assert!(db.authenticate(&pair.access).is_err());
     assert!(db.start(&id).is_err());
     assert_eq!(operator.overview(&db)?["devices"], 0);

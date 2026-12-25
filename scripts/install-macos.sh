@@ -64,8 +64,8 @@ codesign --verify --deep --strict "$SOURCE"
 
 # Guard: verify that the source bundle resolves its resources before touching
 # the installed app. A broken bundle must never replace a working installation.
-VERIFY_OUT="$(cd /tmp && "$SOURCE/Contents/MacOS/MightyCode" --verify-resources 2>&1)"
-VERIFY_EXIT=$?
+VERIFY_EXIT=0
+VERIFY_OUT="$(cd /tmp && "$SOURCE/Contents/MacOS/MightyCode" --verify-resources 2>&1)" || VERIFY_EXIT=$?
 echo "$VERIFY_OUT"
 if [ "$VERIFY_EXIT" -ne 0 ]; then
   echo "설치 거부: $SOURCE 의 --verify-resources 가 실패했습니다. 빌드를 다시 확인하세요." >&2

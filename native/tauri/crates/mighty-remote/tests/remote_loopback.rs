@@ -158,11 +158,15 @@ async fn a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on() {
     start("codex", "acceptEdits").await.unwrap();
     until(|| started(&fixture).len() == 2, 10_000, "the Codex run").await;
     assert_eq!(started(&fixture)[1].provider, "codex", "with the switch on a Codex run starts");
-    let refused = start("gemini", "acceptEdits").await.unwrap_err();
-    assert!(
-        refused.status() == Some(400)
-            && refused.message() == get_with("remote.host.error.cliMissing", &[("name", mighty_run::providers::name("gemini"))])
-    );
+    // The switch no longer holds Antigravity back; whether its CLI is on this machine decides the rest.
+    if let Err(refused) = start("gemini", "acceptEdits").await {
+        assert!(
+            refused.status() == Some(400)
+                && refused.message() == get_with("remote.host.error.cliMissing", &[("name", mighty_run::providers::name("gemini"))]),
+            "{}",
+            refused.message()
+        );
+    }
     fixture.dispose().await;
 }
 

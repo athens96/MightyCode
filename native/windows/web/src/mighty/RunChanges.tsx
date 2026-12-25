@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { createPortal } from 'react-dom';
 import { useServices } from '../app/context';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
+import { composing } from '../composer/keys';
 import { Icon } from '../icons/Icon';
 import { DiffView } from '../panes/files/DiffView';
 import { diffRows, editorLine, type DiffRow } from '../panes/files/diff';
@@ -88,10 +89,14 @@ export function RunChangesDialog({ paneId, runId, onClose }: RunChangesProps) {
     return () => { live = false; };
   }, [bridge, paneId, runId, selected, revision]);
 
-  /** A hunk answer applied: the file's review as it is now, the request's items with their progress. */
-  const takeHunks = useCallback((answer: HunkAnswer) => {
-    if (answer.review !== undefined) { setReview(answer.review); setChanges(answer.review?.changes ?? null); setPicked(null); }
+  const shown = useRef(selected);
+  shown.current = selected;
+  /** A hunk answer applied: the review of `path` as it is now (unless another file was picked meanwhile), the request's items with their progress. */
+  const takeHunks = useCallback((path: string | null, answer: HunkAnswer) => {
+    const here = path === shown.current;
+    if (here && answer.review !== undefined) { setReview(answer.review); setChanges(answer.review?.changes ?? null); setPicked(null); }
     if (answer.items) take({ root: plan?.root ?? '', items: answer.items });
+    if (!here) return;
     const outcome = answer.outcome;
     if (outcome?.kind === 'refused') setMessage(t(RefusalText[outcome.refusal]));
     else if (outcome?.kind === 'failed') setMessage(t('runChanges.outcome.failed', { error: outcome.error }));
@@ -106,7 +111,7 @@ export function RunChangesDialog({ paneId, runId, onClose }: RunChangesProps) {
     setHunkBusy(true);
     void bridge.call<HunkAnswer | null>('runChangesHunk', {
       paneId, runId, path: selected, action, fingerprints: [state.fingerprint], ...(action === 'discard' ? { hunk } : {}),
-    }).then((answer) => { if (answer) takeHunks(answer); }, () => {}).finally(() => setHunkBusy(false));
+    }).then((answer) => { if (answer) takeHunks(selected, answer); }, () => {}).finally(() => setHunkBusy(false));
   }, [bridge, paneId, runId, selected, review, hunkBusy, takeHunks]);
 
   /** 남은 부분 모두 받기: every hunk not handled yet in every file. */
@@ -115,7 +120,7 @@ export function RunChangesDialog({ paneId, runId, onClose }: RunChangesProps) {
     if (paths.length === 0 || hunkBusy) return;
     setHunkBusy(true);
     void bridge.call<HunkAnswer | null>('runChangesHunk', { paneId, runId, action: 'acceptAll', paths, ...(selected !== null ? { path: selected } : {}) })
-      .then((answer) => { if (answer) takeHunks(answer); }, () => {}).finally(() => setHunkBusy(false));
+      .then((answer) => { if (answer) takeHunks(selected, answer); }, () => {}).finally(() => setHunkBusy(false));
   };
 
   const { current: currentHunk, setCurrent: setCurrentHunk, onKeyDown: hunkKeys } = useHunkReview(selected, review, actOnHunk);
@@ -267,7 +272,7 @@ export function RunChangesDialog({ paneId, runId, onClose }: RunChangesProps) {
                     <div className="run-changes-note-line">
                       <input ref={noteField} className="dialog-field" title={t('tooltip.runChanges.noteInput')} data-testid="run-changes-note-field" value={noteText} placeholder={t('runChanges.notes.placeholder')}
                         onChange={(event) => setNoteText(event.target.value)}
-                        onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addNote(); } }} />
+                        onKeyDown={(event) => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); addNote(); } }} />
                       <button type="button" className="btn" title={t('tooltip.runChanges.noteAdd')} disabled={noteText.trim() === ''} onClick={addNote}>{t('runChanges.notes.add')}</button>
                       <button type="button" className="btn" onClick={() => { setPicked(null); setNoteText(''); }}>{t('runChanges.confirm.cancel')}</button>
                     </div>

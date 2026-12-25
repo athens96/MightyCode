@@ -203,6 +203,13 @@ describe('host secret storage', () => {
     expect(await readHostSecrets(store, 'mac')).toEqual({ pairingKey: 'k1' });
   });
 
+  it('keeps the pairing key when the token cannot be stored, so the phone can still get in', async () => {
+    const { store, values } = memoryStore({ [`${PAIRING_KEY_PREFIX}host-a`]: 'k1' });
+    store.setItemAsync = () => Promise.reject(new Error('keychain locked'));
+    await expect(adoptDeviceToken(store, 'host-a', 't1')).rejects.toThrow('keychain locked');
+    expect(values.get(`${PAIRING_KEY_PREFIX}host-a`)).toBe('k1');
+  });
+
   it('drops the pairing key the moment a token is stored', async () => {
     const { store, values } = memoryStore({ [`${PAIRING_KEY_PREFIX}mac`]: 'k1' });
     await writeHostSecrets(store, 'mac', { pairingKey: 'k1', deviceToken: 't1' });

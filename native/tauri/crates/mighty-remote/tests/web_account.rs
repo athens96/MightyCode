@@ -271,6 +271,7 @@ async fn browser_must_prove_its_own_key_account_expiry_and_target_for_every_conn
         ("device", json!(B64.encode([2; 32]))),
         ("serverId", json!("other")),
         ("iat", json!(1)),
+        ("iat", json!(chrono::Utc::now().timestamp() + 3600)),
         ("exp", json!(1)),
         ("v", json!(2)),
     ] {
@@ -312,4 +313,51 @@ async fn browser_must_prove_its_own_key_account_expiry_and_target_for_every_conn
     h.server.respond(401, json!({}));
     assert_eq!(h.client.sync().await, Err(Refusal::Revoked));
     assert!(h.client.linked().is_none());
+}
+
+/// A browser holds its certificate for hours: switching the web off, or disconnecting that browser, ends the one it has.
+#[tokio::test]
+async fn a_certificate_from_before_a_disconnect_or_the_switch_is_not_used_again() {
+    let h = Host::new();
+    h.link().await;
+    let yes: Approve = Arc::new(|_| Box::pin(async { true }));
+    let (input, device) = h.browser(2, 7, "one");
+    let (other, _) = h.browser(3, 9, "other");
+    h.access.approve(h.pending(&input), &yes).await.unwrap();
+    h.access.approve(h.pending(&other), &yes).await.unwrap();
+    let refused = |input: &Value| matches!(h.access.certificate(input, "nonce", "client"), Err(Refusal::Revoked));
+    h.access.revoke(&device).unwrap();
+    assert!(refused(&input), "disconnected");
+    assert!(!refused(&other), "the other browser stays");
+    h.access.set_enabled(false).unwrap();
+    h.access.set_enabled(true).unwrap();
+    assert!(refused(&other), "the web was switched off since");
+    // One made after both is asked about again.
+    let mut later = h.claims();
+    later["iat"] = json!(later["iat"].as_i64().unwrap() + 30);
+    h.pending(&h.credential(later, 1, 2));
+}
+
+/// A browser whose reading was taken away is refused at the door, not let in to an empty page.
+#[tokio::test]
+async fn a_browser_that_may_not_read_is_refused() {
+    let h = Host::new();
+    h.link().await;
+    let (input, device) = h.browser(2, 7, "one");
+    let yes: Approve = Arc::new(|_| Box::pin(async { true }));
+    h.access.approve(h.pending(&input), &yes).await.unwrap();
+    h.access.set_scope(Some(&device), mighty_remote::web::Scope::default()).unwrap();
+    assert!(matches!(h.access.certificate(&input, "nonce", "client"), Err(Refusal::Revoked)));
+}
+
+#[tokio::test]
+async fn no_more_than_32_browsers_are_let_in() {
+    let h = Host::new();
+    h.link().await;
+    h.access.set_auto_allow(true).unwrap();
+    for n in 2..34 {
+        h.access.let_in(h.pending(&h.browser(n, n, "one").0)).unwrap();
+    }
+    assert_eq!(h.access.let_in(h.pending(&h.browser(34, 34, "one more").0)).err(), Some(Refusal::Busy));
+    assert_eq!(h.access.browsers().len(), 32);
 }

@@ -142,11 +142,18 @@ async fn a_real_daemon_keeps_a_run_through_a_detach_and_hands_it_back_exactly_on
     drop(events);
     drop(app);
     // Meanwhile the run prints with nobody attached; the daemon keeps it.
-    tokio::time::sleep(Duration::from_millis(900)).await;
-
     // A later app: the run is still there, and is taken up exactly where the first app stopped.
     let later = connect(&profile).await;
-    let listed = later.list().await.unwrap();
+    let printed = stopped_at + "meanwhile 라마\n".len() as u64;
+    let deadline = Instant::now() + WAIT;
+    let listed = loop {
+        let listed = later.list().await.unwrap();
+        if listed.iter().any(|p| p.proc == proc && p.end >= printed) {
+            break listed;
+        }
+        assert!(Instant::now() < deadline, "the run did not print while nobody was attached");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let info = listed.iter().find(|p| p.proc == proc).expect("the kept run is listed");
     assert!(info.running);
     assert_eq!(info.key.as_deref(), Some("run:pane-e2e"));

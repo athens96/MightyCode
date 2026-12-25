@@ -821,6 +821,25 @@ mod tests {
         assert_ne!(d1, d4, "digest moves when loop state changes");
     }
 
+    /// Another computer's workspace open here is that computer's: its loops are not sent as this one's, even to a phone that sees all.
+    #[test]
+    fn a_loop_of_a_remote_workspace_is_not_sent_as_this_computers() {
+        let mut snap = snapshot_with_workspaces();
+        snap.workspaces_mut()[1].remote = Some(mighty_core::model::RemoteWorkspaceReference {
+            connection_id: Some("c1".into()),
+            workspace_id: Some("far".into()),
+            host_name: Some("studio-pc".into()),
+            version: 2,
+            mirror: false,
+        });
+        let records = vec![record("l1", "p1", "ws-1", LoopState::Paused), record("l2", "p2", "ws-2", LoopState::Paused)];
+        for allowed in [None, Some(["ws-1".to_string(), "ws-2".to_string()])] {
+            let sent = payload(true, &records, &snap, allowed.as_ref().map(|ids| ids.as_slice()), |_| None);
+            let ids: Vec<_> = sent["loops"].as_array().unwrap().iter().map(|l| l["id"].clone()).collect();
+            assert_eq!(ids, ["l1"], "{allowed:?}");
+        }
+    }
+
     /// MC-274: the phone gets why a loop stopped (the criterion, its command, what it said) but none of the output tails.
     #[test]
     fn the_phone_gets_the_stop_detail_without_its_output() {

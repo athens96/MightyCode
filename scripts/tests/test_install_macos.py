@@ -187,6 +187,64 @@ if [ -f "$FIXTURE_GATE" ]; then printf '%s\n' "$binary --server"; fi''',
                         pass
                     waiter.wait(timeout=5)
 
+    def test_a_build_that_fails_its_signature_or_resource_check_never_replaces_the_app(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory(prefix="mighty-install-refuse-test-") as temporary:
+            folder = Path(temporary)
+            bins = folder / "bin"
+            bins.mkdir()
+            launched = folder / "launched"
+            destination = folder / "Applications/MightyCode.app"
+            binary = destination / "Contents/MacOS/MightyCode"
+            binary.parent.mkdir(parents=True)
+            binary.write_text("old")
+            source = folder / "release/MightyCode.app"
+            source_binary = source / "Contents/MacOS/MightyCode"
+            source_binary.parent.mkdir(parents=True)
+            # The build's own binary answers --verify-resources here.
+            source_binary.write_text('#!/bin/bash\n[ "$1" = --verify-resources ] && echo "what is missing" && exit "$FIXTURE_RESOURCES"\n')
+            source_binary.chmod(0o700)
+            for name, body in {
+                "ps": "exit 0",
+                "codesign": 'case "$*" in *"/release/"*) exit "$FIXTURE_SIGNATURE";; esac',
+                "open": 'printf "opened\\n" >> "$FIXTURE_LAUNCHED"',
+                "lsregister": "exit 0",
+            }.items():
+                script = bins / name
+                script.write_text("#!/bin/bash\n" + body + "\n")
+                script.chmod(0o700)
+            fixture_script = (root / "scripts/install-macos.sh").read_text().replace(
+                "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+                str(bins / "lsregister"),
+            ).replace("/tmp/MightyCode-app-backup-", str(folder / "backup-"))
+            installer = folder / "install.sh"
+            installer.write_text(fixture_script)
+            environment = os.environ.copy()
+            environment.pop("MIGHTY_INSTALL_UNDER_LOCK", None)
+            environment.update(PATH=str(bins) + ":/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR=str(folder),
+                               MIGHTY_INSTALL_PATH=str(destination), MIGHTY_DATA_DIR=str(folder / "data"),
+                               FIXTURE_LAUNCHED=str(launched))
+
+            def install(signature, resources):
+                return subprocess.run(["/bin/bash", str(installer), str(source)],
+                                      env=dict(environment, FIXTURE_SIGNATURE=signature, FIXTURE_RESOURCES=resources),
+                                      capture_output=True, text=True, timeout=15)
+
+            for signature, resources in (("1", "0"), ("0", "3")):
+                with self.subTest(signature=signature, resources=resources):
+                    refused = install(signature, resources)
+                    self.assertNotEqual(refused.returncode, 0)
+                    if resources != "0":
+                        self.assertIn("what is missing", refused.stdout)
+                        self.assertIn("설치 거부", refused.stderr)
+                    self.assertEqual(binary.read_text(), "old")
+                    self.assertEqual(list(folder.glob("backup-*")), [])
+                    self.assertFalse(launched.exists())
+            passed = install("0", "0")
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            self.assertEqual(binary.read_text(), source_binary.read_text())
+            self.assertEqual(launched.read_text().splitlines(), ["opened"])
+
     def test_waits_for_the_apps_update_helper_and_drops_staged_updates(self):
         root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory(prefix="mighty-install-helper-test-") as temporary:
