@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { accountCases, deskCases, runCases } from './browser-cases.mjs'
-import { label, origin, sizes, start } from './browser-harness.mjs'
+import { label, live, origin, sizes, start, storedWhen } from './browser-harness.mjs'
 
 const args = process.argv.slice(2)
 const option = (name) => {
@@ -75,6 +75,7 @@ async function journey({ engine, version, command, machines, problems, sockets, 
   // 02 Each computer keeps its own conversation and unsent text.
   const select = async (index) => {
     await page.locator('.hosts select').selectOption(machines[index].invitation.serverId)
+    await live(page)
     await page.getByTestId('sidebar-pane').first().waitFor()
   }
   const talk = async (index, expected) => {
@@ -116,18 +117,25 @@ async function journey({ engine, version, command, machines, problems, sockets, 
   await talk(1, work)
   const links = opened.length
   for (const socket of sockets) socket.close()
+  // The conversation stays while there is no link (MC-546).
+  await page.getByTestId('away').waitFor()
+  assert.ok(await page.locator('.transcript').getByText(work).first().isVisible())
   await press('reconnect')
+  await live(page)
   await page.locator('.transcript').getByText(work).first().waitFor()
   assert.equal(opened.length, links + 1)
   await page.reload()
   await said(label('account'))
   await talk(1, work)
 
-  // The computer turns the web off: the page says so and keeps nothing on screen.
+  // The computer turns the web off: the page says so and keeps nothing on screen, nor in the browser of that computer (MC-546).
+  const both = await storedWhen(page, ({ kinds }) => kinds.filter((kind) => kind === 'pane').length === 2)
+  assert.equal(both.keys, 1)
   await command('off')
   await said(label('revoked'))
   await everySize('revoked', page)
   assert.equal(await page.getByText(work).count(), 0)
+  await storedWhen(page, ({ kinds }) => kinds.filter((kind) => kind === 'pane').length === 1)
   assert.deepEqual(await command('counts'), [
     { actions: 0, answers: 0, marker: false },
     { actions: 1, answers: 1, marker: true },
@@ -136,6 +144,7 @@ async function journey({ engine, version, command, machines, problems, sockets, 
   await press('signOut')
   await page.getByRole('button', { name: label('login'), exact: true }).waitFor()
   assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0)
+  await storedWhen(page, ({ keys, entries, bodies }) => keys + entries + bodies === 0)
   await context.close()
 
   // The first page in the other languages, whose words are longer.

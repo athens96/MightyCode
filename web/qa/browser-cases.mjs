@@ -2,7 +2,7 @@
 // has (`fixture`, native/tauri/crates/mighty-remote/examples/web_qa/fixture.rs), uses the page as a person would, and checks both what the
 // page shows and what the computer was asked. A case leaves nothing the next one relies on.
 import assert from 'node:assert/strict'
-import { hostClient, label, origin } from './browser-harness.mjs'
+import { hostClient, label, live, origin, stored, storedWhen } from './browser-harness.mjs'
 
 const at = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString()
 const entry = (id, kind, text, minutes = -5) => ({ id, kind, text, timestamp: at(minutes) })
@@ -134,6 +134,7 @@ async function desk(world, shown) {
       await page.setViewportSize({ width: 1280, height: 800 })
       await page.goto(origin)
       await page.locator('.hosts select').selectOption(mac)
+      await live(page)
       await page.getByTestId('sidebar').waitFor()
     },
     /** What the browser asked of the computer since the last look: `{actions, answered, bots, loops}`. */
@@ -232,13 +233,77 @@ export const deskCases = {
     await d.context.setOffline(true)
     try {
       await d.button('reconnect').waitFor()
-      await d.every('offline')
+      // What was open stays, and nothing can be sent (MC-546).
+      await d.said('First answer', d.page.locator('.transcript'))
+      await d.disabled(d.id('composer-primary'))
+      await d.every('offline', true)
     } finally {
       await d.context.setOffline(false)
     }
-    await d.id('composer-input').waitFor()
+    await live(d.page)
     assert.equal(await d.id('composer-input').inputValue(), 'Half a thought')
+    assert.ok(await d.id('composer-primary').isEnabled())
     assert.deepEqual((await d.asked()).actions, [])
+  },
+  async 'stored: a slow computer opens with its last screens, and its answer takes their place under what is being typed'(d) {
+    const began = Date.now()
+    await d.has()
+    await d.openPane('one')
+    await d.said('First answer', d.page.locator('.transcript'))
+    // This visit's, not an earlier case's.
+    await storedWhen(d.page, ({ panesAt }) => panesAt >= began)
+    d.wire.hold()
+    try {
+      await d.fixture({ ...quiet, sessions: [pane('one', 'Login fixed', { logs: [entry('one-new', 'assistant', 'Later answer', -1)] })] })
+      await d.page.reload()
+      await d.page.locator('.hosts select').selectOption(d.mac)
+      await d.openPane('one')
+      await d.said('First answer', d.page.locator('.transcript'))
+      await d.said(label('web.client.lastData', { time: '' }).split('·')[0].trim(), d.id('away'))
+      await d.id('composer-input').fill('Typed meanwhile')
+      await d.disabled(d.id('composer-primary'))
+      await d.page.keyboard.press('Enter')
+      await d.every('stored', true)
+      assert.deepEqual((await stored(d.page, ['Login fix', 'First answer', 'Atlas'])).readable, [])
+      await d.id('composer-input').focus()
+    } finally {
+      d.wire.release()
+    }
+    await live(d.page)
+    await d.said('Later answer', d.page.locator('.transcript'))
+    await d.said('Login fixed', d.id('sidebar'))
+    await d.none(d.page.locator('.transcript').getByText('First answer'))
+    assert.equal(await d.focus(), 'composer-input')
+    assert.equal(await d.id('composer-input').inputValue(), 'Typed meanwhile')
+    assert.ok(await d.id('composer-primary').isEnabled())
+    assert.deepEqual((await d.asked()).actions, [])
+  },
+  async 'stored: a computer out of reach shows its last screens with the reason, and Reconnect goes on from there'(d) {
+    const began = Date.now()
+    await d.has({ sessions: [pane('one', 'Login fix'), pane('two', 'Never opened')] })
+    await d.openPane('one')
+    await d.said('First answer', d.page.locator('.transcript'))
+    // This visit's, not an earlier case's.
+    await storedWhen(d.page, ({ panesAt }) => panesAt >= began)
+    d.wire.down = true
+    try {
+      await d.page.reload()
+      await d.page.locator('.hosts select').selectOption(d.mac)
+      await d.button('reconnect', d.id('away')).waitFor()
+      await d.openPane('one')
+      await d.said('First answer', d.page.locator('.transcript'))
+      await d.disabled(d.id('composer-primary'))
+      await d.openPane('two')
+      await d.said(label('web.client.notStored'))
+      assert.equal(await d.id('composer-primary').count(), 0)
+      await d.every('unreachable')
+    } finally {
+      d.wire.down = false
+    }
+    await d.press('reconnect', d.id('away'))
+    await live(d.page)
+    await d.said('First answer', d.page.locator('.transcript'))
+    await d.id('composer-input').waitFor()
   },
   async 'conversation: stopping asks first, and Cancel stops nothing'(d) {
     await d.has({ sessions: [pane('one', 'Login fix', { status: 'running' })], running: ['one'] })
@@ -878,6 +943,35 @@ export const accountCases = {
     await a.button('login').waitFor()
     assert.ok(world.auth.db.prepare('SELECT revoked FROM devices WHERE account=?').get(a.account).revoked)
     await a.context.close()
+  },
+  async 'account: signing out leaves nothing of a computer in the browser, not from another tab either'(world, shown) {
+    const a = await person(world, shown)
+    const { code, fingerprint } = await world.command('begin-pc')
+    await a.code(code)
+    await a.press('inspect')
+    await a.said(fingerprint)
+    await a.press('confirmLink')
+    await a.says('linked')
+    assert.equal((await world.command('poll-pc')).linked, true)
+    await live(a.page)
+    // Another tab has the computer open too, with what it would still write.
+    const other = await a.context.newPage()
+    await other.goto(origin)
+    await other.locator('.hosts select').selectOption(world.machines[1].invitation.serverId)
+    await live(other)
+    const { keys, entries, bodies } = await storedWhen(a.page, (now) => now.entries >= 2)
+    assert.deepEqual([keys, bodies], [1, entries])
+    await a.press('disconnect')
+    await a.press('signOut')
+    await a.button('login').waitFor()
+    await hands(other).button('login').waitFor()
+    assert.equal(await other.getByTestId('sidebar').count(), 0)
+    const none = (now) => now.keys + now.entries + now.bodies === 0
+    await storedWhen(a.page, none)
+    await other.close()
+    await storedWhen(a.page, none)
+    await a.context.close()
+    await unlinkPc(world)
   },
   async 'account: signing out in one tab signs the other out'(world, shown) {
     const a = await person(world, shown)

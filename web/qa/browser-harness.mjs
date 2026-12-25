@@ -38,6 +38,38 @@ const headers = Object.fromEntries(
 assert.match(headers['content-security-policy'], /script-src 'self'/)
 assert.ok(!JSON.stringify(headers).includes('{{'))
 
+/** The computer's own answer is on screen, not what the browser had of it (MC-546). */
+export const live = (page) => page.locator('.frame:not(.away)').waitFor()
+
+/** What the browser stored of computers: how many keys, records and contents, when its newest conversation came, and which `words` can be read in it. */
+export const stored = (page, words = []) =>
+  page.evaluate(async (words) => {
+    if (!(await indexedDB.databases()).some(({ name }) => name === 'mighty-web-cache')) return { keys: 0, entries: 0, bodies: 0, kinds: [], panesAt: 0, readable: [] }
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('mighty-web-cache')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const names = ['keys', 'entries', 'bodies']
+    const tx = db.transaction(names)
+    const [keys, entries, bodies] = await Promise.all(
+      names.map((name) => new Promise((done) => (tx.objectStore(name).getAll().onsuccess = ({ target }) => done(target.result)))),
+    )
+    db.close()
+    const text = JSON.stringify(entries) + bodies.map(({ data }) => new TextDecoder().decode(data)).join()
+    const { length } = keys
+    return { keys: length, entries: entries.length, bodies: bodies.length, kinds: entries.map(({ kind }) => kind), panesAt: Math.max(0, ...entries.map(({ kind, at }) => (kind === 'pane' ? at : 0))), readable: words.filter((word) => text.includes(word)) }
+  }, words)
+
+/** Waits until `check` is true of what is stored. */
+export async function storedWhen(page, check) {
+  for (const end = Date.now() + 15_000; ; await page.waitForTimeout(100)) {
+    const now = await stored(page)
+    if (check(now)) return now
+    assert.ok(Date.now() < end, 'Stored: ' + JSON.stringify(now))
+  }
+}
+
 /** What a person would see broken: the page scrolls sideways, or a control is cut off or pushed out of the window. */
 function layoutProblems() {
   const problems = []
@@ -112,11 +144,26 @@ export async function start(engine, { shots, admin } = {}) {
   /** The last calls to the account server, told with a case that fails. */
   const calls = []
   const sockets = new Set()
-  /** `deaf`: what the computers say no longer arrives, as when a line drops while a request is on its way. */
-  const wire = { deaf: false }
+  /**
+   * `deaf`: what the computers say no longer arrives, as when a line drops while a request is on its way. `down`: no computer can be
+   * reached. `hold`: what they say waits until `release`, as with a slow one (MC-546).
+   */
+  const wire = {
+    deaf: false,
+    down: false,
+    held: undefined,
+    hold: () => (wire.held = []),
+    release() {
+      const held = wire.held ?? []
+      wire.held = undefined
+      for (const say of held) say()
+    },
+  }
   const opened = []
   const shot = (tab, name) => shots && tab.screenshot({ path: join(shots, `${engine}-${name}.png`) })
   async function stop() {
+    // A call still on its way when a tab closes is nobody's: unhandled, it would end the run before a failure is told.
+    for (const context of browser?.contexts() ?? []) await context.unrouteAll({ behavior: 'ignoreErrors' })
     await browser?.close()
     await auth.close()
     await close()
@@ -179,11 +226,13 @@ export async function start(engine, { shots, admin } = {}) {
           problems.push('socket to ' + url.origin + url.pathname)
           return void socket.close()
         }
+        if (wire.down) return void socket.close()
         const peer = new WebSocket(machine.url + url.pathname + url.search)
         peer.binaryType = 'arraybuffer'
         const waiting = []
         peer.onopen = () => waiting.splice(0).forEach((data) => peer.send(data))
-        peer.onmessage = ({ data }) => wire.deaf || socket.send(typeof data === 'string' ? data : Buffer.from(data))
+        const say = (data) => wire.deaf || socket.send(typeof data === 'string' ? data : Buffer.from(data))
+        peer.onmessage = ({ data }) => (wire.held ? wire.held.push(() => say(data)) : say(data))
         peer.onclose = ({ code, reason }) => {
           sockets.delete(peer)
           void socket.close({ code: code === 1000 || code >= 3000 ? code : 1000, reason }).catch(() => {})
