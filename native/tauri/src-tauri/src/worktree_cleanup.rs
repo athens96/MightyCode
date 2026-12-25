@@ -297,6 +297,11 @@ fn message(locale: &Locale, found: &[Leftover]) -> String {
     )
 }
 
+/// `folder` as git takes it: Windows' canonical paths begin with `\\?\`, which git refuses. A share's (`\\?\UNC\`) stays as it is.
+fn for_git(folder: &str) -> &str {
+    folder.strip_prefix(r"\\?\").filter(|plain| !plain.starts_with(r"UNC\")).unwrap_or(folder)
+}
+
 /// Removes the leftovers: a listed worktree by `git worktree remove --force --force` from its repository, a folder no repository lists
 /// (directly under the root, not a link) with what is in it, a branch by `git branch -D`; then each repository's worktree list pruned.
 /// What could not be removed, in words.
@@ -314,7 +319,7 @@ pub(crate) async fn remove(git: &Git, root: &str, found: &[Leftover]) -> Vec<Str
             let listed = leftover.repo.is_some();
             if listed {
                 let repo = leftover.repo.as_deref().unwrap_or_default();
-                let removed = run(git, &["worktree", "remove", "--force", "--force", folder], repo, GIT_TIMEOUT).await;
+                let removed = run(git, &["worktree", "remove", "--force", "--force", for_git(folder)], repo, GIT_TIMEOUT).await;
                 if removed.as_ref().is_none_or(|r| r.exit_code != 0) && path.exists() {
                     git_err = Some(match &removed {
                         Some(r) => format!("{} ({})", leftover.id, mighty_delegation::git::message(r)),
@@ -456,6 +461,13 @@ mod tests {
         assert_eq!((leftover.unmerged, leftover.uncommitted), (true, false));
     }
 
+    #[test]
+    fn git_gets_windows_paths_without_the_verbatim_prefix() {
+        assert_eq!(for_git(r"\\?\C:\w\aaaaaaaa-1111"), r"C:\w\aaaaaaaa-1111");
+        assert_eq!(for_git(r"\\?\UNC\server\share\a"), r"\\?\UNC\server\share\a");
+        assert_eq!(for_git("/w/aaaaaaaa-1111"), "/w/aaaaaaaa-1111");
+    }
+
     /// Removing takes the worktree, its files and its branch; a folder outside the worktree root and every other branch stay.
     #[tokio::test(flavor = "multi_thread")]
     async fn removing_leftovers_stays_inside_the_worktree_root() {
@@ -472,9 +484,10 @@ mod tests {
             &["init", "-q", "-b", "main"][..],
             &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one"],
             &["branch", "mighty/cccccccc-3333"],
-            &["worktree", "add", "-q", "-b", "mighty/aaaaaaaa-1111", &text(&listed), "main"],
+            &["worktree", "add", "-q", "-b", "mighty/aaaaaaaa-1111", for_git(&text(&listed)), "main"],
         ] {
-            assert_eq!(run(&git, args, &text(&repo), GIT_TIMEOUT).await.unwrap().exit_code, 0);
+            let done = run(&git, args, &text(&repo), GIT_TIMEOUT).await.unwrap();
+            assert_eq!(done.exit_code, 0, "{args:?}: {}", mighty_delegation::git::message(&done));
         }
         std::fs::write(listed.join("draft.txt"), "x").unwrap();
         std::fs::write(outside.join("mine.txt"), "x").unwrap();
