@@ -33,6 +33,11 @@ fn stamp(n: usize) -> String {
     format!("2026-12-19T{:02}:{:02}:{:02}Z", (n / 3600) % 24, (n / 60) % 60, n % 60)
 }
 
+/// The same words as three-byte letters: as many bytes as `words(n)` or a little fewer, in a third of the characters.
+fn wide_words(n: usize) -> String {
+    "가나다라 마바사아".repeat(n)
+}
+
 /// A block of text, or every third one a tool call with its output (as the measured panes' blocks are).
 fn block(id: String, n: usize, text_words: usize, done: bool) -> LogEntry {
     let tool = n % 3 == 1;
@@ -58,8 +63,20 @@ fn block(id: String, n: usize, text_words: usize, done: bool) -> LogEntry {
     }
 }
 
+/// An entry of the log before the request: a short one, as only the entries' number counts (the 400-entry cap).
 fn log(n: usize) -> LogEntry {
-    block(format!("e{n:05}"), n, 110, true)
+    block(format!("e{n:05}"), n, 2, true)
+}
+
+/// A block of an older run, its bytes in wide letters: every save cleans the runs letter by letter, which in a debug build was most
+/// of these checks' time, while the diagram budget counts bytes.
+fn older_block(id: String, n: usize) -> LogEntry {
+    let mut entry = block(id, n, 0, true);
+    entry.text = Some(format!("block {n}: {}", wide_words(27)));
+    if let Some(activity) = &mut entry.activity {
+        activity.output = Some(wide_words(75));
+    }
+    entry
 }
 
 fn step(run: usize, n: usize, status: &str) -> FlowStep {
@@ -102,12 +119,16 @@ fn agent(run: usize, a: usize, entries: usize, status: &str) -> MightyGraphAgent
 /// An older, finished request: about 180 KB of JSON (the measured pane's 16 were about 2.9 MB).
 fn older_run(index: usize) -> MightyGraphRun {
     let blocks = 100;
+    let older_agent = |a: usize| MightyGraphAgent {
+        entries: Some((0..30).map(|n| older_block(format!("run{index:03}-a{a}-{n:04}"), n)).collect()),
+        ..agent(index, a, 0, "completed")
+    };
     MightyGraphRun {
         id: Some(format!("run{index:03}")),
         input: Some(format!("Request {index}: make the journal append only. {}", words(30))),
         status: Some("completed".into()),
-        root_entries: Some((0..blocks).map(|n| block(format!("run{index:03}-b{n:04}"), n, 25, true)).collect()),
-        agents: Some((0..2).map(|a| agent(index, a, 30, "completed")).collect()),
+        root_entries: Some((0..blocks).map(|n| older_block(format!("run{index:03}-b{n:04}"), n)).collect()),
+        agents: Some((0..2).map(older_agent).collect()),
         result_entries: Some(vec![]),
         final_output: Some(format!("Done: the journal is append only. {}", words(250))),
         usage: Some(GraphTokenUsage { input_tokens: 90_000, output_tokens: 12_000, cache_read_tokens: 0, cache_creation_tokens: 0 }),

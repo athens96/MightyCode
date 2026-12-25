@@ -447,6 +447,22 @@ mod git {
         assert_eq!(pw::merged_head(&git, &pane, merged).await, Some(commit.clone()), "its commits are all in main");
         // Undo puts main back and keeps the pane's commits.
         let recorded = PaneWorktree { merged_commit: Some(commit.clone()), pre_merge_commit: Some(pre_merge.clone()), ..pane.clone() };
+        // Not over a change nobody committed, and with nothing half done while another git holds main.
+        std::fs::write(repo.join("file-0.txt"), "mine\n").unwrap();
+        assert!(
+            pw::undo_merge(&place.machine(), &recorded, &locale).await == UndoOutcome::Refused("trackedChanges")
+                && std::fs::read_to_string(repo.join("file-0.txt")).unwrap() == "mine\n",
+            "a change in the workspace folder refuses the undo and stays"
+        );
+        place.fixture_git(&["checkout", "-q", "--", "file-0.txt"]).await;
+        let (held, merged_state) = (repo.join(".git/refs/heads/main.lock"), place.snapshot(&[]).await);
+        std::fs::write(&held, "").unwrap();
+        assert_eq!(
+            pw::undo_merge(&place.machine(), &recorded, &locale).await,
+            UndoOutcome::Failed(locale.get("delegation.card.error.parentMovedDuringUndo"))
+        );
+        assert_eq!(place.snapshot(&[]).await, merged_state, "the files the undo put back are the merge's again");
+        std::fs::remove_file(&held).unwrap();
         assert!(
             pw::undo_merge(&place.machine(), &recorded, &locale).await == UndoOutcome::Undone
                 && place.fixture_git(&["rev-parse", "HEAD"]).await == before
@@ -492,10 +508,8 @@ mod git {
         // Tracked changes in the workspace folder refuse; so does another branch checked out.
         std::fs::write(repo.join("file-0.txt"), "dirty\n").unwrap();
         assert!(
-            matches!(
-                pw::merge(&place.machine(), &pane, &locale).await,
-                MergeOutcome::Refused(refusal::TRACKED_CHANGES | refusal::MERGE_CONFLICT)
-            ),
+            pw::merge(&place.machine(), &pane, &locale).await == MergeOutcome::Refused(refusal::TRACKED_CHANGES)
+                && std::fs::read_to_string(repo.join("file-0.txt")).unwrap() == "dirty\n",
             "a dirty workspace folder refuses"
         );
         place.fixture_git(&["checkout", "-q", "--", "file-0.txt"]).await;
@@ -712,6 +726,15 @@ mod git {
             pw::CarryOutcome::Nothing,
             "nothing to carry from a clean checkout"
         );
+        // A file the fork already has under a new file's name is its own.
+        let own = std::path::Path::new(&clean).join("new/added.txt");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "the fork's own\n").unwrap();
+        assert_eq!(
+            pw::carry_changes(crate::support::place::panes(&maker).machine.as_ref(), source.worktree_path(), &clean).await,
+            pw::CarryOutcome::Carried { tracked: true, copied: vec![] }
+        );
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "the fork's own\n");
     }
 
     /// MC-28: a fork made at another commit than the changes were made on refuses them, says why and leaves the fork as it was made.

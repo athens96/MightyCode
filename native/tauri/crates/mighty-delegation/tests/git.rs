@@ -444,6 +444,11 @@ mod checks {
         tool_refuses(&place, &watched, &child, &head, &place.repo(), DelegationReasonCode::TrackedChanges, "a staged change in the child")
             .await;
         place.git_in(&child.worktree_path, &["reset", "-q", "--hard"]).await;
+        // The child on a branch of its own making, at the very same commit.
+        place.git_in(&child.worktree_path, &["checkout", "-q", "-b", "elsewhere"]).await;
+        tool_refuses(&place, &watched, &child, &head, &place.repo(), DelegationReasonCode::HeadMoved, "the child on another branch").await;
+        place.git_in(&child.worktree_path, &["checkout", "-q", "mighty/c1"]).await;
+        place.git_in(&child.worktree_path, &["branch", "-q", "-d", "elsewhere"]).await;
         // An untracked file and REPORT.md in the child do not count; a tracked change in the parent does.
         std::fs::write(combine(&child.worktree_path, "untracked.txt"), "note\n").unwrap();
         std::fs::write(combine(&place.repo(), "file-0.txt"), "parent edit\n").unwrap();
@@ -726,6 +731,20 @@ mod checks {
                 && place.fixture_git(&["rev-parse", "HEAD"]).await == record.merged_commit,
             "nothing to undo for another child's record or a child that ran again"
         );
+        // Another git holds the parent branch as the undo reaches it: the files it put back, and the child's branch it made again, go
+        // back to how they were.
+        let child_ref = format!("refs/heads/{}", merged_child.branch);
+        place.fixture_git(&["update-ref", "-d", &child_ref]).await;
+        let held = Path::new(&place.repo()).join(".git").join("refs").join("heads").join("main.lock");
+        std::fs::write(&held, "").unwrap();
+        let before = place.snapshot(&[]).await;
+        assert_eq!(
+            merge::undo(&git, &record, &merged_child.view(), &place.repo(), idle, &locale).await,
+            ChildUndoOutcome::Failed(locale.get("delegation.card.error.parentMovedDuringUndo"))
+        );
+        assert_eq!(place.snapshot(&[]).await, before, "an undo that cannot finish changes nothing");
+        std::fs::remove_file(&held).unwrap();
+        place.fixture_git(&["update-ref", &child_ref, &record.child_head]).await;
         assert!(
             merge::undo(&git, &record, &merged_child.view(), &place.repo(), Some(DelegationPaneActivity::Finished), &locale).await
                 == ChildUndoOutcome::Undone { record: record.clone(), restored_branch: false }
@@ -964,6 +983,15 @@ mod checks {
                 "the other folder and the root are as they were"
             );
             remove_folder(Path::new(&combine(&place.root(), "kept")));
+            // A record naming a branch that is not the child's own: that branch is never deleted.
+            place.fixture_git(&["branch", "-q", "precious", "main"]).await;
+            let precious = PlaceChild { branch: "precious".into(), ..failed("f6") };
+            assert_eq!(
+                discard(&precious, &place.repo(), &place.root()).await,
+                ChildDiscardOutcome::Failed(locale.get("delegation.card.error.branchMisplaced"))
+            );
+            place.fixture_git(&["rev-parse", "--verify", "refs/heads/precious"]).await;
+            place.fixture_git(&["branch", "-q", "-D", "precious"]).await;
             // The child's place written another way is still its place.
             std::fs::create_dir_all(maker.worktree_path("f7")).unwrap();
             // (In another case and with `/` only where paths ignore case: Windows.)

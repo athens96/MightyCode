@@ -173,6 +173,21 @@ fn a_damaged_body_is_set_aside_and_only_its_pane_loses_or_restores_its_history()
 }
 
 #[test]
+fn a_body_file_that_is_another_panes_is_never_read_as_this_ones() {
+    let dir = temp_dir("split-other-pane");
+    fs::write(dir.join(store::STATE_FILE), one_file()).unwrap();
+    let (mut store, snapshot) = loaded(&dir);
+    store.save(&snapshot).unwrap();
+    // A second save leaves the first body as P1's backup.
+    store.save(&with_log(&snapshot, P1, "a3", "third")).unwrap();
+    let folder = dir.join(store::SESSIONS_DIR);
+    fs::copy(folder.join(store::body_file_name(P2)), folder.join(store::body_file_name(P1))).unwrap();
+    let (_, reread) = loaded(&dir);
+    assert_eq!(texts(&reread, P1), ["first", "second"], "P1 came back from its backup");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_index_an_older_app_wrote_is_merged_with_the_bodies_it_did_not_know() {
     let dir = temp_dir("split-downgrade");
     fs::write(dir.join(store::STATE_FILE), one_file()).unwrap();

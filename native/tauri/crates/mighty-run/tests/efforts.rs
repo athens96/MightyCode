@@ -41,6 +41,33 @@ fn effort(level: &str) -> RunSettings {
     RunSettings { effort: level.into(), ..RunSettings::default() }
 }
 
+/// What a Codex run may write follows its permission mode: read-only unless the mode writes, and a folder beside the workspace only
+/// where the workspace itself may be written. A mode Codex does not have is refused.
+#[test]
+fn a_codex_runs_sandbox_is_its_permission_modes() {
+    let request = |mode: &str| {
+        let mut request = StartRunRequest::new("s", "w", "claude", "hi")
+            .with_provider("codex")
+            .with_settings(RunSettings { permission_mode: mode.into(), ..RunSettings::default() });
+        request.delegation_worktree_root = Some("/worktrees".into());
+        request
+    };
+    assert!(providers::arguments(&request("plan"), "", None).is_err());
+    for (mode, sandbox, approval) in [
+        ("manual", "read-only", "never"),
+        ("acceptEdits", "workspace-write", "never"),
+        ("onRequest", "workspace-write", "on-request"),
+        ("fullAccess", "danger-full-access", "never"),
+    ] {
+        let args = providers::arguments(&request(mode), "", None).unwrap();
+        let has = |setting: &str| args.iter().any(|a| a == setting);
+        assert!(has(&format!("sandbox_mode=\"{sandbox}\"")) && has(&format!("approval_policy=\"{approval}\"")), "{mode}: {args:?}");
+        assert!(has("sandbox_workspace_write.network_access=false"), "{mode}: {args:?}");
+        let writable = args.iter().any(|a| a.starts_with("sandbox_workspace_write.writable_roots="));
+        assert_eq!(writable, sandbox == "workspace-write", "{mode}: {args:?}");
+    }
+}
+
 #[test]
 fn haiku55_takes_the_levels_claude_code_names_and_haiku45_none() {
     let catalog = claude_catalog();

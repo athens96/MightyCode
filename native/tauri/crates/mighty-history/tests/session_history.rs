@@ -316,6 +316,22 @@ fn session_history_a_message_answer_with_no_room_never_becomes_a_section_of_the_
     );
 }
 
+/// A saved resume id is no path: one that climbs out of the sessions folder finds no record, though a file is there to be found.
+#[test]
+fn session_history_a_resume_id_that_is_a_path_finds_no_record() {
+    let fixture = Fixture::new("escape");
+    let id = "0b9e2c1a-1111-4222-8333-444455556666";
+    let record = fixture.claude_record(id, &claude_conversation(&fixture.workspace_text(), 1), None, None);
+    let outside = record.parent().unwrap().parent().unwrap().join("outside.jsonl");
+    std::fs::copy(&record, &outside).unwrap();
+    let locate = |id: &str| history::locate("claude", id, &fixture.workspace_text(), &Default::default(), &fixture.home());
+    assert_eq!(locate(id), Some(record));
+    let absolute = outside.with_extension("");
+    for path in ["../outside", "", ".", absolute.to_str().unwrap()] {
+        assert_eq!(locate(path), None, "{path}");
+    }
+}
+
 /// SessionHistoryVerification.cs:251 `ScrollingUpLoadsTheTenRequestsAboveTheRetainedOneFromAClaudeRecord`.
 #[test]
 fn session_history_scrolling_up_loads_the_ten_requests_above_the_retained_one_from_a_claude_record() {
