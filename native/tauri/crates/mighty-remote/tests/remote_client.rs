@@ -1340,6 +1340,8 @@ async fn a_route_outside_the_tunnel_ends_the_connection_and_a_stale_run_never_fa
     })
     .await;
     assert!(says_why(), "and the pane says why");
+    // The lost run asks for the route once more before its host stop. Back in the tunnel too soon, that stop would be sent.
+    tokio::time::timeout(Duration::from_secs(10), c.client.follows_ended()).await.unwrap();
     // A start: nothing is posted.
     tunnel.store(true, Ordering::SeqCst);
     c.client.refresh(&id).await.unwrap();
