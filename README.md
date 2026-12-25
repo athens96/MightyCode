@@ -152,6 +152,7 @@ bash scripts/install-macos.sh release/tauri-macos/MightyCode.app
 cd native/tauri && cargo test -p mighty-core
 ```
 
+- 정식판(Developer ID 서명)과 로컬 빌드를 번갈아 쓰는 Mac에서는 로컬 빌드도 같은 Developer ID로 서명합니다(`MIGHTY_CODESIGN_IDENTITY="Developer ID Application: …"`). macOS는 화면 기록·손쉬운 사용 같은 권한을 서명 주체에 묶어 두므로, 서명이 다르면 이미 준 권한도 거절됩니다.
 - `/Applications`에 설치하거나 갱신할 때는 `bash scripts/install-macos.sh`를 씁니다. 실행 중인 앱이 끝나기를 기다렸다가 백업 후 교체하고 다시 엽니다. 실행 중인 앱의 파일을 직접 덮어쓰면 macOS 입력기 연결이 끊겨 한글이 자모로 풀립니다.
 - 앱 안 브라우저는 없습니다(0.5에서 뺌): 웹 페이지는 기본 브라우저에서 열리고, 빌드에 브라우저 엔진을 넣지 않습니다.
 - 개발 빌드·명령줄 옵션·크레이트 구조는 [native/tauri/README.md](native/tauri/README.md)에 있습니다.

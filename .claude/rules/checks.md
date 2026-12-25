@@ -55,5 +55,7 @@ Add only your own entries. Do not reorder or reformat the others.
 
 ## After the last merge (macOS)
 
-Build the app with `scripts/build-tauri-macos.sh`. Stage it with `scripts/install-macos.sh`, which installs it when the running app quits.
+Build the app with `scripts/build-tauri-macos.sh`, signed like the releases: set `MIGHTY_CODESIGN_IDENTITY` to the
+"Developer ID Application: ..." name that `security find-identity -v -p codesigning` lists. With another identity macOS refuses the
+permissions the person already gave to the release (screen recording, accessibility, folders; MC-547). Stage it with `scripts/install-macos.sh`, which installs it when the running app quits.
 Never start a second copy of the app, and do not run GUI smoke tests.

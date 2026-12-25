@@ -4,10 +4,13 @@
 # (Korean composition falls apart into jamo) and can leave Keychain and other
 # services confused until the app restarts.
 #
-# Builds are signed with the stable "Mighty Claude Dev" self-signed identity
-# (run scripts/setup-codesign.sh once to create it). Using a stable identity
-# keeps TCC grants and Keychain "Always Allow" valid across installs. The first
-# install after migrating from ad-hoc signing resets those grants once.
+# macOS ties TCC grants (screen recording, accessibility, folders) and Keychain
+# "Always Allow" to the signing identity. Releases carry a Developer ID, so on a
+# Mac that also runs them, sign local builds with that same Developer ID
+# (MIGHTY_CODESIGN_IDENTITY="Developer ID Application: ..."): with any other
+# identity every grant is refused until it is given again, and again after the
+# next release (MC-547). A Mac without it uses the self-signed "Mighty Claude Dev"
+# (run scripts/setup-codesign.sh once to create it).
 # Every copy of the bundle registers with LaunchServices under the same bundle
 # id, so after the swap this script unregisters the other copies and
 # re-registers the installed one, keeps the backup under a name that is not an
