@@ -1522,10 +1522,6 @@ def step_pr_watch(a):
 # The commands are .claude/rules/checks.md's and the workflows' own; what cannot run here (app builds, smokes, Windows-only
 # code, the perf scenario, npm/cargo audits) is listed in docs/release.md.
 
-# The tests that hold a wall-clock bound, skipped in CI and in .claude/rules/checks.md.
-RUST_TEST_SKIPS = ["install_on_quit_waits_for_the_app_but_not_for_its_headless_children",
-                   "a_wake_calls_back_until_the_subscription_ends",
-                   "a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on"]
 # native-tauri.yml's last step: the tests leave the frozen style files as checked out.
 FROZEN_STYLE_PATHS = ["styles", "native/tauri/crates/mighty-styles/bundled", "mobile/src/lib/styles.ts", "docs/mighty-styles.md"]
 # What each path-gated package's checks read beside its own folder (mobile's tests read the contracts' fixtures, the push steps
@@ -1770,11 +1766,11 @@ def preflight_checks(a, changed, log_dir):
     if a.skip_tests:
         checks.append({"name": "Rust 테스트", "ci": rust_ci, "skip": "--skip-tests"})
     else:
-        skips = [arg for name in RUST_TEST_SKIPS for arg in ("--skip", name)]
         checks += [
-            # MC-317: as CI runs them, nextest side by side and then the doctests nextest does not run.
+            # MC-317: as CI runs them, nextest side by side and then the doctests nextest does not run. All of them: the three CI
+            # skips (they fail under a hosted runner's load) run here before a release (MC-539).
             {"name": "Rust 테스트", "ci": rust_ci, "env": env,
-             "cmds": [(["cargo", "nextest", "run", "--workspace", "--no-fail-fast", "--"] + skips, rust),
+             "cmds": [(["cargo", "nextest", "run", "--workspace", "--no-fail-fast"], rust),
                       (["cargo", "test", "--workspace", "--doc"], rust)],
              "hint": "cargo-nextest가 없으면 `brew install cargo-nextest` 또는 `cargo install cargo-nextest --locked`로 설치하세요"},
             {"name": "고정 스타일 파일이 그대로", "ci": "native-tauri.yml tauri", "fn": frozen_styles_unchanged},

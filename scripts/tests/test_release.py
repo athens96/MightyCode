@@ -1777,7 +1777,7 @@ class PreflightTests(unittest.TestCase):
                          "cargo fmt --all --check", "cargo clippy --workspace --all-targets -- -D warnings"]:
             self.assertIn(expected, commands)
         test = next(c for c in commands if c.startswith("cargo nextest"))
-        self.assertEqual(test, "cargo nextest run --workspace --no-fail-fast -- " + " ".join(f"--skip {n}" for n in release.RUST_TEST_SKIPS))
+        self.assertEqual(test, "cargo nextest run --workspace --no-fail-fast")  # the three CI skips run here (MC-539)
         self.assertIn("cargo test --workspace --doc", commands)  # MC-317: nextest runs no doctests
         self.assertIn("unittest scripts/tests/test_release.py scripts/test_delegation_record.py", " ".join(commands))
         self.assertFalse(any(c.startswith("npm ci") for c in commands))  # node_modules are there

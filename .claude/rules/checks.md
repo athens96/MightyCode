@@ -6,10 +6,7 @@ briefs use this file. Run each check from the repository root, or from the workt
 ```bash
 (cd native/tauri && cargo fmt --all --check \
   && cargo clippy --workspace --all-targets -- -D warnings \
-  && cargo nextest run --workspace --no-fail-fast -- \
-       --skip install_on_quit_waits_for_the_app_but_not_for_its_headless_children \
-       --skip a_wake_calls_back_until_the_subscription_ends \
-       --skip a_windows_host_refuses_codex_and_antigravity_until_the_switch_is_on \
+  && cargo nextest run --workspace --no-fail-fast \
   && cargo test --workspace --doc)
 (cd native/windows/web && npx tsc --noEmit && npx vitest run)
 (cd mobile && npx tsc --noEmit && npx jest)          # only when mobile/ changed
@@ -29,10 +26,10 @@ node scripts/check-design-tokens.js --check
 node scripts/help/build.mjs --check
 ```
 
-- The three skipped tests depend on the machine, not on the change.
+- CI skips three tests that failed under a hosted runner's load (`--skip` in the `native-*.yml` workflows). They run here (MC-539).
 - `cargo nextest` runs the test binaries side by side, as CI does (MC-317; about a minute on the Mac where `cargo test` took 20).
   Install it once with `brew install cargo-nextest` or `cargo install cargo-nextest --locked`. It runs no doctests, so
-  `cargo test --workspace --doc` follows it. `cargo test --workspace` with the same skips still runs every test, one binary at a time.
+  `cargo test --workspace --doc` follows it. `cargo test --workspace` still runs every test, one binary at a time.
 - CI runs `cargo fmt --check`. A format failure blocks the release.
 - The web client (`web/`) builds from `locales/`, `native/windows/web/src/` (its packages too: the flow view, MC-503), `native/contracts/fixtures/`
   and `mobile/src/api/`, so run the web line when any of them changed too (MC-498; CI: `web.yml`). Both need Node 24.15+ (24.x) or 26+;
