@@ -120,7 +120,12 @@ export function RunChangesDialog({ paneId, runId, onClose }: RunChangesProps) {
     if (paths.length === 0 || hunkBusy) return;
     setHunkBusy(true);
     void bridge.call<HunkAnswer | null>('runChangesHunk', { paneId, runId, action: 'acceptAll', paths, ...(selected !== null ? { path: selected } : {}) })
-      .then((answer) => { if (answer) takeHunks(selected, answer); }, () => {}).finally(() => setHunkBusy(false));
+      .then((answer) => {
+        if (!answer) return;
+        takeHunks(selected, answer);
+        // The answer holds the review of the file picked at the press; another one on screen now was taken too.
+        if (shown.current !== selected) setRevision((now) => now + 1);
+      }, () => {}).finally(() => setHunkBusy(false));
   };
 
   const { current: currentHunk, setCurrent: setCurrentHunk, onKeyDown: hunkKeys } = useHunkReview(selected, review, actOnHunk);

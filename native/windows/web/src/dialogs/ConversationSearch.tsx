@@ -3,6 +3,7 @@
 // a hit, Enter continues it in a new pane (the sheet's answer `{resume: id}`), and a hit can be saved as Markdown.
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useServices } from '../app/context';
+import { composing } from '../composer/keys';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { Icon } from '../icons/Icon';
 import { Pending } from '../pending/Pending';
@@ -91,7 +92,7 @@ export function ConversationSearch({ id, dialog, answer }: { id: number; dialog:
     void bridge.call('conversationExport', { id: hit.id }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
   };
   const key = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (composing(event)) return;
     if (event.key === 'Enter') { event.preventDefault(); resume(hits[selected]); return; }
     const next = moveSelection(selected, event.key, hits.length);
     if (next !== null) { event.preventDefault(); setSelected(next); }

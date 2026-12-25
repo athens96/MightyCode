@@ -6,7 +6,7 @@ import { useAsk, useDeskServices, useSend } from './DeskScreen'
 import { t, w } from './i18n'
 import { loop, type Loop, type LoopRead } from './loopData'
 import { Failure, label, pathId } from './protocol'
-import { barred, type Screen } from './ui'
+import { barred, useNow, type Screen } from './ui'
 
 const verbs = { loopPause: 'pause', loopResume: 'resume', loopStop: 'stop', loopAddNote: 'note' } as const
 const isVerb = (method: string): method is keyof typeof verbs => Object.hasOwn(verbs, method)
@@ -31,6 +31,7 @@ export type Steer = { screen: Screen; store: Store; loops: readonly Loop[]; allo
 export function useSteering({ screen, store, loops, allowed, locked, told }: Steer & { told: boolean }) {
   const { desk, view, go } = screen
   const task = useSend(told)
+  const now = useNow(view)
   const offers: Offers = {
     has: (method, id) =>
       // A loop that ended goes on only from the computer.
@@ -71,7 +72,7 @@ export function useSteering({ screen, store, loops, allowed, locked, told }: Ste
     await task.send(async () => {
       const verb = verbs[method]
       const input = verb === 'note' ? { text: String(text ?? '').trim() } : {}
-      const reply = loop.parse(await desk.command(view, '/m1/loops/' + pathId(id) + '/' + verb, input))
+      const reply = loop.parse(await desk.command(now(), '/m1/loops/' + pathId(id) + '/' + verb, input))
       if (reply.id !== id) throw new Failure('protocol')
       return 'received'
     })

@@ -2,8 +2,8 @@
 import { useState } from 'react'
 import { original, result, type BotApproval, type Report } from './botData'
 import { date, t, w, type Word } from './i18n'
-import { Failure, label, pathId } from './protocol'
-import { Loading, Text, literal, useRead, useTask, type Screen } from './ui'
+import { label, pathId } from './protocol'
+import { Loading, Text, literal, useAnswered, useRead, useTask, type Screen } from './ui'
 
 const outcomes = { failed: 'error', report: 'report', needs: 'needs', ok: 'reportOk' } as const
 // MC-515: a run's state and an original run's status in words; a state this page does not know shows none.
@@ -99,7 +99,8 @@ export function BotDecision({
 }) {
   const { desk, view } = screen
   const task = useTask()
-  const [sent, mark] = useState(false)
+  const answered = useAnswered(view)
+  const sent = answered.has(pending.id)
   const off = disabled || !view.info.access.respond
   function answer(action: 'approve' | 'skip') {
     if (sent || off || (paused && action === 'approve')) return
@@ -110,10 +111,10 @@ export function BotDecision({
             paneId: pending.paneId,
           }),
         )
-        mark(true)
+        answered.sent(pending.id)
         return 'applied'
       } catch (error) {
-        if (error instanceof Failure && ['gone', 'unknown', 'denied'].includes(error.reason)) mark(true)
+        answered.failed(pending.id, error)
         throw error
       }
     })

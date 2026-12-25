@@ -178,6 +178,30 @@ export function useTask() {
   return { busy, run, notice, live: () => mounted.current, clear: () => setMessage(undefined) }
 }
 
+/** The view as it is when asked, for work that waited on a person: a confirmation may stay open over a reconnect (MC-548). */
+export function useNow(view: Screen['view']) {
+  const now = useRef(view)
+  useLayoutEffect(() => {
+    now.current = view
+  })
+  return useCallback(() => now.current, [])
+}
+
+/** Which requests were answered here. One whose send failed is locked for that link only: if a new link still lists it as waiting,
+ *  the computer never got the answer (MC-548). */
+export function useAnswered({ epoch }: Screen['view']) {
+  const [answered, set] = useState<ReadonlyMap<string, number | 'sent'>>(new Map())
+  const mark = (id: string, how: number | 'sent') => set((before) => new Map(before).set(id, how))
+  return {
+    has: (id: string) => ['sent', epoch].includes(answered.get(id) ?? ''),
+    sent: (id: string) => mark(id, 'sent'),
+    /** Marks a refused or unconfirmed answer; other failures may be tried again at once. */
+    failed: (id: string, error: unknown) => {
+      if (error instanceof Failure && ['gone', 'unknown', 'denied', 'revoked'].includes(error.reason)) mark(id, epoch)
+    },
+  }
+}
+
 // A form's text and its unconfirmed request, kept on the desk for this computer and command path.
 // After a lost reply the form stays locked until the receipt is accepted (the text is cleared),
 // rejected or dismissed (the text stays). Resending would get a new action ID that no lookup can match.

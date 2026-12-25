@@ -12,7 +12,7 @@ vi.mock('../panes/files/DiffView', () => ({ DiffView: () => null }));
 
 const host = document.createElement('div');
 const call = vi.fn<(method: string, args?: Record<string, unknown>) => Promise<unknown>>();
-const items = ['a.ts', 'b.ts'].map((path) => ({ path, action: 'restore', restored: 1, removed: 0 }));
+const items = ['a.ts', 'b.ts'].map((path) => ({ path, action: 'restore', restored: 1, removed: 0, hunks: 1, handled: 0 }));
 let root: ReturnType<typeof createRoot>;
 
 const find = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
@@ -71,4 +71,26 @@ it('keeps a late answer about one file out of the file picked meanwhile', async 
   expect(document.body.textContent).not.toContain('hunks.refusal.conflict');
   await key('x');
   expect(call.mock.calls.at(-1)).toEqual(['runChangesHunk', { paneId: 'p', runId: 'r', path: 'b.ts', action: 'discard', fingerprints: ['of b.ts'], hunk }]);
+});
+
+it('taking all that is left also shows the file picked meanwhile as taken (MC-548)', async () => {
+  const hunk = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ op: '+', text: 'a' }] };
+  const changes = { base: 'main', added: 1, removed: 0, truncated: false, unchanged: false, hunks: [hunk] };
+  let taken = false;
+  const review = (p: string) => ({ changes, hunks: [{ fingerprint: 'of ' + p, ...(taken ? { decision: 'accepted' } : {}) }], handled: taken ? 1 : 0, total: 1 });
+  let done = () => {};
+  call.mockImplementation((method, args) => {
+    if (method === 'runChangesHunks') return Promise.resolve(review(String(args!.path)));
+    if (method === 'runChangesHunk' && args!.action === 'acceptAll') return new Promise((resolve) => { done = () => { taken = true; resolve({ review: review(String(args!.path)), items: items.map((x) => ({ ...x, handled: 1, reviewed: true })) }); }; });
+    return Promise.resolve(null);
+  });
+  const row = (path: string) => find('run-changes-row-' + path);
+  const pick = (path: string) => act(async () => { (row(path).querySelector<HTMLElement>('button') ?? row(path)).click(); });
+  await pick('b.ts'); await pick('a.ts');
+  await press('run-changes-accept-rest');
+  await pick('b.ts');
+  await act(async () => done());
+  const before = call.mock.calls.length;
+  await act(async () => { row('b.ts').dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true })); });
+  expect(call.mock.calls.length).toBe(before);
 });

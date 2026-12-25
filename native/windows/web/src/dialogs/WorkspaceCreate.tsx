@@ -4,6 +4,7 @@
 // sends, and createCheck, makeFolder, repoName, gitProbe and gitCreate, which answer in WorkspaceCreate.cs's words.
 import { useEffect, useId, useRef, useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
+import { composing } from '../composer/keys';
 import { Icon } from '../icons/Icon';
 import { MiddlePath } from '../shell/parts';
 import type { CreateLabels, DialogRequest } from '../shell/types';
@@ -100,7 +101,7 @@ export function NewFolder({ id, dialog, answer }: { id: number; dialog: Extract<
         <label className="create-label" htmlFor={fieldId}>{labels.name}</label>
         <input ref={nameField} id={fieldId} className="dialog-field" data-autofocus placeholder={labels.name} value={name} data-testid="workspace-new-folder-name"
           onChange={(event) => setName(event.target.value)}
-          onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void create(); } }} />
+          onKeyDown={(event) => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); void create(); } }} />
         <span className="create-label">{labels.location}</span>
         <LocationRow labels={labels} location={location} onPick={setLocation} />
         <span />
@@ -209,7 +210,7 @@ export function GitCreate({ id, dialog, answer }: { id: number; dialog: Extract<
         <label className="create-label" htmlFor={urlId}>{labels.url}</label>
         <input id={urlId} className="dialog-field" data-autofocus placeholder={labels.urlPlaceholder} value={url} spellCheck={false} autoComplete="off" data-testid="workspace-git-url"
           onChange={(event) => setUrl(event.target.value)}
-          onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void create(); } }} />
+          onKeyDown={(event) => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); void create(); } }} />
         <span />
         <div className="create-probe">
           {probe.state === 'checking' && <span className="quiet" data-testid="workspace-git-probe"><Pending busy showsLabel={false} /> {labels.checking}</span>}
@@ -224,7 +225,7 @@ export function GitCreate({ id, dialog, answer }: { id: number; dialog: Extract<
         <label className="create-label" htmlFor={nameId}>{labels.name}</label>
         <input id={nameId} className="dialog-field" placeholder={labels.name} value={name} data-testid="workspace-git-name"
           onChange={(event) => { setName(event.target.value); setEdited(true); }}
-          onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void create(); } }} />
+          onKeyDown={(event) => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); void create(); } }} />
       </fieldset>
       <PathPreview labels={labels} name={name} check={last} />
       {problem && <div className="sheet-caption tone-text-err" data-testid="workspace-create-problem">{problem}</div>}

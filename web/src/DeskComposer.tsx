@@ -15,7 +15,7 @@ import { DeskBox, useAsk, useDeskServices, useDeskStore, useSend } from './DeskS
 import { w } from './i18n'
 import { Failure, label } from './protocol'
 import { stopped, submitted, type Detail } from './sessions'
-import { barred, bytes, useDraft, type Screen } from './ui'
+import { barred, bytes, useDraft, useNow, type Screen } from './ui'
 
 /** What a request carries at most (the computer refuses more). */
 const maximum = 32768
@@ -30,6 +30,7 @@ export function DeskComposer({ screen, data, path, shown }: Props) {
   const { session, settings } = data
   const draft = useDraft(screen, path + '/submit')
   const task = useSend(false)
+  const now = useNow(view)
   const box = useRef<HTMLDivElement>(null)
   const { text } = draft
   const large = bytes(text) > maximum
@@ -122,7 +123,7 @@ export function DeskComposer({ screen, data, path, shown }: Props) {
   async function stop() {
     if (!(await ask({ title: w('stopHelp'), danger: true, method: 'stop', id: session.id }))) return
     await task.send(async () => {
-      if (!stopped.parse(await desk.command(view, path + '/stop', {})).stopped) throw new Failure('gone')
+      if (!stopped.parse(await desk.command(now(), path + '/stop', {})).stopped) throw new Failure('gone')
       return 'taskStopped'
     })
   }

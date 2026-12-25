@@ -448,3 +448,87 @@ test('a goal being written for a new loop outlives a lost link', async () => {
   await waitFor(() => expect(draft.disabled).toBe(false))
   expect(goal.value).toBe('Make it pass')
 })
+
+// ---- what a person was answering as the link went (MC-548) ----
+/** Two links: a command on the first one never gets its answer, the second one takes it. */
+function twice(state: unknown, more: Replies) {
+  const lost = Promise.withResolvers<never>()
+  lost.promise.catch(() => {})
+  const posts: string[] = []
+  const { connect, made } = links((path, method) => {
+    if (method !== 'POST') return computer(state, more)(path)
+    posts.push(made.length + ' ' + path)
+    return made.length === 1 ? lost.promise : { ok: true, ...(more['POST ' + path] as object) }
+  })
+  const again = async () => {
+    await act(async () => {
+      made[0]!.events.closed(new Failure('offline'))
+      lost.reject(new Failure('offline'))
+    })
+    await act(async () => window.dispatchEvent(new Event('online')))
+    await act(async () => made[1]!.open())
+  }
+  return { desk: new Desk(connect, store().shelf), made, posts, again }
+}
+
+test('a request whose answer the computer never got can be answered on the next link, and only there', async () => {
+  const perm = { id: 'p', runId: 'r', toolName: 'Bash', title: 'Run a command', summary: 'rm notes.txt', fields: [], canAllow: true }
+  const asking = { ...fixture.state, sessions: [{ ...first!, pendingPermissions: 1, pendingQuestions: 0 }] }
+  const { desk, made, posts, again } = twice(asking, { '/m1/sessions/s1': detail('words', { session: asking.sessions[0], permissions: [perm] }) })
+  desk.routes.set(mac.serverId, { section: 'inbox', sessionId: 's1' })
+  const user = show(desk)
+  act(() => void desk.select(mac))
+  await act(async () => made[0]!.open())
+  const allow = await screen.findByText<HTMLButtonElement>(t('permission.allowOnce'))
+  await waitFor(() => expect(allow.disabled).toBe(false))
+  await user.click(allow)
+  expect(allow.disabled).toBe(true)
+  await again()
+  await waitFor(() => expect(allow.disabled).toBe(false))
+  await user.click(allow)
+  expect(posts).toEqual(['1 /m1/sessions/s1/permission', '2 /m1/sessions/s1/permission'])
+  // Taken: it stays locked while the list still shows it.
+  await waitFor(() => expect(screen.getByText(w('sentAnswer'))).toBeTruthy())
+  expect(allow.disabled).toBe(true)
+})
+
+test('a bot’s run the computer never heard about can be approved on the next link', async () => {
+  const approval = { id: 'a1', handle: 'dev', paneId: 's1', rule: 'Issues', type: 'issue', subject: '#1', what: 'Start a run', at: '2026-12-16T06:00:00Z' }
+  const { desk, made, posts, again } = twice(fixture.state, { '/m1/bots': { ...quietBots, approvals: [approval] } })
+  desk.routes.set(mac.serverId, { section: 'inbox', approvalId: 'a1' })
+  const user = show(desk)
+  act(() => void desk.select(mac))
+  await act(async () => made[0]!.open())
+  const approve = await waitFor(() => screen.getAllByText<HTMLButtonElement>(w('approveRun')).find((item) => item.closest('article'))!)
+  await waitFor(() => expect(approve.disabled).toBe(false))
+  await user.click(approve)
+  await again()
+  await waitFor(() => expect(approve.disabled).toBe(false))
+  await user.click(approve)
+  expect(posts).toEqual(['1 /m1/bot-approvals/a1/approve', '2 /m1/bot-approvals/a1/approve'])
+})
+
+test('a confirmation left open over a reconnect acts on the link there is', async () => {
+  const running = {
+    ...{ id: 'loop', workspaceId: 'w1', goal: 'g', criteria: [], limits: { maxIterations: 5, maxMinutes: 5, maxCostUsd: 1 } },
+    ...{ paneId: 's1', title: 'Sync', state: 'running', phase: 'verify', costUsd: 0.3, iterations: [], startedAt: '2026-12-16T06:00:00Z' },
+  }
+  const { desk, made, posts, again } = twice(fixture.state, {
+    ...{ '/m1/loops': { enabled: true, loops: [running] }, '/m1/loops/loop/rounds': { rounds: {} } },
+    'POST /m1/loops/loop/stop': { ...running, state: 'stopped' },
+  })
+  desk.routes.set(mac.serverId, { section: 'loops', id: 'loop' })
+  const user = show(desk)
+  act(() => void desk.select(mac))
+  await act(async () => made[0]!.open())
+  const stop = await screen.findByTestId<HTMLButtonElement>('loop-stop', undefined, { timeout: 8000 })
+  await waitFor(() => expect(stop.matches(':disabled')).toBe(false))
+  await user.click(stop)
+  await screen.findByTestId('desk-ask')
+  await again()
+  const yes = screen.getByText<HTMLButtonElement>(w('confirm'))
+  await waitFor(() => expect(yes.disabled).toBe(false))
+  await user.click(yes)
+  await waitFor(() => expect(posts).toEqual(['2 /m1/loops/loop/stop']))
+  expect(screen.queryByText(w('offline'))).toBeNull()
+})

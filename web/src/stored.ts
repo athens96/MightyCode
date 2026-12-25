@@ -115,6 +115,14 @@ export async function forgetAll() {
   await change(({ keys, entries, bodies }) => [keys, entries, bodies].forEach((store) => store.clear()))
 }
 
+/** Sign-out of an account whose records did not open in this page. */
+export async function forgetAccount(account: string) {
+  await change((at) => {
+    at.keys.delete(account)
+    sweep(at, (entry) => entry.account === account)
+  })
+}
+
 export class Records {
   /** Set once the key is gone, from here or by another tab's sign-out. This account's data is then neither read nor written. */
   private gone = false
@@ -188,6 +196,8 @@ export class Records {
     await this.mine((stores) => {
       if (!wanted()) return
       read<Entry[]>(stores.entries.getAll(), (all) => {
+        // Another tab stored a later reply; one from the future is only a clock that was set back.
+        if (all.some((row) => row.id === id && row.at > at && row.at <= Date.now())) return
         const others = all.filter((row) => row.id !== id).sort((a, b) => b.used - a.used)
         const limit = what.kind === 'base' ? Infinity : LIMITS[what.kind]
         let count = 1

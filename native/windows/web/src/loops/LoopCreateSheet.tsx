@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
+import { composing } from '../composer/keys';
 import { VoiceFieldMic } from '../composer/VoiceInput';
 import { insertDictatedText } from '../composer/voiceModel';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
@@ -363,7 +364,7 @@ export function LoopCreateSheet({ paneId, initialWorkspaceId, initialGoal, fromC
               aria-label={t('loop.ui.create.addCommandField')}
               onChange={(event) => { setCustom({ ...custom, command: event.target.value }); setCmdError(null); }}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                if (event.key === 'Enter' && !composing(event)) {
                   event.preventDefault();
                   addCommand();
                 }

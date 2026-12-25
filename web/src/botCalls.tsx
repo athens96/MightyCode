@@ -1,5 +1,5 @@
 // The desktop's calls about a bot, for the sidebar's row menu and the bot home alike.
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { Offers } from '../../native/windows/web/src/app/offers'
 import { setBotClock } from '../../native/windows/web/src/shell/botTime'
 import type { Store } from '../../native/windows/web/src/store/store'
@@ -9,7 +9,7 @@ import { openAddress, visible, type Args } from './deskPage'
 import { useAsk, useDeskServices, useSend } from './DeskScreen'
 import { w } from './i18n'
 import { Failure, label, pathId } from './protocol'
-import type { Screen } from './ui'
+import { useAnswered, useNow, type Screen } from './ui'
 
 /** The bots' times are said by the computer's clock (MC-515). */
 export function useBotClock(zone: string | undefined) {
@@ -30,14 +30,15 @@ export type BotCalls = { screen: Screen; store: Store; data: BotData | undefined
 export function useBotCalls({ screen, store, data, updating }: BotCalls) {
   const { desk, view, go } = screen
   const task = useSend(true)
-  const [decided, decide] = useState<readonly string[]>([])
+  const answered = useAnswered(view)
+  const now = useNow(view)
   const busy = task.busy || updating
   const offers: Offers = {
     has: (method) => offered.includes(method),
     off: (method, id) => {
       if (method === 'botHome') return false
       if (method === 'selectSession') return !view.data.sessions.some((s) => s.id === id)
-      if (method === 'automationApprovalDecide') return busy || !view.info.access.respond || decided.includes(id ?? '')
+      if (method === 'automationApprovalDecide') return busy || !view.info.access.respond || answered.has(id ?? '')
       return busy || !view.info.access.execute
     },
   }
@@ -68,7 +69,7 @@ export function useBotCalls({ screen, store, data, updating }: BotCalls) {
     await task.send(async () => {
       const input = op === 'run' ? { job: job?.name } : job ? { job: job.key } : {}
       const reply = result.parse(
-        await desk.command(view, '/m1/bots/' + pathId(bot.handle) + '/' + op, input, 'execute', {
+        await desk.command(now(), '/m1/bots/' + pathId(bot.handle) + '/' + op, input, 'execute', {
           paneId: bot.id,
           ...(op === 'run' && job ? { jobKey: job.key } : {}),
         }),
@@ -85,10 +86,10 @@ export function useBotCalls({ screen, store, data, updating }: BotCalls) {
     await task.send(async () => {
       try {
         result.parse(await desk.command(view, path, {}, 'respond', { paneId: pending.paneId }))
-        decide((before) => [...before, id])
+        answered.sent(id)
         return 'applied'
       } catch (error) {
-        if (error instanceof Failure && ['gone', 'unknown', 'denied'].includes(error.reason)) decide((before) => [...before, id])
+        answered.failed(id, error)
         throw error
       }
     })

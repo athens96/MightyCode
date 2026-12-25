@@ -2,9 +2,9 @@ import { useId, useState } from 'react'
 import { z } from 'zod'
 import type { QuestionAnswer } from '../../mobile/src/api/types'
 import { date, language, t, w, type Word } from './i18n'
-import { Failure, label, pathId } from './protocol'
+import { label, pathId } from './protocol'
 import type { Permission } from './sessions'
-import { bytes, characters, Text, useTask, type Screen } from './ui'
+import { bytes, characters, Text, useAnswered, useTask, type Screen } from './ui'
 
 const answer = z.object({ ok: z.literal(true) })
 type Questions = NonNullable<Permission['questionnaire']>
@@ -27,9 +27,9 @@ export function Decision({
   disabled: boolean
 }) {
   const { desk, view } = screen
-  const [finished, mark] = useState(false)
+  const answered = useAnswered(view)
   const task = useTask()
-  const locked = finished || disabled || task.busy || !view.info.access.respond
+  const locked = answered.has(pending.id) || disabled || task.busy || !view.info.access.respond
   function send({ kind, ...choice }: Choice) {
     if (locked) return
     void task.run(async (): Promise<Word> => {
@@ -41,11 +41,11 @@ export function Decision({
           { requestId: pending.id, runId: pending.runId, ...choice },
           'respond',
         )
-        mark(true)
+        answered.sent(pending.id)
         answer.parse(reply)
         return 'sentAnswer'
       } catch (error) {
-        if (error instanceof Failure && ['gone', 'unknown', 'denied', 'revoked'].includes(error.reason)) mark(true)
+        answered.failed(pending.id, error)
         throw error
       }
     })

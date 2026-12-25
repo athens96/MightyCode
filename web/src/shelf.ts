@@ -127,7 +127,12 @@ export class Stock {
   forget() {
     const open = this.open
     this.open = undefined
-    if (open) this.clear(async () => (await open.records)?.forget())
+    if (!open) return
+    this.clear(async () => {
+      const records = await open.records
+      // Records that did not open here may still hold what an earlier visit left.
+      await (records ? records.forget() : (await this.load()).forgetAccount(open.account))
+    })
   }
   /** The account server says nobody is signed in: whoever was here before left nothing. */
   nobody() {

@@ -162,6 +162,7 @@ test('a record over 30 days, from the future or of another format is deleted', a
   await records.put(mac, '/m1/state', now, Date.now() - 29 * day, live)
   expect(await records.get(mac, '/m1/state')).toBeTruthy()
   for (const at of [Date.now() - 31 * day, Date.now() + 2 * day]) {
+    await records.drop(mac)
     await records.put(mac, '/m1/state', now, at, live)
     expect(await records.get(mac, '/m1/state')).toBeUndefined()
     expect(await rows()).toEqual([])
@@ -375,4 +376,30 @@ test('without IndexedDB there is nothing stored and nothing fails', async () => 
   stock.forget()
   stock.nobody()
   await stock.cleared()
+})
+
+test('an older reply another tab still held does not replace a newer one, and a clock set back holds nothing up (MC-548)', async () => {
+  const records = await openRecords(account)
+  const titled = (title: string) => ({ ...now, sessions: [{ ...now.sessions[0]!, title }] })
+  const title = async () => ((await records.get(mac, '/m1/state'))?.data as State).sessions[0]!.title
+  const hour = 3_600_000
+  await records.put(mac, '/m1/state', titled('newer'), Date.now() - hour, live)
+  await (await openRecords(account)).put(mac, '/m1/state', titled('older'), Date.now() - 2 * hour, live)
+  expect(await title()).toBe('newer')
+  await records.put(mac, '/m1/state', titled('ahead'), Date.now() + hour, live)
+  await records.put(mac, '/m1/state', titled('now'), Date.now(), live)
+  expect(await title()).toBe('now')
+})
+
+test('signing out deletes what an earlier visit left, also when the store did not open in this page (MC-548)', async () => {
+  await filled()
+  let loads = 0
+  const stock = new Stock(async () => {
+    if (++loads === 1) throw new TypeError('Failed to fetch dynamically imported module')
+    return import('../src/stored')
+  })
+  expect(await stock.use({ account, computers: [] })).toBeUndefined()
+  stock.forget()
+  await stock.cleared()
+  expect([await rows(), await bodies(), await keys()]).toEqual([[], 0, []])
 })
