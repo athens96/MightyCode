@@ -5,9 +5,9 @@ import { useReduceMotion } from '@/hooks/use-reduce-motion';
 import { statusGlyphFor, statusWord, type GlyphShape } from '@/lib/status-glyph';
 import { usePalette, type Palette } from '@/theme';
 
-/** The eight-armed spark, turning once every 3.2 s; still when motion is reduced. */
-function Spark({ color, size }: { color: string; size: number }) {
-  const reduce = useReduceMotion();
+/** The eight-armed spark, turning once every 3.2 s; still when motion is reduced or the status is a stored one. */
+function Spark({ color, size, still }: { color: string; size: number; still: boolean }) {
+  const reduce = useReduceMotion() || still;
   const turn = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (reduce) {
@@ -119,11 +119,14 @@ export function StatusGlyph({
   kind,
   size = 14,
   decorative = false,
+  still = false,
 }: {
   status: string;
   kind?: string;
   size?: number;
   decorative?: boolean;
+  /** MC-545: a status kept from an earlier run: nothing moves. */
+  still?: boolean;
 }) {
   const palette = usePalette();
   const { shape } = statusGlyphFor(status, kind);
@@ -139,7 +142,7 @@ export function StatusGlyph({
       style={{ alignItems: 'center', height: size, justifyContent: 'center', width: size }}
     >
       {shape === 'spark' ? (
-        <Spark color={palette.markRun} size={size} />
+        <Spark color={palette.markRun} size={size} still={still} />
       ) : (
         <StillGlyph palette={palette} shape={shape} size={size} />
       )}

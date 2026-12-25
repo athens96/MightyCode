@@ -35,10 +35,12 @@ import { JudgementCard, LoopRoundCard } from '@/components/loops';
 import { LoopsPoller } from '@/components/loops-poller';
 import { MergeChecksSheet } from '@/components/merge-checks-sheet';
 import { ConfirmDialog } from '@/components/sheets';
+import { StoredNote } from '@/components/stored-note';
 import { StatusDot } from '@/components/status-dot';
 import { Button, EmptyState, ErrorBanner, SegmentedControl } from '@/components/ui';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import { useNow } from '@/hooks/use-now';
+import { useShownCapabilities, useShownLoops, useShownState } from '@/hooks/use-stored';
 import { hasCapability } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
 import {
@@ -86,7 +88,7 @@ import {
 import { loopWhyStopped } from '@/lib/loop-stop';
 import { mergeConfirmText, parseWarnings } from '@/lib/merge-checks';
 import { useHostsStore } from '@/store/hosts';
-import { useHostClient, useHostState } from '@/store/live';
+import { useHostClient } from '@/store/live';
 import { refreshLoops, useLoopsStore } from '@/store/loops';
 import { showToast } from '@/store/toast';
 import { layout, monoText, radius, spacing, toneColors, usePalette, useStyles, type Palette } from '@/theme';
@@ -100,16 +102,20 @@ const CHECK_MARKS: Readonly<Record<string, string>> = { waiting: '◌', running:
 function LoopProgressSection({
   loop,
   liveRound,
+  storedAt,
   onOpenBot,
 }: {
   loop: MobileLoop;
+  /** MC-545: the loop was kept from an earlier run, received then: its clock stands there. */
+  storedAt?: number | undefined;
   liveRound: MobileLoopRound | null;
   onOpenBot?: () => void;
 }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const progress = loop.progress;
-  const now = useNow(1_000, loop.state === 'running' && Boolean(progress));
+  const clock = useNow(1_000, storedAt === undefined && loop.state === 'running' && Boolean(progress));
+  const now = storedAt ?? clock;
   const words = progressWords(loop, t);
   if (!progress || !words) return null;
   const elapsed = sinceMs(progress.since, now);
@@ -233,14 +239,19 @@ export default function LoopDetailScreen() {
   const styles = useStyles(makeStyles);
   const { hostId, loopId } = useLocalSearchParams<{ hostId: string; loopId: string }>();
   const host = useHostsStore((state) => state.hosts.find((entry) => entry.id === hostId));
-  const state = useHostState(hostId);
-  const client = useHostClient(hostId);
-  const capabilities = useCapabilities(hostId, client);
-  const entry = useLoopsStore((store) => (hostId ? store.hosts[hostId] : undefined));
+  const { state, storedAt: listStoredAt } = useShownState(hostId);
+  const connection = useHostClient(hostId);
+  const entry = useShownLoops(hostId);
+  // MC-545: a loop kept from an earlier run is read only: nothing is asked of the computer until it says how the loop stands now.
+  const storedAt = entry?.storedAt;
+  const client = storedAt === undefined ? connection : undefined;
+  const capabilities = useShownCapabilities(hostId, useCapabilities(hostId, connection));
   const applyRecord = useLoopsStore((store) => store.applyRecord);
   const loop = entry?.data?.loops.find((item) => item.id === loopId);
   const hostName = state?.hostName || host?.name || '';
-  const paneSession = loop ? state?.sessions.find((s) => s.id === loop.paneId) : undefined;
+  // A pane list still from an earlier run says nothing about what a live loop's merge may do.
+  const listed = storedAt === undefined && listStoredAt !== undefined ? undefined : state;
+  const paneSession = loop ? listed?.sessions.find((s) => s.id === loop.paneId) : undefined;
   const activeProvider = paneSession?.provider;
   const botWorking = paneSession?.status === 'running';
   // MC-248 parity: while the merge step runs (resolve, check, repair, merge) the host merges by itself; a hand merge would race it.
@@ -281,7 +292,8 @@ export default function LoopDetailScreen() {
   const roundsAbort = useRef<AbortController | null>(null);
   const roundsInFlight = useRef(false);
   const refreshedWorktreeRef = useRef<{ client: unknown; paneId: string } | null>(null);
-  const now = useNow(15_000, loop?.state === 'running');
+  const clock = useNow(15_000, storedAt === undefined && loop?.state === 'running');
+  const now = storedAt ?? clock;
 
   const key = loop ? roundsKey(loop) : '';
   const liveTurn = loop ? isTurning(loop) : false;
@@ -876,6 +888,7 @@ export default function LoopDetailScreen() {
               ) : null}
 
               {entry?.error ? <ErrorBanner message={entry.error} /> : null}
+              <StoredNote at={storedAt} />
               {readOnly ? (
                 <Text style={styles.note} testID="loop-remote-read-only">
                   {t('phone.loops.remoteReadOnly', { computer: sanitizeDisplayText(loop.computer ?? '') })}
@@ -1034,7 +1047,7 @@ export default function LoopDetailScreen() {
               </View>
             ) : null}
 
-            <LoopProgressSection loop={loop} liveRound={rounds?.live ?? null} onOpenBot={openBotPane} />
+            <LoopProgressSection loop={loop} storedAt={storedAt} liveRound={rounds?.live ?? null} onOpenBot={openBotPane} />
 
             <LoopAgentNotesCard
               loopId={loop.id}
@@ -1232,7 +1245,7 @@ export default function LoopDetailScreen() {
                 loop={loop}
                 report={report}
                 baseBranch={baseBranch}
-                busy={busy !== null}
+                busy={busy !== null || storedAt !== undefined}
                 mergeAction={mergeAction}
                 mergeBlocked={botWorking || stepping}
                 mergeNote={mergeNote}

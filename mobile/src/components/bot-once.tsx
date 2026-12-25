@@ -12,6 +12,7 @@ import { ConfirmDialog } from '@/components/sheets';
 import { StatusDot } from '@/components/status-dot';
 import { Button } from '@/components/ui';
 import { useNow } from '@/hooks/use-now';
+import { useBotsClient } from '@/hooks/use-stored';
 import {
   ONCE_STATUS_KEYS,
   ONCE_STATUS_TONES,
@@ -26,13 +27,12 @@ import {
 import { timeWords } from '@/lib/bots';
 import { language, t } from '@/lib/i18n';
 import { refreshBots, useBotsStore } from '@/store/bots';
-import { useHostClient } from '@/store/live';
 import { showToast } from '@/store/toast';
 import { radius, spacing, toneColors, useStyles, usePalette, type Palette } from '@/theme';
 
 /** One press on a card, its answer said as a toast (the desktop's note, or why it was refused), then the bots read again. */
 function useOnceAct(hostId: string, handle: string) {
-  const client = useHostClient(hostId);
+  const client = useBotsClient(hostId);
   const [busy, setBusy] = useState<string | null>(null);
   const act = (name: string, what: BotOnceAct, after?: () => void) => {
     if (!client || busy) return;

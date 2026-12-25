@@ -60,17 +60,21 @@ const MAX_SHOWN_FILES = 12;
 export const LoopRow = memo(function LoopRow({
   hostId,
   loop,
+  storedAt,
   first,
   last,
 }: {
   hostId: string;
   loop: MobileLoop;
+  /** MC-545: the loop was kept from an earlier run, received then: its clock stands there. */
+  storedAt?: number | undefined;
   first: boolean;
   last: boolean;
 }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
-  const now = useNow(15_000, loop.state === 'running');
+  const clock = useNow(15_000, storedAt === undefined && loop.state === 'running');
+  const now = storedAt ?? clock;
   const chip = rowChip(loop, Boolean(loop.paneOpen), t);
   const { detail, cost } = loopRowDetail(loop, t, now);
   const safeTitle = sanitizeDisplayText(loop.title);

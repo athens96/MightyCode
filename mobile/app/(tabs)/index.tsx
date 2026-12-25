@@ -7,13 +7,15 @@ import { LiveDot, reachabilityKeys } from '@/components/host-status';
 import { HostWorkspaces } from '@/components/host-workspaces';
 import { Icon } from '@/components/icons';
 import { LoopsSummaryBanner } from '@/components/loops';
+import { StoredNote } from '@/components/stored-note';
 import { EmptyState, ErrorBanner, ScreenTitle } from '@/components/ui';
+import { useShownState } from '@/hooks/use-stored';
 import { countStats, sumStats } from '@/lib/dashboard';
 import { countMarked, newestMarked } from '@/lib/pane-marks';
 import { t } from '@/lib/i18n';
 import { refreshHostPoll, useDashboardStore } from '@/store/dashboard';
 import { useHostsStore, type PairedHost } from '@/store/hosts';
-import { useHostState, useLiveStore } from '@/store/live';
+import { useLiveStore } from '@/store/live';
 import {
   cardShadow,
   headingFontFamily,
@@ -31,7 +33,7 @@ import type { Tone } from '@/lib/status-tone';
 /**
  * A count in a coloured tile. A tile with nothing to count steps back to its soft tint,
  * so the eye goes to the ones that hold something; "완료" is always a white card with a
- * green figure, as in the concept.
+ * green figure, as in the concept. Without a count (no computer has answered yet, MC-545) it shows a dash.
  */
 function StatTile({
   count,
@@ -40,7 +42,7 @@ function StatTile({
   quiet = false,
   wide = false,
 }: {
-  count: number;
+  count: number | undefined;
   label: string;
   tone: Tone;
   /** Drawn as a white card with the figure in the tone's ink. */
@@ -50,17 +52,17 @@ function StatTile({
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const colors = toneColors(palette, tone);
-  const filled = !quiet && count > 0;
+  const filled = !quiet && (count ?? 0) > 0;
   const background = quiet ? palette.surface : filled ? colors.fill : colors.soft;
   const figure = filled ? colors.onFill : colors.ink;
   const word = filled ? colors.onFill : quiet ? palette.textMuted : colors.ink;
   return (
     <View
       accessible
-      accessibilityLabel={t('phone.dashboard.statLabel', { label, count })}
+      accessibilityLabel={t('phone.dashboard.statLabel', { label, count: count ?? '–' })}
       style={[styles.tile, wide && styles.tileWide, { backgroundColor: background }]}
     >
-      <Text style={[styles.tileCount, { color: figure }]}>{count}</Text>
+      <Text style={[styles.tileCount, { color: figure }]}>{count ?? '–'}</Text>
       <Text numberOfLines={1} style={[styles.tileLabel, { color: word }]}>
         {label}
       </Text>
@@ -75,7 +77,7 @@ function StatTile({
 function HostSection({ host }: { host: PairedHost }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
-  const state = useHostState(host.id);
+  const { state, storedAt } = useShownState(host.id);
   const poll = useDashboardStore((store) => store.polls[host.id]);
   const reachability = useHostsStore((store) => store.status[host.id]?.reachability ?? 'unknown');
   const name = state?.hostName || host.name;
@@ -106,9 +108,11 @@ function HostSection({ host }: { host: PairedHost }) {
       ) : poll?.error ? (
         <ErrorBanner message={poll.error} />
       ) : null}
+      <StoredNote at={storedAt} inset={spacing.xs} />
       <HostWorkspaces
         hostId={host.id}
         state={state}
+        stored={storedAt !== undefined}
         loading={poll?.loading ?? true}
         glance
         onCreated={() => refreshHostPoll(host.id)}
@@ -131,7 +135,11 @@ export default function DashboardTab() {
   const refreshing = useDashboardStore((store) =>
     hosts.some((host) => store.polls[host.id]?.loading === true),
   );
-  const stats = useMemo(() => sumStats(hosts.map((host) => countStats(states[host.id]))), [hosts, states]);
+  // The counts say what goes on now, so they are the answers' alone: a stored list (MC-545) is in none of them.
+  const stats = useMemo(() => {
+    const answered = hosts.filter((host) => states[host.id] !== undefined);
+    return answered.length > 0 ? sumStats(answered.map((host) => countStats(states[host.id]))) : undefined;
+  }, [hosts, states]);
   // MC-26: the panes the desktops mark as waiting for you; the line opens the one marked last.
   const marked = useMemo(() => hosts.reduce((total, host) => total + countMarked(states[host.id]), 0), [hosts, states]);
   const newest = useMemo(() => newestMarked(hosts, states), [hosts, states]);
@@ -179,9 +187,9 @@ export default function DashboardTab() {
 
         {hosts.length > 0 ? (
           <View style={styles.stats}>
-            <StatTile count={stats.running} label={t('phone.dashboard.stat.running')} tone="run" wide />
-            <StatTile count={stats.waiting} label={t('phone.dashboard.stat.waiting')} tone="wait" />
-            <StatTile count={stats.done} label={t('phone.dashboard.stat.done')} tone="done" quiet />
+            <StatTile count={stats?.running} label={t('phone.dashboard.stat.running')} tone="run" wide />
+            <StatTile count={stats?.waiting} label={t('phone.dashboard.stat.waiting')} tone="wait" />
+            <StatTile count={stats?.done} label={t('phone.dashboard.stat.done')} tone="done" quiet />
           </View>
         ) : null}
 

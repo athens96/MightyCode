@@ -41,6 +41,7 @@ export function Composer({
   text,
   onChangeText,
   disabled,
+  offline = false,
   terminal,
   running,
   sending,
@@ -62,6 +63,8 @@ export function Composer({
   text: string;
   onChangeText: (value: string) => void;
   disabled: boolean;
+  /** MC-545: the pane is shown as it was kept on the phone: a draft can be written, and nothing goes until the computer answers. */
+  offline?: boolean;
   terminal: boolean;
   running: boolean;
   sending: boolean;
@@ -167,10 +170,10 @@ export function Composer({
   const empty = draftIsEmpty(text, picked.length, ask?.name ?? null);
   // While a new "send to" choice is being saved, a send waits: the host could still wrap it for the old one.
   const askSaving = ask?.busy === true;
-  const blocked = disabled || tooLong || empty || askSaving;
+  const blocked = disabled || offline || tooLong || empty || askSaving;
   const promptSendBusy = sending || askSaving || Boolean(attachments?.uploading);
   const showSavedPrompts =
-    Boolean(savedPrompts && savedPrompts.length > 0) && !disabled && voice.phase === 'idle';
+    Boolean(savedPrompts && savedPrompts.length > 0) && !disabled && !offline && voice.phase === 'idle';
   // A draft on a running pane always queues as the next request, files or not.
   const busyChoices = busySendChoices({ submitModes });
   // While a run is busy the round buttons show only for a draft with something in it,
@@ -178,7 +181,7 @@ export function Composer({
   const offersDraft = running && !empty;
 
   const submit = (mode?: SubmitMode) => {
-    if (disabled || sending) return;
+    if (disabled || offline || sending) return;
     const value = text.trim();
     if (tooLong || askSaving || draftIsEmpty(value, picked.length, ask?.name ?? null)) return;
     onSend(value, mode);

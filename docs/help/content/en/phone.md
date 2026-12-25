@@ -65,6 +65,8 @@ The phone app has four tabs along the bottom. Turn on {{ui:phone.settings.showBo
 | {{ui:phone.tabs.bots}} | Every paired computer's bots and how they stand, the approvals waiting and the bot reports ({{ui:badge.beta}}). Hidden at first. See [Bots](#bots). |
 | {{ui:phone.tabs.hosts}} | Your paired computers (Mac or Windows) and whether they are connected |
 
+When you open the app it first shows what it received last time, and replaces it once the computer is connected. Until then you can only read it.
+
 Inside a session you can send and stop requests, change the model, permission and thinking effort, run slash commands, attach files and browse the workspace's files (read-only).
 
 While a session's task runs, the send button becomes {{ui:queue.add}}, and what you send waits in the queue as that pane's next request. Nothing you send goes into the running task.

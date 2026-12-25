@@ -1835,6 +1835,7 @@
   "phone.bots.report.where": "結果の全文と結果ファイルは{host}の@{handle}のウィンドウにあります。",
   "phone.bots.report.gone": "この結果のウィンドウは{host}で閉じられました。{host}のボットレポートで確認してください。",
   "phone.bots.received": "{host}に接続できません。{time}に最後に受け取った内容です。",
+  "phone.stored.note": "スマートフォンに保存された内容です · {time} 時点。接続すると最新の内容に変わります。",
   "phone.bots.approvals.ran": "実行しました。",
   "phone.bots.approvals.skipped": "スキップしました。",
   "phone.bots.approvals.confirmTitle": "{rule}：今すぐ実行しますか？",

@@ -9,11 +9,11 @@ import { ReceivedNote, ReportRow, openBotPane } from '@/components/bots';
 import { StatusDot } from '@/components/status-dot';
 import { BetaBadge, Button, EmptyState, ErrorBanner } from '@/components/ui';
 import { useNow } from '@/hooks/use-now';
+import { useBotsClient, useShownBots, useShownState } from '@/hooks/use-stored';
 import { BOT_STATE_KEYS, botTone, metricsWords, reportsOf, runWord, statusLine, timeWords } from '@/lib/bots';
 import { language, t } from '@/lib/i18n';
-import { refreshBots, useBotsStore } from '@/store/bots';
+import { refreshBots } from '@/store/bots';
 import { useHostsStore } from '@/store/hosts';
-import { useHostClient, useHostState } from '@/store/live';
 import { showToast } from '@/store/toast';
 import { layout, radius, spacing, toneColors, useStyles, usePalette, type Palette } from '@/theme';
 
@@ -23,7 +23,7 @@ const REFRESH_MS = 10_000;
 /** The bot's own actions: 지금 실행 (a button per job when it has several), 재우기/깨우기, 창 열기. */
 function BotActions({ hostId, bot }: { hostId: string; bot: MobileBot }) {
   const styles = useStyles(makeStyles);
-  const client = useHostClient(hostId);
+  const client = useBotsClient(hostId);
   const [busy, setBusy] = useState<string | null>(null);
 
   const act = (key: string, verb: BotVerb, job: string | undefined, done: string) => {
@@ -142,8 +142,8 @@ export default function BotScreen() {
   const styles = useStyles(makeStyles);
   const { hostId, botId } = useLocalSearchParams<{ hostId: string; botId: string }>();
   const host = useHostsStore((state) => state.hosts.find((entry) => entry.id === hostId));
-  const state = useHostState(hostId);
-  const entry = useBotsStore((store) => (hostId ? store.hosts[hostId] : undefined));
+  const { state } = useShownState(hostId);
+  const entry = useShownBots(hostId);
   const bot = entry?.data?.bots.find((b) => b.id === botId);
   const reports = useMemo(() => (bot ? reportsOf(entry?.data?.reports ?? [], bot.handle) : []), [bot, entry?.data?.reports]);
   const now = useNow(60_000);

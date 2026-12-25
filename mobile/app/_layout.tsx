@@ -14,6 +14,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GlanceRoot } from '@/components/glance-root';
 import { Icon } from '@/components/icons';
 import { PushRoot } from '@/components/push-root';
+import { StoredDataRoot } from '@/components/stored-data-root';
 import { ToastHost } from '@/components/toast-host';
 import { WebApprovalRoot } from '@/components/web-approval';
 import { installCryptoPolyfill } from '@/api/relay/random';
@@ -164,6 +165,7 @@ export default function RootLayout() {
               options={{ title: t('workMap.title') }}
             />
           </Stack>
+          <StoredDataRoot />
           <GlanceRoot />
           <PushRoot />
           <WebApprovalRoot />

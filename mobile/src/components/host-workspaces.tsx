@@ -8,6 +8,7 @@ import { Icon } from '@/components/icons';
 import { SessionRow } from '@/components/session-card';
 import { Button, EmptyState } from '@/components/ui';
 import { useCapabilities, useRunsAntigravity } from '@/hooks/use-capabilities';
+import { useShownCapabilities } from '@/hooks/use-stored';
 import { hasCapability, newPaneProviders } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
 import { groupSessionsByWorkspace } from '@/lib/merge';
@@ -30,23 +31,27 @@ export function openSession(hostId: string, session: MobileSessionSummary): void
  * plain list with a row per pane. Used by the "현황" tab
  * (with `glance`, so rows may show context and elapsed time), the "세션" tab and the
  * host screen. Creating a pane opens it; `onCreated` lets a screen read the host again.
+ * A `stored` list (MC-545) opens its panes, but the computer is asked for nothing until it answers.
  */
 export function HostWorkspaces({
   hostId,
   state,
   loading,
   glance = false,
+  stored = false,
   onCreated,
 }: {
   hostId: string;
   state: MobileState | undefined;
   loading: boolean;
   glance?: boolean;
+  /** The list was kept from an earlier run. */
+  stored?: boolean;
   onCreated?: () => void;
 }) {
   const styles = useStyles(makeStyles);
   const client = useHostClient(hostId);
-  const capabilities = useCapabilities(hostId, client);
+  const capabilities = useShownCapabilities(hostId, useCapabilities(hostId, client));
   // A Mac older than the files routes never shows the button.
   const canBrowseFiles = hasCapability(capabilities, 'files');
   // The work map is read like the files, from the same kind of workspace, and only on a host that lists it.
@@ -67,7 +72,7 @@ export function HostWorkspaces({
 
   const createSession = useCallback(
     async (choice: NewSessionChoice) => {
-      if (!client || !creatingFor) return;
+      if (!client || stored || !creatingFor) return;
       setCreating(true);
       try {
         const created = await client.createSession(creatingFor, choice);
@@ -82,7 +87,7 @@ export function HostWorkspaces({
         setCreating(false);
       }
     },
-    [client, creatingFor, hostId, onCreated],
+    [client, creatingFor, hostId, onCreated, stored],
   );
 
   return (
@@ -117,6 +122,7 @@ export function HostWorkspaces({
                   label={t('phone.files.open')}
                   accessibilityLabel={t('phone.files.openLabel', { name: group.workspace.name })}
                   compact
+                  disabled={stored}
                   onPress={() => router.push(`/host/${hostId}/workspace/${group.workspace.id}/files`)}
                 />
               ) : null}
@@ -125,6 +131,7 @@ export function HostWorkspaces({
                   label={t('workMap.title')}
                   accessibilityLabel={t('workMap.open')}
                   compact
+                  disabled={stored}
                   onPress={() => router.push(`/host/${hostId}/workspace/${group.workspace.id}/workmap`)}
                 />
               ) : null}
@@ -132,6 +139,7 @@ export function HostWorkspaces({
                 label={t('phone.workspaces.newPane')}
                 compact
                 tone="ink"
+                disabled={stored}
                 onPress={() => setCreatingFor(group.workspace.id)}
               />
             </View>
@@ -147,6 +155,7 @@ export function HostWorkspaces({
                       hostId={hostId}
                       session={session}
                       glance={glance}
+                      stored={stored}
                       first={index === 0}
                       nested={group.children.has(session.id)}
                       onPress={() => openSession(hostId, session)}

@@ -22,6 +22,7 @@ import { describeError, isNotFound } from '@/api/client';
 import { describeRepairNeeded, type RelayState } from '@/api/relay/transport';
 import {
   ENTRY_PAGE_SIZE,
+  type Capability,
   type LogEntry,
   type MessageCommandAction,
   type MobileCommand,
@@ -49,6 +50,7 @@ import { NextActionChips } from '@/components/next-action-chips';
 import { AntigravityPermissionCard } from '@/components/antigravity-permission-card';
 import { PermissionCard } from '@/components/permission-card';
 import { PlanCard } from '@/components/plan-card';
+import { StoredNote } from '@/components/stored-note';
 import { TerminalPromptCard } from '@/components/terminal-prompt-card';
 import { QuestionnaireCard } from '@/components/questionnaire-card';
 import { QueuedList } from '@/components/queued-list';
@@ -81,6 +83,7 @@ import { EmptyState, ErrorBanner, SegmentedControl } from '@/components/ui';
 import { useAttachments } from '@/hooks/use-attachments';
 import { usePaneUpBack } from '@/hooks/use-pane-up-back';
 import { useCapabilities, useRunsAntigravity } from '@/hooks/use-capabilities';
+import { useShownCapabilities, useShownDetail, useShownState } from '@/hooks/use-stored';
 import { useFollowBottom } from '@/hooks/use-follow-bottom';
 import {
   antigravityActions,
@@ -136,15 +139,8 @@ import { SendIds, filesKey, savedPromptKey, sendWithAttachments, type SendReques
 import { submitScroll } from '@/lib/submit-scroll';
 import { panelContent, panelShownExpanded, settingsSummary, toggledPanel } from '@/lib/session-panel';
 import { useForgetRefusedSecret } from '@/store/hosts';
-import {
-  heldSessionDetail,
-  useDetailReceivedAt,
-  useHostClient,
-  useHostState,
-  useLiveStore,
-  useSessionCommands,
-  useSessionDetail,
-} from '@/store/live';
+import { heldSessionDetail, useHostClient, useLiveStore, useSessionCommands } from '@/store/live';
+import { forgetStoredDetail } from '@/store/stored-data';
 import { showToast } from '@/store/toast';
 import { CLAUDE_ASK, filesTravel, parseAskTargets, shownAskTarget } from '@/lib/ask-targets';
 import { radius, spacing, useStyles, usePalette, type Palette } from '@/theme';
@@ -174,6 +170,8 @@ function acceptedMessage(accepted: string): string {
 }
 
 const NO_ENTRIES: LogEntry[] = [];
+/** What a stored conversation's controls go by. */
+const NO_CAPABILITIES: Capability[] = [];
 /** Stable reference for a host whose pane list has not arrived. */
 const NO_SESSIONS: MobileSessionSummary[] = [];
 
@@ -207,13 +205,19 @@ export default function SessionScreen() {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const { hostId, sessionId } = useLocalSearchParams<{ hostId: string; sessionId: string }>();
-  const client = useHostClient(hostId);
-  const detail = useSessionDetail(hostId, sessionId);
-  const receivedAt = useDetailReceivedAt(hostId, sessionId);
+  const connection = useHostClient(hostId);
+  const { detail, receivedAt, storedAt } = useShownDetail(hostId, sessionId);
+  // MC-545: a conversation kept from an earlier run is there to read. Everything that acts on the pane goes through `client`,
+  // which is there only once the computer has sent the conversation itself; the reads that get it there use `connection`.
+  const stored = storedAt !== undefined;
+  const client = stored ? undefined : connection;
   const applyDetail = useLiveStore((store) => store.applyDetail);
   const setCommands = useLiveStore((store) => store.setCommands);
   const commands = useSessionCommands(hostId, sessionId);
-  const capabilities = useCapabilities(hostId, client);
+  const liveCapabilities = useCapabilities(hostId, connection);
+  /** What the screen draws by; the controls go by `capabilities`, the requests by `liveCapabilities`. */
+  const shownCapabilities = useShownCapabilities(hostId, liveCapabilities);
+  const capabilities = stored ? NO_CAPABILITIES : liveCapabilities;
   const antigravity = useRunsAntigravity(hostId);
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
@@ -332,18 +336,18 @@ export default function SessionScreen() {
   const canPane = hasCapability(capabilities, 'pane');
   const canHistory = hasCapability(capabilities, 'history');
   const canSettings = hasCapability(capabilities, 'settings');
-  const canCommands = hasCapability(capabilities, 'commands');
-  const canMighty = hasCapability(capabilities, 'mighty');
+  const canCommands = hasCapability(liveCapabilities, 'commands');
+  const canMighty = hasCapability(shownCapabilities, 'mighty');
   const canAttach = hasCapability(capabilities, 'attachments');
   // "style": the host drives the pane from a style manifest and sends `panel`. Without
   // it the built-in two still arrive as their old payloads and are read through those.
-  const canStyle = hasCapability(capabilities, 'style');
+  const canStyle = hasCapability(shownCapabilities, 'style');
   // "roles": the host sends the role view to a phone that asks (`roles=1`): who each block is, a Claude pane's background work as
   // compact rows under its request, the delegate lines, the way back, the advisor and the log's status line. An older host does not
   // know the name and would refuse it, so it is asked only here.
-  const canRoles = hasCapability(capabilities, 'roles');
-  const canPush = hasCapability(capabilities, 'push');
-  const canSavedPrompts = hasCapability(capabilities, 'savedPrompts');
+  const canRoles = hasCapability(liveCapabilities, 'roles');
+  const canPush = hasCapability(liveCapabilities, 'push');
+  const canSavedPrompts = hasCapability(liveCapabilities, 'savedPrompts');
   const canSubmitMode = hasCapability(capabilities, 'submit-mode');
   const canSendOnce = hasCapability(capabilities, 'sendOnce');
   const canMergeChecks = hasCapability(capabilities, 'mergeChecks');
@@ -351,7 +355,7 @@ export default function SessionScreen() {
   const canRunActions = hasCapability(capabilities, 'runActions');
   const canCompare = hasCapability(capabilities, 'compare');
   // MC-53: the host sends only the entries changed since the window held (an older host would refuse `bodySince`).
-  const canBodyDelta = hasCapability(capabilities, 'bodyDelta');
+  const canBodyDelta = hasCapability(liveCapabilities, 'bodyDelta');
   const [savedPrompts, setSavedPrompts] = useState<MobileSavedPrompt[]>([]);
 
   // MC-484: back goes up to the agent list this pane was opened from, not to the screen just before it.
@@ -368,13 +372,14 @@ export default function SessionScreen() {
     if (closedRef.current) return;
     closedRef.current = true;
     setClosed(true);
+    if (hostId && sessionId) forgetStoredDetail(hostId, sessionId);
     showToast(t('phone.session.toast.paneGone'));
     leavePane();
-  }, [leavePane]);
+  }, [hostId, leavePane, sessionId]);
 
   const fetchPage = useCallback(
     async (since: number | undefined, signal: AbortSignal) => {
-      if (!client || !sessionId) throw new Error(t('phone.session.notFound'));
+      if (!connection || !sessionId) throw new Error(t('phone.session.notFound'));
       try {
         const options = {
           ...(canRoles ? { roles: true } : {}),
@@ -382,7 +387,7 @@ export default function SessionScreen() {
         };
         // MC-53: asked as a delta on the window held; one that does not lay over it is read again whole at once.
         const held = canBodyDelta && hostId ? heldSessionDetail(hostId, sessionId) : undefined;
-        const answer = await client.session(sessionId, {
+        const answer = await connection.session(sessionId, {
           ...options,
           since,
           wait: since === undefined ? 0 : 10,
@@ -390,7 +395,7 @@ export default function SessionScreen() {
         });
         let data = canBodyDelta ? resolveBody(held, answer) : answer;
         if (data === undefined) {
-          const whole = await client.session(sessionId, { ...options, wait: 0, bodySince: '' });
+          const whole = await connection.session(sessionId, { ...options, wait: 0, bodySince: '' });
           data = resolveBody(undefined, whole) ?? { ...whole, body: undefined };
         }
         return data;
@@ -400,7 +405,7 @@ export default function SessionScreen() {
         throw error;
       }
     },
-    [canBodyDelta, canRoles, client, hostId, paneGone, sessionId],
+    [canBodyDelta, canRoles, connection, hostId, paneGone, sessionId],
   );
 
   const onData = useCallback(
@@ -412,22 +417,22 @@ export default function SessionScreen() {
 
   const subscribe = useCallback(
     (onChange: (revision: number) => void) => {
-      if (!client || !sessionId) return () => undefined;
+      if (!connection || !sessionId) return () => undefined;
       const scope = `session:${sessionId}`;
-      return client.onNotify((event) => {
+      return connection.onNotify((event) => {
         if (event.scope === scope) onChange(event.revision);
       });
     },
-    [client, sessionId],
+    [connection, sessionId],
   );
 
   const watchLink = useCallback(
-    (listener: (state: RelayState) => void) => client?.onStateChange(listener) ?? (() => undefined),
-    [client],
+    (listener: (state: RelayState) => void) => connection?.onStateChange(listener) ?? (() => undefined),
+    [connection],
   );
 
   const poll = useLongPoll<MobileSessionDetail>({
-    enabled: Boolean(client && sessionId) && !closed,
+    enabled: Boolean(connection && sessionId) && !closed,
     fetchPage,
     revisionOf: (data) => data.revision,
     onData,
@@ -439,7 +444,7 @@ export default function SessionScreen() {
   useForgetRefusedSecret(hostId, poll.needsRepair, poll.error);
 
   const session = detail?.session;
-  const hostState = useHostState(hostId);
+  const { state: hostState } = useShownState(hostId);
   const hostSessions = hostState?.sessions ?? NO_SESSIONS;
   const compareRuns = useMemo(() => compareRunsOf(session), [session]);
   const live = detail?.entries ?? NO_ENTRIES;
@@ -471,10 +476,12 @@ export default function SessionScreen() {
   // slides off its front is caught here: no `before=` page could ever bring it back.
   useEffect(() => {
     const previous = previousLive.current;
-    previousLive.current = live;
+    // A window kept from an earlier run (MC-545) is not the one before the first live one: what lies between them is not here,
+    // and `before=` could not page it in from above.
+    previousLive.current = stored ? NO_ENTRIES : live;
     if (previous.length === 0 || previous === live) return;
     setOlder((prev) => retainDropped(prev, previous, live));
-  }, [live]);
+  }, [live, stored]);
 
   // The composer drops its home-indicator inset while the keyboard is up, since the
   // keyboard already covers that strip. iOS says so before the keyboard moves, so the
@@ -493,31 +500,31 @@ export default function SessionScreen() {
   // Slash commands are cached per session and re-read whenever the screen regains focus.
   useFocusEffect(
     useCallback(() => {
-      if (!client || !hostId || !sessionId || !canCommands) return undefined;
+      if (!connection || !hostId || !sessionId || !canCommands) return undefined;
       const controller = new AbortController();
-      void client
+      void connection
         .commands(sessionId, controller.signal)
         .then((result) => {
           if (!controller.signal.aborted) setCommands(hostId, sessionId, result.commands ?? []);
         })
         .catch(() => undefined);
       return () => controller.abort();
-    }, [canCommands, client, hostId, sessionId, setCommands]),
+    }, [canCommands, connection, hostId, sessionId, setCommands]),
   );
 
   // Saved prompts are fetched when connected and refreshed on focus or workspace change.
   useFocusEffect(
     useCallback(() => {
-      if (!client || !sessionId || !canSavedPrompts) return undefined;
+      if (!connection || !sessionId || !canSavedPrompts) return undefined;
       const controller = new AbortController();
-      void client
+      void connection
         .savedPrompts(sessionId, controller.signal)
         .then((prompts) => {
           if (!controller.signal.aborted) setSavedPrompts(prompts);
         })
         .catch(() => undefined);
       return () => controller.abort();
-    }, [canSavedPrompts, client, session?.workspaceId, sessionId]),
+    }, [canSavedPrompts, connection, session?.workspaceId, sessionId]),
   );
 
   // The host does not push about the session the phone is showing (docs/mobile-remote.md "푸시 알림").
@@ -1084,6 +1091,7 @@ export default function SessionScreen() {
         // is still in flight cannot come back as a banner about a pane that is gone.
         closedRef.current = true;
         setClosed(true);
+        if (hostId) forgetStoredDetail(hostId, sessionId);
         showToast(t('phone.session.toast.closed'), 'success');
         leavePane();
       } catch (error) {
@@ -1092,14 +1100,15 @@ export default function SessionScreen() {
         setPaneBusy(false);
       }
     })();
-  }, [client, leavePane, sessionId]);
+  }, [client, hostId, leavePane, sessionId]);
 
   /** The pane was discarded with its worktree from the bar: the Mac closed it, so the phone leaves as after a close. */
   const worktreeDiscarded = useCallback(() => {
     closedRef.current = true;
     setClosed(true);
+    if (hostId && sessionId) forgetStoredDetail(hostId, sessionId);
     leavePane();
-  }, [leavePane]);
+  }, [hostId, leavePane, sessionId]);
 
   const settings = canSettings ? detail?.settings : undefined;
 
@@ -1187,7 +1196,7 @@ export default function SessionScreen() {
     [openPicker, runHostCommand],
   );
 
-  const running = composerRunning(session?.status, detail?.revision, settledRevision);
+  const running = !stored && composerRunning(session?.status, detail?.revision, settledRevision);
   runningRef.current = running;
   // The override covers one stale detail only. Once another revision arrives it has
   // spoken for itself, and a later detail that happens to reuse the number (the Mac
@@ -1352,8 +1361,8 @@ export default function SessionScreen() {
   // fill, so it gets none.
   const terminalPane = session?.terminal ?? false;
   const nextActions = useMemo(
-    () => (running || terminalPane ? undefined : latestNextActions(entries)),
-    [entries, running, terminalPane],
+    () => (running || stored || terminalPane ? undefined : latestNextActions(entries)),
+    [entries, running, stored, terminalPane],
   );
   // The transcript can stay unchanged while the host verifies the files in a completed answer.
   const entriesExtra = useMemo(
@@ -1542,7 +1551,7 @@ export default function SessionScreen() {
           title: session?.title || t('phone.session.title'),
           // The compact header: the title, and under it the status glyph and the figures.
           headerTitle: detail
-            ? () => <SessionTitle detail={detail} {...(receivedAt !== undefined ? { receivedAt } : {})} />
+            ? () => <SessionTitle detail={detail} {...(receivedAt !== undefined ? { receivedAt } : {})} {...(stored ? { storedAt } : {})} />
             : undefined,
           headerTitleAlign: 'center',
           headerRight: canPane
@@ -1567,11 +1576,17 @@ export default function SessionScreen() {
         <ErrorBanner message={poll.error} />
       ) : null}
 
-      {!closed && hostId && hasCapability(capabilities, 'loops') ? <LoopsPoller hostId={hostId} /> : null}
+      {!closed && stored ? (
+        <View style={styles.storedNote}>
+          <StoredNote at={storedAt} />
+        </View>
+      ) : null}
+
+      {!closed && hostId && hasCapability(liveCapabilities, 'loops') ? <LoopsPoller hostId={hostId} /> : null}
 
       {!closed && hostId && sessionId ? <PaneLoopBand hostId={hostId} sessionId={sessionId} /> : null}
 
-      {!closed && session?.worktree && sessionId ? (
+      {!closed && !stored && session?.worktree && sessionId ? (
         <PaneWorktreeBar
           sessionId={sessionId}
           worktree={session.worktree}
@@ -1772,12 +1787,13 @@ export default function SessionScreen() {
         <Composer
           text={text}
           onChangeText={changeText}
-          disabled={!client || session === undefined}
+          disabled={!connection || session === undefined}
+          offline={stored}
           terminal={session?.terminal ?? false}
           running={running}
           sending={sending}
           submitModes={canSubmitMode}
-          commands={canCommands ? commands : []}
+          commands={canCommands && !stored ? commands : []}
           savedPrompts={canSavedPrompts ? savedPrompts : []}
           attachments={canAttach && session?.kind === 'claude' ? attachments : undefined}
           {...(askView.targets.length > 0
@@ -1905,6 +1921,7 @@ const makeStyles = (palette: Palette) =>
     },
     listHeader: { flexGrow: 1 },
     body: { flex: 1 },
+    storedNote: { marginHorizontal: spacing.xl, marginTop: spacing.md },
     footer: { gap: spacing.sm, paddingTop: spacing.sm },
     dockedNext: { paddingHorizontal: spacing.lg, paddingTop: spacing.xs },
     headerAction: {

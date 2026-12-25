@@ -1835,6 +1835,7 @@
   "phone.bots.report.where": "전체 결과와 결과 파일은 {host}의 @{handle} 창에 있어요.",
   "phone.bots.report.gone": "이 결과의 창은 {host}에서 닫혔어요. {host}의 봇 리포트에서 확인하세요.",
   "phone.bots.received": "{host}에 연결되지 않아요. {time}에 마지막으로 받은 내용이에요.",
+  "phone.stored.note": "휴대폰에 저장된 내용이에요 · {time} 기준. 연결되면 새 내용으로 바뀌어요.",
   "phone.bots.approvals.ran": "실행했습니다.",
   "phone.bots.approvals.skipped": "건너뛰었습니다.",
   "phone.bots.approvals.confirmTitle": "{rule}: 지금 실행할까요?",
