@@ -7149,7 +7149,7 @@
   "phone.webApproval.none": "没有等待的浏览器",
   "phone.webApproval.noneBody": "已处理或已超时。如仍需要，请在浏览器中重新连接。",
   "web.client.pendingPhone": "请在电脑屏幕上弹出的窗口中，或在已连接该电脑的手机上允许此浏览器。需在 60 秒内允许。",
-  "web.client.lastData": "上次收到的内容 · 截至 {time}",
+  "web.client.lastData": "上次收到的内容 · 截至 {time}。连接后会更新。",
   "web.client.receivedAt": "此画面的内容收到于 {time}。",
   "web.client.awayHelp": "连接到电脑后即可发送或更改。",
   "web.client.awayInbox": "连接到电脑后即可查看并答复待处理的请求。",

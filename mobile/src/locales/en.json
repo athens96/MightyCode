@@ -7149,9 +7149,9 @@
   "phone.webApproval.none": "No browser is waiting",
   "phone.webApproval.noneBody": "It was already answered or the time ran out. If you still need it, connect again in the browser.",
   "web.client.pendingPhone": "Allow this browser in the window on the computer's screen, or on a phone connected to the computer. You have 60 seconds.",
-  "web.client.lastData": "Last data received · as of {time}",
+  "web.client.lastData": "Last data received · as of {time}. Updates when connected.",
   "web.client.receivedAt": "This screen was received at {time}.",
   "web.client.awayHelp": "You can send or change things once the computer is connected.",
   "web.client.awayInbox": "You can check and answer requests once the computer is connected.",
-  "web.client.notStored": "This browser has nothing kept for this screen. You can see it once the computer is connected."
+  "web.client.notStored": "This browser has nothing stored for this screen. You can see it once the computer is connected."
 }

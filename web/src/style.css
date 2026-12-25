@@ -339,13 +339,15 @@ button.brand small {
 .awayNotice > [role='status'] {
   flex: 1 1 16rem;
   min-width: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.1rem 0.6rem;
+}
+.awayNotice .dot {
+  display: inline-block;
+  margin-right: 0.55rem;
+  vertical-align: middle;
 }
 .awayNotice strong {
-  font-size: 0.9rem;
+  margin-right: 0.5rem;
+  font-size: 0.88rem;
   font-weight: 600;
 }
 .awayNotice button {
