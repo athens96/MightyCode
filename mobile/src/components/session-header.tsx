@@ -89,16 +89,20 @@ function chipLabel(field: SettingField, options: SettingOption[], value: string)
 export function SessionTitle({
   detail,
   receivedAt,
+  storedAt,
 }: {
   detail: MobileSessionDetail;
   /** When this detail arrived, so a running pane's clock can move between answers. */
   receivedAt?: number;
+  /** MC-545: the detail was kept from an earlier run, received then: its clock stands where it was. */
+  storedAt?: number;
 }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
   const { width } = useWindowDimensions();
   const { session, usage } = detail;
-  const now = useNow(1000, session.status === 'running' && detail.elapsedSeconds !== undefined);
+  const clock = useNow(1000, storedAt === undefined && session.status === 'running' && detail.elapsedSeconds !== undefined);
+  const now = storedAt ?? clock;
   const elapsedSeconds = liveElapsed(detail, receivedAt, now);
   const contextPercent = contextPercentOf(usage);
   const status = displayStatus(session);
@@ -134,7 +138,7 @@ export function SessionTitle({
         accessibilityLabel={[word, ...figures.map((figure) => figure.spoken)].join(', ')}
         style={styles.subtitle}
       >
-        <StatusGlyph status={status} kind={session.kind} size={12} decorative />
+        <StatusGlyph status={status} kind={session.kind} size={12} decorative still={storedAt !== undefined} />
         <Text numberOfLines={1} style={styles.subtitleText}>
           <Text style={[styles.word, { color: ink }]}>{word}</Text>
           {figures.map((figure) => ` · ${figure.shown}`).join('')}

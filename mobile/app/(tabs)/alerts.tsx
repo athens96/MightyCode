@@ -4,9 +4,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { openSession } from '@/components/host-workspaces';
 import { ROW_GAP, ROW_GLYPH, ROW_PADDING, ROW_TEXT_INSET, ageText } from '@/components/session-card';
 import { StatusGlyph } from '@/components/status-glyph';
+import { StoredNote } from '@/components/stored-note';
 import { EmptyState, ScreenTitle } from '@/components/ui';
 import { WebApprovalRow } from '@/components/web-approval';
 import { useNow } from '@/hooks/use-now';
+import { useOldestStoredAt, useShownStates } from '@/hooks/use-stored';
 import {
   buildAttentionList,
   displayStatus,
@@ -17,7 +19,6 @@ import {
 import { t } from '@/lib/i18n';
 import { waitLabel } from '@/lib/session-row';
 import { useHostsStore } from '@/store/hosts';
-import { useLiveStore } from '@/store/live';
 import { layout, spacing, toneColors, useStyles, usePalette, type Palette } from '@/theme';
 
 const REASON_KEYS: Record<AttentionReason, string> = {
@@ -75,13 +76,15 @@ function AlertRow({ item, first, last }: { item: AttentionItem; first: boolean; 
 /**
  * "알림": panes waiting on the user (questions, permission requests) and panes with an
  * outcome to look at (errors, finished runs), across every paired host. Built only from
- * the pane lists the phone already holds; tapping a row opens the pane.
+ * the pane lists the phone already holds; tapping a row opens the pane. A list kept from an
+ * earlier run (MC-545) brings its outcomes, never a request: those it does not keep.
  */
 export default function AlertsTab() {
   const styles = useStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const hosts = useHostsStore((store) => store.hosts);
-  const states = useLiveStore((store) => store.states);
+  const states = useShownStates();
+  const storedAt = useOldestStoredAt();
   const items = useMemo(() => buildAttentionList(hosts, states), [hosts, states]);
 
   const sections = useMemo(() => {
@@ -114,6 +117,7 @@ export default function AlertsTab() {
       ListHeaderComponent={
         <>
           <ScreenTitle title={t('phone.tabs.alerts')} style={styles.title} />
+          <StoredNote at={storedAt} />
           {/* A new browser's card closed without an answer is still here while it waits (MC-393). */}
           {hosts.map((host) => (
             <WebApprovalRow key={host.id} hostId={host.id} />

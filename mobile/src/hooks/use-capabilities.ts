@@ -4,6 +4,7 @@ import type { Capability } from '@/api/types';
 import { parseCapabilities } from '@/lib/capabilities';
 import { hostRunsAntigravity } from '@/lib/provider-host';
 import { useLiveStore } from '@/store/live';
+import { useStoredStore } from '@/store/stored';
 
 /** Stable reference for "nothing cached yet", so the hook never churns renders. */
 const NONE: Capability[] = [];
@@ -73,8 +74,10 @@ export function useCapabilities(
 
 /**
  * Whether the host runs Antigravity for its `gemini` panes (`hostRunsAntigravity`), from
- * the `/m1/info` answer `useCapabilities` caches; true until that answer arrives.
+ * the `/m1/info` answer `useCapabilities` caches, or the one kept from an earlier run (MC-545); true until either is there.
  */
 export function useRunsAntigravity(hostId: string | undefined): boolean {
-  return useLiveStore((store) => hostRunsAntigravity(hostId ? store.hostIdentity[hostId] : undefined));
+  const live = useLiveStore((store) => (hostId ? store.hostIdentity[hostId] : undefined));
+  const stored = useStoredStore((store) => (hostId ? store.info[hostId]?.data.identity : undefined));
+  return hostRunsAntigravity(live ?? stored);
 }

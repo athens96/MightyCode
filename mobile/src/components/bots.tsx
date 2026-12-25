@@ -5,9 +5,11 @@ import { describeError } from '@/api/client';
 import type { MobileBot, MobileBotApproval, MobileBotReport } from '@/api/types';
 import { ageText } from '@/components/session-card';
 import { ConfirmDialog } from '@/components/sheets';
+import { StoredNote } from '@/components/stored-note';
 import { StatusDot } from '@/components/status-dot';
 import { Button } from '@/components/ui';
 import { useNow } from '@/hooks/use-now';
+import { useBotsClient, useShownBots, useShownState } from '@/hooks/use-stored';
 import {
   BOT_STATE_KEYS,
   REPORT_STATUS_KEYS,
@@ -27,7 +29,6 @@ import { language, t } from '@/lib/i18n';
 import { refreshBots, useBotsStore } from '@/store/bots';
 import { useDashboardStore } from '@/store/dashboard';
 import { useHostsStore } from '@/store/hosts';
-import { useHostClient, useLiveStore } from '@/store/live';
 import { showToast } from '@/store/toast';
 import { radius, spacing, toneColors, useStyles, usePalette, type Palette } from '@/theme';
 
@@ -49,24 +50,25 @@ export function UnreadDot({ label }: { label?: string }) {
 
 /** The computer's name as the phone shows it (the name it gives itself, else the pairing's). */
 export function useHostName(hostId: string): string {
-  const live = useLiveStore((store) => store.states[hostId]?.hostName);
+  const live = useShownState(hostId).state?.hostName;
   const paired = useHostsStore((store) => store.hosts.find((host) => host.id === hostId)?.name);
   return live || paired || '';
 }
 
 /**
  * MC-443: while the computer cannot be reached, what is shown is what came last: says from which computer and when it came. Draws
- * nothing while connected or before anything came.
+ * nothing while connected or before anything came. What was kept from an earlier run says so instead (MC-545).
  */
 export function ReceivedNote({ hostId, hostName }: { hostId: string; hostName?: string }) {
   const styles = useStyles(makeStyles);
   const named = useHostName(hostId);
-  const entry = useBotsStore((store) => store.hosts[hostId]);
+  const entry = useShownBots(hostId);
   const pollError = useDashboardStore((store) => store.polls[hostId]?.error);
   const now = useNow(60_000);
   const note = entry?.data
     ? receivedNote(entry.receivedAt, Boolean(entry.error || pollError), hostName || named, now, t, language())
     : undefined;
+  if (entry?.storedAt !== undefined) return <StoredNote at={entry.storedAt} />;
   if (!note) return null;
   return (
     <Text accessibilityRole="text" style={styles.received} testID="bots-received">
@@ -153,7 +155,7 @@ export function BotRow({
  */
 export function PauseAllCard({ hostId, hostName, paused }: { hostId: string; hostName: string; paused: boolean }) {
   const styles = useStyles(makeStyles);
-  const client = useHostClient(hostId);
+  const client = useBotsClient(hostId);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
@@ -205,7 +207,7 @@ export function PauseAllCard({ hostId, hostName, paused }: { hostId: string; hos
  */
 export function ApprovalCard({ hostId, hostName, approval }: { hostId: string; hostName: string; approval: MobileBotApproval }) {
   const styles = useStyles(makeStyles);
-  const client = useHostClient(hostId);
+  const client = useBotsClient(hostId);
   const drop = useBotsStore((store) => store.dropApproval);
   const [busy, setBusy] = useState<'approve' | 'skip' | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -315,9 +317,9 @@ export function ReportRow({
 }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
-  const client = useHostClient(hostId);
+  const client = useBotsClient(hostId);
   const markRead = useBotsStore((store) => store.read);
-  const bots = useBotsStore((store) => store.hosts[hostId]?.data?.bots);
+  const bots = useShownBots(hostId)?.data?.bots;
   const hostName = useHostName(hostId);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);

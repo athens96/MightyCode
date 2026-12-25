@@ -6,15 +6,17 @@ import { AppUpdateBanner } from '@/components/app-update-banner';
 import { HostWorkspaces } from '@/components/host-workspaces';
 import { LoopsPoller } from '@/components/loops-poller';
 import { ScreenShareEntry } from '@/components/screen-share-entry';
+import { StoredNote } from '@/components/stored-note';
 import { Button, EmptyState, ErrorBanner } from '@/components/ui';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import { useHostPoll } from '@/hooks/use-host-poll';
+import { useShownState } from '@/hooks/use-stored';
 import { parseAppUpdate } from '@/lib/app-update';
 import { hasCapability } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
 import { activeLoopCount } from '@/lib/loops';
 import { useHostsStore } from '@/store/hosts';
-import { useHostClient, useHostState } from '@/store/live';
+import { useHostClient } from '@/store/live';
 import { useLoopsStore } from '@/store/loops';
 import { spacing, useStyles, usePalette, type Palette } from '@/theme';
 
@@ -29,7 +31,7 @@ export default function HostScreen() {
   const { hostId } = useLocalSearchParams<{ hostId: string }>();
   const host = useHostsStore((state) => state.hosts.find((entry) => entry.id === hostId));
   const client = useHostClient(hostId);
-  const state = useHostState(hostId);
+  const { state, storedAt } = useShownState(hostId);
   const poll = useHostPoll(hostId, client);
   const insets = useSafeAreaInsets();
   const capabilities = useCapabilities(hostId, client);
@@ -70,6 +72,12 @@ export default function HostScreen() {
         />
       ) : null}
 
+      {storedAt !== undefined ? (
+        <View style={styles.note}>
+          <StoredNote at={storedAt} />
+        </View>
+      ) : null}
+
       <View style={styles.actions}>
         <ScreenShareEntry hostId={host.id} hostName={state?.hostName ?? host.name} />
         {hasCapability(capabilities, 'loops') ? (
@@ -98,7 +106,13 @@ export default function HostScreen() {
           />
         }
       >
-        <HostWorkspaces hostId={host.id} state={state} loading={poll.loading} onCreated={poll.refresh} />
+        <HostWorkspaces
+          hostId={host.id}
+          state={state}
+          stored={storedAt !== undefined}
+          loading={poll.loading}
+          onCreated={poll.refresh}
+        />
       </ScrollView>
     </View>
   );
@@ -108,6 +122,7 @@ const makeStyles = (palette: Palette) =>
   StyleSheet.create({
     screen: { backgroundColor: palette.background, flex: 1 },
     content: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
+    note: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
     actions: {
       alignItems: 'center',
       flexDirection: 'row',

@@ -1835,6 +1835,7 @@
   "phone.bots.report.where": "完整结果和结果文件在 {host} 上 @{handle} 的窗口中。",
   "phone.bots.report.gone": "此结果的窗口已在 {host} 上关闭。请在 {host} 的机器人报告中查看。",
   "phone.bots.received": "无法连接 {host}。这是 {time} 最后收到的内容。",
+  "phone.stored.note": "手机上保存的内容 · 截至 {time}。连接后会更新。",
   "phone.bots.approvals.ran": "已执行。",
   "phone.bots.approvals.skipped": "已跳过。",
   "phone.bots.approvals.confirmTitle": "{rule}：现在执行吗？",

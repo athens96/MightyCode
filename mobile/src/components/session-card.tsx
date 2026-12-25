@@ -64,6 +64,7 @@ export function SessionRow({
   glance = false,
   first = false,
   nested = false,
+  stored = false,
   onPress,
 }: {
   hostId: string;
@@ -72,6 +73,8 @@ export function SessionRow({
   first?: boolean;
   /** Drawn one step in under the row before it: its parent pane. */
   nested?: boolean;
+  /** MC-545: kept from an earlier run: no live figures, and nothing moves. */
+  stored?: boolean;
   onPress: () => void;
 }) {
   const styles = useStyles(makeStyles);
@@ -80,8 +83,8 @@ export function SessionRow({
   const receivedAt = useDetailReceivedAt(glance ? hostId : undefined, session.id);
   const running = session.status === 'running';
   // A running row's clock moves every second; everyone else's "n분 전" every minute.
-  const now = useNow(glance && running && detail !== undefined ? 1000 : 60_000);
-  const numbers = glance ? freshGlance(session, detail, receivedAt, now) : undefined;
+  const now = useNow(glance && running && !stored && detail !== undefined ? 1000 : 60_000);
+  const numbers = glance && !stored ? freshGlance(session, detail, receivedAt, now) : undefined;
   const status = displayStatus(session);
   const tone = sessionTone(session);
   const settled = tone === 'done' || tone === 'stop' || tone === 'idle';
@@ -114,7 +117,7 @@ export function SessionRow({
     >
       {first ? null : <View style={styles.rule} />}
       <View style={styles.glyph}>
-        <StatusGlyph status={status} kind={session.kind} size={ROW_GLYPH} decorative />
+        <StatusGlyph status={status} kind={session.kind} size={ROW_GLYPH} decorative still={stored} />
       </View>
       <View style={styles.texts}>
         <View style={styles.titleRow}>

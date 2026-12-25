@@ -6,10 +6,10 @@ import { ApprovalCard, BotRow, PauseAllCard, ReceivedNote, ReportRow } from '@/c
 import { BetaBadge, Button, EmptyState, ErrorBanner, ScreenTitle, SegmentedControl } from '@/components/ui';
 import { groupByKind } from '@/lib/bots';
 import { t } from '@/lib/i18n';
-import { refreshBots, useBotsStore, type HostBots } from '@/store/bots';
+import { useShownBots, useShownBotsByHost, useShownStates } from '@/hooks/use-stored';
+import { refreshBots, type HostBots } from '@/store/bots';
 import { useDashboardStore } from '@/store/dashboard';
 import { useHostsStore, type PairedHost } from '@/store/hosts';
-import { useLiveStore } from '@/store/live';
 import { layout, spacing, usePalette, useStyles, type Palette } from '@/theme';
 
 type BotsView = 'bots' | 'reports';
@@ -44,7 +44,7 @@ function HostNote({ hostId, entry, name }: { hostId: string; entry: HostBots | u
 /** One host's bots: 독립 봇 then 워크스페이스 봇, each in state order. */
 function HostBotsSection({ host, name, several }: { host: PairedHost; name: string; several: boolean }) {
   const styles = useStyles(makeStyles);
-  const entry = useBotsStore((store) => store.hosts[host.id]);
+  const entry = useShownBots(host.id);
   const groups = useMemo(() => groupByKind(entry?.data?.bots ?? []), [entry?.data?.bots]);
   return (
     <View style={styles.section}>
@@ -72,7 +72,7 @@ function HostBotsSection({ host, name, several }: { host: PairedHost; name: stri
 /** One host's reports, the newest first; opening one marks it read. */
 function HostReportsSection({ host, name, several }: { host: PairedHost; name: string; several: boolean }) {
   const styles = useStyles(makeStyles);
-  const entry = useBotsStore((store) => store.hosts[host.id]);
+  const entry = useShownBots(host.id);
   const reports = entry?.data?.reports ?? [];
   const briefing = entry?.data?.briefing;
   return (
@@ -108,8 +108,8 @@ export default function BotsTab() {
   const params = useLocalSearchParams<{ view?: string }>();
   const hosts = useHostsStore((store) => store.hosts);
   const loaded = useHostsStore((store) => store.loaded);
-  const states = useLiveStore((store) => store.states);
-  const byHost = useBotsStore((store) => store.hosts);
+  const states = useShownStates();
+  const byHost = useShownBotsByHost();
   const [view, setView] = useState<BotsView>(params.view === 'reports' ? 'reports' : 'bots');
 
   // Sync view when the route param itself changes (e.g. a push about a report or approval), without snapping

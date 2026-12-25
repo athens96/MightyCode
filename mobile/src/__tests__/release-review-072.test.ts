@@ -33,11 +33,12 @@ jest.mock('@/store/dashboard', () => ({
 jest.mock('@/store/hosts', () => {
   const state = { hosts: [{ id: 'h1', name: 'Studio Mac' }], loaded: true };
   const useHostsStore = (sel: (s: typeof state) => unknown) => sel(state);
-  return { useHostsStore };
+  return { useHostsStore, onHostRemoved: () => () => undefined };
 });
 
 jest.mock('@/store/live', () => ({
   useLiveStore: (sel: (s: { states: Record<string, unknown> }) => unknown) => sel({ states: {} }),
+  useHostState: () => undefined,
   useHostClient: () => undefined,
 }));
 

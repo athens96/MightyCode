@@ -1835,6 +1835,7 @@
   "phone.bots.report.where": "The full result and its files are in @{handle}'s window on {host}.",
   "phone.bots.report.gone": "This result's window was closed on {host}. Check it in Bot reports on {host}.",
   "phone.bots.received": "Can't reach {host}. This is what arrived last, at {time}.",
+  "phone.stored.note": "Stored data · as of {time}. Updates when connected.",
   "phone.bots.approvals.ran": "Done.",
   "phone.bots.approvals.skipped": "Skipped.",
   "phone.bots.approvals.confirmTitle": "{rule}: run it now?",

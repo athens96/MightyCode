@@ -6,7 +6,9 @@ import type { MobileLoop } from '@/api/types';
 import { Icon } from '@/components/icons';
 import { LoopRow } from '@/components/loops';
 import { StatusDot } from '@/components/status-dot';
+import { StoredNote } from '@/components/stored-note';
 import { Button, EmptyState, ErrorBanner, ScreenTitle } from '@/components/ui';
+import { useShownLoops, useShownLoopsByHost, useShownStates } from '@/hooks/use-stored';
 import { hasCapability } from '@/lib/capabilities';
 import { t } from '@/lib/i18n';
 import {
@@ -67,14 +69,14 @@ const HostLoopsSection = memo(function HostLoopsSection({
 }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
-  const entry = useLoopsStore((store) => store.hosts[host.id]);
+  const entry = useShownLoops(host.id);
   const capabilities = useLiveStore((store) => store.capabilities[host.id]);
   const hasWorkspaces = useLiveStore((store) => (store.states[host.id]?.workspaces.length ?? 0) > 0);
   const [folded, setFolded] = useState<string[]>([]);
   const allLoops = entry?.data?.loops ?? EMPTY_LOOPS;
   const shown = useMemo(() => allLoops.filter((loop) => loopMatches(loop, search)), [allLoops, search]);
   const groups = useMemo(() => groupLoops(shown), [shown]);
-  const canStart = hasCapability(capabilities, 'loopControl') && entry?.data?.enabled === true && hasWorkspaces;
+  const canStart = hasCapability(capabilities, 'loopControl') && entry?.data?.enabled === true && entry.storedAt === undefined && hasWorkspaces;
   const toggleGroup = (key: string) =>
     setFolded((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
   const searching = search.trim().length > 0;
@@ -96,6 +98,7 @@ const HostLoopsSection = memo(function HostLoopsSection({
         </View>
       ) : null}
       <HostLoopsNote hostId={host.id} entry={entry} name={name} />
+      <StoredNote at={entry?.storedAt} inset={spacing.xs} />
       {entry?.data && entry.error ? <ErrorBanner message={entry.error} /> : null}
       {entry?.data && !entry.data.enabled && allLoops.length === 0 ? (
         <Text style={styles.note}>{t('phone.loops.disabled')}</Text>
@@ -128,6 +131,7 @@ const HostLoopsSection = memo(function HostLoopsSection({
                     key={loop.id}
                     hostId={host.id}
                     loop={loop}
+                    storedAt={entry?.storedAt}
                     first={index === 0}
                     last={index === group.loops.length - 1}
                   />
@@ -152,7 +156,8 @@ export default function LoopsTab() {
   const insets = useSafeAreaInsets();
   const hosts = useHostsStore((store) => store.hosts);
   const loaded = useHostsStore((store) => store.loaded);
-  const states = useLiveStore((store) => store.states);
+  const states = useShownStates();
+  const shownByHost = useShownLoopsByHost();
   const loopsByHost = useLoopsStore((store) => store.hosts);
   const [search, setSearch] = useState('');
 
@@ -169,8 +174,8 @@ export default function LoopsTab() {
     [hosts, loopsByHost],
   );
   const totalLoops = useMemo(
-    () => hosts.reduce((total, host) => total + (loopsByHost[host.id]?.data?.loops.length ?? 0), 0),
-    [hosts, loopsByHost],
+    () => hosts.reduce((total, host) => total + (shownByHost[host.id]?.data?.loops.length ?? 0), 0),
+    [hosts, shownByHost],
   );
   const [pulling, setPulling] = useState(false);
   const loading = hosts.some((host) => loopsByHost[host.id]?.loading === true);
