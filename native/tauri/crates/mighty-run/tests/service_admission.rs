@@ -196,6 +196,7 @@ async fn a_request_for_another_workspace_or_kind_and_one_while_closing_are_refus
     let service = desk.service(vec![desk.pane()]);
     service.dispose().await;
     assert!(service.start(desk.request("go")).await.is_err() && service.adopt(desk.request("(continue)")).await.is_err());
+    assert!(service.try_update(|_| panic!("a closing service asks for no change")).is_err());
     desk.untouched(&service, "a closing service");
     common::remove_when_free(&desk.folder).await;
 }
