@@ -2271,3 +2271,6 @@ mod send_fingerprint_tests {
         assert_ne!(first, send_fingerprint("봐 줘", &[file("b.png", "AAAA")]));
     }
 }
+
+#[cfg(test)]
+mod host_tests;
