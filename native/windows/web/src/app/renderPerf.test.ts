@@ -636,6 +636,19 @@ describe('MC-302 render-count profiling & regressions', () => {
     expect(p3Slot.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!.value).toBe('draft kept while hidden');
   });
 
+  it('refreshes a previously inactive loop clock before its first interval (MC-555)', () => {
+    vi.useFakeTimers();
+    function Clock({ active }: { active: boolean }) {
+      return createElement('time', null, useNow(active, 15_000));
+    }
+    const host = mount(createElement(Clock, { active: false }));
+    const initial = host.textContent;
+    act(() => { vi.advanceTimersByTime(30_000); });
+    expect(host.textContent).toBe(initial);
+    act(() => roots[0]!.root.render(createElement(Clock, { active: true })));
+    expect(host.textContent).toBe(String(Date.now()));
+  });
+
   it('pauses useNow silently while document is hidden and resumes on show', () => {
     vi.useFakeTimers();
     let ticks = 0;
@@ -816,6 +829,8 @@ function makeLoopRecord(overrides: Partial<LoopRecord> = {}): LoopRecord {
   });
 
   it('a background loop\'s progress draws its own sidebar row, not the other rows or the shell (MC-544)', () => {
+    // The clock's initial read and immediate tick can land in the same millisecond (MC-555).
+    vi.useFakeTimers({ toFake: ['Date'] });
     const store = makeFixtureStore();
     const tick = (step: string) => store.dispatch({
       kind: 'loops',
