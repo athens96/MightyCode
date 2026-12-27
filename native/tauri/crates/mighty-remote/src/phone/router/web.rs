@@ -243,6 +243,8 @@ impl WebRouter {
                 .ok_or_else(not_found)
         };
         let workspace = |id: &str| snapshot.workspace(id).filter(|w| self.scope.allows_workspace(w)).ok_or_else(not_found);
+        // MC-553: every top-level pane gets a bot name. Only a shared workspace grants settings, never a bot from the bot home.
+        let allows_settings = |pane: &RunSession| self.scope.changes_settings() && workspace(pane.workspace_id()).is_ok();
         if method == "POST" {
             let responds = matches!(
                 route.as_slice(),
@@ -255,6 +257,7 @@ impl WebRouter {
             return Err(MobileError::Invalid);
         }
 
+        let mut include_settings = false;
         match (method, route.as_slice()) {
             ("GET", ["m1", "info"]) => {
                 let mut capabilities: Vec<_> = ["bots", "loops", "loopControl"].into_iter().filter(|c| has(c)).collect();
@@ -273,7 +276,7 @@ impl WebRouter {
             }
             ("GET", ["m1", "state"]) => self.router.changed(),
             ("GET", ["m1", "sessions", id] | ["m1", "sessions", id, "entries"]) => {
-                session(id)?;
+                include_settings = allows_settings(session(id)?);
             }
             ("GET", ["m1", "sessions", id, "runs", run]) => {
                 session(id)?;
@@ -319,12 +322,11 @@ impl WebRouter {
                 }
             }
             ("POST", ["m1", "sessions", id, operation]) => {
-                session(id)?;
+                let pane = session(id)?;
                 match *operation {
                     "submit" => check_fields(&input, &["text"])?,
                     "stop" => check_fields(&input, &[])?,
-                    // A bot's permission is its definition's, which the web leaves to the desktop.
-                    "settings" if self.scope.changes_settings() && session(id)?.bot.is_none() => input = settings_body(input)?,
+                    "settings" if allows_settings(pane) => input = settings_body(input)?,
                     "settings" => return Err(denied()),
                     "permission" | "answers" | "plan" => self.check_response(id, operation, &input)?,
                     _ => return Err(not_found()),
@@ -374,9 +376,7 @@ impl WebRouter {
         let reply = inner.route(device, &self.from, method, path, body.as_deref()).await?;
         if method == "GET" && route[1] == "sessions" && reply.status == 200 {
             let mut data: Value = serde_json::from_str(&reply.body).map_err(|_| MobileError::Changed)?;
-            let settings =
-                self.scope.changes_settings() && route.get(2).and_then(|id| snapshot.session(id)).is_some_and(|pane| pane.bot.is_none());
-            project_detail(&mut data, settings);
+            project_detail(&mut data, include_settings);
             hide_unseen_agents(&mut data, &self.agent_names(&snapshot));
             return Ok(value_reply(200, &data));
         }
