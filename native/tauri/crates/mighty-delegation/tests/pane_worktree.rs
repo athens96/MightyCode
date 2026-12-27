@@ -265,6 +265,10 @@ fn copy_list_and_pull_request() {
         branch: "mighty/child-1".into(),
         head: COMMIT.into(),
     });
+    // Git lists an open pane's and a kept one's worktree too: each is one row.
+    for id in ["open-1", "kept-1"] {
+        on_disk.push(OnDisk { session_id: id.into(), worktree_path: join(id), branch: format!("mighty/{id}"), head: COMMIT.into() });
+    }
     let rows = pw::rows([&open], &[kept], &on_disk, &HashSet::from(["child-1".to_string()]), root, Some("main"), |_| 4200);
     let listed: Vec<String> = rows.iter().map(|r| format!("{}:{}", r.session_id, r.origin)).collect();
     assert_eq!(listed, vec!["open-1:open", "kept-1:kept", "pane-1:found"], "open, kept, then found; children left out");
@@ -355,8 +359,9 @@ fn a_state_0_4_61_wrote_with_pane_worktrees_saves_back_byte_for_byte() {
 }
 
 mod git {
+    use mighty_delegation::git::auto_commit::MAXIMUM_NEW_FILE_BYTES;
     use mighty_delegation::git::cleanup::ChildDiscardOutcome;
-    use mighty_delegation::git::worktree::{ChildWorktreeCheck, ChildWorktreeOutcome, NOTES_FOLDER};
+    use mighty_delegation::git::worktree::{ChildWorktreeCheck, ChildWorktreeOutcome, MINIMUM_FREE_BYTES, NOTES_FOLDER};
     use mighty_delegation::pane_worktree::{self as pw, CommitOutcome, MergeOutcome, UndoOutcome, refusal};
 
     use super::*;
@@ -445,6 +450,10 @@ mod git {
         );
         let merged = pw::status(&place.machine(), &pane).await.unwrap();
         assert_eq!(pw::merged_head(&git, &pane, merged).await, Some(commit.clone()), "its commits are all in main");
+        std::fs::write(worktree.join("later.txt"), "later\n").unwrap();
+        let later = pw::status(&place.machine(), &pane).await.unwrap();
+        assert_eq!(pw::merged_head(&git, &pane, later).await, None, "a new file is left in it since");
+        std::fs::remove_file(worktree.join("later.txt")).unwrap();
         // Undo puts main back and keeps the pane's commits.
         let recorded = PaneWorktree { merged_commit: Some(commit.clone()), pre_merge_commit: Some(pre_merge.clone()), ..pane.clone() };
         // Not over a change nobody committed, and with nothing half done while another git holds main.
@@ -763,6 +772,130 @@ mod git {
         assert_eq!(place.git_in(&made.worktree_path, &["status", "--porcelain"]).await, "", "the fork is clean again");
         assert_eq!(place.git_in(&made.worktree_path, &["rev-parse", "HEAD"]).await, fork_head);
         assert_eq!(place.git_in(source.worktree_path(), &["status", "--porcelain"]).await, before, "the source is untouched");
+    }
+
+    /// MC-544: an id that is no plain folder name makes no worktree, a machine short of space hosts none, and a fork of a pane whose
+    /// record names no checkout or no base starts where the source is.
+    #[tokio::test]
+    async fn a_worktree_is_not_made_for_an_unsafe_id_or_without_space() {
+        let _lane = lane::enter().await;
+        let place = DelegationPlace::new();
+        let pane = pane_in(&place, "pane-safe").await;
+        let maker = place.maker();
+        let ChildWorktreeCheck::Ready(start) = maker.check(&place.repo()).await else { panic!("the repository cannot host a worktree") };
+        for id in ["nested/pane", "-flag", "pane.lock", ""] {
+            let made = pw::make_pane(&crate::support::place::panes(&maker), id, &start, 300.0).await;
+            assert!(matches!(&made, ChildWorktreeOutcome::Failed(why) if why.contains("cannot name a branch")), "{id:?}: {made:?}");
+        }
+        assert_eq!(place.fixture_git(&["for-each-ref", "--format=%(refname)", "refs/heads/mighty"]).await, "refs/heads/mighty/pane-safe");
+        let with_free = |bytes: u64| {
+            let disk = Arc::new(mighty_platform::fake::FixedDiskSpace(bytes));
+            pw::Worktrees::local(&maker, &place.paths(), disk)
+        };
+        assert!(
+            matches!(with_free(MINIMUM_FREE_BYTES - 1).check(&place.repo()).await, ChildWorktreeCheck::Refused(_)),
+            "one byte short of the space a worktree needs"
+        );
+        assert!(matches!(with_free(MINIMUM_FREE_BYTES).check(&place.repo()).await, ChildWorktreeCheck::Ready(_)));
+        for source in [PaneWorktree { checkout: None, ..pane.clone() }, PaneWorktree { base_branch: None, ..pane.clone() }] {
+            assert_eq!(pw::fork_start(&start, Some(&source)), start, "a record that names no place to merge into is not followed");
+        }
+    }
+
+    /// MC-544: a merge or a commit of a pane whose worktree is gone says so and moves nothing.
+    #[tokio::test]
+    async fn a_pane_whose_worktree_is_gone_is_neither_merged_nor_committed() {
+        let _lane = lane::enter().await;
+        let place = DelegationPlace::new();
+        let locale = Locale::new("en");
+        let pane = pane_in(&place, "pane-gone").await;
+        place.commit(pane.worktree_path(), "feature.txt", "feature\n").await;
+        std::fs::remove_dir_all(pane.worktree_path()).unwrap();
+        let before = place.snapshot(&[]).await;
+        assert_eq!(pw::merge(&place.machine(), &pane, &locale).await, MergeOutcome::Refused(refusal::WORKTREE_MISSING));
+        assert_eq!(
+            pw::commit_all(&place.machine(), &pane, &locale).await,
+            CommitOutcome::Failed(locale.get("paneWorktree.refused.worktreeMissing"))
+        );
+        assert_eq!(place.snapshot(&[]).await, before, "nothing moved");
+    }
+
+    /// MC-544: a conflict nobody resolved is not committed with its markers, and a new file over 5 MB is left out by name.
+    #[tokio::test]
+    async fn an_unresolved_conflict_and_an_oversize_file_are_not_committed() {
+        let _lane = lane::enter().await;
+        let place = DelegationPlace::new();
+        let locale = Locale::new("en");
+        let pane = pane_in(&place, "pane-conflict").await;
+        let worktree = std::path::PathBuf::from(pane.worktree_path());
+        place.commit(pane.worktree_path(), "file-0.txt", "pane side\n").await;
+        place.commit(&place.repo(), "file-0.txt", "main side\n").await;
+        let (exit, ..) = place.try_git_in(pane.worktree_path(), &["merge", "-q", "main"]).await;
+        assert_ne!(exit, 0, "the two sides conflict");
+        let unmerged = place.git_in(pane.worktree_path(), &["ls-files", "-u"]).await;
+        let head = place.git_in(pane.worktree_path(), &["rev-parse", "HEAD"]).await;
+        assert_eq!(pw::commit_all(&place.machine(), &pane, &locale).await, CommitOutcome::Unmerged);
+        assert_eq!(place.git_in(pane.worktree_path(), &["ls-files", "-u"]).await, unmerged, "the conflict is as it was");
+        assert_eq!(place.git_in(pane.worktree_path(), &["rev-parse", "HEAD"]).await, head, "and no commit was made");
+        place.git_in(pane.worktree_path(), &["merge", "--abort"]).await;
+
+        std::fs::write(worktree.join("large.bin"), vec![b'x'; MAXIMUM_NEW_FILE_BYTES as usize + 1]).unwrap();
+        std::fs::write(worktree.join("limit.bin"), vec![b'x'; MAXIMUM_NEW_FILE_BYTES as usize]).unwrap();
+        assert_eq!(
+            pw::commit_all(&place.machine(), &pane, &locale).await,
+            CommitOutcome::Committed { left_out: vec!["large.bin".into()] },
+            "only the file over the limit is left out"
+        );
+        assert_eq!(place.git_in(pane.worktree_path(), &["show", "--name-only", "--format=", "HEAD"]).await, "limit.bin");
+    }
+
+    /// MC-544: a file's diff is asked by its plain path in the worktree: git would follow a rooted path or one with `..` to a file it
+    /// tracks, so both are refused before git sees them.
+    #[tokio::test]
+    async fn a_diff_is_never_read_by_a_rooted_path_or_through_dots() {
+        let _lane = lane::enter().await;
+        let place = DelegationPlace::new();
+        let pane = pane_in(&place, "pane-diff").await;
+        let worktree = std::path::PathBuf::from(pane.worktree_path());
+        std::fs::create_dir_all(worktree.join("sub")).unwrap();
+        std::fs::write(worktree.join("file-0.txt"), "changed\n").unwrap();
+        assert!(pw::file_diff(&place.machine(), &pane, "file-0.txt").await.is_some_and(|diff| diff.contains("+changed")));
+        let rooted = worktree.join("file-0.txt").to_string_lossy().into_owned();
+        assert_eq!(pw::file_diff(&place.machine(), &pane, &rooted).await, None, "a rooted path");
+        assert_eq!(pw::file_diff(&place.machine(), &pane, "sub/../file-0.txt").await, None, "a path through `..`");
+    }
+
+    /// The platform's process host, except that git's `merge --ff-only` ends well without moving anything.
+    struct MergesNothing(Arc<dyn mighty_platform::ProcessHost>);
+
+    impl mighty_platform::ProcessHost for MergesNothing {
+        fn spawn(
+            &self,
+            mut request: mighty_platform::SpawnRequest,
+        ) -> mighty_platform::BoxFuture<'_, mighty_platform::Result<mighty_platform::Child>> {
+            if request.args.iter().any(|a| a == "--ff-only") {
+                request.args = vec!["--version".into()];
+            }
+            self.0.spawn(request)
+        }
+    }
+
+    /// MC-544: a merge is reported only when the checkout is at it: git answering well without having moved the branch is a failure.
+    #[tokio::test]
+    async fn a_merge_that_left_the_branch_where_it_was_is_not_reported_as_one() {
+        let _lane = lane::enter().await;
+        let place = DelegationPlace::new();
+        let locale = Locale::new("en");
+        let pane = pane_in(&place, "pane-still").await;
+        place.commit(pane.worktree_path(), "feature.txt", "feature\n").await;
+        let before = place.fixture_git(&["rev-parse", "HEAD"]).await;
+        let processes = Arc::new(MergesNothing(crate::support::place::processes()));
+        let git = mighty_delegation::git::Git::new(processes, std::path::PathBuf::from(place.profile()).join("git-no-hooks"))
+            .with_global_config(place.global_config());
+        let machine = mighty_delegation::machine::Local::new(git, place.paths(), None);
+        assert_eq!(pw::merge(&machine, &pane, &locale).await, MergeOutcome::Failed(locale.get("delegation.card.error.parentNotAtMerge")));
+        assert_eq!(place.fixture_git(&["rev-parse", "HEAD"]).await, before);
+        assert!(matches!(pw::merge(&place.machine(), &pane, &locale).await, MergeOutcome::Merged { .. }), "with git as it is, it merges");
     }
 
     async fn pane_in_other(

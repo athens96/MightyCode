@@ -507,3 +507,180 @@ async fn one_worktrees_snapshot_does_not_lose_anothers_files() {
     assert!(copy.join("kept.log").is_file());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// MC-544: the panes whose folder is snapshotted: a pane here, in its own folder or else its workspace's. A mirrored pane, another
+/// computer's workspace and an SSH one have their files elsewhere, and a path that is not a full one names no folder.
+#[test]
+fn only_a_folder_on_this_computer_is_snapshotted() {
+    use mighty_core::model::{AppSnapshot, MirrorReference, RemoteWorkspaceReference, RunSession, SshWorkspaceRef, Workspace};
+    use mighty_run::checkpoints::folder_of;
+    let here = std::env::temp_dir();
+    let (shared, own) = (here.join("shared"), here.join("own"));
+    let text = |path: &Path| Some(path.to_string_lossy().into_owned());
+    let workspace = Workspace { id: Some("w".into()), path: text(&shared), ..Workspace::default() };
+    let pane = RunSession { id: Some("s".into()), workspace_id: Some("w".into()), ..RunSession::default() };
+    let folder = |workspace: &Workspace, pane: &RunSession| {
+        let state = AppSnapshot {
+            workspaces: Some(vec![workspace.clone()]),
+            sessions: Some(vec![Arc::new(pane.clone())]),
+            ..AppSnapshot::default()
+        };
+        folder_of(&state, "s")
+    };
+    assert_eq!(folder(&workspace, &pane), Some(shared.clone()));
+    let in_worktree = RunSession { working_folder: text(&own), ..pane.clone() };
+    assert_eq!(folder(&workspace, &in_worktree), Some(own), "its own folder first");
+    assert_eq!(folder(&workspace, &RunSession { working_folder: Some(String::new()), ..pane.clone() }), Some(shared));
+
+    let mirrored = RunSession {
+        mirror: Some(MirrorReference {
+            connection_id: "connection".into(),
+            host_session_id: "there".into(),
+            host_workspace_id: "workspace".into(),
+            host_name: "other".into(),
+        }),
+        ..in_worktree.clone()
+    };
+    assert_eq!(folder(&workspace, &mirrored), None, "a mirrored pane");
+    let remote = Workspace {
+        remote: Some(RemoteWorkspaceReference {
+            connection_id: Some("connection".into()),
+            workspace_id: Some("workspace".into()),
+            host_name: Some("other".into()),
+            version: 2,
+            mirror: false,
+        }),
+        ..workspace.clone()
+    };
+    assert_eq!(folder(&remote, &in_worktree), None, "another computer's workspace");
+    let ssh = Workspace {
+        ssh: Some(SshWorkspaceRef { machine: "0123456789abcdef0123456789abcdef".into(), dir: "/srv/app".into(), host: "devbox".into() }),
+        ..workspace.clone()
+    };
+    assert_eq!(folder(&ssh, &in_worktree), None, "an SSH workspace");
+    assert_eq!(folder(&workspace, &RunSession { working_folder: Some("relative".into()), ..pane.clone() }), None, "not a full path");
+    assert_eq!(folder(&Workspace { path: None, ..workspace }, &pane), None, "no folder at all");
+}
+
+/// MC-544: what is asked with a name that is no snapshot's or no branch's touches nothing, and neither does a rewind on another branch.
+#[tokio::test]
+async fn a_name_that_is_no_snapshots_reads_and_moves_nothing() {
+    let (base, folder) = repository("names").await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    let (_, kept) = snapshots.snapshot(&folder).await.unwrap();
+    let (head, branch) = snapshots.position(&folder).await.unwrap();
+    std::fs::write(folder.join("a.txt"), "the person's\n").unwrap();
+    let (_, now) = snapshots.snapshot(&folder).await.unwrap();
+    assert_eq!(snapshots.restore(&folder, "HEAD").await, Err("not a snapshot".into()));
+    assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "the person's\n", "the files stay as they are");
+    assert_eq!(snapshots.file_diff(&folder, "HEAD", &now, "a.txt", None).await, None);
+    assert_eq!(snapshots.file_diff(&folder, &kept, "HEAD", "a.txt", None).await, None);
+    assert_eq!(snapshots.file_diff(&folder, &kept, &now, "", None).await, None, "no path is not every file");
+    assert!(snapshots.export(&folder, "HEAD", &base.join("copy")).await.is_err() && !base.join("copy").exists());
+    let theirs = base.join("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    assert!(snapshots.export(&folder, &kept, &theirs).await.is_err(), "a folder that is there is somebody's, though nothing clashes");
+    assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 0);
+
+    git(&base, &folder, &["checkout", "-q", "-b", "elsewhere"]).await;
+    git(&base, &folder, &["commit", "-q", "-am", "the person's"]).await;
+    let position = snapshots.position(&folder).await.unwrap();
+    assert!(snapshots.rewind(&folder, &head, &branch).await.is_err());
+    assert_eq!(snapshots.position(&folder).await, Some(position.clone()), "the other branch keeps its commit");
+    assert_eq!(snapshots.rewind(&folder, "HEAD", &position.1).await, Err("not a position".into()));
+    assert_eq!(snapshots.rewind(&folder, &head, "elsewhere").await, Err("not a position".into()), "a branch by its full name only");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// MC-544: what a crash left in the store ends no snapshots for good: a lock on the index is no obstacle, and an index git cannot
+/// read costs one snapshot, after which it is made anew.
+#[tokio::test]
+async fn a_store_a_crash_left_damaged_is_used_again() {
+    let (base, folder) = repository("damaged").await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    let (repository, kept) = snapshots.snapshot(&folder).await.unwrap();
+    std::fs::write(repository.own_index.with_extension("lock"), "").unwrap();
+    assert_eq!(snapshots.snapshot(&folder).await.map(|(_, tree)| tree), Some(kept.clone()), "over a leftover lock");
+    std::fs::write(&repository.own_index, "this is not an index that git can read\n").unwrap();
+    assert_eq!(snapshots.snapshot(&folder).await, None, "git cannot read it");
+    assert_eq!(snapshots.snapshot(&folder).await.map(|(_, tree)| tree), Some(kept), "made anew");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// MC-544: a checkpoint names at most 200 files and counts the rest.
+#[tokio::test]
+async fn a_checkpoint_names_two_hundred_files_and_counts_the_rest() {
+    use mighty_core::graph::MAXIMUM_CHECKPOINT_FILES;
+    let (base, folder) = repository("many").await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    let (repository, start) = snapshots.snapshot(&folder).await.unwrap();
+    for n in 0..MAXIMUM_CHECKPOINT_FILES + 3 {
+        std::fs::write(folder.join(format!("made-{n:03}.txt")), format!("{n}\n")).unwrap();
+    }
+    let (_, end) = snapshots.snapshot(&folder).await.unwrap();
+    let (files, more) = snapshots.changes(&repository, &start, &end).await.unwrap();
+    assert_eq!((files.len(), more), (MAXIMUM_CHECKPOINT_FILES, 3));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// MC-544: a request whose earlier snapshots an earlier launch took is measured from the tree its runs already hold, and the worker
+/// keeps the checkpoints of the newest 32 runs only.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_worker_starts_from_the_tree_a_run_holds_and_forgets_the_oldest_runs() {
+    let (base, folder) = repository("held").await;
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    let (_, held) = snapshots.snapshot(&folder).await.unwrap();
+    std::fs::write(folder.join("a.txt"), "changed while the app was closed\n").unwrap();
+    let (events, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let checkpoints = Checkpoints::start(snapshots, Arc::new(move |event| events.send(event).unwrap()));
+    let job = |run: &str, kind: &str, base: Option<String>| Job {
+        session_id: "pane".into(),
+        run_id: run.into(),
+        folder: folder.clone(),
+        kind: kind.into(),
+        label: None,
+        step_key: None,
+        base,
+    };
+    let mut next = async || {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(60), sent.recv()).await.expect("no checkpoint").unwrap();
+        event.graph_run.unwrap()
+    };
+    checkpoints.ask(job("earlier", "end", Some(held.clone())));
+    let earlier = next().await;
+    assert_eq!(earlier.checkpoints()[0].base, Some(held), "measured from what the run held");
+    assert_eq!(earlier.checkpoints()[0].files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+
+    // With the 33rd of these the first is forgotten (`earlier` went one before); the second is still held.
+    for n in 0..33 {
+        checkpoints.ask(job(&format!("run-{n}"), "start", None));
+        assert_eq!(next().await.id(), format!("run-{n}"));
+    }
+    std::fs::write(folder.join("a.txt"), "a step\n").unwrap();
+    let kinds = |run: &mighty_core::graph::MightyGraphRun| run.checkpoints().iter().map(|c| c.kind.clone()).collect::<Vec<_>>();
+    checkpoints.ask(job("run-1", "step", None));
+    assert_eq!(kinds(&next().await), ["start", "step"], "a held run's earlier checkpoints are sent again");
+    checkpoints.ask(job("run-0", "step", None));
+    assert_eq!(kinds(&next().await), ["step"], "a forgotten run's are not");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// MC-544: once the worker is gone (its runtime ended) no run waits for a last snapshot that will never be taken.
+#[test]
+fn a_run_is_not_ending_when_nobody_takes_its_snapshot() {
+    let base = std::env::temp_dir().join(format!("mc-checkpoints-gone-{}", mighty_core::wire::new_id()));
+    let snapshots = Snapshots::new(base.join("snapshots"), Git::new(processes(), hooks(&base)));
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let checkpoints = runtime.block_on(async { Checkpoints::start(snapshots, Arc::new(|_| {})) });
+    drop(runtime);
+    checkpoints.ask(Job {
+        session_id: "pane".into(),
+        run_id: "run".into(),
+        folder: base,
+        kind: "end".into(),
+        label: None,
+        step_key: None,
+        base: None,
+    });
+    assert!(!checkpoints.ending("run"));
+}

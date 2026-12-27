@@ -2659,6 +2659,113 @@ mod tests {
         assert_eq!(body.body_revision, 2);
     }
 
+    /// A store with a running pane whose last save went to its journal while the list waited, and the state file's path.
+    fn waiting_list(name: &str) -> (Store, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mighty-core-{name}-{}", new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = if cfg!(windows) { r"C:\mighty-test\alpha" } else { "/mighty-test/alpha" };
+        let workspace = Workspace { id: Some("w".into()), name: Some("w".into()), path: Some(path.into()), ..Workspace::default() };
+        let pane = RunSession {
+            id: Some("pane".into()),
+            workspace_id: Some("w".into()),
+            status: Some("running".into()),
+            logs: Some(vec![journal_entry("e0", "first")]),
+            ..RunSession::default()
+        };
+        let mut store = Store::new(dir, None, true);
+        store.load(&Locale::new("en")).unwrap();
+        store.approved.insert("w".into(), workspace.clone());
+        let first = AppSnapshot {
+            workspaces: Some(vec![workspace]),
+            sessions: Some(vec![Arc::new(pane)]),
+            active_workspace_id: Some("w".into()),
+            ..AppSnapshot::default()
+        };
+        store.save(&first).unwrap();
+        let state = store.state_path();
+        let written = fs::read(&state).unwrap();
+        grow_running(&mut store, "e1");
+        assert_eq!(fs::read(&state).unwrap(), written, "the list waits while only the running pane grew");
+        (store, state)
+    }
+
+    fn grow_running(store: &mut Store, id: &str) {
+        let mut next = store.snapshot.clone();
+        let mut pane = RunSession::clone(next.session("pane").unwrap());
+        pane.logs.get_or_insert_default().push(journal_entry(id, "more"));
+        next.sessions = Some(vec![Arc::new(pane)]);
+        store.save(&next).unwrap();
+    }
+
+    fn listed_revision(state: &Path) -> Option<u64> {
+        let list: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+        list["sessions"][0]["bodyRevision"].as_u64()
+    }
+
+    /// MC-544: a list that waits is written late, not never: by the first save after [`INDEX_DEFERRAL`], and then it waits again.
+    #[test]
+    fn a_waiting_list_is_written_once_its_time_is_over() {
+        let (mut store, state) = waiting_list("late-list");
+        assert_eq!(listed_revision(&state), Some(1));
+        store.written_index_at = std::time::Instant::now().checked_sub(INDEX_DEFERRAL);
+        assert!(store.written_index_at.is_some());
+        grow_running(&mut store, "e2");
+        assert_eq!(listed_revision(&state), Some(3), "written with the newest revision");
+        grow_running(&mut store, "e3");
+        assert_eq!(listed_revision(&state), Some(3), "and the wait begins again");
+        fs::remove_dir_all(store.directory()).unwrap();
+    }
+
+    /// MC-544: it waits only while the state file is there and the journal holds what it lacks: a file that is gone is written at once,
+    /// and so is the list of a save that wrote the pane's file whole (no journal is left to name the newer revision).
+    #[test]
+    fn a_list_never_waits_without_its_file_or_without_the_journal() {
+        let (mut store, state) = waiting_list("list-gone");
+        fs::remove_file(&state).unwrap();
+        grow_running(&mut store, "e2");
+        assert_eq!(listed_revision(&state), Some(3));
+        fs::remove_dir_all(store.directory()).unwrap();
+
+        let (mut store, state) = waiting_list("list-whole");
+        // A journal at its record cap: the next change writes the file whole.
+        store.journal_records.insert("pane".into(), JOURNAL_MAX_RECORDS);
+        grow_running(&mut store, "e2");
+        assert!(!store.sessions_dir().join(journal_file_name("pane")).exists(), "the journal went into the file");
+        assert_eq!(listed_revision(&state), Some(3));
+        fs::remove_dir_all(store.directory()).unwrap();
+    }
+
+    /// MC-544: a scheduled save reads the state, and a change is queued before it is put in the queue: the older state it read is
+    /// dropped, never written over the change.
+    #[test]
+    fn a_scheduled_save_never_writes_its_older_state_after_a_queued_one() {
+        let written = Arc::new(std::sync::Mutex::new(vec![]));
+        let sink = written.clone();
+        let held: Arc<std::sync::OnceLock<std::sync::Weak<Saver>>> = Arc::default();
+        let within = held.clone();
+        let (read, reading) = std::sync::mpsc::channel();
+        let named = |name: &str| AppSnapshot { theme: Some(name.into()), ..AppSnapshot::default() };
+        let saver = Arc::new(Saver::new(
+            move || {
+                let saver = within.get().and_then(std::sync::Weak::upgrade).expect("the saver");
+                saver.queue(AppSnapshot { theme: Some("changed".into()), ..AppSnapshot::default() });
+                let _ = read.send(());
+                AppSnapshot { theme: Some("older".into()), ..AppSnapshot::default() }
+            },
+            move |s: &AppSnapshot| {
+                sink.lock().unwrap().push(s.theme().to_string());
+                Ok(())
+            },
+            |_| {},
+        ));
+        held.set(Arc::downgrade(&saver)).unwrap();
+        saver.schedule();
+        reading.recv_timeout(Duration::from_secs(20)).expect("the scheduled save reads the state");
+        saver.flush();
+        saver.close(named("last"));
+        assert_eq!(*written.lock().unwrap(), ["changed", "last"]);
+    }
+
     fn checklist(statuses: &[&str]) -> TodoProgress {
         TodoProgress {
             items: Some(
