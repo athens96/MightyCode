@@ -29,10 +29,10 @@ export function Bots({ screen }: { screen: Screen }) {
   const messages = useMemo(
     (): PushMessage[] => [
       { kind: 'snapshot', snapshot: snapshotOf(view.data) },
-      { kind: 'shell', shell: shellOf(view.data, data, none) },
+      { kind: 'shell', shell: shellOf(view.data, data, none, { connected: view.kind === 'online', respond: view.info.access.respond }) },
       { kind: 'loops', enabled: true, loops: (loops ?? []).map(loopRecord) },
     ],
-    [data, loops, view.data],
+    [data, loops, view.data, view.kind, view.info.access.respond],
   )
   const store = useDeskStore(messages)
   if (!read.supported) return <Empty icon="bot" title={w('unsupported')} />

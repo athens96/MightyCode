@@ -4,7 +4,7 @@ import { BotDecision, ReportCard } from './BotCards'
 import { useBots, type Bot } from './botData'
 import { Decision } from './Decision'
 import { date, t, w } from './i18n'
-import { inboxWork } from './inboxWork'
+import { answerable, inboxWork } from './inboxWork'
 import { loopReason, loopStatus, useLoops, type Loop } from './loopData'
 import { pathId, type Session } from './protocol'
 import { detail } from './sessions'
@@ -278,7 +278,7 @@ function Requests({
                   <span className="itemLabel">
                     <strong>{p.title}</strong>
                     <small>{p.summary}</small>
-                    {(!screen.view.info.access.respond || (!p.questionnaire && !p.plan && !p.canAllow)) && <small>{w('hostOnly')}</small>}
+                    {(!screen.view.info.access.respond || !answerable(p)) && <small>{w('hostOnly')}</small>}
                   </span>
                 </button>
               ),

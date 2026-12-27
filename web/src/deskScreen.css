@@ -2,6 +2,12 @@
 .side > .desk-flow:not(#desk-flow) {
   height: 100%;
 }
+.side .sidebar-pane-wait:not(#desk) {
+  max-width: 48%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: end;
+}
 .inboxNote:not(#desk) {
   display: -webkit-box;
   -webkit-box-orient: vertical;

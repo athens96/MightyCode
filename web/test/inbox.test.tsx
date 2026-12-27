@@ -354,6 +354,33 @@ test('the only remaining request is not auto-opened when a list of choices shrin
   expect(screen.getByText(t('permission.allowOnce'))).toBeTruthy()
 })
 
+test.each([true, false])('a conversation only offers the first request this browser can answer (respond=%s)', async (respond) => {
+  const session = { ...details.session!, pendingQuestions: 0, pendingPermissions: 2, computerPermissions: 1, hostOnly: true }
+  const app = { ...request, id: 'app', title: 'Only on this computer', canAllow: false }
+  const { user } = await openDesk((_, __, path) => {
+    if (path === '/m1/state') return { ...fixture.state, sessions: [session] }
+    if (path === '/m1/bots') return bots
+    if (path === '/m1/loops') return loops
+    if (path === '/m1/sessions/s1') return { ...details, session, hostOnly: true, permissions: [app, request] }
+    throw Error('unexpected read')
+  }, { ...fixture.info.access, respond })
+  await user.click(screen.getByText('Review'))
+  await screen.findByRole('textbox')
+  const panel = within(document.querySelector<HTMLElement>('.conversation')!)
+  await panel.findByText(t('myWork.computer', { count: respond ? '2' : '3' }))
+  expect(panel.queryByText(w('waiting') + ' · 2')).toBeNull()
+  expect(panel.queryByText(w('asking') + ' · 2')).toBeNull()
+  if (respond) {
+    expect(panel.getByText(request.title)).toBeTruthy()
+    expect(panel.getByText(t('myWork.permissions', { count: '1' }))).toBeTruthy()
+    await user.click(panel.getByText(w('viewRequest')))
+    await screen.findByText(t('permission.allowOnce'))
+  } else {
+    expect(panel.queryByText(w('viewRequest'))).toBeNull()
+    expect(panel.queryByText(request.title)).toBeNull()
+  }
+})
+
 test('a new run reusing the request ID cannot replace the card opened from a conversation', async () => {
   let revision = 1
   const { user, desk } = await openDesk((_, __, path) => {

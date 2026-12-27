@@ -344,6 +344,45 @@ test('a link that drops leaves the screen, its words and its scroll, and a recon
   expect(screen.queryByTestId('away')).toBeNull()
 })
 
+test.each(['chat', 'flow'])('%s hides old decisions until the new link returns the pane details', async (mode) => {
+  const permission = { id: 'p', runId: 's1', toolName: 'Bash', title: 'Previous request', summary: '', fields: [], canAllow: true }
+  const session = { ...first!, pendingPermissions: 1, pendingQuestions: 0 }
+  const state = { ...fixture.state, sessions: [session] }
+  const fresh = Promise.withResolvers<unknown>()
+  const info = mode === 'flow' ? { ...fixture.info, capabilities: [...fixture.info.capabilities, 'flow'] } : fixture.info
+  const { connect, made, asked } = links((path) => computer(state, {
+    '/m1/info': info,
+    '/m1/sessions/s1': made.length === 1 ? detail('Words', { session, permissions: [permission] }) : fresh.promise,
+    '/m1/sessions/s1/mighty': { ...flowReply, session: { ...flowReply.session, id: session.id } },
+  })(path))
+  const desk = new Desk(connect)
+  desk.routes.set(mac.serverId, { section: 'workspaces', sessionId: session.id })
+  show(desk)
+  act(() => void desk.select(mac))
+  await act(async () => made[0]!.open())
+  if (mode === 'flow') await screen.findByTestId('mighty-diagram')
+  else await screen.findByText('Words')
+  const panel = within(document.querySelector<HTMLElement>('.conversation')!)
+  await panel.findByText(w('viewRequest'))
+  const inactive = () => {
+    expect(panel.queryByText(w('viewRequest'))).toBeNull()
+    expect(panel.queryByText('Previous request')).toBeNull()
+    expect(panel.queryByText(w('waiting') + ' · 1')).toBeNull()
+    expect(panel.queryByText(w('asking') + ' · 1')).toBeNull()
+    expect(panel.getByText(t('myWork.checking'))).toBeTruthy()
+  }
+  await act(async () => window.dispatchEvent(new Event('offline')))
+  inactive()
+  await act(async () => window.dispatchEvent(new Event('online')))
+  await act(async () => made[1]!.open())
+  await waitFor(() => expect(asked.filter((call) => call === 'GET /m1/sessions/s1')).toHaveLength(2))
+  inactive()
+  await act(async () => fresh.resolve(detail('Later', { session, permissions: [{ ...permission, id: 'new', title: 'New request' }] })))
+  await panel.findByText('New request')
+  expect(panel.getByText(w('viewRequest'))).toBeTruthy()
+  expect(asked.some((call) => call.startsWith('POST'))).toBe(false)
+})
+
 test('a request whose answer was lost with the link is told, and its form stays locked', async () => {
   const reply = Promise.withResolvers<unknown>()
   const { connect, made } = links((path, method) => (method === 'POST' ? reply.promise : computer(named('Live title'), { '/m1/sessions/s1': detail('Words') })(path)))
@@ -372,7 +411,11 @@ test('a request whose answer was lost with the link is told, and its form stays 
 test('a request being answered stays with its controls off, and the inbox claims nothing about others', async () => {
   const asking = { ...named('Live title'), sessions: [{ ...first!, pendingPermissions: 1, pendingQuestions: 0 }] }
   const permission = { id: 'p', runId: 'r', toolName: 'Bash', title: 'Run a command', summary: 'rm notes.txt', fields: [], canAllow: true }
-  const { connect, made, asked } = links(computer(asking, { '/m1/sessions/s1': detail('Words', { permissions: [permission] }) }))
+  const current = detail('Words', { session: asking.sessions[0], permissions: [permission] })
+  const fresh = Promise.withResolvers<unknown>()
+  const { connect, made, asked } = links((path) => computer(asking, {
+    '/m1/sessions/s1': made.length === 1 ? current : fresh.promise,
+  })(path))
   const desk = new Desk(connect, store().shelf)
   desk.routes.set(mac.serverId, { section: 'inbox', sessionId: 's1' })
   const user = show(desk)
@@ -395,6 +438,13 @@ test('a request being answered stays with its controls off, and the inbox claims
   expect(listing.queryByText(t('myWork.summary', { windows: '1', requests: '1' }))).toBeNull()
   expect(listing.queryByText(first!.title)).toBeNull()
   expect(inbox.getAttribute('aria-description')).toBe(t('myWork.checking'))
+  await act(async () => window.dispatchEvent(new Event('online')))
+  await act(async () => made[1]!.open())
+  await waitFor(() => expect(asked.filter((call) => call === 'GET /m1/sessions/s1')).toHaveLength(2))
+  expect(allow.isConnected && allow.disabled).toBe(true)
+  await user.click(allow)
+  await act(async () => fresh.resolve(current))
+  await waitFor(() => expect(allow.isConnected && !allow.disabled).toBe(true))
   expect(asked.some((call) => call.startsWith('POST'))).toBe(false)
 })
 

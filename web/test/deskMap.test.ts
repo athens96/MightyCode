@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { composerState, settingRows, shellOf, sidebarWorkspaces } from '../src/deskMap'
-import { w } from '../src/i18n'
+import { t, w } from '../src/i18n'
 import { state } from '../src/protocol'
 import { detail } from '../src/sessions'
 
@@ -44,6 +44,23 @@ test('an app from before the row still draws a pane by its state; a row this pag
     const [shown] = shellOf(data, undefined, new Set()).panes
     expect(shown).toMatchObject({ tone: 'err', agentLabel: base.provider })
   }
+})
+
+test('workspace badges and pane labels reflect browser response rights, including computer-only decisions', () => {
+  const mixed = pane('s', { tone: 'wait', wait: 'Unfiltered total' }, {
+    pendingQuestions: 2, pendingPermissions: 2, computerPermissions: 1, hostOnly: true,
+  })
+  const data = reply([mixed])
+  for (const respond of [true, false]) {
+    const shell = shellOf(data, undefined, new Set(), { respond })
+    const counts = { questions: respond ? 2 : 0, permissions: respond ? 1 : 0 }
+    expect(shell.entry).toMatchObject(counts)
+    expect(shell.workspaces[0]?.counts).toMatchObject(counts)
+    expect(shell.panes[0]?.wait).toBe(respond ? t('myWork.requests', { count: '3' }) : t('myWork.computer', { count: '5' }))
+  }
+  const away = shellOf(data, undefined, new Set(), { connected: false })
+  expect(away.entry).toMatchObject({ questions: 0, permissions: 0 })
+  expect(away.panes[0]?.wait).toBeUndefined()
 })
 
 const settings = {

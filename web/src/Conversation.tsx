@@ -1,11 +1,13 @@
 import { Component, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { workText } from '../../mobile/src/api/my-work'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
 import { stillFlow } from './away'
 import { flow, flowWords, type Flow } from './flowData'
 import { date, language, t, w, type Word } from './i18n'
+import { detailWork } from './inboxWork'
 import { pathId, type Session } from './protocol'
 import { detail, page, type Detail, type Page } from './sessions'
-import { Back, Loading, Status, Text, literal, useRead, useTask, type Screen } from './ui'
+import { Back, Loading, Status, Text, literal, needsYou, useRead, useTask, type Screen } from './ui'
 
 // The desktop's Mighty view, loaded the first time a flow is shown.
 const loadFlow = () => import('./Flow')
@@ -36,6 +38,11 @@ export function Conversation({ screen, session, source, back }: Props) {
   const data = read.data?.session.id === session.id ? read.data : undefined
   const { view } = screen
   const away = view.kind === 'stored'
+  // Keep the transcript and draft while a link or revision changes. Only its fresh detail may offer a decision.
+  const decisions = data && !read.updating && (data.permissions.length || data.hostOnly || data.session.hostOnly)
+    ? detailWork(data, view.info.access.respond)
+    : undefined
+  const checking = read.updating && !!(needsYou(session) || data?.permissions.length || data?.hostOnly)
   // A computer that sends the flow shows it first; a pane it has none for (not an agent's) keeps the conversation.
   const [mode, setMode] = useState<'flow' | 'chat'>('flow')
   const [noFlow, setNoFlow] = useState<string>()
@@ -100,12 +107,12 @@ export function Conversation({ screen, session, source, back }: Props) {
             ))}
           </div>
         )}
-        <Status session={session} />
+        <Status status={session.status} pending={decisions?.work.requests ?? 0} checking={checking} />
       </header>
       {away && at !== undefined && view.at - at > 60_000 && <small className="trimmed">{t('web.client.receivedAt', { time: date(at) })}</small>}
+      {decisions && <Notices screen={screen} sessionId={session.id} {...decisions} />}
       {shown === 'flow' ? (
         <>
-          {data && <Notices screen={screen} data={data} />}
           {reply ? (
             <>
               {reply.trimmed > 0 && (
@@ -142,39 +149,28 @@ export function Conversation({ screen, session, source, back }: Props) {
 }
 
 /** What waits on the pane above either view: a request to answer, and a pane only the computer can show. */
-function Notices({ screen: { go }, data }: { screen: Screen; data: Detail }) {
-  const first = data.permissions[0]
+function Notices({ screen: { go }, sessionId, first, work }: { screen: Screen; sessionId: string } & ReturnType<typeof detailWork>) {
+  const text = workText(t)
   return (
-    <>
-      {data.hostOnly && (
-        <p className="row attention">
-          <Icon name="monitor" />
-          {w('hostOnly')}
-        </p>
-      )}
-      {first && (
-        <div className="attention row spread">
-          <div className="grow">
-            <strong>
-              {w('asking')} · {data.permissions.length}
-            </strong>
+    <div className="attention row spread">
+      {!first && <Icon name="monitor" />}
+      <div className="grow">
+        {first && (
+          <>
+            <strong>{text.breakdown(work)}</strong>
             <small>{first.title}</small>
-          </div>
-          <button
-            onClick={() =>
-              go({
-                section: 'inbox',
-                sessionId: data.session.id,
-                request: { id: first.id, runId: first.runId },
-              })
-            }
-          >
-            {w('viewRequest')}
-            <Icon name="chevron-right" />
-          </button>
-        </div>
+          </>
+        )}
+        {work.computer > 0 && <strong>{text.computer(work.computer)}</strong>}
+        {!first && <small>{w('hostOnly')}</small>}
+      </div>
+      {first && (
+        <button onClick={() => go({ section: 'inbox', sessionId, request: { id: first.id, runId: first.runId } })}>
+          {w('viewRequest')}
+          <Icon name="chevron-right" />
+        </button>
       )}
-    </>
+    </div>
   )
 }
 
@@ -282,7 +278,6 @@ function Transcript({ screen, data, path }: { screen: Screen; data: Detail; path
   }
   return (
     <>
-      <Notices screen={screen} data={data} />
       <div
         ref={scroll}
         className="transcript"

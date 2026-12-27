@@ -13,7 +13,6 @@ import {
 import { openBotHomeEvent } from '../../native/windows/web/src/shell/BotHome'
 import { switchSidebarTab, type SidebarTab } from '../../native/windows/web/src/shell/botTab'
 import { Sidebar } from '../../native/windows/web/src/shell/Sidebar'
-import { stillBots, stillState } from './away'
 import { useBotCalls, useBotClock } from './botCalls'
 import { useBots } from './botData'
 import { loopRecord, shellOf, snapshotOf } from './deskMap'
@@ -49,12 +48,12 @@ export function DeskSidebar({ screen }: { screen: Screen }) {
       { kind: 'snapshot', snapshot: snapshotOf(data, { paneId, workspaceId, theme: colours, bots: bots.supported }) },
       {
         kind: 'shell',
-        shell: shellOf(away ? stillState(data) : data, away && bots.data ? stillBots(bots.data) : bots.data, closed, info.appVersion),
+        shell: shellOf(data, bots.data, closed, { connected: !away, respond: info.access.respond, version: info.appVersion }),
       },
       // The tab stands while the first read is on its way; a computer with loops switched off has none, as in its own window.
       { kind: 'loops', enabled: loops.supported && loops.data?.enabled !== false, loops: (loops.data?.loops ?? []).map(loopRecord) },
     ]
-  }, [away, data, bots.data, bots.supported, loops.data, loops.supported, closed, paneId, created, colours, info.appVersion])
+  }, [away, data, bots.data, bots.supported, loops.data, loops.supported, closed, paneId, created, colours, info.appVersion, info.access.respond])
   const store = useDeskStore(messages)
   const rights = loopRights(screen, loops)
   const bot = useBotCalls({ screen, store, data: bots.data, updating: bots.updating })

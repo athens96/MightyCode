@@ -408,9 +408,9 @@ export function Back({ onClick, className }: { onClick: () => void; className?: 
 export const barred = (view: Shown) => (view.kind === 'stored' ? t('web.client.awayHelp') : w('lockedHelp'))
 /** What waits on a person in a window: its questions and permissions, and a step only the computer can show. */
 export const needsYou = (s: Session) => s.pendingPermissions + s.pendingQuestions + Number(s.hostOnly ?? false)
-export function Status({ session }: { session: Session }) {
-  const pending = session.pendingPermissions + session.pendingQuestions
-  const name = pending ? 'waiting' : session.status
+export function Status({ status, pending, checking }: { status: Session['status']; pending: number; checking: boolean }) {
+  if (checking) return <span className="badge">{t('myWork.checking')}</span>
+  const name = pending ? 'waiting' : status
   return (
     <span className={'badge ' + name}>
       {w(name)}
