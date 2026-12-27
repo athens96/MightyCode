@@ -1687,7 +1687,7 @@ def preflight_checks(a, changed, log_dir):
         {"name": "도움말 빌드", "ci": "mobile-relay-scripts.yml scripts", "cmds": [(["node", "scripts/help/build.mjs", "--check"], ROOT)]},
         {"name": "스크립트 Node 테스트", "ci": "mobile-relay-scripts.yml scripts",
          "cmds": [(["node", "--test", "scripts/tests/check-locales.test.mjs", "scripts/tests/check-design-tokens.test.mjs",
-                    "scripts/tests/help-build.test.mjs", "scripts/tests/perf-budget.test.mjs",
+                    "scripts/tests/help-build.test.mjs", "scripts/tests/site-help.test.mjs", "scripts/tests/perf-budget.test.mjs",
                     "scripts/tests/pair-simulator.test.mjs", "scripts/tests/web-watch.test.mjs"], ROOT)]},
         {"name": "로컬 도구 테스트", "ci": "없음, 릴리스 전 로컬에서만",
          "cmds": [([sys.executable, "-B", "-m", "unittest", "scripts/tests/test_make_phone_update.py", "scripts/tests/test_diagnose_bedrock.py",
