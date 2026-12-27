@@ -37,9 +37,7 @@ use mighty_remote::phone::desk::{
 };
 use mighty_remote::phone::mighty::{self, MobileOut, ResultFilesMemo, RunsInputs};
 use mighty_remote::phone::router::{Router, RouterOptions};
-use mighty_remote::relay::connection::RequestHandler;
-#[cfg(feature = "dev-harness")]
-use mighty_remote::relay::connection::{MobileDevice, MobileReply};
+use mighty_remote::relay::connection::{MobileDevice, MobileReply, RequestHandler};
 use mighty_run::antigravity::permissions::PermissionRequest;
 use mighty_run::model::{ModelCatalog, StartRunRequest};
 use mighty_run::plan_mode::PlanDecision;
