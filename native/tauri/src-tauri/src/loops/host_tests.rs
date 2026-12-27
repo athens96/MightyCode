@@ -142,7 +142,7 @@ host_test!(a_loop_that_used_its_rounds_ends_at_the_limit, |world| {
     ends_the_same_everywhere(&world, &workspace, &record).await;
 });
 
-host_test!(a_loop_the_person_stops_ends_at_once_and_runs_no_check, |world| {
+host_test!(a_loop_the_person_stops_ends_and_runs_no_check, |world| {
     let workspace = project(&world).await;
     // Its turn waits for an answer nobody gives: only the stop ends it.
     agent_does(

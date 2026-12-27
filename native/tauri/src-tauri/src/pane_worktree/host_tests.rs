@@ -106,9 +106,13 @@ host_test!(a_secret_looking_new_file_stops_the_commit_and_merge_with_nothing_los
     write(&folder.join(".env"), "TOKEN=1\n");
     let main = world.git(&repo, &["rev-parse", "main"]).await;
 
-    let said = press(&world, "pane", "commitMerge").await;
-    assert!(said["said"].as_str().is_some_and(|said| said.contains(".env")), "{said}");
-    assert_eq!(world.git(&repo, &["rev-parse", "main"]).await, main);
+    // Pressed again the rest is committed already and only the secret is left: the merge still waits for the person.
+    for _ in 0..2 {
+        let said = press(&world, "pane", "commitMerge").await;
+        assert!(said["said"].as_str().is_some_and(|said| said.contains(".env")), "{said}");
+        assert_eq!(world.git(&repo, &["rev-parse", "main"]).await, main);
+    }
+    assert_eq!(world.git(&folder, &["rev-list", "--count", "main..HEAD"]).await, "1");
     assert_eq!(std::fs::read_to_string(folder.join(".env")).expect("still there"), "TOKEN=1\n");
     assert_eq!(world.git(&folder, &["ls-files", ".env"]).await, "", "never committed");
     assert!(world.session("pane").is_some());
@@ -218,6 +222,16 @@ host_test!(a_worktree_another_pane_works_in_is_never_discarded, |world| {
     // Closing the pane keeps the folder too: the other pane still works there.
     frame::close_session(&world.host, "pane").await.expect("closed");
     assert!(folder.join("work.txt").is_file() && has_branch(&world, &repo, "pane").await);
+    // Also one with nothing in it yet, which would go with its last pane.
+    let clean = in_worktree(&world, &workspace, "clean").await;
+    let host = world.session("clean").expect("the pane");
+    world.add_pane(RunSession {
+        pane_worktree: host.pane_worktree,
+        working_folder: host.working_folder,
+        ..world.pane(&workspace, "guest")
+    });
+    frame::close_session(&world.host, "clean").await.expect("closed");
+    assert!(clean.is_dir() && has_branch(&world, &repo, "clean").await);
 });
 
 // A record that names a folder which is not the pane's own place: the person's checkout, another pane's worktree, a folder of theirs.
@@ -232,6 +246,7 @@ host_test!(a_record_that_names_another_folder_deletes_nothing, |world| {
     write(&theirs.join("thesis.txt"), "years\n");
     let good = record(&world, "pane");
     let misplaced = words(&world, "delegation.card.error.worktreeMisplaced");
+    let shared = world.host.locale.get_with("paneWorktree.refused.sharedWithPanes", &[("count", "1")]);
     let before = state_of(&world, &repo, &[&own, &other]).await;
     for wrong in [&repo, &other, &theirs] {
         let path = wrong.to_string_lossy().into_owned();
@@ -249,11 +264,15 @@ host_test!(a_record_that_names_another_folder_deletes_nothing, |world| {
             asked(&world, "pane", "discard", json!(true)).await;
             assert_eq!(world.banner(), Some(misplaced.clone()));
         }
+        // A row is kept only under its own branch.
+        let bad = PaneWorktree { branch: Some("mighty/gone".into()), ..bad };
         update_workspace(&world.host, workspace.id(), |w| {
             w.kept_pane_worktrees =
                 Some(vec![KeptPaneWorktree { session_id: Some("gone".into()), worktree: Some(bad), ..KeptPaneWorktree::default() }]);
         });
-        assert!(delete_kept_worktree(&world.host, workspace.id(), "gone").await.is_err());
+        update_pane_worktree(&world.host, "pane", |record| *record = good.clone());
+        let why = if wrong == &other { shared.clone() } else { misplaced.clone() };
+        assert_eq!(delete_kept_worktree(&world.host, workspace.id(), "gone").await, Err(why));
         assert_eq!(state_of(&world, &repo, &[&own, &other]).await, before, "{}", wrong.display());
         assert_eq!(std::fs::read_to_string(theirs.join("thesis.txt")).expect("their file"), "years\n");
         assert_eq!(std::fs::read_to_string(other.join("work.txt")).expect("the other's file"), "work\n");
