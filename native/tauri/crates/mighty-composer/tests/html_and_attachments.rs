@@ -29,6 +29,8 @@ fn local_html_reads_only_its_own_bounded_directory() {
     assert!(!preview.allows("file:///private.txt") && !preview.allows(&format!("https://{}:444/", preview.host())));
     if common::symlink_file(&root.path().join("private.txt"), &docs.join("escape.txt")) {
         assert!(preview.read(&format!("https://{}/escape.txt", preview.host()), "GET").is_none());
+    } else {
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
     }
     assert!(
         LocalHtmlDocument::new(root.path(), "private.txt").is_err() && LocalHtmlDocument::new(root.path(), "docs/missing.html").is_err()

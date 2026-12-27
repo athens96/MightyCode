@@ -388,6 +388,8 @@ fn html_frames_serve_their_folder_only() {
     }
     if common::link(&folder.join("escape.txt"), &root.join("private.txt"), false) {
         assert!(serve("GET", "/escape.txt").is_none(), "a link out of the folder is not served");
+    } else {
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
     }
     // A Korean page in CP949 reaches the frame as it is, its charset its own.
     let (euc_kr, _, _) = encoding_rs::EUC_KR.encode("<meta charset=\"euc-kr\"><p>한글</p>");
@@ -428,7 +430,7 @@ fn a_frame_folder_swapped_for_a_link_serves_nothing() {
         .output()
         .is_ok_and(|o| o.status.success());
     if !made {
-        eprintln!("  (link check skipped: no link could be made here)");
+        mighty_test_skip::skipped!("no link could be made here");
         return;
     }
     assert!(frames::serve(&served_root, &folder, "GET", "/page.html").is_none(), "the folder now leaves the root: nothing is served");

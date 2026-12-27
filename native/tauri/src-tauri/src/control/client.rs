@@ -420,6 +420,7 @@ mod tests {
     async fn an_elevated_app_refuses_a_cli_that_is_not_and_no_second_app_starts() {
         assert!(!crate::platform::elevated() || cfg!(windows), "the Mac is never elevated");
         if crate::platform::elevated() {
+            mighty_test_skip::left_out!("the checks run elevated");
             return;
         }
         let data = elevated_endpoint("elevated");

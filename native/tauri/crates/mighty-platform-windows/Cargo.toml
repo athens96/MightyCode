@@ -122,4 +122,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+mighty-test-skip.workspace = true
 tokio = { workspace = true, features = ["sync", "net", "rt", "rt-multi-thread", "time", "io-util", "macros"] }

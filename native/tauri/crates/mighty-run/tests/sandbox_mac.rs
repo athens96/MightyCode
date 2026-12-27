@@ -28,11 +28,7 @@ use mighty_run::{RunManager, RunManagerOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn ready() -> bool {
-    let ok = sandbox::available();
-    if !ok {
-        eprintln!("sandbox-exec is missing: skipped");
-    }
-    ok
+    sandbox::available()
 }
 
 /// A check's own folder outside `TMPDIR`, canonical, with a fake home, a workspace (a git repository), an outside folder and a
@@ -137,6 +133,7 @@ impl Drop for Place {
 #[test]
 fn files_follow_the_profile() {
     if !ready() {
+        mighty_test_skip::skipped!("sandbox-exec is not here");
         return;
     }
     let place = Place::new("files");
@@ -177,6 +174,7 @@ fn files_follow_the_profile() {
 #[test]
 fn the_keychain_is_open_only_to_the_agents_that_sign_in_there() {
     if !ready() {
+        mighty_test_skip::skipped!("sandbox-exec is not here");
         return;
     }
     let place = Place::new("keychain");
@@ -224,6 +222,7 @@ async fn http_server() -> u16 {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_network_goes_only_through_the_proxy() {
     if !ready() {
+        mighty_test_skip::skipped!("sandbox-exec is not here");
         return;
     }
     let place = Arc::new(Place::new("network"));
@@ -264,12 +263,13 @@ fn find(program: &str) -> Option<PathBuf> {
 #[test]
 fn installed_agents_start_under_their_profile() {
     if !ready() {
+        mighty_test_skip::skipped!("sandbox-exec is not here");
         return;
     }
     let place = Place::new("agents");
     for (provider, program) in [("claude", "claude"), ("codex", "codex"), ("gemini", "agy"), ("opencode", "opencode"), ("pi", "pi")] {
         let Some(binary) = find(program) else {
-            eprintln!("{program}: not installed, skipped");
+            mighty_test_skip::left_out!("the {program} part: it is not installed");
             continue;
         };
         // As the run does before it starts the CLI ([`sandbox::prepare`]): its own folders exist.
@@ -323,6 +323,7 @@ impl SandboxHost for TestHost {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fake_agent_run_works_under_the_sandbox_and_its_proxy() {
     if !ready() {
+        mighty_test_skip::skipped!("sandbox-exec is not here");
         return;
     }
     fake_agent_run(None).await;
@@ -333,6 +334,7 @@ async fn a_fake_agent_run_works_under_the_sandbox_and_its_proxy() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reviewer_cannot_approve_what_is_not_safe() {
     if !ready() {
+        mighty_test_skip::skipped!("sandbox-exec is not here");
         return;
     }
     let (events, host) = fake_agent_run(Some(reviewer::Verdict::Allow)).await;

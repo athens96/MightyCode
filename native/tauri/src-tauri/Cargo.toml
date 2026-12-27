@@ -93,4 +93,5 @@ mighty-platform-windows.workspace = true
 mighty-platform-macos.workspace = true
 
 [dev-dependencies]
+mighty-test-skip.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "macros", "test-util"] }

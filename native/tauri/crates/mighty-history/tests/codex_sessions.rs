@@ -275,7 +275,7 @@ fn untrusted_metadata_and_links_never_become_children() {
     let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
     assert!(linked || cfg!(windows), "a symbolic link is made off Windows");
     if !linked {
-        eprintln!("skipped: the symbolic link half (no right to make a symbolic link here)");
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
     }
     let mut watcher = f.watch(None);
     assert!(watcher.poll().is_empty(), "filename mismatch, guardian sources and symlinks are refused");

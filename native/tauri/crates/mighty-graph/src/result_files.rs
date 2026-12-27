@@ -419,7 +419,7 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src").join("Read.md"), "x").unwrap();
         if !root.join("SRC").join("READ.MD").is_file() {
-            eprintln!("skipped: this volume's names are case-sensitive");
+            mighty_test_skip::skipped!("this volume's names are case-sensitive");
             return;
         }
         let files = StdFiles { ignores_case: true };
@@ -461,7 +461,7 @@ mod tests {
                 .is_ok_and(|o| o.status.success())
         };
         if !(junction(&root.join("out"), &outside) && junction(&root.join("inner"), &root.join("src"))) {
-            eprintln!("skipped: no junction could be made here");
+            mighty_test_skip::skipped!("no junction could be made here");
             return;
         }
         let files = StdFiles { ignores_case: true };

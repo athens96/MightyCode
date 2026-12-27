@@ -129,7 +129,7 @@ fn paths_and_links_that_leave_the_workspace_are_refused() {
         assert_eq!(list("outdir").unwrap_err(), ListError::OutsideRoot, "listing a link out says outside the root");
         assert_eq!(open_file("escape.txt", &root, handles.as_ref()).unwrap_err(), OpenError::Missing, "opening a link out is refused");
     } else {
-        eprintln!("  (symlink checks skipped: this account cannot create links)");
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
     }
 
     let mut opened = open_file("docs/readme.md", &root, handles.as_ref()).unwrap();
@@ -153,7 +153,7 @@ fn junctions_that_leave_the_workspace_are_refused() {
         std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(at).arg(target).output().is_ok_and(|o| o.status.success())
     };
     if !(junction(&root.join("outdir"), &outside) && junction(&root.join("alias"), &root.join("docs"))) {
-        eprintln!("  (junction checks skipped: no junction could be made here)");
+        mighty_test_skip::skipped!("no junction could be made here");
         return;
     }
     let handles = common::handles();
@@ -716,6 +716,7 @@ fn reference_previews_refuse_escapes_and_final_symlinks() {
     );
     assert_eq!(reference::resolve("file://server/share/private.txt", &root_text, None), None, "remote file URLs are never accessed");
     if !link(&root.join("looks-local.txt"), &outside, false) {
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
         return;
     }
     use mighty_graph::result_files::{self, ResultFileLookup, StdFiles};

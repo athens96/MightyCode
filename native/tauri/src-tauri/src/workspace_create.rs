@@ -815,7 +815,10 @@ mod tests {
     /// Mac's since M-A).
     #[tokio::test(flavor = "multi_thread")]
     async fn make_folder_and_clone_work_on_a_local_bare_repository() {
-        let Some(executable) = git_executable() else { return };
+        let Some(executable) = git_executable() else {
+            mighty_test_skip::skipped!("git is not here");
+            return;
+        };
         let processes: Arc<dyn ProcessHost> = crate::platform::process_host();
         let root = std::env::temp_dir().join(format!("mighty-create-git-{}", uuid_like()));
         let work = root.join("work");

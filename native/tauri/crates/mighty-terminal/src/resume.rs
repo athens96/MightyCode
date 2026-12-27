@@ -551,6 +551,7 @@ mod tests {
         fn a_program_is_checked_hashed_and_its_restore_line_quoted() {
             let (_bin, bin) = folder("bin");
             if !private_chain(&bin) {
+                mighty_test_skip::skipped!("a folder over the temporary one is writable by everyone");
                 return;
             }
             let program = executable(&bin, "codex", "#!/bin/sh\n");
@@ -603,6 +604,7 @@ mod tests {
         fn programs_inside_the_project_or_writable_or_odd_are_refused() {
             let (_project, project) = folder("inside");
             if !private_chain(&project) {
+                mighty_test_skip::skipped!("a folder over the temporary one is writable by everyone");
                 return;
             }
             std::fs::create_dir_all(project.join(".git")).unwrap();

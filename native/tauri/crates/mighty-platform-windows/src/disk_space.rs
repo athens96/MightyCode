@@ -53,6 +53,8 @@ mod tests {
         assert!(WindowsDiskSpace.available_bytes(&missing).is_ok_and(|bytes| bytes > 0));
         if let Some(none) = ('D'..='Z').map(|letter| format!("{letter}:\\")).find(|drive| !Path::new(drive).is_dir()) {
             assert!(WindowsDiskSpace.available_bytes(&Path::new(&none).join("a").join("b")).is_err());
+        } else {
+            mighty_test_skip::left_out!("the missing drive part: every drive letter is taken");
         }
     }
 }

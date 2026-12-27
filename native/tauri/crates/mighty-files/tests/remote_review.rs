@@ -101,6 +101,7 @@ fn lines(range: std::ops::Range<u32>, changed: &[u32]) -> String {
 #[test]
 fn a_remote_request_is_reviewed_hunk_by_hunk_with_the_local_rules() {
     if !has_git() {
+        mighty_test_skip::skipped!("git is not here");
         return;
     }
     let machine = Machine::new("hunks");
@@ -232,6 +233,7 @@ fn walk(folder: &Path) -> Vec<PathBuf> {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_review_reads_through_ssh() {
     if !has_git() {
+        mighty_test_skip::skipped!("git is not here");
         return;
     }
     let machine = Machine::new("ssh");
