@@ -230,26 +230,122 @@ test('a full build without shots writes pages, placeholders and the language red
 // A 1×1 PNG: the builder encodes it (cwebp) or copies it (no cwebp).
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
-test('--shots uses each language picture and falls back to ko, then a placeholder', () => {
-  withFixture({}, (dir) => {
-    const shots = path.join(dir, 'artifact');
-    // The CI artifact layout: mighty-help-<lang>/help-shots/<lang>/<id>-<theme>.png
-    for (const [lang, file] of [['ko', 'welcome-light.png'], ['ko', 'welcome-dark.png'], ['en', 'welcome-dark.png']]) {
-      const folder = path.join(shots, `mighty-help-${lang}`, 'help-shots', lang);
-      fs.mkdirSync(folder, { recursive: true });
-      fs.writeFileSync(path.join(folder, file), PNG);
+function captureFixture(dir) {
+  for (const lang of ['zh', 'ja']) fs.cpSync(path.join(dir, 'docs/help/content/en'), path.join(dir, 'docs/help/content', lang), { recursive: true });
+  const shots = path.join(dir, 'artifact');
+  const folder = (lang) => path.join(shots, `mighty-help-${lang}`, 'help-shots', lang);
+  const site = path.join(dir, 'test site');
+  const args = ['--root', dir, '--out', site];
+  for (const language of ['ko', 'en', 'zh', 'ja']) {
+    const manifest = { language, appVersion: '9.9.9', passed: true, shots: [] };
+    fs.mkdirSync(folder(language), { recursive: true });
+    for (const { id, themes = ['light', 'dark'] } of SHOTS.shots) {
+      for (const theme of themes) {
+        const file = `${id}-${theme}.png`;
+        manifest.shots.push({ id, theme, file, status: 'ok', pixelWidth: 1, pixelHeight: 1 });
+        fs.writeFileSync(path.join(folder(language), file), PNG);
+      }
     }
-    const r = run(['--root', dir, '--shots', shots]);
-    assert.equal(r.status, 0, r.stderr + r.stdout);
-    const site = path.join(dir, 'docs/help/site');
-    const ext = fs.existsSync(path.join(site, 'ko/img/welcome-light.webp')) ? 'webp' : 'png';
-    assert.ok(fs.existsSync(path.join(site, `ko/img/welcome-light.${ext}`)));
-    assert.ok(fs.existsSync(path.join(site, `en/img/welcome-dark.${ext}`)));
+    fs.writeFileSync(path.join(folder(language), 'manifest.json'), JSON.stringify(manifest));
+  }
+  return { site, folder, build: [...args, '--shots', shots], verify: [...args, '--check-site'], preview: args };
+}
+
+test('--shots checks all four captures before writing and replaces newer cached encodings', () => {
+  withFixture({}, (dir) => {
+    const { site, build, verify, preview } = captureFixture(dir);
+    const check = run([...build, '--check']);
+    assert.equal(check.status, 0, check.stderr);
+    assert.equal(fs.existsSync(site), false);
+    const img = path.join(site, 'en/img');
+    fs.mkdirSync(path.join(img, 'thumbs'), { recursive: true });
+    for (const file of ['welcome-light.webp', 'welcome-light.png', 'thumbs/welcome-light.webp', 'removed-dark.png']) {
+      fs.writeFileSync(path.join(img, file), 'old');
+      const future = new Date(Date.now() + 60_000);
+      fs.utimesSync(path.join(img, file), future, future);
+    }
+    const result = run(build);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /12 pictures, 0 placeholders/);
     const en = fs.readFileSync(path.join(site, 'en/index.html'), 'utf8');
-    assert.match(en, new RegExp(`class="t-dark"[^>]*src="img/welcome-dark\\.${ext}"`));
-    assert.match(en, new RegExp(`class="t-light"[^>]*src="\\.\\./ko/img/welcome-light\\.${ext}"`));
-    // "pet" has no picture anywhere: placeholder in both themes
-    assert.match(en, /class="ph t-dark"[^>]*><b>pet<\/b>/);
+    assert.match(en, /src="img\/welcome-light\.(webp|png)\?v=9\.9\.9" data-full="img\/welcome-light\.(webp|png)\?v=9\.9\.9"/);
+    assert.equal(en.match(/src="img\/pet-dark\./g).length, 2);
+    assert.doesNotMatch(en, /class="ph |\.\.\/ko\/img/);
+    const files = fs.readdirSync(img).filter((name) => name !== 'thumbs');
+    assert.equal(files.length, 3);
+    for (const file of files) assert.ok(fs.statSync(path.join(img, file)).size > 3);
+    assert.deepEqual(fs.readdirSync(path.join(img, 'thumbs')), []);
+    assert.equal(run(verify).status, 0);
+    assert.equal(run(preview).status, 0);
+    assert.match(fs.readFileSync(path.join(site, 'en/index.html'), 'utf8'), /class="ph t-light"/);
+    assert.match(run(verify).stderr, /unverified site/);
+  });
+});
+
+test('--shots refuses mixed versions and incomplete or inconsistent manifests', () => {
+  withFixture({}, (dir) => {
+    const { folder, build } = captureFixture(dir);
+    const file = path.join(folder('ja'), 'manifest.json');
+    const original = JSON.parse(fs.readFileSync(file));
+    for (const [change, message] of [
+      [{ appVersion: '9.9.8' }, /ja: capture appVersion 9.9.8.*VERSION 9.9.9/],
+      [{ appVersion: undefined }, /appVersion \(missing\)/],
+      [{ language: 'ko' }, /wrong capture language/],
+      [{ passed: false }, /incomplete capture/],
+      [{ shots: original.shots.slice(1) }, /missing or failed welcome-light.png/],
+      [{ shots: [...original.shots, original.shots[0]] }, /duplicate screenshots/],
+      [{ shots: original.shots.map((s) => ({ ...s, status: 'failed' })) }, /missing or failed/],
+      [{ shots: original.shots.map((s) => ({ ...s, pixelWidth: 9 })) }, /wrong dimensions/],
+    ]) {
+      fs.writeFileSync(file, JSON.stringify({ ...original, ...change }));
+      const result = run([...build, '--check']);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, message);
+    }
+    fs.rmSync(file);
+    assert.match(run(build).stderr, /ja: expected one manifest.json/);
+  });
+});
+
+test('a missing PNG cannot fall back to another language, another folder, or a previously verified build', () => {
+  withFixture({}, (dir) => {
+    const { folder, build, verify } = captureFixture(dir);
+    assert.equal(run(build).status, 0);
+    const file = 'welcome-light.png';
+    fs.mkdirSync(path.join(dir, 'artifact/en'));
+    fs.renameSync(path.join(folder('en'), file), path.join(dir, 'artifact/en', file));
+    assert.match(run(build).stderr, /en: missing welcome-light.png/);
+    assert.match(run(verify).stderr, /unverified site/);
+    fs.writeFileSync(path.join(folder('en'), file), PNG.subarray(0, 24));
+    assert.match(run(build).stderr, /en: invalid PNG/);
+  });
+});
+
+test('--check-site catches stale sources, changed HTML, missing or replaced pictures, and extra outputs', () => {
+  withFixture({}, (dir) => {
+    const { site, build, verify } = captureFixture(dir);
+    // The no-cwebp path must be publishable too.
+    const result = spawnSync(NODE, [BUILDER, ...build], { env: { ...process.env, PATH: '' }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const picture = path.join(site, 'zh/img/welcome-dark.png');
+    assert.deepEqual(fs.readFileSync(picture), PNG);
+    fs.rmSync(picture);
+    assert.match(run(verify).stderr, /missing.*zh\/img\/welcome-dark.png/);
+    fs.writeFileSync(picture, 'old');
+    assert.match(run(verify).stderr, /changed.*zh\/img\/welcome-dark.png/);
+    fs.writeFileSync(picture, PNG);
+    const extra = path.join(site, 'ko/img/old-light.png');
+    fs.writeFileSync(extra, PNG);
+    assert.match(run(verify).stderr, /unexpected.*ko\/img\/old-light.png/);
+    fs.rmSync(extra);
+    for (const file of [path.join(site, 'index.html'), path.join(site, 'ja/index.html'), path.join(dir, 'docs/help/content/en/layout.md'),
+      path.join(dir, 'locales/en.json'), path.join(dir, 'VERSION')]) {
+      const original = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, file.endsWith('.json') ? original.replace('Settings', 'Preferences') : original + 'old');
+      assert.notEqual(run(verify).status, 0, file);
+      fs.writeFileSync(file, original);
+    }
+    assert.equal(run(verify).status, 0);
   });
 });
 

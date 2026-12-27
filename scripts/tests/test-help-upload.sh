@@ -40,6 +40,7 @@ for name in a b c; do printf 'picture %s\n' "$name" > "$SITE/en/img/$name.webp";
 for name in d e; do printf 'picture %s\n' "$name" > "$SITE/ko/img/$name.webp"; done
 printf '{"pages":[]}\n' > "$SITE/search.json"
 printf '{}\n' > "$SITE/.wrangler/cache/wrangler-account.json"
+printf '{}\n' > "$SITE/.help-build.json"
 
 HTML="text/html; charset=utf-8"
 WEBP="image/webp"
@@ -85,6 +86,13 @@ $P/search.json"
 
 BIN="$WORK/bin"
 mkdir -p "$BIN"
+# The fixture is deliberately tiny. Assert the uploader asks the real builder's
+# verification command about this exact directory. help-build.test.mjs tests that command.
+cat > "$BIN/node" <<'EOF'
+#!/bin/bash
+[ "$*" = "$FAKE_ROOT/scripts/help/build.mjs --check-site --out $FAKE_SITE" ] || exit 2
+exit "${FAKE_CHECK_STATUS:-0}"
+EOF
 cat > "$BIN/curl" <<'EOF'
 #!/bin/bash
 # Fake curl -sSI <url>: answers from $FAKE_HEADS by the path after /mightycode/.
@@ -145,11 +153,11 @@ echo "$key" >> "$FAKE_RUN/attempts.log"
 echo "$key|$type|$cache" >> "$FAKE_RUN/wrangler.log"
 echo "Upload complete."
 EOF
-chmod +x "$BIN/curl" "$BIN/wrangler"
+chmod +x "$BIN/curl" "$BIN/wrangler" "$BIN/node"
 
 # Only the fakes and the system tools: a real wrangler or curl must never be reached.
 SYS_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
-export FAKE_HEADS="$HEADS" HELP_UPLOAD_SKIP_CHECK=1 HELP_UPLOAD_RETRY_DELAY=0
+export FAKE_HEADS="$HEADS" FAKE_ROOT="$PROJECT_ROOT" FAKE_SITE="$SITE" HELP_UPLOAD_RETRY_DELAY=0
 
 # run <name> <args>...: runs the upload in a fresh run folder; sets RUN, OUT, ERR, STATUS.
 run() {
@@ -165,6 +173,13 @@ run() {
 }
 put_keys() { grep -v '^whoami$' "$RUN/wrangler.log" | cut -d'|' -f1 | sort; }
 show() { printf '%s\n--- stdout\n%s\n--- stderr\n%s\n' "$1" "$OUT" "$ERR"; }
+
+# A stale site stops before any public checks or uploads, even with the old test override.
+for mode in --dry-run --all; do
+  HELP_UPLOAD_SKIP_CHECK=1 FAKE_CHECK_STATUS=1 run stale "$mode"
+  [ "$STATUS" -ne 0 ] || fail "$mode accepted a stale site"
+  [ ! -s "$RUN/curl.log" ] && [ ! -s "$RUN/wrangler.log" ] || fail "$mode reached the network for a stale site"
+done
 
 # 1. --dry-run checks every key, lists what it would send, and sends nothing.
 run dry --dry-run
@@ -231,6 +246,7 @@ printf '%s\n' "$ERR" | grep -q "internal error, try again" || fail "$(show "wran
 NOWR="$WORK/bin-no-wrangler"
 mkdir -p "$NOWR"
 cp "$BIN/curl" "$NOWR/curl"
+cp "$BIN/node" "$NOWR/node"
 if PATH="$NOWR:$SYS_PATH" command -v wrangler >/dev/null 2>&1; then
   echo "skip: a wrangler is installed in $SYS_PATH, so its absence cannot be tested"
 else

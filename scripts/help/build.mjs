@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Usage: node scripts/help/build.mjs                    # check, then write docs/help/site/
 //        node scripts/help/build.mjs --check            # check only, write nothing
-//        node scripts/help/build.mjs --shots <dir>      # also encode the CI screenshots
+//        node scripts/help/build.mjs --shots <dir>      # build with this release's CI screenshots
+//        node scripts/help/build.mjs --check-site       # verify an existing build for publication
 //        node scripts/help/build.mjs --root <dir>       # another repository root (fixture tests)
 //        node scripts/help/build.mjs --out <dir>        # another output folder
 //
@@ -12,12 +13,12 @@
 //
 // --shots takes the unzipped CI artifact (MightyCode-macos-help-shots). The capture writes
 // <profile>/help-shots/<lang>/<id>-<theme>.png and the artifact keeps the path below the
-// runner's temp folder, so these layouts are all accepted, tried in this order:
+// runner's temp folder, so each language may use one of these layouts:
 //   <dir>/<lang>/<id>-<theme>.png
 //   <dir>/help-shots/<lang>/<id>-<theme>.png
 //   <dir>/mighty-help-<lang>/help-shots/<lang>/<id>-<theme>.png
-// A picture missing for a language falls back to the Korean one, then to a placeholder.
-// Without --shots, pictures already encoded in the output folder are kept and used.
+// Each language must have its own complete manifest and PNGs. Without --shots the
+// build is a local preview with placeholders and cannot be published.
 //
 // Checks (any failure exits 1): unknown shot id, unknown ui key (or one with {placeholders}),
 // a language whose files, front matter, headings, shots or ui keys differ from ko, a heading
@@ -27,6 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 // ── Arguments ──────────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2);
@@ -42,9 +44,14 @@ function fail(message) {
   process.exit(2);
 }
 const CHECK_ONLY = argv.includes('--check');
+const CHECK_SITE = argv.includes('--check-site');
 const ROOT = path.resolve(option('--root') ?? path.join(import.meta.dirname, '..', '..'));
 const OUT = path.resolve(option('--out') ?? path.join(ROOT, 'docs/help/site'));
 const SHOTS_DIR = option('--shots') ? path.resolve(option('--shots')) : null;
+const RECEIPT = path.join(OUT, '.help-build.json');
+if (CHECK_SITE && (CHECK_ONLY || SHOTS_DIR)) fail('--check-site checks an existing build; use it without --check or --shots');
+// A failed build or preview must never leave the previous build cleared for publication.
+if (!CHECK_SITE && !CHECK_ONLY) fs.rmSync(RECEIPT, { force: true });
 if (SHOTS_DIR && !fs.existsSync(SHOTS_DIR)) fail(`--shots folder not found: ${SHOTS_DIR}`);
 
 const CONTENT = path.join(ROOT, 'docs/help/content');
@@ -83,6 +90,10 @@ const VERSION = fs.existsSync(path.join(ROOT, 'VERSION'))
 
 const present = LANGUAGES.filter((language) => fs.existsSync(path.join(CONTENT, language.code)));
 if (!present.some((language) => language.code === MASTER)) fail(`docs/help/content/${MASTER} is missing`);
+if (SHOTS_DIR || CHECK_SITE) {
+  if (!VERSION) fail('a release build needs VERSION');
+  if (present.length !== LANGUAGES.length) fail('a release build needs all four help languages');
+}
 
 // ── Markdown: front matter and blocks ──────────────────────────────────────────
 // The subset the help pages use: front matter, ## / ### headings with {#id}, paragraphs,
@@ -441,86 +452,87 @@ function resolveLink(target, ctx) {
 }
 
 // ── Pictures ───────────────────────────────────────────────────────────────────
-const CWEBP = (() => {
-  const found = spawnSync('cwebp', ['-version'], { encoding: 'utf8' });
-  return found.status === 0 ? 'cwebp' : null;
-})();
-
-function sourcePicture(code, file) {
-  if (!SHOTS_DIR) return null;
-  const candidates = [
-    path.join(SHOTS_DIR, code, file),
-    path.join(SHOTS_DIR, 'help-shots', code, file),
-    path.join(SHOTS_DIR, `mighty-help-${code}`, 'help-shots', code, file),
-  ];
-  return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
-}
-
-function pngWidth(file) {
-  const header = Buffer.alloc(24);
-  const fd = fs.openSync(file, 'r');
-  try { fs.readSync(fd, header, 0, 24, 0); } finally { fs.closeSync(fd); }
-  return header.toString('ascii', 12, 16) === 'IHDR' ? header.readUInt32BE(16) : 0;
-}
-
-function newer(output, input) {
-  return fs.existsSync(output) && fs.statSync(output).mtimeMs >= fs.statSync(input).mtimeMs;
-}
-
-function encode(input, output, args) {
-  if (newer(output, input)) return true;
-  fs.mkdirSync(path.dirname(output), { recursive: true });
-  const result = spawnSync(CWEBP, ['-quiet', ...args, input, '-o', output], { encoding: 'utf8' });
-  if (result.status !== 0) {
-    error(rel(input), `cwebp failed: ${(result.stderr || '').trim()}`);
-    return false;
+const sources = new Map();
+function readCapture(code) {
+  const folders = [
+    path.join(SHOTS_DIR, code),
+    path.join(SHOTS_DIR, 'help-shots', code),
+    path.join(SHOTS_DIR, `mighty-help-${code}`, 'help-shots', code),
+  ].filter((folder) => fs.existsSync(path.join(folder, 'manifest.json')));
+  if (folders.length !== 1) fail(`${code}: expected one manifest.json under ${SHOTS_DIR}, found ${folders.length}`);
+  const manifest = readJSON(path.join(folders[0], 'manifest.json'));
+  if (manifest?.appVersion !== VERSION) fail(`${code}: capture appVersion ${manifest?.appVersion ?? '(missing)'} does not match VERSION ${VERSION}`);
+  if (manifest.language !== code) fail(`${code}: wrong capture language ${manifest.language}`);
+  if (manifest.passed !== true || manifest.error || manifest.failed || manifest.skipped || !Array.isArray(manifest.shots)) {
+    fail(`${code}: incomplete capture in manifest.json`);
   }
-  return true;
+  const entries = new Map(manifest.shots.map((entry) => [entry?.file, entry]));
+  if (entries.size !== manifest.shots.length) fail(`${code}: duplicate screenshots in manifest.json`);
+  for (const shot of SHOTS.values()) {
+    for (const theme of shot.themes?.length ? shot.themes : DEFAULT_THEMES) {
+      const base = `${shot.id}-${theme}`;
+      const file = `${base}.png`;
+      const entry = entries.get(file);
+      if (entry?.status !== 'ok' || entry.id !== shot.id || entry.theme !== theme) fail(`${code}: missing or failed ${file} in manifest.json`);
+      const input = path.join(folders[0], file);
+      if (!fs.statSync(input, { throwIfNoEntry: false })?.isFile()) fail(`${code}: missing ${file}`);
+      const png = fs.readFileSync(input);
+      if (png.length < 45 || png.toString('hex', 0, 8) !== '89504e470d0a1a0a' ||
+          png.toString('ascii', 12, 16) !== 'IHDR' || png.toString('ascii', png.length - 8, png.length - 4) !== 'IEND') {
+        fail(`${code}: invalid PNG ${file}`);
+      }
+      const width = png.readUInt32BE(16);
+      const height = png.readUInt32BE(20);
+      if (!width || !height || width !== entry.pixelWidth || height !== entry.pixelHeight) fail(`${code}: wrong dimensions for ${file}`);
+      sources.set(`${code}/${base}`, { input, width });
+      entries.delete(file);
+    }
+  }
+  if (entries.size) fail(`${code}: unexpected screenshots in manifest.json`);
+}
+if (SHOTS_DIR) for (const { code } of languages) readCapture(code);
+
+const CWEBP = SHOTS_DIR && !CHECK_ONLY && spawnSync('cwebp', ['-version']).status === 0;
+const outputs = new Set();
+function output(name) {
+  outputs.add(name);
+  const file = path.join(OUT, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  return file;
 }
 
-let encoded = 0;
+function encode(input, name, args) {
+  const result = spawnSync('cwebp', ['-quiet', ...args, input, '-o', output(name)], { encoding: 'utf8' });
+  if (result.status !== 0) fail(`${rel(input)}: cwebp failed: ${(result.stderr || '').trim()}`);
+}
+
 let placeholders = 0;
-/**
- * The picture of one shot in one theme for one language: { full, thumb } relative to the
- * language page, or null for a placeholder. Encodes into <out>/<lang>/img/ when --shots
- * has the PNG; falls back to the Korean picture.
- */
+const pictures = new Map();
 function picture(code, id, theme) {
-  const base = `${id}-${theme}`;
-  for (const from of code === MASTER ? [MASTER] : [code, MASTER]) {
-    const prefix = from === code ? 'img/' : `../${from}/img/`;
-    const folder = path.join(OUT, from, 'img');
-    const source = sourcePicture(from, `${base}.png`);
-    if (source && !CHECK_ONLY) {
-      if (CWEBP) {
-        const full = path.join(folder, `${base}.webp`);
-        if (!encode(source, full, ['-q', '90', '-m', '6', '-sharp_yuv'])) continue;
-        let thumb = full;
-        if (pngWidth(source) > THUMB_WIDTH) {
-          thumb = path.join(folder, 'thumbs', `${base}.webp`);
-          if (!encode(source, thumb, ['-q', '85', '-m', '6', '-sharp_yuv', '-resize', String(THUMB_WIDTH), '0'])) thumb = full;
-        }
-        encoded++;
-        return { full: prefix + path.relative(folder, full), thumb: prefix + path.relative(folder, thumb) };
-      }
-      const copy = path.join(folder, `${base}.png`);
-      fs.mkdirSync(folder, { recursive: true });
-      if (!newer(copy, source)) fs.copyFileSync(source, copy);
-      encoded++;
-      return { full: `${prefix}${base}.png`, thumb: `${prefix}${base}.png` };
-    }
-    // Pictures a previous run encoded stay in use.
-    for (const ext of ['webp', 'png']) {
-      const full = path.join(folder, `${base}.${ext}`);
-      if (fs.existsSync(full)) {
-        const thumb = path.join(folder, 'thumbs', `${base}.${ext}`);
-        const thumbPath = fs.existsSync(thumb) ? thumb : full;
-        return { full: prefix + path.relative(folder, full), thumb: prefix + path.relative(folder, thumbPath) };
-      }
-    }
+  if (!SHOTS_DIR || CHECK_ONLY) {
+    placeholders++;
+    return null;
   }
-  placeholders++;
-  return null;
+  // A single-theme shot may appear twice. Only reuse work from this invocation.
+  const base = `${id}-${theme}`;
+  const key = `${code}/${base}`;
+  if (pictures.has(key)) return pictures.get(key);
+  const { input, width } = sources.get(key);
+  const full = `img/${base}.${CWEBP ? 'webp' : 'png'}`;
+  let thumb = full;
+  if (CWEBP) {
+    encode(input, `${code}/${full}`, ['-q', '90', '-m', '6', '-sharp_yuv']);
+    if (width > THUMB_WIDTH) {
+      thumb = `img/thumbs/${base}.webp`;
+      encode(input, `${code}/${thumb}`, ['-q', '85', '-m', '6', '-sharp_yuv', '-resize', String(THUMB_WIDTH), '0']);
+    }
+  } else {
+    fs.copyFileSync(input, output(`${code}/${full}`));
+  }
+  const version = `?v=${encodeURIComponent(VERSION)}`;
+  const links = { full: full + version, thumb: thumb + version };
+  pictures.set(key, links);
+  return links;
 }
 
 // ── Block rendering ────────────────────────────────────────────────────────────
@@ -837,22 +849,53 @@ if (CHECK_ONLY) {
   process.exit(0);
 }
 
-fs.mkdirSync(OUT, { recursive: true });
-for (const [code, html] of pages) {
-  fs.mkdirSync(path.join(OUT, code), { recursive: true });
-  fs.writeFileSync(path.join(OUT, code, 'index.html'), html);
+// Bind a successful capture build to its inputs and every file the uploader can send.
+// Hidden files (including this record and Wrangler's cache) never leave the build folder.
+const digest = (data) => createHash('sha256').update(data).digest('hex');
+function inputsDigest() {
+  return digest(JSON.stringify({ shotList, languages, locales, builder: digest(fs.readFileSync(import.meta.filename)) }));
 }
-fs.writeFileSync(path.join(OUT, 'index.html'), renderRedirect());
-// Pictures of shots that left shots.json would otherwise be uploaded forever.
-for (const { code } of languages) {
-  for (const folder of [path.join(OUT, code, 'img'), path.join(OUT, code, 'img', 'thumbs')]) {
-    if (!fs.existsSync(folder)) continue;
-    for (const name of fs.readdirSync(folder)) {
-      const id = /^(.+)-(light|dark)\.(webp|png)$/.exec(name)?.[1];
-      if (id && !SHOTS.has(id)) fs.rmSync(path.join(folder, name));
+
+function siteFiles(folder = '') {
+  const files = {};
+  for (const entry of fs.readdirSync(path.join(OUT, folder), { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const name = folder + entry.name;
+    if (entry.isDirectory()) {
+      Object.assign(files, siteFiles(name + '/'));
+    } else if (!entry.isFile()) {
+      fail(`expected a regular file: ${name}`);
+    } else if (!CHECK_SITE && !outputs.has(name)) {
+      // Drop obsolete encodings, old thumbnails and removed shots on the next capture build.
+      if (!/^(ko|en|zh|ja)\/img\/(thumbs\/)?[^/]+-(light|dark)\.(png|webp)$/.test(name)) fail(`unexpected file in site: ${name}`);
+      fs.rmSync(path.join(OUT, name));
+    } else {
+      files[name] = digest(fs.readFileSync(path.join(OUT, name)));
     }
   }
+  return files;
 }
-if (!SHOTS_DIR) console.log('help: no --shots folder; pictures not encoded before are placeholders');
-else if (!CWEBP) console.log('help: cwebp not found; the PNGs are copied as they are');
-console.log(`help: wrote ${rel(OUT)} (${summary}; ${encoded} pictures, ${placeholders} placeholders${missing.length ? `; not written yet: ${missing.join(', ')}` : ''})`);
+
+if (CHECK_SITE) {
+  if (!fs.existsSync(RECEIPT)) fail('unverified site; rebuild with --shots <dir> before publishing');
+  const receipt = readJSON(RECEIPT);
+  if (receipt?.appVersion !== VERSION || receipt.inputs !== inputsDigest()) fail(`site is out of date; rebuild with --shots for ${VERSION}`);
+  const actual = siteFiles();
+  for (const name of new Set([...Object.keys(receipt.files), ...Object.keys(actual)])) {
+    if (receipt.files[name] !== actual[name]) fail(`site file missing, changed or unexpected: ${name}; rebuild with --shots`);
+  }
+  console.log(`help: verified release ${VERSION} (${summary})`);
+  process.exit(0);
+}
+
+for (const [code, html] of pages) fs.writeFileSync(output(`${code}/index.html`), html);
+fs.writeFileSync(output('index.html'), renderRedirect());
+if (SHOTS_DIR) {
+  const files = siteFiles();
+  for (const name of outputs) if (!files[name]) fail(`missing build output: ${name}`);
+  fs.writeFileSync(RECEIPT, JSON.stringify({ appVersion: VERSION, inputs: inputsDigest(), files }));
+  if (!CWEBP) console.log('help: cwebp not found; the PNGs are copied as they are');
+} else {
+  console.log('help: preview only; use --shots for a publishable site');
+}
+console.log(`help: wrote ${rel(OUT)} (${summary}; ${pictures.size} pictures, ${placeholders} placeholders${missing.length ? `; not written yet: ${missing.join(', ')}` : ''})`);

@@ -50,6 +50,8 @@ if [ ! -f "$SITE/index.html" ]; then
   echo "help upload: $SITE/index.html not found; run node scripts/help/build.mjs --shots <dir> first" >&2
   exit 1
 fi
+# Check the actual output before even checking public URLs, including --dry-run and --all.
+node "$ROOT/scripts/help/build.mjs" --check-site --out "$SITE" >/dev/null
 if [ "$DRY_RUN" -eq 0 ] && ! command -v wrangler >/dev/null 2>&1; then
   echo "help upload: wrangler is not installed" >&2
   exit 1
@@ -68,11 +70,6 @@ else
     echo "help upload: neither md5sum nor md5 is installed (needed to find the changed files; --all skips that)" >&2
     exit 1
   fi
-fi
-# Refuse to publish a site whose content no longer passes the checks. The test skips this
-# because it uploads a small fixture site, not the one the content builds.
-if [ "${HELP_UPLOAD_SKIP_CHECK:-0}" != "1" ]; then
-  node "$ROOT/scripts/help/build.mjs" --check >/dev/null
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mighty-help-upload.XXXXXX")"
