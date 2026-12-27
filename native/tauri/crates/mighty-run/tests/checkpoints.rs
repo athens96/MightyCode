@@ -577,6 +577,10 @@ async fn a_name_that_is_no_snapshots_reads_and_moves_nothing() {
     assert_eq!(snapshots.file_diff(&folder, &kept, "HEAD", "a.txt", None).await, None);
     assert_eq!(snapshots.file_diff(&folder, &kept, &now, "", None).await, None, "no path is not every file");
     assert!(snapshots.export(&folder, "HEAD", &base.join("copy")).await.is_err() && !base.join("copy").exists());
+    let theirs = base.join("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    assert!(snapshots.export(&folder, &kept, &theirs).await.is_err(), "a folder that is there is somebody's, though nothing clashes");
+    assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 0);
 
     git(&base, &folder, &["checkout", "-q", "-b", "elsewhere"]).await;
     git(&base, &folder, &["commit", "-q", "-am", "the person's"]).await;

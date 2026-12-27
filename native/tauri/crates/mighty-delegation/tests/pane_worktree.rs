@@ -265,6 +265,10 @@ fn copy_list_and_pull_request() {
         branch: "mighty/child-1".into(),
         head: COMMIT.into(),
     });
+    // Git lists an open pane's and a kept one's worktree too: each is one row.
+    for id in ["open-1", "kept-1"] {
+        on_disk.push(OnDisk { session_id: id.into(), worktree_path: join(id), branch: format!("mighty/{id}"), head: COMMIT.into() });
+    }
     let rows = pw::rows([&open], &[kept], &on_disk, &HashSet::from(["child-1".to_string()]), root, Some("main"), |_| 4200);
     let listed: Vec<String> = rows.iter().map(|r| format!("{}:{}", r.session_id, r.origin)).collect();
     assert_eq!(listed, vec!["open-1:open", "kept-1:kept", "pane-1:found"], "open, kept, then found; children left out");
@@ -446,6 +450,10 @@ mod git {
         );
         let merged = pw::status(&place.machine(), &pane).await.unwrap();
         assert_eq!(pw::merged_head(&git, &pane, merged).await, Some(commit.clone()), "its commits are all in main");
+        std::fs::write(worktree.join("later.txt"), "later\n").unwrap();
+        let later = pw::status(&place.machine(), &pane).await.unwrap();
+        assert_eq!(pw::merged_head(&git, &pane, later).await, None, "a new file is left in it since");
+        std::fs::remove_file(worktree.join("later.txt")).unwrap();
         // Undo puts main back and keeps the pane's commits.
         let recorded = PaneWorktree { merged_commit: Some(commit.clone()), pre_merge_commit: Some(pre_merge.clone()), ..pane.clone() };
         // Not over a change nobody committed, and with nothing half done while another git holds main.
