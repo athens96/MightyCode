@@ -11,8 +11,7 @@ use std::time::Duration;
 
 use mighty_core::attachment::RunAttachment;
 use mighty_core::model::{
-    AppSnapshot, ContinuationLink, ForkedFrom, MirrorReference, PaneWorktree, RemoteWorkspaceReference, RunSession,
-    RunSettings, Workspace,
+    AppSnapshot, ContinuationLink, ForkedFrom, MirrorReference, PaneWorktree, RemoteWorkspaceReference, RunSession, RunSettings, Workspace,
 };
 use mighty_platform::fake::{FakeProcessHost, FakeScript};
 use mighty_run::antigravity::permissions::AllowGrant;
@@ -381,8 +380,7 @@ async fn a_first_run_that_never_got_up_gives_back_what_it_took() {
         });
         let before = first_time(&desk, "gemini");
         let folder = desk.folder.join(if stopped { "stopped" } else { "failed" });
-        let service =
-            Arc::new(desk.service_with(vec![before.clone()], finder, with_rules(rules(&folder, leases::portable_replace))));
+        let service = Arc::new(desk.service_with(vec![before.clone()], finder, with_rules(rules(&folder, leases::portable_replace))));
         let starting = tokio::spawn({
             let (service, request) = (service.clone(), first_request(&desk));
             async move { service.start_reached(request).await }
