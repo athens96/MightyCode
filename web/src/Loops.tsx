@@ -1,6 +1,7 @@
 // A loop: the desktop's loop report (native/windows/web/src/loops); the list is the sidebar's. What only the computer may do (merge,
 // discard, complete, delete, copy the report, open files) is not offered.
 import { useMemo } from 'react'
+import { summarizeWork, workText } from '../../mobile/src/api/my-work'
 import type { PushMessage } from '../../native/windows/web/src/bridge/protocol'
 import { LoopDetail } from '../../native/windows/web/src/loops/LoopDetail'
 import type { LoopRecord } from '../../native/windows/web/src/loops/types'
@@ -40,7 +41,7 @@ export function Loops({ screen }: { screen: Screen }) {
     <>
       <Detail of={id} label={record?.title || record?.goal}>
         {record ? (
-          <Report key={record.id} {...steer} item={loops![at]!} record={record} back={back} />
+          <Report key={record.id} {...steer} item={loops![at]!} record={record} back={back} updating={read.updating} />
         ) : (
           <Empty icon="refresh-cw" title={w(id ? 'gone' : 'loopPick')}>
             {id && <Back onClick={back} />}
@@ -55,14 +56,15 @@ export function Loops({ screen }: { screen: Screen }) {
   )
 }
 
-function Report({ item, record, back, ...steer }: Steer & { item: Loop; record: LoopRecord; back: () => void }) {
+type ReportProps = Steer & { item: Loop; record: LoopRecord; back: () => void; updating: boolean }
+function Report({ item, record, back, updating, ...steer }: ReportProps) {
   const { screen } = steer
   const { view, go } = screen
   const read = useRead(screen, '/m1/loops/' + pathId(item.id) + '/rounds', view.data.loopsRevision, rounds)
   const turns = useMemo(() => (read.data ? loopRounds(read.data) : null), [read.data])
   const { services, offers, dialog, notice } = useSteering({ ...steer, told: false })
   const session = view.data.sessions.find((s) => s.id === item.paneId && s.workspaceId === item.workspaceId)
-  const pending = session && session.pendingPermissions + session.pendingQuestions > 0
+  const work = summarizeWork(session ? [session] : [], { connected: view.kind === 'online' && !updating, respond: view.info.access.respond })
   return (
     <>
       <DeskDetail
@@ -71,7 +73,8 @@ function Report({ item, record, back, ...steer }: Steer & { item: Loop; record: 
         offers={offers}
         bar={
           <>
-            {pending && (
+            {work.computer > 0 && <small>{workText(t).computer(work.computer)}</small>}
+            {session && work.requests > 0 && (
               <button className="primary" onClick={() => go({ section: 'inbox', sessionId: session.id })}>
                 {w('viewRequest')}
               </button>

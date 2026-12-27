@@ -22,6 +22,7 @@ const labels = languages.map((language) => {
     Object.entries(locale).filter(
       ([key]) =>
         key.startsWith('phone.relay.') ||
+        key.startsWith('myWork.') ||
         /^loop\.ui\.(state|stop|phase|pause)\./.test(key) ||
         [
           'phone.loops.disabled',

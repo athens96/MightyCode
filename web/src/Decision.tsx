@@ -4,7 +4,7 @@ import type { QuestionAnswer } from '../../mobile/src/api/types'
 import { date, language, t, w, type Word } from './i18n'
 import { label, pathId } from './protocol'
 import type { Permission } from './sessions'
-import { bytes, characters, Text, useAnswered, useTask, type Screen } from './ui'
+import { bytes, characters, Text, useTask, type Screen } from './ui'
 
 const answer = z.object({ ok: z.literal(true) })
 type Questions = NonNullable<Permission['questionnaire']>
@@ -26,28 +26,19 @@ export function Decision({
   sessionId: string
   disabled: boolean
 }) {
-  const { desk, view } = screen
-  const answered = useAnswered(view)
+  const { desk, view, answers } = screen
+  const key = JSON.stringify([sessionId, pending.runId, pending.id])
   const task = useTask()
-  const locked = answered.has(pending.id) || disabled || task.busy || !view.info.access.respond
+  const locked = answers.has(key) || disabled || task.busy || !view.info.access.respond
   function send({ kind, ...choice }: Choice) {
     if (locked) return
     void task.run(async (): Promise<Word> => {
       const path = '/m1/sessions/' + pathId(sessionId) + '/' + kind
-      try {
-        const reply = await desk.command(
-          view,
-          path,
-          { requestId: pending.id, runId: pending.runId, ...choice },
-          'respond',
-        )
-        answered.sent(pending.id)
-        answer.parse(reply)
-        return 'sentAnswer'
-      } catch (error) {
-        answered.failed(pending.id, error)
-        throw error
-      }
+      const reply = await answers.send(key, () =>
+        desk.command(view, path, { requestId: pending.id, runId: pending.runId, ...choice }, 'respond'),
+      )
+      answer.parse(reply)
+      return 'sentAnswer'
     })
   }
   return (

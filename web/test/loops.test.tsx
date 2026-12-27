@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from 'vitest'
-import { cleanup, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { openDesk } from './render'
@@ -108,6 +108,26 @@ test('a reviewed loop starts once with chosen ids and reduced limits', async () 
   ])
 })
 const row = async () => within(await screen.findByTestId('sidebar-loops')).getByText('Sync')
+
+test.each([true, false])('a loop offers only live requests within the browser rights (respond=%s)', async (respond) => {
+  const session = { ...fixture.state.sessions[0]!, pendingPermissions: 1, computerPermissions: 1 }
+  const { user } = await openDesk((_, __, path) => {
+    if (path.endsWith('/state')) return { ...fixture.state, sessions: [session] }
+    if (path === '/m1/loops') return { enabled: true, loops: [running] }
+    if (path.endsWith('/rounds')) return rounds
+    throw Error('Unexpected request')
+  }, { ...fixture.info.access, respond })
+  await user.click(screen.getByText(t('loop.ui.tab')))
+  await user.click(await row())
+  await screen.findByTestId('loop-detail')
+  const count = t('myWork.computer', { count: respond ? '1' : '2' })
+  const panel = within(document.querySelector<HTMLElement>('.detail')!)
+  expect(panel.getByText(count)).toBeTruthy()
+  expect(!!panel.queryByText(w('viewRequest'))).toBe(respond)
+  await act(async () => window.dispatchEvent(new Event('offline')))
+  expect(panel.queryByText(w('viewRequest'))).toBeNull()
+  expect(panel.queryByText(count)).toBeNull()
+})
 test('turns stay connected to checks and files, stop requires confirmation and removes all controls', async () => {
   const { user, posts } = await setup()
   await user.click(await row())

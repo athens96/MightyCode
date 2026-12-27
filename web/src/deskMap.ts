@@ -1,5 +1,6 @@
 // A computer's reply in the shapes the desktop's own loop and bot screens read (MC-522). What an app does not send stays out of the
 // record, so its screen leaves that part out; nothing is guessed. Every text passes `visible` first.
+import { summarizeWork, workText } from '../../mobile/src/api/my-work'
 import type { MenuRow, Pills } from '../../native/windows/web/src/composer/menus'
 import type { ComposerState } from '../../native/windows/web/src/composer/types'
 import type { LoopRecord } from '../../native/windows/web/src/loops/types'
@@ -8,9 +9,10 @@ import type { BotHomeModel } from '../../native/windows/web/src/shell/botHomeRul
 import type { BotReport } from '../../native/windows/web/src/shell/reportRules'
 import type { Counts, PaneInfo, ShellModel, SidebarBot, SidebarItem, SidebarWorkspace, Tone } from '../../native/windows/web/src/shell/types'
 import type { AppSnapshot, RunSession } from '../../native/windows/web/src/store/models'
+import { stillBots, stillState } from './away'
 import type { Bot, Bots, Report } from './botData'
 import { visible } from './deskPage'
-import { date, w } from './i18n'
+import { date, t, w } from './i18n'
 import type { Loop, Rounds } from './loopData'
 import type { Session, State } from './protocol'
 import type { Detail, PaneSettings } from './sessions'
@@ -40,9 +42,14 @@ const settledTone = { completed: 'done', error: 'err', stopped: 'stop', idle: 'i
 const toneOf = (session: Session): Tone => (needsYou(session) ? 'wait' : settledTone[session.status])
 
 /** One pane as the desktop's sidebar row reads it. An app from before MC-524 sends no row: its state, agent and last change are said. */
-export function paneInfo(item: Session, sessions: readonly Session[]): PaneInfo {
+export function paneInfo(item: Session, sessions: readonly Session[], respond = true): PaneInfo {
   const session = visible(item)
   const { row } = session
+  // The computer's row label includes all cards, including ones this browser cannot answer.
+  const work = needsYou(item) ? summarizeWork([item], { respond }) : undefined
+  const wait = work?.computer
+    ? (work.requests ? workText(t).requests(work.requests) : workText(t).computer(work.computer))
+    : row?.wait ?? (!row && work ? w('waiting') : undefined)
   const source = row?.forkedFrom && sessions.find((other) => other.id === row.forkedFrom)
   return {
     id: item.id,
@@ -58,7 +65,7 @@ export function paneInfo(item: Session, sessions: readonly Session[]): PaneInfo 
     agent: row?.agent ?? session.provider,
     agentLabel: row?.agentLabel ?? session.provider,
     meta: row?.meta ?? '· ' + date(session.updatedAt),
-    wait: row?.wait ?? (!row && needsYou(item) ? w('waiting') : undefined),
+    wait,
     tabMark: false,
     waiting: 0,
     dashMeta: '',
@@ -70,12 +77,11 @@ export function paneInfo(item: Session, sessions: readonly Session[]): PaneInfo 
 }
 
 /** A workspace's marks, counted as the desktop counts them (shell.rs `badges`). */
-export function countsOf(sessions: readonly Session[]): Counts {
-  const counts: Counts = { questions: 0, permissions: 0, errors: 0, running: 0, done: 0, stopped: 0, idle: 0 }
+export function countsOf(sessions: readonly Session[], respond = true): Counts {
+  const { questions, permissions } = summarizeWork(sessions, { respond })
+  const counts: Counts = { questions, permissions, errors: 0, running: 0, done: 0, stopped: 0, idle: 0 }
   const names = { err: 'errors', run: 'running', done: 'done', stop: 'stopped', idle: 'idle' } as const
   for (const session of sessions) {
-    counts.questions += session.pendingQuestions
-    counts.permissions += session.pendingPermissions
     const tone = session.row?.tone ?? toneOf(session)
     if (tone !== 'wait') counts[names[tone]]++
   }
@@ -83,7 +89,7 @@ export function countsOf(sessions: readonly Session[]): Counts {
 }
 
 /** The panes under each workspace in the app's order: a delegated child stands under its parent, whichever workspace it works in. */
-export function sidebarWorkspaces(data: State, closed: ReadonlySet<string>): SidebarWorkspace[] {
+export function sidebarWorkspaces(data: State, closed: ReadonlySet<string>, respond = true): SidebarWorkspace[] {
   const ids = new Set(data.sessions.map((item) => item.id))
   const top = new Map<string, Session[]>(data.workspaces.map((item) => [item.id, []]))
   const under = new Map<string, Session[]>()
@@ -99,7 +105,7 @@ export function sidebarWorkspaces(data: State, closed: ReadonlySet<string>): Sid
     const child = visible(session.row?.child)
     const next = new Set(seen).add(session.id)
     return [
-      { type: 'pane', id: session.id, depth, ...(depth && child ? { stateWord: child.word, stateTone: child.tone } : {}) },
+      { type: 'pane', id: session.id, depth, ...(depth && child && !needsYou(session) ? { stateWord: child.word, stateTone: child.tone } : {}) },
       ...(under.get(session.id) ?? []).flatMap((item) => place(item, 1, next)),
     ]
   }
@@ -110,7 +116,7 @@ export function sidebarWorkspaces(data: State, closed: ReadonlySet<string>): Sid
       name: visible(item.name),
       path: '',
       local: true,
-      counts: countsOf(own.get(item.id) ?? []),
+      counts: countsOf(own.get(item.id) ?? [], respond),
       expanded,
       items: expanded ? (top.get(item.id) ?? []).flatMap((session) => place(session, 0, new Set())) : undefined,
     }
@@ -118,20 +124,26 @@ export function sidebarWorkspaces(data: State, closed: ReadonlySet<string>): Sid
 }
 
 /** The desktop's frame, as much of it as its sidebar reads. */
-export function shellOf(data: State, bots: Bots | undefined, closed: ReadonlySet<string>, version = ''): ShellModel {
-  const rows = bots ? botRows(bots, data.sessions) : { bots: [], panes: [] }
+export function shellOf(
+  state: State,
+  bots: Bots | undefined,
+  closed: ReadonlySet<string>,
+  { version = '', respond = true, connected = true }: { version?: string; respond?: boolean; connected?: boolean } = {},
+): ShellModel {
+  const data = connected ? state : stillState(state)
+  const rows = bots ? botRows(connected ? bots : stillBots(bots), data.sessions) : { bots: [], panes: [] }
   const states = new Map(rows.panes.map((item) => [item.id, item]))
   const known = new Set(data.sessions.map((item) => item.id))
   const panes = data.sessions.map((item) => {
-    const info = paneInfo(item, data.sessions)
+    const info = paneInfo(item, data.sessions, respond)
     const bot = states.get(item.id)
     return bot ? { ...info, tone: bot.tone, attention: bot.attention, activity: bot.activity } : info
   })
   return {
     version,
     panes: [...panes, ...rows.panes.filter((item) => !known.has(item.id))],
-    entry: countsOf(data.sessions),
-    workspaces: sidebarWorkspaces(data, closed),
+    entry: countsOf(data.sessions, respond),
+    workspaces: sidebarWorkspaces(data, closed, respond),
     bots: rows.bots,
     automationPaused: bots?.paused ?? false,
   } as unknown as ShellModel

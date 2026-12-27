@@ -1,5 +1,4 @@
-/* 검토 대기열 (ReviewPanel.tsx): one row per item, its state glyph, its words, its size, its actions under them; only the list scrolls.
-   The sidebar's 검토 entry and its count badge are at the end. */
+/* 검토 대기열 (ReviewPanel.tsx): one row per item, its state glyph, its words, its size, its actions under them; the decisions and results scroll independently. */
 .review-body { overflow: hidden; display: flex; flex-direction: column; }
 .review-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-sm); }
 .review-empty { margin: auto; padding: var(--space-lg); max-width: 420px; color: var(--ink2); font-size: var(--type-small); text-align: center; }
@@ -24,12 +23,6 @@
 .review-actions { grid-area: actions; display: flex; flex-wrap: wrap; gap: var(--space-xs); }
 .review-actions .btn.small { height: 24px; padding: 0 8px; font-size: var(--type-pill); gap: 4px; }
 
-.sidebar-entry-tile.review-tile { background: var(--accent); }
-.sidebar-review-count {
-  flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-grid; place-items: center;
-  background: var(--accent); color: var(--on-primary); font-size: var(--type-pill); font-weight: 700; font-variant-numeric: tabular-nums;
-}
-
 /* 머지 전 점검's summary on a worktree's row (MC-27): pressed, the Git workbench opens on its 점검 tab. */
 .review-checks {
   flex: none; display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px; border: 0; border-radius: 999px;
@@ -40,6 +33,4 @@
 
 .review-waiting { display: flex; flex-direction: column; gap: var(--space-sm); max-height: 80%; overflow: auto; padding: var(--space-sm); }
 .review-waiting > * { flex: none; }
-.review-waiting .review-decision { display: flex; align-items: flex-start; flex-direction: column; gap: var(--space-xs); height: auto; padding: var(--space-sm); white-space: normal; text-align: left; overflow-wrap: anywhere; }
-.review-decision[aria-expanded="true"] { border-color: var(--accent); }
-.review-decision span { color: var(--ink2); font-size: var(--type-small); }
+.review-results { padding: var(--space-sm); }

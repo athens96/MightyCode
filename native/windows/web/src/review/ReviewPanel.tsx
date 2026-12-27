@@ -2,7 +2,8 @@
 // with its pane, agent, branch, size and state, and the actions that already do the work (their confirmations are the host's
 // dialogs, drawn over this panel: it sits on the surface layer). Opened from the sidebar's 검토 entry, ⇧⌘R on the Mac and
 // Ctrl+Shift+R on Windows.
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { workText } from '@mobile/api/my-work';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
@@ -13,8 +14,8 @@ import {
   itemActions, openChecks, runReviewAction, setReviewOpen, setReviewQueue, useReviewOpen, useReviewQueue,
   type ReviewAction, type ReviewItem, type ReviewKind, type ReviewQueue, type ReviewStatus,
 } from './queue';
-import { Cards } from '../cards/Cards';
-import { selectedWaiting, waitingPanes } from './waiting';
+import { BotApprovals, WaitingRows } from './WaitingRows';
+import { decisionLabel, desktopWork } from './waiting';
 import './review.css';
 
 const LazyRunChanges = lazy(() => import('../mighty/RunChanges').then((m) => ({ default: m.RunChanges })));
@@ -108,21 +109,12 @@ function ReviewDialog() {
   const { bridge, t } = useServices();
   const dialogs = useStoreSelector((state) => state.dialogs.length);
   const queue = useReviewQueue();
-  const panes = useStoreSelector((state) => state.shell?.panes);
-  const workspaces = useStoreSelector((state) => state.snapshot?.workspaces);
-  const waiting = waitingPanes(panes);
-  const [selected, setSelected] = useState<string | null>(null);
-  const chosen = selectedWaiting(waiting, selected);
+  const { waiting, summary } = useStoreSelector((state) => desktopWork(state.shell));
+  const text = workText(t);
   const [refreshing, setRefreshing] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
   const [runChanges, setRunChanges] = useState<{ paneId: string; runId: string } | null>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (!selected || chosen) return;
-    setSelected(null);
-    // The focused request may have disappeared. Restore a neutral control without taking focus from another dialog.
-    if (document.activeElement === document.body && !dialogs && !runChanges) refreshButton.current?.focus();
-  }, [selected, chosen, dialogs, runChanges]);
   usePageOverlay(true);
   const call = useCallback((method: string, args?: unknown) => bridge.call(method, args), [bridge]);
   const refresh = useCallback(() => {
@@ -145,22 +137,18 @@ function ReviewDialog() {
           // aria-disabled, not disabled: the button keeps focus while the queue reads, as the panel's neutral control (MC-349).
           aria-disabled={refreshing} onClick={() => { if (!refreshing) refresh(); }}><Icon name="refresh-cw" size={14} weight={2} /></button>}
         onCancel={close} closeTestId="review-close" bodyClassName="review-body" backdrop={{ 'data-page-overlay': '' }}
-        status={queue ? t('review.summary', { count: queue.count + waiting.length }) : ''}>
-        {waiting.length > 0 && (
-          <section className="review-waiting" aria-label={t('review.waiting')}>
-            <strong>{t('review.waiting')} · {waiting.length}</strong>
-            {waiting.map((pane) => (
-              <Fragment key={pane.id}>
-                <button type="button" className="btn review-decision" aria-expanded={chosen?.id === pane.id}
-                  onClick={() => setSelected(chosen?.id === pane.id ? null : pane.id)}>
-                  <b>{workspaces?.find((w) => w.id === pane.workspaceId)?.name} · {pane.agentLabel || pane.provider} · {pane.title}</b>
-                  <span>{pane.wait || pane.attention?.help}</span>
-                </button>
-                {chosen?.id === pane.id && <Cards paneId={pane.id} requestOnly />}
-              </Fragment>
-            ))}
-          </section>
-        )}
+        status={queue ? t('review.summary', { count: queue.count }) : ''}>
+        <section className="review-waiting" aria-label={text.title}>
+          <div className="work-heading">
+            <strong>{text.title}</strong>
+            <span className="work-summary" role="status">{decisionLabel(summary, text) || text.empty}</span>
+            <div className="work-links"><BotApprovals close={close} /></div>
+          </div>
+          <WaitingRows panes={waiting} close={close} onGone={() => {
+            if (!dialogs && !runChanges) refreshButton.current?.focus();
+          }} />
+        </section>
+        {!!queue?.items.length && <strong className="review-results">{text.results(queue.count)}</strong>}
         {(!waiting.length || !!queue?.items.length) && <ReviewList queue={queue} t={t} working={working} onAction={act} onChecks={(item) => openChecks(item)} />}
       </DialogShell>
       {runChanges && (

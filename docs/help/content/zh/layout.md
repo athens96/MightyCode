@@ -29,7 +29,7 @@ section: layout
 侧边栏从上到下依次是：
 - {{ui:sidebar.searchPlaceholder}}：按{{kbd:⌘K}}可直接跳到搜索框。
 - {{ui:phone.dashboard.title}}：在一处查看所有工作区中窗格的状态。
-- {{ui:review.sidebar}}：集中查看有待审阅更改的窗格和请求（[审阅队列](#review)）。
+- 在{{ui:review.sidebar}}中分别查看待回复的请求和待审阅的更改（[审阅队列](#review)）。
 - {{ui:sidebar.workspacesHeader}}列表：点击工作区即可切换到该工作区。点击旁边的箭头可以展开或收起其窗格列表。
 - 底部：帮助按钮、主题按钮（深色、浅色）和设置按钮。
 
@@ -54,15 +54,19 @@ section: layout
 ## 工作状态 {#dashboard}
 点击侧边栏搜索框下方的{{ui:phone.dashboard.title}}，可以按状态汇总查看所有工作区的窗格。
 - 顶部的格子显示{{ui:phone.dashboard.stat.running}}、{{ui:phone.dashboard.stat.waiting}}和{{ui:phone.dashboard.stat.done}}的数量。
+- {{ui:myWork.title}}同时显示待回复的窗口数和请求数。一个窗口有两个问题和一个权限请求时，计为一个窗口、三个请求。已读的请求会保留到回复为止。
+- 展开一行即可回复第一项请求。在这台电脑或其他设备上回复后，请再次展开该行以查看下一项。点击旁边的箭头可打开原窗口。
+- 机器人运行审批和待审阅结果分别计数。点击相应项目可打开审批列表或[审阅队列](#review)。
+- 镜像电脑断开连接后，其请求数会显示为正在确认，直到重新连接。仍可回复本机上的请求。
 - {{ui:dashboard.usage.title}}卡片显示账户用量。此限额与使用同一账户的其他应用和会话共享。
 - 每个工作区都有{{ui:files.pane.title}}按钮和{{ui:workspace.addPane}}菜单。
-- 点击卡片即可转到该窗格。选择工作区或窗格后，会离开工作状态页面。
+- 选择下方的工作区或窗格即可离开工作状态页面并跳转到所选位置。
 
 ![[dashboard]]
 
 ## 审阅队列 {#review}
-把所有待审阅的内容集中在一处。点击侧边栏{{ui:phone.dashboard.title}}下方的{{ui:review.sidebar}}，或按 {{kbd:⇧⌘R}}(Windows：{{kbd:Ctrl+Shift+R}})，即可打开{{ui:review.open}}面板。条目旁的数字是等待中的数量。
-- 列出的内容：留下更改后结束的[worktree 窗格](delegation.md#pane-worktree)和[子窗格](delegation.md#states)，以及每个窗格最近结束、且保存了所改文件的请求([审阅请求更改](agent-pane.md#request-changes))。仍在工作的窗格要等结束后才会出现。 所有文件都以这种方式审阅完的请求会被移除。
+把所有待审阅的内容集中在一处。点击侧边栏{{ui:phone.dashboard.title}}下方的{{ui:review.sidebar}}，或按 {{kbd:⇧⌘R}}(Windows：{{kbd:Ctrl+Shift+R}})，即可打开{{ui:review.open}}面板。气泡旁的数字表示待回复的请求数，剪贴板旁的数字表示待审阅的结果数。可在面板顶部回复问题和处理权限请求。
+- 待审阅结果包括留下更改后结束的[worktree 窗格](delegation.md#pane-worktree)和[子窗格](delegation.md#states)，以及每个窗格最近结束、且保存了所改文件的请求([审阅请求更改](agent-pane.md#request-changes))。仍在工作的窗格要等结束后才会出现。 所有文件都以这种方式审阅完的请求会被移除。
 - 每行显示窗格名称、代理、类型、工作区、分支及其基础分支、更改的文件数以及增删的行数，还有状态({{ui:review.status.ready}}、{{ui:review.status.conflict}}、{{ui:review.status.merged}})。冲突排在最上，已合并的排在最下。
 - 按钮：{{ui:review.action.changes}}、{{ui:review.action.merge}}(有未提交文件的 worktree 窗格为{{ui:review.action.commitMerge}})、{{ui:editor.open}}、{{ui:review.action.pr}}(worktree 窗格)、{{ui:review.action.discard}}、{{ui:review.action.focus}}、{{ui:review.action.dismiss}}。合并、丢弃和 PR 与窗格栏或子窗格卡片上的操作相同，会经过同样的确认。请求的{{ui:review.action.changes}}会打开请求更改审阅。
 - 点击{{ui:review.action.dismiss}}后，该项会隐藏，直到其工作再次变化。

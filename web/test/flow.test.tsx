@@ -162,7 +162,7 @@ test('a computer with the flow shows it first, and the switch keeps the composer
   expect(within(views).getByText(w('flowView')).closest('button')?.getAttribute('aria-pressed')).toBe('true')
   await screen.findByTestId('mighty-diagram')
   expect(screen.getByText(t('flowTrimmed', { count: '2' }))).toBeTruthy()
-  expect(screen.getByRole('textbox', { name: deskWords('composer.input.name') })).toBeTruthy()
+  expect(await screen.findByRole('textbox', { name: deskWords('composer.input.name') })).toBeTruthy()
   expect(screen.queryByText('bubble text')).toBeNull()
   await user.type(screen.getByRole('textbox'), 'keep this')
   await user.click(within(views).getByText(w('chatView')))

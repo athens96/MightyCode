@@ -29,7 +29,7 @@ section: layout
 사이드바에는 위에서부터 다음이 있습니다.
 - {{ui:sidebar.searchPlaceholder}}: {{kbd:⌘K}}를 누르면 검색칸으로 바로 갑니다.
 - {{ui:phone.dashboard.title}}: 모든 워크스페이스의 실행 창 상태를 한곳에서 봅니다.
-- {{ui:review.sidebar}}: 검토할 변경이 있는 창과 요청을 모아 봅니다([검토 대기열](#review)).
+- {{ui:review.sidebar}}에서 답할 요청과 검토할 변경을 나누어 봅니다([검토 대기열](#review)).
 - {{ui:sidebar.workspacesHeader}} 목록: 워크스페이스를 누르면 그 워크스페이스로 바뀝니다. 옆의 화살표를 누르면 실행 창 목록을 펼치거나 접습니다.
 - 아래쪽: 도움말 단추, 화면 테마 단추(어둡게·밝게)와 설정 단추.
 
@@ -54,15 +54,19 @@ section: layout
 ## 작업 현황 {#dashboard}
 사이드바 검색칸 아래의 {{ui:phone.dashboard.title}}을 누르면 모든 워크스페이스의 실행 창을 상태 순으로 모아 봅니다.
 - 위쪽 칸에서 {{ui:phone.dashboard.stat.running}}, {{ui:phone.dashboard.stat.waiting}}, {{ui:phone.dashboard.stat.done}} 개수를 봅니다.
+- {{ui:myWork.title}}은 답할 창 수와 요청 수를 함께 보여 줍니다. 한 창에 질문 두 건과 권한 요청 한 건이 있으면 창 한 개에 답할 요청 세 건입니다. 읽어도 답할 때까지 남아 있습니다.
+- 줄을 펼치면 첫 요청에 답할 수 있습니다. 이 컴퓨터나 다른 기기에서 답한 뒤에는 줄을 다시 펼쳐 다음 요청을 확인하세요. 옆 화살표는 원래 창을 엽니다.
+- 봇 실행 승인과 검토할 결과는 따로 표시합니다. 각각 누르면 승인 목록과 [검토 대기열](#review)이 열립니다.
+- 다른 컴퓨터의 창을 그대로 보고 있다가 연결이 끊기면 그 컴퓨터의 요청 수는 다시 연결할 때까지 확인 중으로 표시합니다. 이 컴퓨터의 요청은 계속 답할 수 있습니다.
 - {{ui:dashboard.usage.title}} 카드에서 계정 사용량을 봅니다. 같은 계정을 쓰는 다른 앱·세션과 함께 쓰는 한도입니다.
 - 워크스페이스마다 {{ui:files.pane.title}} 단추와 {{ui:workspace.addPane}} 메뉴가 있습니다.
-- 카드를 누르면 그 실행 창으로 갑니다. 워크스페이스나 실행 창을 고르면 작업 현황에서 나옵니다.
+- 아래의 워크스페이스나 실행 창을 고르면 해당 위치로 이동합니다.
 
 ![[dashboard]]
 
 ## 검토 대기열 {#review}
-검토할 것을 한 곳에 모아 봅니다. 사이드바 {{ui:phone.dashboard.title}} 아래의 {{ui:review.sidebar}} 항목을 누르거나 {{kbd:⇧⌘R}}(Windows: {{kbd:Ctrl+Shift+R}})를 누르면 {{ui:review.open}} 패널이 열립니다. 기다리는 개수가 항목 옆에 숫자로 붙습니다.
-- 나오는 것: 변경을 남기고 끝난 [worktree 창](delegation.md#pane-worktree)과 [자식 창](delegation.md#states), 그리고 창마다 마지막으로 끝난 요청 중 바뀐 파일이 보관된 요청([요청 변경 검토](agent-pane.md#request-changes))입니다. 아직 일하는 창은 끝날 때까지 나오지 않습니다. 모든 파일을 받기·버리기로 검토한 요청은 빠집니다.
+검토할 것을 한 곳에 모아 봅니다. 사이드바 {{ui:phone.dashboard.title}} 아래의 {{ui:review.sidebar}} 항목을 누르거나 {{kbd:⇧⌘R}}(Windows: {{kbd:Ctrl+Shift+R}})를 누르면 {{ui:review.open}} 패널이 열립니다. 말풍선 옆은 답할 요청 수, 클립보드 옆은 검토할 결과 수입니다. 패널 위쪽에서 질문과 권한 요청에 바로 답할 수 있습니다.
+- 검토할 결과에는 변경을 남기고 끝난 [worktree 창](delegation.md#pane-worktree)과 [자식 창](delegation.md#states), 그리고 창마다 마지막으로 끝난 요청 중 바뀐 파일이 보관된 요청([요청 변경 검토](agent-pane.md#request-changes))이 포함됩니다. 아직 일하는 창은 끝날 때까지 나오지 않습니다. 모든 파일을 받기·버리기로 검토한 요청은 빠집니다.
 - 줄마다 창 이름, 에이전트, 종류, 워크스페이스, 브랜치와 기준 브랜치, 바뀐 파일 수와 더한·지운 줄 수, 상태({{ui:review.status.ready}}, {{ui:review.status.conflict}}, {{ui:review.status.merged}})가 보입니다. 충돌이 맨 위, 병합된 것이 맨 아래에 옵니다.
 - 단추: {{ui:review.action.changes}}, {{ui:review.action.merge}}(커밋하지 않은 파일이 있는 worktree 창은 {{ui:review.action.commitMerge}}), {{ui:editor.open}}, {{ui:review.action.pr}}(worktree 창), {{ui:review.action.discard}}, {{ui:review.action.focus}}, {{ui:review.action.dismiss}}. 병합·버리기·PR은 창 위 막대나 자식 카드의 같은 동작이라 같은 확인을 거칩니다. 요청의 {{ui:review.action.changes}}는 요청 변경 검토 창을 엽니다.
 - {{ui:review.action.dismiss}}를 누르면 그 항목은 작업이 다시 바뀔 때까지 숨겨집니다.

@@ -5,9 +5,8 @@ import { memo, useEffect, useRef } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { webUrl } from '../conversation/references';
-import { SidebarToggle } from '../dashboard/Dashboard';
 import { openNotices } from './ReportBox';
-import { BetaBadge, GitCapsule, MiddlePath, StatusCounts, useCall, useMenu, type MenuItem } from './parts';
+import { BetaBadge, GitCapsule, MiddlePath, SidebarToggle, StatusCounts, useCall, useMenu, type MenuItem } from './parts';
 import type { HeaderModel, ShellModel, UsageDetails } from './types';
 import { usePageOverlay } from './overlay';
 import { Icon } from '../icons/Icon';
@@ -93,7 +92,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ header, counts, l
           )}
         </div>
       </div>
-      {counts && <StatusCounts counts={counts} long />}
+      {counts && <StatusCounts counts={counts} workspaceId={header.id} long />}
       <button type="button" className="icon-button header-icon-button" title={t('tooltip.header.layout', { mode: layoutLabel })} aria-label={layoutLabel} data-testid="layout-select"
         onClick={(event) => menu.under(event.currentTarget, presets)}><Icon name="layout-grid" size={15} weight={1.5} /></button>
       <button type="button" className="icon-button header-icon-button" disabled={!header.filesEnabled} title={header.filesHelp} aria-label={t('menu.showFiles')} data-testid="open-files"

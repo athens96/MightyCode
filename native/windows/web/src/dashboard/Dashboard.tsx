@@ -1,26 +1,16 @@
 // The work-status page (spec section 5; MainWindow.Dashboard.cs, DashboardWorkspaces.cs) and the empty states (section 6;
 // MainWindow.EmptyStates.cs). The counts, the order of the rows and their words are the host's (WorkDashboard).
+import { workText } from '@mobile/api/my-work';
 import { useServices, useStoreSelector } from '../app/context';
+import { BotApprovals, WaitingRows } from '../review/WaitingRows';
+import { decisionLabel, desktopWork } from '../review/waiting';
+import { setReviewOpen, useReviewCount } from '../review/queue';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { useAddMenu, useWorkspaceAddChoices } from '../shell/addMenu';
 import { macHost } from '../shell/menu';
-import { BetaBadge, GitCapsule, MiddlePath, StatusGlyph, useCall, usePaneInfo } from '../shell/parts';
+import { BetaBadge, GitCapsule, MiddlePath, SidebarToggle, StatusGlyph, useCall, usePaneInfo } from '../shell/parts';
 import type { DashboardModel } from '../shell/types';
 import { Icon } from '../icons/Icon';
-
-export function SidebarToggle() {
-  const { t } = useServices();
-  const call = useCall();
-  const collapsed = useStoreSelector((state) => state.snapshot?.sidebarCollapsed ?? false);
-  const label = t(collapsed ? 'sidebar.expand' : 'sidebar.collapse') + ' (Ctrl+B)';
-  const tip = t(collapsed ? 'tooltip.sidebar.expand' : 'tooltip.sidebar.collapse');
-  return (
-    <button type="button" className="icon-button sidebar-toggle" title={tip} aria-label={label} data-testid="sidebar-toggle"
-      onClick={() => call('setSidebarCollapsed', { collapsed: !collapsed })}>
-      <Icon name="panel-left" size={16} weight={1.5} />
-    </button>
-  );
-}
 
 function Bar({ fraction, warning }: { fraction: number; warning: boolean }) {
   return <span className="usage-bar"><span className={'usage-bar-fill' + (warning ? ' warning' : '')} style={{ width: `${Math.round(Math.min(Math.max(fraction, 0), 1) * 100)}%` }} /></span>;
@@ -31,9 +21,16 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
   const call = useCall();
   const panes = usePaneInfo();
   const addMenu = useAddMenu();
-  const tiles: [string, number, string, string][] = [
+  const results = useReviewCount();
+  const text = workText(t);
+  const { waiting, summary, offline } = useStoreSelector((state) => desktopWork(state.shell));
+  // A generic jump may pick an offline mirror or a newer approval. Each notification opens only its original pane.
+  const notices = Array.from(panes.values()).flatMap(({ id, title, workspaceId, attention }) =>
+    attention && !['question', 'approval'].includes(attention.kind) && !offline.has(workspaceId)
+      ? [{ id, title, kind: attention.kind }] : []);
+  const tiles: [string, number | string, string, string][] = [
     ['running', model.running, 'phone.dashboard.stat.running', t('tooltip.dashboard.tileRunning')],
-    ['waiting', model.waiting, 'phone.dashboard.stat.waiting', t('tooltip.dashboard.tileWaiting')],
+    ['waiting', summary.requests || (summary.checking ? '…' : 0), 'phone.dashboard.stat.waiting', t('tooltip.dashboard.tileWaiting')],
     ['done', model.done, 'phone.dashboard.stat.done', t('tooltip.dashboard.tileDone')],
   ];
   return (
@@ -66,13 +63,31 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
           </button>
         )}
       </div>
-      {/* MC-26: the panes waiting for the user; a click goes to the newest. */}
-      {model.attention && (
-        <button type="button" className="dashboard-attention" title={t('attention.dashboardHelp')} onClick={() => call('attentionNext')} data-testid="dashboard-attention">
-          <span className="sidebar-attention-dot" aria-hidden="true" />
-          <span>{model.attention}</span>
-        </button>
-      )}
+      <section className="dashboard-work" aria-label={text.title} data-testid="dashboard-work">
+        <div className="work-heading">
+          <h2>{text.title}</h2>
+          <span className="work-summary" role="status">{decisionLabel(summary, text) || text.empty}</span>
+          <div className="work-links">
+            <BotApprovals />
+            {results > 0 && (
+              <button type="button" className="work-link" data-testid="work-results" onClick={() => setReviewOpen(true)}>
+                <Icon name="clipboard-check" size={14} />{text.results(results)}
+              </button>
+            )}
+          </div>
+        </div>
+        <WaitingRows panes={waiting} />
+      </section>
+      {notices.length > 0 && <div className="dashboard-notices">
+        {notices.map((pane) => (
+          <button type="button" key={pane.id} className="dashboard-attention" data-testid="dashboard-attention" data-pane-id={pane.id}
+            title={t('tooltip.dashboard.openPane', { title: pane.title })}
+            onClick={() => { call('hideDashboard'); call('selectSession', { id: pane.id }); }}>
+            <span className="sidebar-attention-dot" aria-hidden="true" />
+            <span>{t('attention.kind.' + pane.kind)} · {pane.title}</span>
+          </button>
+        ))}
+      </div>}
       {model.workspaces.length === 0 && <div className="dashboard-empty">{t('dashboard.empty')}</div>}
       {model.workspaces.map((workspace) => (
         <section key={workspace.id} className="dashboard-workspace" data-testid="dashboard-workspace">
@@ -104,7 +119,7 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
                       </span>
                       {info.activity && <span className={'dashboard-row-activity mono' + (info.activityError ? ' tone-text-err' : '')}>{info.activity}</span>}
                     </span>
-                    {info.dashWait && <span className="dashboard-row-wait tone-text-wait">{info.dashWait}</span>}
+                    {info.dashWait && <span className="dashboard-row-wait tone-text-wait">{offline.has(info.workspaceId) ? text.checking : info.dashWait}</span>}
                   </button>
                 );
               })}

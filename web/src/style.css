@@ -632,6 +632,15 @@ details[open] > summary {
 .listing h2 {
   padding-inline: 0.35rem;
 }
+.inboxSummary {
+  display: grid;
+  gap: 0.3rem;
+  padding-inline: 0.35rem;
+  font-size: 0.9rem;
+}
+.inboxSummary:empty {
+  display: none;
+}
 .listing h3 {
   min-width: 0;
 }

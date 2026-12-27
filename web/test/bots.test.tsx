@@ -100,6 +100,12 @@ test('a report opens its own run and a decided approval cannot be resubmitted', 
   await user.click(needs.getByText(en['automation.approvals.skip']))
   await screen.findByText(w('applied'))
   await user.click(needs.getByText(en['automation.approvals.run']))
+  // The last host snapshot still contains the approval. Switching surfaces must not unlock it.
+  await user.click(screen.getByTestId('sidebar-inbox'))
+  await user.click(await screen.findByText('PR 5'))
+  const run = screen.getByRole('button', { name: w('approveRun') })
+  expect(run.matches(':disabled')).toBe(true)
+  await user.click(run)
   expect(posts).toEqual([['/m1/bot-approvals/approval/skip', {}]])
 })
 

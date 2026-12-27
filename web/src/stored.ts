@@ -1,9 +1,10 @@
 // MC-546: the replies of the account's computers kept in this browser, so a computer opens with what it last sent while the
 // connection is made. Database `mighty-web-cache`; docs/web-client.md says what is kept, for how long and what the encryption is
 // worth. The key is this browser's own and not exportable (as identity.ts keeps its keys); the page can use it, nothing can read it out.
+import { calm, stillBots, stillState } from './away'
 import type { Bots } from './botData'
 import type { Flow } from './flowData'
-import type { Computer, Session, State } from './protocol'
+import type { Computer, State } from './protocol'
 import type { Detail } from './sessions'
 import { digest } from './identity'
 import { kindOf, type Kept, type Kind } from './shelf'
@@ -256,34 +257,9 @@ export class Records {
 }
 
 // ---- what is left out ----
-// A request to answer is only true while the computer waits for it. Kept, it would be read, or answered, after it was settled.
-const tones = { completed: 'done', error: 'err', stopped: 'stop', idle: 'idle', running: 'run' } as const
-function calm({ hostOnly: _, waiting: _waiting, ...session }: Session): Session {
-  const asked = session.pendingPermissions + session.pendingQuestions > 0 || session.row?.tone === 'wait'
-  const { row } = session
-  return {
-    ...session,
-    pendingPermissions: 0,
-    pendingQuestions: 0,
-    // Its last words may be the question itself.
-    preview: asked ? undefined : session.preview,
-    row: row && {
-      ...row,
-      wait: undefined,
-      ...(asked ? { tone: tones[session.status], meta: row.agentLabel ?? session.provider } : {}),
-      child: row.child?.tone === 'wait' ? { ...row.child, word: '', tone: 'idle' } : row.child,
-    },
-  }
-}
 function settled(path: string, data: unknown): unknown {
-  if (path === '/m1/state') {
-    const state = data as State
-    return { ...state, sessions: state.sessions.map(calm) }
-  }
-  if (path === '/m1/bots') {
-    const { bots, ...rest } = data as Bots
-    return { ...rest, approvals: [], bots: bots.map((bot) => (bot.state === 'needsYou' ? { ...bot, state: 'idle', detail: undefined } : bot)) }
-  }
+  if (path === '/m1/state') return stillState(data as State)
+  if (path === '/m1/bots') return stillBots(data as Bots)
   if (path === '/m1/info' || path === '/m1/loops') return data
   // The flow's reader drops the frame's version (flowData.ts); a stored one is read like the computer's.
   if (kindOf(path)?.kind === 'flow') return { protocol: 1, ...(data as Flow) }

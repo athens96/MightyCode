@@ -9,7 +9,7 @@ import { openAddress, visible, type Args } from './deskPage'
 import { useAsk, useDeskServices, useSend } from './DeskScreen'
 import { w } from './i18n'
 import { Failure, label, pathId } from './protocol'
-import { useAnswered, useNow, type Screen } from './ui'
+import { useNow, type Screen } from './ui'
 
 /** The bots' times are said by the computer's clock (MC-515). */
 export function useBotClock(zone: string | undefined) {
@@ -28,9 +28,8 @@ const offered: readonly string[] = [...Object.values(methods), 'botHome', 'selec
 export type BotCalls = { screen: Screen; store: Store; data: BotData | undefined; updating: boolean }
 /** The desktop's calls about a bot, answered with this browser's commands, each asked first as before. */
 export function useBotCalls({ screen, store, data, updating }: BotCalls) {
-  const { desk, view, go } = screen
+  const { desk, view, go, botAnswers } = screen
   const task = useSend(true)
-  const answered = useAnswered(view)
   const now = useNow(view)
   const busy = task.busy || updating
   const offers: Offers = {
@@ -38,7 +37,7 @@ export function useBotCalls({ screen, store, data, updating }: BotCalls) {
     off: (method, id) => {
       if (method === 'botHome') return false
       if (method === 'selectSession') return !view.data.sessions.some((s) => s.id === id)
-      if (method === 'automationApprovalDecide') return busy || !view.info.access.respond || answered.has(id ?? '')
+      if (method === 'automationApprovalDecide') return busy || !view.info.access.respond || botAnswers.has(id ?? '')
       return busy || !view.info.access.execute
     },
   }
@@ -84,14 +83,8 @@ export function useBotCalls({ screen, store, data, updating }: BotCalls) {
     if (!pending || offers.off('automationApprovalDecide', id) || (run && data?.paused)) return
     const path = '/m1/bot-approvals/' + pathId(id) + '/' + (run ? 'approve' : 'skip')
     await task.send(async () => {
-      try {
-        result.parse(await desk.command(view, path, {}, 'respond', { paneId: pending.paneId }))
-        answered.sent(id)
-        return 'applied'
-      } catch (error) {
-        answered.failed(id, error)
-        throw error
-      }
+      result.parse(await botAnswers.send(id, () => desk.command(view, path, {}, 'respond', { paneId: pending.paneId })))
+      return 'applied'
     })
   }
   return { services, offers, answer, dialog, notice: task.notice, command, settle }

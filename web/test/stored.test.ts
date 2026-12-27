@@ -81,6 +81,7 @@ test('requests to answer are not kept, nor a count of them', async () => {
   const asking = {
     ...now.sessions[0]!,
     pendingPermissions: 1,
+    computerPermissions: 1,
     hostOnly: true,
     waiting: { total: 1 },
     preview: { kind: 'question', text: secret },
@@ -108,6 +109,8 @@ test('requests to answer are not kept, nor a count of them', async () => {
   const [session] = state.parse(kept[0]).sessions
   expect(session).toMatchObject({ pendingPermissions: 0, pendingQuestions: 0, status: 'running', row: { tone: 'run' } })
   expect(session).not.toHaveProperty('hostOnly')
+  expect(session).not.toHaveProperty('computerPermissions')
+  expect(detail.parse(kept[1]).session).not.toHaveProperty('computerPermissions')
   expect(session).not.toHaveProperty('waiting')
   expect(detail.parse(kept[1])).toMatchObject({ permissions: [], hostOnly: false, session: { pendingPermissions: 0 } })
   expect(kept[2]).toMatchObject({ approvals: [], bots: [{ state: 'idle' }] })
