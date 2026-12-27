@@ -89,7 +89,7 @@ Windows PC에서도 같습니다. 다만 Windows 방화벽이 연결을 막지 �
 
 [비교 실행](delegation.md#compare)을 시작한 창에는 막대 아래에 비교 실행 카드가 보입니다. 누르면 {{ui:compare.view.title}}에서 자식마다 에이전트와 모델, 상태, 바꾼 파일, 걸린 시간, 비용, 테스트 결과를 보고, 보고를 마친 자식을 {{ui:compare.action.merge}}하거나 자식을 {{ui:compare.action.discard}}합니다. 병합한 뒤에는 나머지 자식을 한꺼번에 폐기할지 묻습니다({{ui:compare.rest.title}}).
 
-데스크톱 앱이 나를 기다린다고 표시한 창(터미널 알림이나 벨, 승인·질문 카드, 실패한 setup)은 세션 목록에서 제목 뒤에 주황 점이 붙고, {{ui:phone.tabs.dashboard}} 탭의 개수 아래에 그런 창의 수가 한 줄로 보입니다. 누르면 가장 최근에 표시된 창이 열립니다. [갈라낸 창](delegation.md#fork)에는 원본 창으로 가는 링크가, 샌드박스에서 실행되는 창에는 {{ui:sandbox.badge}} 배지와 샌드박스가 마지막으로 막은 일이 보입니다. 이 표시들은 그것을 보내는 데스크톱 앱(0.6.0 이상)에서만 나옵니다.
+터미널 알림이나 벨, 승인·질문 카드, 작업 환경 설정 실패가 있으면 세션 목록에서 창 제목 옆에 주황색 점이 나타납니다. {{ui:phone.tabs.dashboard}}에서 답할 요청이 있는 창은 {{ui:myWork.title}}에 모이고, 나머지 알림은 그 아래에 표시됩니다. 알림 줄을 누르면 가장 최근에 알림이 온 창이 열립니다. [갈라낸 창](delegation.md#fork)에는 원본 창으로 가는 링크가, 샌드박스에서 실행되는 창에는 {{ui:sandbox.badge}} 배지와 샌드박스가 마지막으로 막은 일이 보입니다. 이 표시들은 그것을 보내는 데스크톱 앱(0.6.0 이상)에서만 나옵니다.
 
 ## 홈 화면에서 작업과 사용량 보기 {#glance}
 컴퓨터를 연결한 뒤 휴대폰 앱의 {{ui:phone.tabs.dashboard}}에서 {{ui:glanceMobile.short}}를 여세요. iPhone과 Android의 홈 화면 위젯 목록에서 Mighty Code를 찾아 중형이나 대형으로 추가할 수도 있습니다.

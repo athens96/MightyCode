@@ -4104,7 +4104,7 @@
   "attention.kind.question": "답변 대기",
   "attention.kind.setupFailed": "setup 실패",
   "attention.next": "주의가 필요한 창으로 이동",
-  "attention.dashboard": "나를 기다리는 창 {count}개",
+  "attention.dashboard": "새 알림이 있는 창 {count}개",
   "attention.dashboardHelp": "가장 최근에 알린 창으로 갑니다.",
   "terminalNotifications.toggle": "터미널 알림 받기",
   "terminalNotifications.description": "터미널 창이나 CLI가 알림(OSC 9·777·99)이나 벨을 보내면 그 창에 표시합니다. OS 알림은 앱이 뒤에 있거나 다른 창을 보고 있을 때만 보냅니다.",

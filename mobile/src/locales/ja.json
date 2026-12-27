@@ -4104,7 +4104,7 @@
   "attention.kind.question": "回答待ち",
   "attention.kind.setupFailed": "setup 失敗",
   "attention.next": "注意が必要なペインへ移動",
-  "attention.dashboard": "あなたを待っているペイン {count} 個",
+  "attention.dashboard": "新しい通知があるペイン {count} 個",
   "attention.dashboardHelp": "最後に知らせたペインへ移動します。",
   "terminalNotifications.toggle": "ターミナル通知を受け取る",
   "terminalNotifications.description": "ターミナルペインや CLI が通知(OSC 9・777・99)やベルを送ると、そのペインに表示します。OS の通知は、アプリが背面にあるときか別のペインを見ているときだけ送ります。",

@@ -89,7 +89,7 @@ Windows 电脑也一样，只是需要一条 Windows 防火墙规则，以免连
 
 开始了[对比运行](delegation.md#compare)的窗格，会在栏下方显示对比运行卡片。点按后在 {{ui:compare.view.title}} 中查看每个子窗格的代理和模型、状态、更改的文件、耗时、费用和测试结果，可以{{ui:compare.action.merge}}已报告的子窗格，或{{ui:compare.action.discard}}子窗格。合并后，手机会询问是否一次丢弃其余子窗格（{{ui:compare.rest.title}}）。
 
-桌面应用标记为在等你的窗格（终端通知或响铃、批准或提问卡片、失败的 setup），会在会话列表中标题后面显示一个橙色圆点，{{ui:phone.tabs.dashboard}} 标签的计数下方会用一行显示这类窗格的数量。点按即可打开最近被标记的窗格。[分叉的窗格](delegation.md#fork)会显示指向原窗格的链接，在沙箱中运行的窗格会显示 {{ui:sandbox.badge}} 徽章和沙箱最近拦截的内容。这些标记只在会发送它们的桌面应用（0.6.0 及以上）中显示。
+收到终端通知、响铃、审批请求或提问时，或设置失败时，会话列表中的窗格标题旁会出现一个橙色圆点。在{{ui:phone.tabs.dashboard}}中，需要回复的窗格会列在{{ui:myWork.title}}中，其他通知则单独显示在下方。点按通知栏即可打开最近收到通知的窗格。[分叉的窗格](delegation.md#fork)会显示指向原窗格的链接，在沙箱中运行的窗格会显示 {{ui:sandbox.badge}} 徽章和沙箱最近拦截的内容。这些标记只在会发送它们的桌面应用（0.6.0 及以上）中显示。
 
 ## 在主屏幕查看任务和用量 {#glance}
 连接电脑后，在手机应用的{{ui:phone.tabs.dashboard}}标签页打开{{ui:glanceMobile.short}}。在 iPhone 或 Android 手机上，还可以从主屏幕的小组件列表中添加中号或大号的 Mighty Code 小组件。

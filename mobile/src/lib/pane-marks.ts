@@ -55,7 +55,7 @@ function dashboardMark(session: MobileSessionSummary) {
   return attentionOfPane(session);
 }
 
-/** 나를 기다리는 창: the panes of one host the desktop marks as waiting for you. */
+/** Panes with notifications that are separate from pending requests. */
 export function countMarked(state: MobileState | undefined): number {
   if (!state) return 0;
   return state.sessions.filter((session) => dashboardMark(session) !== undefined).length;

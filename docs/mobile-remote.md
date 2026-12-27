@@ -68,7 +68,7 @@ MobileSessionSummary {
   parentSessionId?: string,            // 마이티 오케스트레이션 자식 창의 부모 창 id(Mac 호스트가 싣는다. Windows 호스트는 아직 싣지 않는다); 자식이 아니면 없음
   childState?: string,                 // 그 자식의 상태(Mac 사이드바 자식 행과 같은 ChildState 값); parentSessionId와 함께만
   worktree?: MobilePaneWorktree,       // 창이 자기 git worktree에서 일함(Swift Mac 0.4.61+, Rust 호스트 Mac·Windows 0.6.0+, 아래 "창마다 worktree"); 다른 창과 구버전 호스트는 없음
-  attention?: { kind, text, at },      // MC-26: 데스크톱이 "나를 기다리는 창"으로 표시한 창(아래 "창 표시")
+  attention?: { kind, text, at },      // MC-26: 데스크톱이 표시한 창의 최근 알림(아래 "창 표시")
   forkedFrom?: { paneId, requestId?, title? },   // MC-28: 갈라낸 창의 원본
   compareRuns?: [MobileCompareRun],    // MC-29: 이 창이 시작한 비교 실행(아래 "비교 실행")
   compareId?: string,                  // MC-29: 이 창이 자식으로 속한 비교 실행
@@ -149,7 +149,9 @@ MobilePermission {
 
 ### 창 표시 (MC-26, MC-28, MC-34)
 
-요약의 `attention { kind, text, at }`은 데스크톱이 그 창을 "나를 기다리는 창"으로 표시했다는 뜻이다(터미널의 OSC 9·777·99 알림과 벨, 승인·질문 카드, 실패한 setup; `kind`는 `notify`·`bell`·`approval`·`question`·`setupFailed`의 열린 문자열, `at`은 RFC 3339). 휴대폰은 창 목록 행의 제목 뒤에 주황 점을 찍고, 오른쪽에 다른 말(자식 상태, 질문·권한 수)이 없으면 표시 종류(`attention.kind.*`)를 쓴다. 현황 탭은 숫자 타일 아래에 "나를 기다리는 창 n개"(`attention.dashboard`, 에이전트 전용 터미널 제외) 한 줄을 보이고, 누르면 가장 늦게 표시된 창을 연다. 표시는 데스크톱에서 그 창을 보면 지워진다.
+요약의 `attention { kind, text, at }`은 창에 새 알림이 있다는 표시다. `kind`는 터미널의 OSC 9·777·99 알림(`notify`), 벨(`bell`), 승인(`approval`), 질문(`question`), 작업 환경 설정 실패(`setupFailed`) 등을 나타내는 열린 문자열이다. `at`은 RFC 3339 시각이다. 휴대폰은 창 제목 옆에 주황색 점을 찍고, 오른쪽에 질문·권한 수나 자식 상태가 없으면 알림 종류(`attention.kind.*`)를 표시한다.
+
+현황 탭의 **내가 할 일**을 누르면 알림 탭이 열리고, 요청 행을 누르면 해당 컴퓨터의 원래 창으로 이동한다. 답할 요청이 없는 창에 알림 표시가 있으면 **새 알림이 있는 창 n개**(`attention.dashboard`)에 따로 센다. 이 줄을 누르면 그중 `at`이 가장 최근인 창을 연다. 두 목록 모두 현재 연결이 확인된 컴퓨터의 창만 세며 에이전트 전용 터미널은 제외한다. 데스크톱에서 창을 보면 알림 표시가 지워지지만, 질문과 권한 요청은 호스트에서 처리될 때까지 **내가 할 일**에 남는다.
 
 `forkedFrom { paneId, requestId?, title? }`가 있는 창(MC-28로 갈라낸 창)은 창 화면 막대 아래에 "갈라낸 곳: {제목}"(`phone.session.forkedFrom`)을 보인다. 원본이 목록에 있으면 그 제목을 쓰고 누르면 원본 창을 열며, 없으면 갈라낼 때의 제목과 "닫힌 창"(`fork.strip.closed`)을 쓴다.
 

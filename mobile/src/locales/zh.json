@@ -4104,7 +4104,7 @@
   "attention.kind.question": "等待回答",
   "attention.kind.setupFailed": "setup 失败",
   "attention.next": "转到需要注意的窗格",
-  "attention.dashboard": "{count} 个窗格在等你",
+  "attention.dashboard": "{count} 个窗格有新通知",
   "attention.dashboardHelp": "转到最近发出提醒的窗格。",
   "terminalNotifications.toggle": "接收终端通知",
   "terminalNotifications.description": "终端窗格或 CLI 发送通知（OSC 9、777、99）或响铃时，会在该窗格上标记。仅当应用在后台或你正在看其他窗格时才发送系统通知。",

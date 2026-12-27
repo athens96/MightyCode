@@ -323,6 +323,23 @@ describe('my tasks across paired computers (MC-559)', () => {
     expect(commandsSent()).toEqual([]);
   });
 
+  it('opens the newest notification outside the panes already counted as requests', () => {
+    const marked: MobileSessionSummary = {
+      ...session, id: 'bell', attention: { kind: 'bell', text: '', at: '2026-12-25T01:58:00Z' },
+    };
+    const asking: MobileSessionSummary = {
+      ...waiting, attention: { kind: 'question', text: 'Ready?', at: '2026-12-25T01:59:00Z' },
+    };
+    useLiveStore.setState({ states: { [HOST]: { ...page, sessions: [asking, marked] } } });
+    useDashboardStore.getState().setPoll(HOST, online);
+    const root = show(DashboardTab);
+    expect(texts(root)).toContain(summary(1, 3));
+    expect(texts(root)).toContain(t('attention.dashboard', { count: 1 }));
+    const row = root.findAll((node) => node.props.onPress && node.props.accessibilityHint === t('attention.dashboardHelp'))[0]!;
+    act(() => row.props.onPress());
+    expect(router.push).toHaveBeenCalledWith('/host/mac/session/bell');
+  });
+
   it('keeps same-ID panes on two computers distinct, independent of read marks and bot approvals', () => {
     const host = useHostsStore.getState().hosts[0]!;
     useHostsStore.setState({ hosts: [host, { ...host, id: 'pc', name: 'PC' }] });
