@@ -146,6 +146,25 @@ pub use web::WebRouter;
 pub use web::flow::{FLOW_LIMIT, flow_model};
 pub use web_approvals::{CAPABILITY as WEB_APPROVAL, SCOPE as WEB_APPROVALS_SCOPE};
 
+/// One reading for both a pane's totals and its actionable cards.
+struct Decisions {
+    pending: Vec<ToolPermissionRequest>,
+    antigravity: Option<mighty_run::antigravity::permissions::PermissionRequest>,
+}
+
+impl Decisions {
+    /// A decision may be replaced between two polls without the count changing. Include the ordered identities in
+    /// the comparison only. The public list never carries request IDs, tool input or the contents of a question.
+    fn revision_key(&self, mut summary: String) -> String {
+        if !self.pending.is_empty() || self.antigravity.is_some() {
+            let ids: Vec<_> = self.pending.iter().map(|p| (&p.run_id, &p.id)).collect();
+            let card = self.antigravity.as_ref().map(|c| (&c.run_id, &c.id));
+            summary.push_str(&json!([ids, card]).to_string());
+        }
+        summary
+    }
+}
+
 struct Inner {
     web: Option<crate::web::Scope>,
     desk: Arc<dyn PhoneDesk>,
@@ -652,7 +671,9 @@ impl Inner {
                     let held = self.desk.held_items(pane.id()).iter().map(|i| i.id.clone()).collect::<Vec<_>>().join("\n");
                     // MC-49: a queued request edited or moved moves the session's revision too.
                     let held = format!("{held}\u{1}{}", self.desk.queue_digest(pane.id()));
-                    (digest, self.summary(pane, 0, &snapshot, &children, None), held)
+                    let decisions = self.decisions(pane.id());
+                    let summary = self.summary(pane, 0, &snapshot, &children, None, &decisions);
+                    (digest, decisions.revision_key(summary), held)
                 })
                 .collect();
             let readings: Vec<Reading> = panes
@@ -802,6 +823,10 @@ impl Inner {
         self.notes().revisions.session(id)
     }
 
+    fn decisions(&self, id: &str) -> Decisions {
+        Decisions { pending: self.pending(id), antigravity: self.desk.antigravity_card(id) }
+    }
+
     /// `Summary(pane, revision)`: one pane as the phone's list shows it. `children` is the sidebar's child list
     /// ([`PhoneDesk::child_rows`]), read once for every pane of a pass. `now` is for a browser's row; the pass that looks for changes
     /// gives none, so a clock alone moves no revision.
@@ -812,13 +837,14 @@ impl Inner {
         snapshot: &AppSnapshot,
         children: &[DelegationChildRow],
         now: Option<DateTimeOffset>,
+        decisions: &Decisions,
     ) -> String {
         let l = locale();
-        let pending = self.pending(pane.id());
+        let pending = &decisions.pending;
         let tail = pane.logs().iter().rev().find(|e| matches!(e.kind(), "assistant" | "user" | "error" | "output"));
         let agent = pane.kind() == "claude";
         let style = if agent { self.desk.active_style(pane) } else { None };
-        let card = self.desk.antigravity_card(pane.id());
+        let card = decisions.antigravity.as_ref();
         let antigravity = card.is_some() as i64;
         let queued = match self.desk.queue_count(pane.id()) {
             Some(count) => count as i64 + self.desk.held_items(pane.id()).len() as i64,
@@ -1015,7 +1041,7 @@ impl Inner {
         let children = self.desk.child_rows();
         let now = DateTimeOffset::now();
         for pane in self.panes(&snapshot, allowed.as_deref()) {
-            let summary = self.summary(&pane, self.revision(pane.id()), &snapshot, &children, Some(now));
+            let summary = self.summary(&pane, self.revision(pane.id()), &snapshot, &children, Some(now), &self.decisions(pane.id()));
             out.raw(&summary);
         }
         out.end_array();
@@ -1070,7 +1096,8 @@ impl Inner {
         out.prop_int("protocol", 1);
         out.prop_int("revision", revision);
         out.name("session");
-        out.raw(&self.summary(pane, revision, &snapshot, &self.desk.child_rows(), Some(DateTimeOffset::now())));
+        let decisions = self.decisions(pane.id());
+        out.raw(&self.summary(pane, revision, &snapshot, &self.desk.child_rows(), Some(DateTimeOffset::now()), &decisions));
         out.name("entries");
         out.list(body.and_then(|b| b.entries.as_ref()).unwrap_or(window));
         out.prop_bool("hasOlder", logs.len() > mighty::MAXIMUM_ENTRIES);
@@ -1078,9 +1105,9 @@ impl Inner {
             out.name("body");
             body.mark.write(&mut out);
         }
-        let mut permissions: Vec<MobilePermission> = self.pending(pane.id()).iter().map(|p| MobilePermission::from(p, &l)).collect();
-        if let Some(card) = self.desk.antigravity_card(pane.id()) {
-            permissions.push(MobilePermission::from_antigravity(&card, &l));
+        let mut permissions: Vec<MobilePermission> = decisions.pending.iter().map(|p| MobilePermission::from(p, &l)).collect();
+        if let Some(card) = &decisions.antigravity {
+            permissions.push(MobilePermission::from_antigravity(card, &l));
         }
         out.name("permissions");
         permissions.write(&mut out);
