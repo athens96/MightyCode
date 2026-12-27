@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use mighty_core::model::{RunSession, Workspace};
 
 /// `MobileRevisions.Reading(Pane, Editable, Options, Mighty, Summary, Held)`: one pane as it stands. `summary` is the pane's summary
-/// as it goes out without its revision; `held` the ids of the rows delegation holds in its queued list, in order.
+/// without its revision plus the private identities of any waiting decisions, for comparisons only.
+/// `held` contains the ids of the rows delegation holds in its queued list, in order.
 #[derive(Debug, Clone)]
 pub struct Reading<'a> {
     pub pane: &'a RunSession,
