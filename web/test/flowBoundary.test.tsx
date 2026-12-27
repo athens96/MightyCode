@@ -32,5 +32,5 @@ test('a flow view that cannot load leaves the conversation and says so', async (
   expect(await screen.findByText('bubble text')).toBeTruthy()
   expect(screen.getByText(w('flowUnavailable'))).toBeTruthy()
   expect(screen.queryByRole('group', { name: w('viewSwitch') })).toBeNull()
-  expect(screen.getByRole('textbox', { name: deskWords('composer.input.name') })).toBeTruthy()
+  expect(await screen.findByRole('textbox', { name: deskWords('composer.input.name') })).toBeTruthy()
 })
