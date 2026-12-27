@@ -521,7 +521,7 @@
       img.src = `${lang}/img/${file}`;
     });
 
-    // The help is the app's own help build, copied in by scripts/site/sync-help.sh.
+    // The public site's _redirects sends these paths to the same help as the app.
     const docsHref = `help/${lang}/`;
     document.querySelectorAll("[data-docs-link]").forEach((a) => {
       a.setAttribute("href", docsHref);

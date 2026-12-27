@@ -1,0 +1,8 @@
+# Use the app's release help. Its public bucket requires the final slash on a directory.
+/help https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/ 302
+/help/ https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/ 302
+/help/ko https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/ko/ 302
+/help/en https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/en/ 302
+/help/ja https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/ja/ 302
+/help/zh https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/zh/ 302
+/help/* https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/:splat 302
