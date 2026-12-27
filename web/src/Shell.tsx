@@ -5,7 +5,7 @@ import { date, t, w } from './i18n'
 import { label, type Computer } from './protocol'
 import { useBots } from './botData'
 import { useLoops } from './loopData'
-import { chosen, type Route, type Screen } from './ui'
+import { chosen, useAnswered, type Route, type Screen } from './ui'
 import type { Away, Desk, Shown } from './desk'
 import { pageUpdates, startScreen } from './update'
 
@@ -254,7 +254,7 @@ function WorkspaceFrame({ view, desk, content, sidebar, folded }: Pick<Props, 'd
     [desk, serverId],
   )
   // The sidebar counts the bots and loops on every screen, so the frame reads them once for all of them.
-  const read: Screen = { view, desk, route, go }
+  const read: Screen = { view, desk, route, go, answers: useAnswered(view), botAnswers: useAnswered(view) }
   const bots = useBots(read)
   const loops = useLoops(read)
   const screen = { ...read, bots, loops }

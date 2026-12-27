@@ -16,11 +16,12 @@ import type { Desk, Draft, Shown } from './desk'
 import type { LoopRead } from './loopData'
 import { Failure, reason, type Problem, type Session } from './protocol'
 
+export type RequestTarget = { id: string; runId: string }
 export type Route =
   | { section: 'workspaces'; sessionId?: string; createIn?: string }
   | { section: 'bots'; id?: string; chat?: boolean }
   | { section: 'loops'; id?: string; create?: boolean; seed?: Seed }
-  | { section: 'inbox'; sessionId?: string; requestId?: string; approvalId?: string; reportId?: string }
+  | { section: 'inbox'; sessionId?: string; request?: RequestTarget; approvalId?: string; reportId?: string }
 export type Seed = { workspaceId?: string; goal?: string }
 export type Read<T> = {
   data?: T
@@ -38,6 +39,8 @@ export type Screen = {
   desk: Desk
   route: Route
   go: (route: Route) => void
+  answers: ReturnType<typeof useAnswered>
+  botAnswers: ReturnType<typeof useAnswered>
   /** What the frame read for its sidebar, so no screen reads it again. */
   bots?: BotRead
   loops?: LoopRead
@@ -187,17 +190,31 @@ export function useNow(view: Screen['view']) {
   return useCallback(() => now.current, [])
 }
 
-/** Which requests were answered here. One whose send failed is locked for that link only: if a new link still lists it as waiting,
- *  the computer never got the answer (MC-548). */
-export function useAnswered({ epoch }: Screen['view']) {
+/** One visit to a computer keeps its answers across screens. Neither switching cards while sending nor
+ *  opening the same approval in Bots can issue another command. A refused or unconfirmed send holds
+ *  only this link: a new link fetches the computer's pending requests afresh (MC-548). */
+export function useAnswered({ epoch }: Shown) {
   const [answered, set] = useState<ReadonlyMap<string, number | 'sent'>>(new Map())
   const mark = (id: string, how: number | 'sent') => set((before) => new Map(before).set(id, how))
   return {
     has: (id: string) => ['sent', epoch].includes(answered.get(id) ?? ''),
-    sent: (id: string) => mark(id, 'sent'),
-    /** Marks a refused or unconfirmed answer; other failures may be tried again at once. */
-    failed: (id: string, error: unknown) => {
-      if (error instanceof Failure && ['gone', 'unknown', 'denied', 'revoked'].includes(error.reason)) mark(id, epoch)
+    async send<T>(id: string, post: () => Promise<T>) {
+      mark(id, epoch)
+      try {
+        const reply = await post()
+        mark(id, 'sent')
+        return reply
+      } catch (error) {
+        if (!(error instanceof Failure && ['gone', 'unknown', 'denied', 'revoked'].includes(error.reason))) {
+          set((before) => {
+            if (before.get(id) !== epoch) return before
+            const next = new Map(before)
+            next.delete(id)
+            return next
+          })
+        }
+        throw error
+      }
     },
   }
 }

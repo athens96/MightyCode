@@ -13,16 +13,18 @@ import {
 import { openBotHomeEvent } from '../../native/windows/web/src/shell/BotHome'
 import { switchSidebarTab, type SidebarTab } from '../../native/windows/web/src/shell/botTab'
 import { Sidebar } from '../../native/windows/web/src/shell/Sidebar'
+import { stillBots, stillState } from './away'
 import { useBotCalls, useBotClock } from './botCalls'
 import { useBots } from './botData'
 import { loopRecord, shellOf, snapshotOf } from './deskMap'
 import type { Args } from './deskPage'
 import { DeskBox, useDeskServices, useDeskStore } from './DeskScreen'
 import { t, w } from './i18n'
+import { inboxWork } from './inboxWork'
 import { loopRights, useSteering } from './loopCalls'
 import { useLoops } from './loopData'
 import { choose, scheme, subscribe, theme } from './theme'
-import { needsYou, useHidden, type Screen } from './ui'
+import { useHidden, type Screen } from './ui'
 
 const none: ReadonlySet<string> = new Set()
 
@@ -45,11 +47,14 @@ export function DeskSidebar({ screen }: { screen: Screen }) {
     const workspaceId = created ?? data.sessions.find((item) => item.id === paneId)?.workspaceId
     return [
       { kind: 'snapshot', snapshot: snapshotOf(data, { paneId, workspaceId, theme: colours, bots: bots.supported }) },
-      { kind: 'shell', shell: shellOf(data, bots.data, closed, info.appVersion) },
+      {
+        kind: 'shell',
+        shell: shellOf(away ? stillState(data) : data, away && bots.data ? stillBots(bots.data) : bots.data, closed, info.appVersion),
+      },
       // The tab stands while the first read is on its way; a computer with loops switched off has none, as in its own window.
       { kind: 'loops', enabled: loops.supported && loops.data?.enabled !== false, loops: (loops.data?.loops ?? []).map(loopRecord) },
     ]
-  }, [data, bots.data, bots.supported, loops.data, loops.supported, closed, paneId, created, colours, info.appVersion])
+  }, [away, data, bots.data, bots.supported, loops.data, loops.supported, closed, paneId, created, colours, info.appVersion])
   const store = useDeskStore(messages)
   const rights = loopRights(screen, loops)
   const bot = useBotCalls({ screen, store, data: bots.data, updating: bots.updating })
@@ -122,7 +127,9 @@ export function DeskSidebar({ screen }: { screen: Screen }) {
 
   // MC-515: what waits on a person, seen from every screen.
   // A count from before may be answered by now, so without a link there is none (MC-546).
-  const waiting = away ? 0 : data.sessions.reduce((sum, item) => sum + needsYou(item), 0)
+  const { summary, counts, text } = inboxWork(view, bots)
+  const waiting = summary.requests
+  const notice = summary.checking ? text.checking : counts
   const inbox = w('inbox') + (waiting ? ', ' + w('inboxCount', { count: String(waiting) }) : '')
   return (
     <>
@@ -136,13 +143,17 @@ export function DeskSidebar({ screen }: { screen: Screen }) {
               data-testid="sidebar-inbox"
               aria-current={section === 'inbox' ? 'page' : undefined}
               aria-label={inbox}
-              title={inbox}
+              aria-description={notice || undefined}
+              title={notice ? w('inbox') + ' · ' + notice : inbox}
               onClick={() => go({ section: 'inbox' })}
             >
               <span className="sidebar-entry-tile review-tile" aria-hidden="true">
                 <Icon name="bell" size={12} weight={2.6} />
               </span>
-              <span className="sidebar-entry-title">{w('inbox')}</span>
+              <span className="sidebar-entry-title">
+                {w('inbox')}
+                {notice && <span className="inboxNote">{notice}</span>}
+              </span>
               {waiting > 0 && (
                 <span className="sidebar-review-count" aria-hidden="true">
                   {waiting}

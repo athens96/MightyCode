@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { original, result, type BotApproval, type Report } from './botData'
 import { date, t, w, type Word } from './i18n'
 import { label, pathId } from './protocol'
-import { Loading, Text, literal, useAnswered, useRead, useTask, type Screen } from './ui'
+import { Loading, Text, literal, useRead, useTask, type Screen } from './ui'
 
 const outcomes = { failed: 'error', report: 'report', needs: 'needs', ok: 'reportOk' } as const
 // MC-515: a run's state and an original run's status in words; a state this page does not know shows none.
@@ -97,26 +97,16 @@ export function BotDecision({
   disabled: boolean
   paused: boolean
 }) {
-  const { desk, view } = screen
+  const { desk, view, botAnswers } = screen
   const task = useTask()
-  const answered = useAnswered(view)
-  const sent = answered.has(pending.id)
+  const sent = botAnswers.has(pending.id)
   const off = disabled || !view.info.access.respond
   function answer(action: 'approve' | 'skip') {
     if (sent || off || (paused && action === 'approve')) return
     void task.run(async (): Promise<Word> => {
-      try {
-        result.parse(
-          await desk.command(view, '/m1/bot-approvals/' + pathId(pending.id) + '/' + action, {}, 'respond', {
-            paneId: pending.paneId,
-          }),
-        )
-        answered.sent(pending.id)
-        return 'applied'
-      } catch (error) {
-        answered.failed(pending.id, error)
-        throw error
-      }
+      const path = '/m1/bot-approvals/' + pathId(pending.id) + '/' + action
+      result.parse(await botAnswers.send(pending.id, () => desk.command(view, path, {}, 'respond', { paneId: pending.paneId })))
+      return 'applied'
     })
   }
   return (

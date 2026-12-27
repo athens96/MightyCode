@@ -143,6 +143,7 @@ export function Conversation({ screen, session, source, back }: Props) {
 
 /** What waits on the pane above either view: a request to answer, and a pane only the computer can show. */
 function Notices({ screen: { go }, data }: { screen: Screen; data: Detail }) {
+  const first = data.permissions[0]
   return (
     <>
       {data.hostOnly && (
@@ -151,16 +152,22 @@ function Notices({ screen: { go }, data }: { screen: Screen; data: Detail }) {
           {w('hostOnly')}
         </p>
       )}
-      {data.permissions.length > 0 && (
+      {first && (
         <div className="attention row spread">
           <div className="grow">
             <strong>
               {w('asking')} · {data.permissions.length}
             </strong>
-            <small>{data.permissions[0]?.title}</small>
+            <small>{first.title}</small>
           </div>
           <button
-            onClick={() => go({ section: 'inbox', sessionId: data.session.id, requestId: data.permissions[0]?.id })}
+            onClick={() =>
+              go({
+                section: 'inbox',
+                sessionId: data.session.id,
+                request: { id: first.id, runId: first.runId },
+              })
+            }
           >
             {w('viewRequest')}
             <Icon name="chevron-right" />

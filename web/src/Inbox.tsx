@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { summarizeWork } from '../../mobile/src/api/my-work'
 import { BotDecision, ReportCard } from './BotCards'
 import { useBots, type Bot } from './botData'
 import { Decision } from './Decision'
 import { date, t, w } from './i18n'
+import { inboxWork } from './inboxWork'
 import { loopReason, loopStatus, useLoops, type Loop } from './loopData'
 import { pathId, type Session } from './protocol'
 import { detail } from './sessions'
@@ -11,10 +13,10 @@ import {
   Empty,
   Loading,
   needsYou,
-  Status,
   Text,
   useDetailFocus,
   useRead,
+  type RequestTarget,
   type Route,
   type Screen,
 } from './ui'
@@ -27,7 +29,7 @@ export function Inbox({ screen }: { screen: Screen }) {
   const bots = useBots(screen)
   const loops = useLoops(screen)
   const away = view.kind === 'stored'
-  const { sessionId, requestId, approvalId, reportId } = route.section === 'inbox' ? route : {}
+  const { sessionId, request, approvalId, reportId } = route.section === 'inbox' ? route : {}
   const active = !!(sessionId || approvalId || reportId)
   const focus = useDetailFocus(sessionId ?? approvalId ?? reportId)
   // Opened from the sidebar, which a phone hides: focus comes along.
@@ -35,10 +37,16 @@ export function Inbox({ screen }: { screen: Screen }) {
   useLayoutEffect(() => {
     if (!active) list.current?.focus()
   }, [])
-  const approvals = bots.data?.approvals ?? []
-  const approval = approvals.find((item) => item.id === approvalId)
+  const { summary, approvals, text } = inboxWork(view, bots)
+  // A card already open stays disabled across a dropped link. Its list entry must not look current.
+  const approval = bots.data?.approvals.find((item) => item.id === approvalId)
   const report = bots.data?.reports.find((item) => item.id === reportId)
-  const waiting = view.data.sessions.filter(pending)
+  const waiting = away ? [] : view.data.sessions.filter(pending).map((session) => ({
+    session,
+    work: summarizeWork([session], { respond: view.info.access.respond }),
+  }))
+  // Keep mixed windows in one row. Decisions the browser can handle come first.
+  waiting.sort((a, b) => Number(!a.work.requests) - Number(!b.work.requests))
   const selected = view.data.sessions.find((s) => s.id === sessionId)
   const byBot = new Map(bots.data?.bots.map((item) => [item.id, item]))
   const byLoop = new Map(loops.data?.loops.map((item) => [item.paneId, item]))
@@ -88,18 +96,29 @@ export function Inbox({ screen }: { screen: Screen }) {
     })
   }
   results.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0))
-  const count = waiting.reduce((n, s) => n + pending(s), approvals.length)
   return (
     <div ref={focus.split} className={'split' + (active ? ' active' : '')}>
       <aside className="listing stack" ref={list} tabIndex={-1} aria-label={w('inbox')}>
         <div className="row">
           {!active && <Back className="phoneOnly" onClick={() => go({ section: 'workspaces' })} />}
-          <h2>
-            {w('inboxPending')}
-            {!away && ' · ' + count}
-          </h2>
+          <h2>{text.title}</h2>
         </div>
-        {waiting.map((s) => (
+        <div className="inboxSummary" role="status">
+          {summary.checking ? (
+            <>
+              <strong>{text.checking}</strong>
+              <small>{t('web.client.awayInbox')}</small>
+            </>
+          ) : (
+            <>
+              {summary.requests > 0 && <strong>{text.summary(summary)}</strong>}
+              {summary.windows > 1 && <small>{text.breakdown(summary)}</small>}
+              {summary.computer > 0 && <strong>{text.computer(summary.computer)}</strong>}
+              {!waiting.length && !approvals.length && (!bots.supported || (bots.data && !bots.updating)) && <small>{text.empty}</small>}
+            </>
+          )}
+        </div>
+        {waiting.map(({ session: s, work }) => (
           <button
             className="item window plain"
             key={'session/' + s.id}
@@ -109,11 +128,12 @@ export function Inbox({ screen }: { screen: Screen }) {
             <span className="itemLabel">
               <strong>{s.title || s.provider}</strong>
               <small>{from(s)}</small>
-              {s.hostOnly && <small>{w('hostOnly')}</small>}
-              <Status session={s} />
+              {work.requests > 0 && <span className="badge waiting">{text.breakdown(work)}</span>}
+              {work.computer > 0 && <span className="badge">{text.computer(work.computer)}</span>}
             </span>
           </button>
         ))}
+        {approvals.length > 0 && <h2>{text.bots(approvals.length)}</h2>}
         {approvals.map((item) => (
           <button
             className="item window plain"
@@ -126,16 +146,13 @@ export function Inbox({ screen }: { screen: Screen }) {
                 @{item.handle} · {item.rule}
               </strong>
               <small>{item.title || item.subject}</small>
-              <span className="badge waiting">{w('approveRun')}</span>
+              <span className="badge waiting">{w(view.info.access.respond ? 'approveRun' : 'hostOnly')}</span>
             </span>
           </button>
         ))}
         {bots.supported && !bots.data && <Loading {...bots} />}
         {loops.supported && !loops.data && <Loading {...loops} />}
-        {/* MC-546: what waits for an answer is known only while connected: neither a count nor “nothing waits”. */}
-        {away && <small>{t('web.client.awayInbox')}</small>}
-        {!away && !count && (!bots.supported || bots.data) && <small>{w('noPending')}</small>}
-        <h2>{w('results')}</h2>
+        <h2>{away ? w('results') : text.results(results.length)}</h2>
         {results.slice(0, 40).map((row) => (
           <button
             className="item window plain"
@@ -173,7 +190,7 @@ export function Inbox({ screen }: { screen: Screen }) {
                 source={from(selected)}
                 bot={byBot.get(selected.id)}
                 run={byLoop.get(selected.id)}
-                requestId={requestId}
+                request={request}
               />
             ) : approval ? (
               <>
@@ -206,7 +223,7 @@ export function Inbox({ screen }: { screen: Screen }) {
 function Requests({
   screen,
   session,
-  requestId,
+  request,
   source,
   bot,
   run,
@@ -214,7 +231,7 @@ function Requests({
   screen: Screen
   session: Session
   source: string
-  requestId?: string
+  request?: RequestTarget
   bot?: Bot
   run?: Loop
 }) {
@@ -222,13 +239,15 @@ function Requests({
   const path = pending(session) ? '/m1/sessions/' + pathId(session.id) : undefined
   const read = useRead(screen, path, session.revision, detail)
   const records = read.data?.session.id === session.id ? read.data : undefined
-  const [selected, pick] = useState(requestId)
-  // When the app clears a card, keep its identity. Never swap in another actionable request under the pointer.
-  const only = records?.permissions.length === 1 ? records.permissions[0]?.id : undefined
+  // Auto-open only on the first live read. If a choice disappears on another device,
+  // leave the next one in the list until the person explicitly opens it.
+  const [selected, pick] = useState<RequestTarget | null | undefined>(request)
   useEffect(() => {
-    if (only && !selected) pick(only)
-  }, [only, selected])
-  const current = records?.permissions.find((p) => p.id === selected)
+    if (selected !== undefined || !records || read.updating) return
+    const only = records.permissions.length === 1 && records.permissions[0]
+    pick(only ? { id: only.id, runId: only.runId } : null)
+  }, [records, read.updating, selected])
+  const current = records?.permissions.find((p) => p.id === selected?.id && p.runId === selected.runId)
   return (
     <>
       <header className="stack">
@@ -249,11 +268,17 @@ function Requests({
         <>
           {records?.permissions.map(
             (p) =>
-              p.id !== selected && (
-                <button className="item" key={p.id} onClick={() => pick(p.id)}>
+              p !== current && (
+                <button
+                  className="item"
+                  key={JSON.stringify([p.runId, p.id])}
+                  disabled={read.updating}
+                  onClick={() => pick({ id: p.id, runId: p.runId })}
+                >
                   <span className="itemLabel">
                     <strong>{p.title}</strong>
                     <small>{p.summary}</small>
+                    {(!screen.view.info.access.respond || (!p.questionnaire && !p.plan && !p.canAllow)) && <small>{w('hostOnly')}</small>}
                   </span>
                 </button>
               ),

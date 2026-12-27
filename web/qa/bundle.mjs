@@ -10,17 +10,21 @@ import { browserLabels } from '../../native/windows/web/src/i18n/browser.ts'
 const locales = ['en-US', 'ko-KR', 'ja-JP', 'zh-CN']
 const language = process.argv[2]
 const assets = new URL('../dist/assets/', import.meta.url)
-const catalogueOf = (code) =>
-  browserLabels(JSON.parse(readFileSync(new URL('../../locales/' + code.split('-')[0] + '.json', import.meta.url), 'utf8')))
+const localeOf = (code) => JSON.parse(readFileSync(new URL('../../locales/' + code.split('-')[0] + '.json', import.meta.url), 'utf8'))
 if (!language) {
   // MC-514: the first file holds no language's words; each language's are a file of their own.
   const files = readdirSync(assets)
   const entry = readFileSync(new URL(files.find((file) => /^index-[\w-]+\.js$/.test(file)), assets), 'utf8')
   for (const code of locales) {
-    const words = catalogueOf(code)
+    const locale = localeOf(code)
+    const words = browserLabels(locale)
     const own = files.filter((file) => file.startsWith('words-' + code.split('-')[0] + '-'))
     assert.equal(own.length, 1, code)
-    assert.ok(readFileSync(new URL(own[0], assets), 'utf8').includes(words.authOffline), code)
+    const labels = readFileSync(new URL(own[0], assets), 'utf8')
+    assert.ok(labels.includes(words.authOffline), code)
+    for (const [key, label] of Object.entries(locale)) {
+      if (key.startsWith('myWork.')) assert.ok(labels.includes(label), code + ' missing ' + key)
+    }
     assert.ok(!entry.includes(words.authOffline), code + ' words in the first file')
   }
   // What the first page loads holds no relay cipher, Edwards curve or JSON Schema output: those load later or never.
@@ -33,7 +37,7 @@ if (!language) {
   for (const code of locales) execFileSync(process.execPath, [import.meta.filename, code], { stdio: 'inherit' })
 } else {
   assert.ok(locales.includes(language))
-  const words = catalogueOf(language)
+  const words = browserLabels(localeOf(language))
   // Which files the page loads: its own language's words only, and the relay only once it is needed.
   const loaded = []
   const chunks = []

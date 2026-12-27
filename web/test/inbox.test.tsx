@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from 'vitest'
-import { act, cleanup, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import { z } from 'zod'
 import fixture from '../../native/contracts/fixtures/web-0.9.json'
 import { label, Failure } from '../src/protocol'
@@ -196,4 +196,164 @@ test('an approval uses the original bot ID and a result opens the matching conve
   expect(posts).toEqual([['/m1/bot-approvals/a-5/skip', {}]])
   await user.click(await inboxRow('Build'))
   await screen.findByText('Completed on this computer')
+})
+
+const listing = () => within(screen.getByRole('complementary', { name: w('inbox') }))
+const sidebarInbox = () => screen.getByTestId('sidebar-inbox')
+const approval = {
+  id: 'job', handle: 'reviewer', paneId: 's1', rule: 'Review', type: 'pr', subject: 'PR 14',
+  at: '2026-12-16T01:00:00Z', what: 'Run review',
+}
+
+test('the sidebar and inbox count a mixed pane once and keep computer-only steps, bot approvals and results separate', async () => {
+  const session = { ...details.session!, pendingQuestions: 2, pendingPermissions: 2, computerPermissions: 1, hostOnly: true }
+  const activity = {
+    ...bots,
+    approvals: [approval],
+    bots: [{ id: 's1', handle: 'reviewer', kind: 'workspace', state: 'needsYou', asleep: false, schedules: [] }],
+  }
+  const { user } = await openDesk((_, __, path) => {
+    if (path === '/m1/state') return { ...fixture.state, sessions: [session, ...fixture.state.sessions.slice(1)] }
+    if (path === '/m1/bots') return activity
+    if (path === '/m1/loops') return loops
+    throw Error('a summary should not fetch any pane')
+  })
+  const summary = t('myWork.summary', { windows: '1', requests: '3' })
+  const kinds = t('myWork.questions', { count: '2' }) + ' · ' + t('myWork.permissions', { count: '1' })
+  const computer = t('myWork.computer', { count: '2' })
+  const jobs = t('myWork.bots', { count: '1' })
+  const inbox = sidebarInbox()
+  await waitFor(() => expect(inbox.getAttribute('aria-description')).toBe([summary, kinds, computer, jobs].join(' · ')))
+  expect(inbox.querySelector('.sidebar-review-count')?.textContent).toBe('3')
+  await user.click(inbox)
+  const list = listing()
+  expect(list.getByRole('heading', { name: t('myWork.title') })).toBeTruthy()
+  expect(list.getByRole('status').textContent).toContain(summary)
+  expect(list.getByRole('status').textContent).toContain(computer)
+  const row = list.getByText('Review').closest('button')!
+  expect(row.textContent).toContain(kinds)
+  expect(row.textContent).toContain(computer)
+  expect(list.getByRole('heading', { name: jobs })).toBeTruthy()
+  expect(list.getByText('PR 14')).toBeTruthy()
+  expect(list.getByRole('heading', { name: t('myWork.results', { count: '2' }) })).toBeTruthy()
+  expect(list.getAllByRole('button').filter((button) => button.classList.contains('item'))).toHaveLength(4)
+})
+
+test('a reader is sent to the computer for each decision, with no response badge or run controls', async () => {
+  const session = { ...details.session!, pendingQuestions: 2, pendingPermissions: 2, computerPermissions: 1, hostOnly: true }
+  const { user } = await openDesk((_, __, path) => {
+    if (path === '/m1/state') return { ...fixture.state, sessions: [session] }
+    if (path === '/m1/bots') return { ...bots, approvals: [approval] }
+    if (path === '/m1/loops') return loops
+    if (path === '/m1/sessions/s1') return { ...details, session, permissions: [request] }
+    throw Error('unexpected read')
+  }, { read: true, execute: false, respond: false })
+  expect(sidebarInbox().querySelector('.sidebar-review-count')).toBeNull()
+  await user.click(sidebarInbox())
+  expect(listing().getByRole('status').textContent).toBe(t('myWork.computer', { count: '5' }))
+  expect(listing().queryByText(w('approveRun'))).toBeNull()
+  await user.click(await inboxRow('Review'))
+  await screen.findByText(request.title)
+  expect(screen.queryByText(t('permission.allowOnce'))).toBeNull()
+  await user.click(await inboxRow('PR 14'))
+  expect(screen.queryByRole('button', { name: w('approveRun') })).toBeNull()
+  expect(screen.queryByRole('button', { name: w('skipJob') })).toBeNull()
+})
+
+test('answering one card elsewhere updates both counts without putting a new decision under the pointer', async () => {
+  const question = (id: string) => ({
+    ...request, id, title: id, canAllow: false,
+    questionnaire: { questions: [{ question: id + '?', header: id, multiSelect: false, options: [] }] },
+  })
+  const a = question('Location')
+  const b = question('Time')
+  let permissions = [a, b, request]
+  const session = () => ({
+    ...details.session!, pendingQuestions: permissions.length - 1, pendingPermissions: 1, revision: 4 - permissions.length,
+  })
+  const posts: string[] = []
+  const { desk, user } = await openDesk((_, method, path) => {
+    if (method === 'POST') posts.push(path)
+    if (path === '/m1/state') return { ...fixture.state, revision: session().revision, sessions: [session()] }
+    if (path === '/m1/bots') return bots
+    if (path === '/m1/loops') return loops
+    if (path === '/m1/sessions/s1') return { ...details, session: session(), permissions }
+    throw Error('unexpected request')
+  })
+  await user.click(sidebarInbox())
+  await user.click(await inboxRow('Review'))
+  await user.click(await screen.findByText('Location'))
+  expect(screen.getByText(t('phone.questionnaire.cancel'))).toBeTruthy()
+  expect(sidebarInbox().querySelector('.sidebar-review-count')?.textContent).toBe('3')
+  permissions = [b, request]
+  await act(() => desk.refresh(false))
+  await screen.findByText(w('settled'))
+  expect(screen.queryByText(t('phone.questionnaire.cancel'))).toBeNull()
+  expect(listing().getByRole('status').textContent).toBe(t('myWork.summary', { windows: '1', requests: '2' }))
+  expect(sidebarInbox().querySelector('.sidebar-review-count')?.textContent).toBe('2')
+  await user.click(screen.getByText('Time'))
+  permissions = [request]
+  await act(() => desk.refresh(false))
+  await screen.findByText(w('settled'))
+  expect(screen.queryByText(t('permission.allowOnce'))).toBeNull()
+  expect(sidebarInbox().querySelector('.sidebar-review-count')?.textContent).toBe('1')
+  await user.click(screen.getByText(request.title))
+  expect(screen.getByText(t('permission.allowOnce'))).toBeTruthy()
+  expect(posts).toEqual([])
+})
+
+test('a lost answer stays locked when the user leaves and reopens the same card', async () => {
+  const { posts, user } = await setup({}, true, new Failure('timeout'))
+  await user.click(screen.getByText(t('permission.deny')))
+  await screen.findByRole('alert')
+  await user.click(screen.getByRole('button', { name: w('goBack') }))
+  await user.click(await inboxRow('Review'))
+  const allow = await screen.findByText(t('permission.allowOnce'))
+  expect(allow.matches(':disabled')).toBe(true)
+  await user.click(allow)
+  expect(posts).toEqual([[mac.serverId, permission, { ...ids, allow: false }]])
+})
+
+test('the only remaining request is not auto-opened when a list of choices shrinks', async () => {
+  let choices = [request, { ...request, id: 'other', title: 'Second approval' }]
+  const { user, desk } = await openDesk((_, __, path) => {
+    const session = { ...details.session!, pendingPermissions: choices.length, pendingQuestions: 0, revision: 3 - choices.length }
+    if (path === '/m1/state') return { ...fixture.state, revision: session.revision, sessions: [session] }
+    if (path === '/m1/sessions/s1') return { ...details, session, permissions: choices }
+    if (path === '/m1/bots') return bots
+    if (path === '/m1/loops') return loops
+    throw Error('unexpected request')
+  })
+  await user.click(sidebarInbox())
+  await user.click(await inboxRow('Review'))
+  await screen.findByRole('button', { name: /Second approval/ })
+  choices = [request]
+  await act(() => desk.refresh(false))
+  await waitFor(() => expect(screen.queryByText('Second approval')).toBeNull())
+  expect(screen.queryByText(t('permission.allowOnce'))).toBeNull()
+  await user.click(screen.getByText(request.title))
+  expect(screen.getByText(t('permission.allowOnce'))).toBeTruthy()
+})
+
+test('a new run reusing the request ID cannot replace the card opened from a conversation', async () => {
+  let revision = 1
+  const { user, desk } = await openDesk((_, __, path) => {
+    const session = { ...details.session!, pendingPermissions: 1, pendingQuestions: 0, revision }
+    if (path === '/m1/state') return { ...fixture.state, revision, sessions: [session] }
+    if (path === '/m1/sessions/s1') return {
+      ...details, session, permissions: [{ ...request, title: 'Request ' + revision, runId: 'run-' + revision }],
+    }
+    if (path === '/m1/bots') return bots
+    if (path === '/m1/loops') return loops
+    throw Error('unexpected request')
+  })
+  await user.click(screen.getByText('Review'))
+  await user.click(await screen.findByText(w('viewRequest')))
+  await screen.findByText(t('permission.allowOnce'))
+  revision++
+  await act(() => desk.refresh(false))
+  await screen.findByText(w('settled'))
+  expect(screen.queryByText(t('permission.allowOnce'))).toBeNull()
+  await user.click(screen.getByText('Request 2'))
+  expect(screen.getByText(t('permission.allowOnce'))).toBeTruthy()
 })

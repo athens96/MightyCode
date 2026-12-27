@@ -71,6 +71,8 @@ export const session = z.object({
   status: z.enum(['idle', 'running', 'completed', 'error', 'stopped']),
   revision: z.number(),
   pendingPermissions: z.number(),
+  // Of the permissions above, the ones this browser cannot answer even with respond.
+  computerPermissions: z.number().int().nonnegative().optional(),
   pendingQuestions: z.number(),
   queued: z.number(),
   updatedAt: z.string(),
