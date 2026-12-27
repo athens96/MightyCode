@@ -177,6 +177,8 @@ struct Inner {
     sequences: HashMap<String, i64>,
     permission_states: HashMap<String, String>,
     activity_order: VecDeque<String>,
+    /// MC-528: the progress line each running tool call shows, by its row's id.
+    progress: HashMap<String, String>,
     pending: String,
     pending_truncated: bool,
     last_resume: Option<String>,
@@ -246,6 +248,7 @@ impl OutputParser {
                 sequences: HashMap::new(),
                 permission_states: HashMap::new(),
                 activity_order: VecDeque::new(),
+                progress: HashMap::new(),
                 pending: String::new(),
                 pending_truncated: false,
                 last_resume: None,
@@ -462,6 +465,36 @@ impl OutputParser {
         self.tool_activity(value, Some(raw_id));
     }
 
+    /// MC-528: what a running tool call says of its progress; None (or nothing readable), or a call that is not running, takes its line
+    /// away. The same words again say nothing.
+    fn tool_progress(&self, inner: &mut Inner, raw_id: Option<&str>, text: Option<&str>) {
+        let Some(raw_id) = raw_id.filter(|r| !r.is_empty() && r.len() <= 512) else { return };
+        let id = activity::id(&self.namespace, raw_id);
+        let going = inner.activities.get(&id).is_some_and(|a| !terminal(&a.state));
+        let text = text.filter(|_| going).map(activity::progress_text).filter(|t| !t.is_empty());
+        if inner.progress.get(&id) == text.as_ref() {
+            return;
+        }
+        match &text {
+            Some(text) => inner.progress.insert(id.clone(), text.clone()),
+            None => inner.progress.remove(&id),
+        };
+        self.progress_activity(&id, text.as_deref());
+    }
+
+    fn progress_activity(&self, id: &str, text: Option<&str>) {
+        if let Some(hook) = &self.hooks.activity {
+            hook(activity::progress(id, &self.provider, text));
+        }
+    }
+
+    /// MC-528: the turn ended: a call it left without an end shows no progress either.
+    fn end_progress(&self, inner: &mut Inner) {
+        for (id, _) in std::mem::take(&mut inner.progress) {
+            self.progress_activity(&id, None);
+        }
+    }
+
     /// `PermissionActivity`: once the stdio approval is seen it owns the waiting state of that tool call's row.
     pub fn permission_activity(&self, request: &ToolPermissionRequest, state: &str) {
         let mut inner = lock(&self.inner);
@@ -524,6 +557,7 @@ impl OutputParser {
     pub fn finish_activities(&self, stopped: bool) {
         let mut inner = lock(&self.inner);
         inner.closed = true;
+        self.end_progress(&mut inner);
         let order: Vec<String> = inner.activity_order.iter().cloned().collect();
         for id in order {
             let Some(previous) = inner.activities.get(&id).cloned() else { continue };
@@ -693,6 +727,9 @@ impl OutputParser {
             let key = if kind == Some("turn.started") { "run.turn.generating" } else { "run.turn.finishing" };
             self.turn(inner, &strings::get_with(key, &codex));
         }
+        if matches!(kind, Some("turn.completed" | "turn.failed")) {
+            self.end_progress(inner);
+        }
         if matches!(kind, Some("item.started" | "item.updated" | "item.completed"))
             && let Some(item) = meta::prop(root, "item").filter(|i| i.is_object())
         {
@@ -767,6 +804,8 @@ impl OutputParser {
                         activity::output(result),
                         None,
                     );
+                    // MC-528: Codex 0.180.0 repeats the call with the latest status of its MCP task.
+                    self.tool_progress(inner, meta::text(item, "id"), meta::text(item, "progress").filter(|_| !ended));
                     if ended && let Some(id) = meta::text(item, "id").filter(|i| !i.is_empty() && i.len() <= 512) {
                         let payloads = image_payloads(meta::prop(item, "result"), 0);
                         self.images(inner, payloads, id, Some(id), false, None);

@@ -223,6 +223,7 @@ async fn scenario(place: &Place, worktrees: &Worktrees, id: &str) -> Vec<String>
 async fn an_ssh_machines_pane_worktree_follows_the_local_rules_step_by_step() {
     let _lane = support::lane::enter().await;
     if git_folder().is_none() {
+        mighty_test_skip::skipped!("git is not here");
         return;
     }
     let place = Place::new("remote-worktree");
@@ -268,6 +269,7 @@ async fn an_ssh_machines_pane_worktree_follows_the_local_rules_step_by_step() {
 async fn an_unreachable_machine_never_reads_as_a_worktree_without_work() {
     let _lane = support::lane::enter().await;
     if git_folder().is_none() {
+        mighty_test_skip::skipped!("git is not here");
         return;
     }
     let place = Place::new("remote-lost");
@@ -303,6 +305,7 @@ async fn the_stand_in_never_runs_the_installed_app_and_a_push_alone_may_use_a_tr
         assert_eq!(ended.code, 99, "the stand-in refuses {app}");
     }
     if git_folder().is_none() {
+        mighty_test_skip::skipped!("git is not here");
         return;
     }
     let remote = place.remote().await;
@@ -447,6 +450,7 @@ async fn compare_scenario(place: &Place, worktrees: &Worktrees, tag: &str) -> Ve
 async fn an_ssh_compare_run_follows_the_local_rules_step_by_step() {
     let _lane = support::lane::enter().await;
     if git_folder().is_none() {
+        mighty_test_skip::skipped!("git is not here");
         return;
     }
     let place = Place::new("remote-compare");
@@ -547,6 +551,7 @@ async fn fork_scenario(place: &Place, worktrees: &Worktrees, tag: &str) -> Vec<S
 async fn an_ssh_fork_carries_its_changes_with_the_local_rules() {
     let _lane = support::lane::enter().await;
     if git_folder().is_none() {
+        mighty_test_skip::skipped!("git is not here");
         return;
     }
     let place = Place::new("remote-fork");
@@ -574,6 +579,7 @@ async fn an_ssh_fork_carries_its_changes_with_the_local_rules() {
 async fn an_unreachable_machine_carries_nothing_and_merges_nothing() {
     let _lane = support::lane::enter().await;
     if git_folder().is_none() {
+        mighty_test_skip::skipped!("git is not here");
         return;
     }
     let place = Place::new("remote-fork-lost");

@@ -1078,7 +1078,7 @@ mod tests {
             assert!(outside.join("keep.tmp").exists(), "a temporary file through the junction is not the store's");
             assert!(outside.join("run").join("keep.txt").exists(), "a folder through the junction is not the store's");
         } else {
-            eprintln!("  (junction check skipped: no junction could be made here)");
+            mighty_test_skip::skipped!("no junction could be made here");
         }
         let _ = std::fs::remove_dir(&junction);
         let _ = std::fs::remove_dir_all(&base);

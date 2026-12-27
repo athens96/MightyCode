@@ -278,9 +278,10 @@ mod tests {
         #[cfg(unix)]
         let linked = std::os::unix::fs::symlink(folder.join("real"), folder.join("linked")).is_ok()
             && std::os::unix::fs::symlink(folder.join("real").join("a.jsonl"), folder.join("linked.jsonl")).is_ok();
-        // Making a link may need a privilege this account lacks.
         if linked {
             assert!(!real_directory(&folder.join("linked")) && !regular(&folder.join("linked.jsonl")), "a link is no record");
+        } else {
+            mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
         }
         let _ = std::fs::remove_dir_all(&folder);
     }

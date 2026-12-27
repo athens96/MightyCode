@@ -405,6 +405,8 @@ export interface RunSession {
   draft: string;
   runTiming?: AgentRunTiming;
   sessionUsage?: SessionUsage;
+  /** MC-528: the latest progress line of each tool call still running, by its activity id; never saved. */
+  toolProgress?: Record<string, string>;
   agentViewMode?: 'default' | 'mighty';
   mightyStyle?: string;
   mightyStyleHash?: string;

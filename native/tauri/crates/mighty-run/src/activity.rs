@@ -53,6 +53,37 @@ pub fn make(id: &str, provider: &str, kind: &str, state: &str, summary: &str) ->
     }
 }
 
+/// MC-528: the longest progress line of a tool call, in characters.
+pub const MAXIMUM_PROGRESS_CHARS: usize = 200;
+/// MC-528: how many running calls of one pane keep a progress line.
+pub const MAXIMUM_PROGRESS_CALLS: usize = 64;
+/// MC-528: the tool name that marks a [`progress`] update.
+const PROGRESS: &str = "mcpToolCall/progress";
+
+/// MC-528: a tool call's progress as one plain line: an MCP server writes it, so escapes, control characters and the characters no
+/// one sees (bidi overrides among them) go, white space folds and a long text is cut.
+pub fn progress_text(value: &str) -> String {
+    let plain = clean(Some(value), MAXIMUM_OUTPUT_BYTES, true);
+    let shown: String = plain.chars().filter(|c| !mighty_core::automation::outside::invisible(*c)).collect();
+    let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAXIMUM_PROGRESS_CHARS) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
+    }
+}
+
+/// MC-528: the progress line of the tool row `id`, or its end (None). It goes the way of a `turn` status, which is never written into
+/// the log or the graph.
+pub fn progress(id: &str, provider: &str, text: Option<&str>) -> AgentActivity {
+    let state = if text.is_some() { "running" } else { "completed" };
+    AgentActivity { tool_name: Some(PROGRESS.into()), ..make(id, provider, "turn", state, text.unwrap_or("")) }
+}
+
+/// MC-528: whether an activity is a tool call's [`progress`], not the turn's own status.
+pub fn is_progress(value: &AgentActivity) -> bool {
+    value.kind == "turn" && value.tool_name.as_deref() == Some(PROGRESS)
+}
+
 /// `ActivitySupport.DurationLabel`.
 pub fn duration_label(value: &AgentActivity) -> Option<String> {
     if value.kind == "turn" || !terminal(&value.state) {

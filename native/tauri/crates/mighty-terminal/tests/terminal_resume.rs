@@ -173,7 +173,10 @@ impl AgentTerminalProbe {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_with_the_shells_token_register_and_clear_and_others_are_ignored() {
-    let Some((_bin, program)) = installed_codex("reports") else { return };
+    let Some((_bin, program)) = installed_codex("reports") else {
+        mighty_test_skip::skipped!("a folder over the temporary one is writable by everyone");
+        return;
+    };
     let fixture = Fixture::new("resume-reports");
     let pane = shell_pane(&fixture, None);
     pane.handle_message(&json!({"type": "ready", "columns": 80, "rows": 24})).await;
@@ -240,7 +243,10 @@ async fn reports_with_the_shells_token_register_and_clear_and_others_are_ignored
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_pane_reopens_its_chat_only_with_the_same_program() {
-    let Some((_bin, program)) = installed_codex("restore") else { return };
+    let Some((_bin, program)) = installed_codex("restore") else {
+        mighty_test_skip::skipped!("a folder over the temporary one is writable by everyone");
+        return;
+    };
     let fixture = Fixture::new("resume-restore");
     let command = ResumeCommand {
         program: program.clone(),

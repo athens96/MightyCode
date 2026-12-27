@@ -468,6 +468,8 @@ mod tests {
                 assert!(isolated.args[3].contains("AGENTS"));
                 assert_eq!(isolated.args[4], binary.to_str().unwrap());
                 assert_eq!(isolated.args[5..], args);
+            } else if cfg!(target_os = "macos") {
+                mighty_test_skip::skipped!("the sandbox part: sandbox-exec is not here");
             }
             assert!(launch.shell_command.is_none());
             assert_eq!(launch.cwd, dir.0);
@@ -486,6 +488,7 @@ mod tests {
     #[tokio::test]
     async fn mac_profile_denies_global_instructions_and_changes_outside_the_scratch_folder() {
         if !mighty_run::sandbox::available() {
+            mighty_test_skip::skipped!("sandbox-exec is not here");
             return;
         }
         let home = Directory::new().unwrap();

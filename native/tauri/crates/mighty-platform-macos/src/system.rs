@@ -225,6 +225,8 @@ mod tests {
         assert!(disk().is_some_and(|(free, total)| free <= total && total > 0));
         if let Some((Some(percent), _)) = battery() {
             assert!((0.0..=100.0).contains(&percent));
+        } else {
+            mighty_test_skip::left_out!("the battery part: this Mac has none");
         }
     }
 }

@@ -1199,6 +1199,7 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
         #[test]
         fn git_runs_with_its_exit_code_its_input_and_a_deadline() {
             if !has_git() {
+                mighty_test_skip::skipped!("git is not here");
                 return;
             }
             let here = place("git");
@@ -1433,6 +1434,7 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
         #[test]
         fn shared_folders_are_linked_and_their_entries_kept_and_taken_out() {
             if !has_git() {
+                mighty_test_skip::skipped!("git is not here");
                 return;
             }
             let here = place("share");
@@ -1476,6 +1478,7 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
         #[test]
         fn ssh_loop_guard_and_judge_scripts_read_remote_repo_safely() {
             if !has_git() {
+                mighty_test_skip::skipped!("git is not here");
                 return;
             }
             let here = place("loop-ssh");
@@ -1567,6 +1570,7 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
         #[test]
         fn ssh_tree_fingerprint_script_detects_remote_working_tree_changes() {
             if !has_git() {
+                mighty_test_skip::skipped!("git is not here");
                 return;
             }
             let here = place("ssh-tree-fp");
@@ -1600,6 +1604,7 @@ tcp4       0      0  10.0.0.2.50000         1.2.3.4.443            ESTABLISHED";
         #[test]
         fn ssh_judge_archive_ignores_export_ignore_and_export_subst_attributes() {
             if !has_git() {
+                mighty_test_skip::skipped!("git is not here");
                 return;
             }
             let here = place("ssh-archive-attrs");

@@ -1784,6 +1784,13 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("모든 검사가 통과했습니다", "\n".join(self.said))
         self.assertFalse(os.path.exists(os.path.join(self.root, "release", "state.json")))
 
+    def test_a_rust_test_missing_its_tool_fails_in_a_macs_preflight_only(self):
+        for platform, expected in (("darwin", "1"), ("linux", None)):  # MC-544: the release Mac has every tool
+            self.ran = []
+            self.assertEqual(self.run_preflight(platform=platform), 0)
+            env = next(env for args, _, env in self.ran if args[:2] == ["cargo", "nextest"])
+            self.assertEqual(env.get("MIGHTY_TEST_REQUIRE_TOOLS"), expected, platform)
+
     def test_a_failure_does_not_stop_the_others_and_fails_with_a_summary(self):
         self.failing = {"fmt", "check-style-freeze.sh"}
         self.assertEqual(self.run_preflight(), 1)

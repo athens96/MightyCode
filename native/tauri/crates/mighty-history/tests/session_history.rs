@@ -870,6 +870,8 @@ fn resume_picker_continues_the_session_in_a_new_pane_and_remembers_it() {
         known::save(&bounded, &path).expect("saved past a link");
         check(std::fs::read_to_string(&elsewhere).unwrap() == "keep", "the link's target is never written");
         check(known::load(&path) == bounded, "the list was written in its own place");
+    } else {
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
     }
     check(
         resumable::one_line("one\n two   three") == "one two three" && resumable::one_line(&"x".repeat(300)).chars().count() == 201,

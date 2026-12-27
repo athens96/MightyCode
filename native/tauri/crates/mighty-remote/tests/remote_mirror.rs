@@ -1917,7 +1917,8 @@ async fn a_client_keeps_each_computers_loops() {
     assert_eq!(desk.loop_rounds(&info.id, "loop-1").await.unwrap()["rounds"], json!([]));
 
     client.disconnect(&info.id).await;
-    assert!(!desk.is_current(&info.id) && desk.glance(&info.id).is_none());
+    // The desk hears of it on a task of its own (`attach`), so it may not have by now.
+    until(|| !desk.is_current(&info.id) && desk.glance(&info.id).is_none(), 10_000, "the desk hears the disconnect").await;
     until(|| desk.remote_loops().first().is_some_and(|g| !g.live), 10_000, "the group shows not connected").await;
     let group = desk.remote_loops().remove(0);
     assert_eq!(group.loops.loops.len(), 1, "the loops stay as last shown");

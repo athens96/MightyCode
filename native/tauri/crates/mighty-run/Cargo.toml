@@ -38,6 +38,7 @@ native-tls = "0.2"
 tokio-native-tls = "0.3"
 
 [dev-dependencies]
+mighty-test-skip.workspace = true
 tempfile = "3.27"
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros", "io-util", "net"] }
 

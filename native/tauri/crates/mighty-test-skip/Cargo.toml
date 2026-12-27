@@ -1,0 +1,8 @@
+[package]
+name = "mighty-test-skip"
+version = "0.1.0"
+description = "What a test says when it cannot run here: one SKIPPED line on stderr, or a failure where MIGHTY_TEST_REQUIRE_TOOLS is set (MC-544). A dev-dependency only; nothing the app ships uses it."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true

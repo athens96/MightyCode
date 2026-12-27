@@ -219,7 +219,7 @@ fn command_groups_are_read_once_and_eight_deep_at_most() {
         if junction(&commands.join("again"), &commands) && junction(&deep(2).join("up"), &deep(1)) {
             assert_eq!(found(&ko()), ["g1:g2:g3:g4:g5:g6:g7:g8:eighth", "top"], "each folder once");
         } else {
-            eprintln!("skipped: no junction could be made here");
+            mighty_test_skip::skipped!("the junction part: no junction could be made here");
         }
     }
 }

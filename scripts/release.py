@@ -1769,7 +1769,8 @@ def preflight_checks(a, changed, log_dir):
         checks += [
             # MC-317: as CI runs them, nextest side by side and then the doctests nextest does not run. All of them: the three CI
             # skips (they fail under a hosted runner's load) run here before a release (MC-539).
-            {"name": "Rust 테스트", "ci": rust_ci, "env": env,
+            # MC-544: on the release Mac git, sandbox-exec, uv and IPv6 are all there, so a test that would skip for one fails.
+            {"name": "Rust 테스트", "ci": rust_ci, "env": {**env, "MIGHTY_TEST_REQUIRE_TOOLS": "1"} if sys.platform == "darwin" else env,
              "cmds": [(["cargo", "nextest", "run", "--workspace", "--no-fail-fast"], rust),
                       (["cargo", "test", "--workspace", "--doc"], rust)],
              "hint": "cargo-nextest가 없으면 `brew install cargo-nextest` 또는 `cargo install cargo-nextest --locked`로 설치하세요"},

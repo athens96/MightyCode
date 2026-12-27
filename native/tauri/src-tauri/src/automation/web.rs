@@ -523,6 +523,7 @@ mod tests {
     #[tokio::test]
     async fn ipv6_loopback_fetch_sends_single_bracket_host_header() {
         let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+            mighty_test_skip::skipped!("no IPv6 here");
             return;
         };
         let port = listener.local_addr().unwrap().port();

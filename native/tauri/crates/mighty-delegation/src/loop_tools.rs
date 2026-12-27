@@ -2730,6 +2730,7 @@ mod tests {
         std::fs::create_dir_all(root.0.join("node_modules/.bin")).unwrap();
         let fifo = root.0.join("node_modules/.bin/jest");
         if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+            mighty_test_skip::skipped!("mkfifo is not here");
             return;
         }
         let tools = snapshot(&root.0, &[], false);
@@ -2829,7 +2830,7 @@ mod tests {
         let ws = root.0.join("ws");
         std::fs::create_dir_all(&ws).unwrap();
         if !uv(&["init", "--package", "--name", "proj", "-q", "."], &ws) || !uv(&["sync", "--offline", "-q"], &ws) {
-            eprintln!("uv is not here or cannot build offline: skipped");
+            mighty_test_skip::skipped!("uv is not here or cannot build offline");
             return;
         }
         let wt = root.0.join("wt");
@@ -2852,7 +2853,7 @@ mod tests {
         let before = pth(&ws.join(".venv"));
         assert!(!before.is_empty() && before.iter().all(|(_, t)| !mentions(t, &forms(&wt), false)));
         if !uv(&["sync", "--offline", "-q"], &wt) {
-            eprintln!("uv sync in the worktree failed: skipped");
+            mighty_test_skip::skipped!("uv sync in the worktree failed");
             return;
         }
         let rewritten = pth(&ws.join(".venv"));

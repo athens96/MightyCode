@@ -2091,6 +2091,7 @@ mod tests {
             let folder = root.join("workspace");
             fs::create_dir_all(folder.join("Docs")).unwrap();
             if !folder.join("docs").exists() {
+                mighty_test_skip::skipped!("this volume's names are case-sensitive");
                 return;
             }
             fs::write(folder.join("Docs/a"), "one").unwrap();
@@ -2171,6 +2172,7 @@ mod tests {
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join("Probe"), "").unwrap();
             if !folder.join("probe").exists() {
+                mighty_test_skip::skipped!("this volume's names are case-sensitive");
                 return;
             }
             fs::remove_file(folder.join("Probe")).unwrap();
@@ -2226,6 +2228,7 @@ mod tests {
         let folder = root.join("workspace");
         fs::create_dir_all(folder.join("Docs/Sub")).unwrap();
         if !folder.join("docs").exists() {
+            mighty_test_skip::skipped!("this volume's names are case-sensitive");
             return;
         }
         fs::write(folder.join("Docs/a.md"), "one").unwrap();
@@ -2336,8 +2339,8 @@ mod tests {
         fs::write(folder.join("locked.md"), "locked\n").unwrap();
         fs::set_permissions(folder.join("locked.md"), fs::Permissions::from_mode(0o000)).unwrap();
         if fs::File::open(folder.join("locked.md")).is_ok() {
-            // Running as root: nothing is unreadable.
             let _ = fs::remove_dir_all(&root);
+            mighty_test_skip::skipped!("running as root, nothing is unreadable");
             return;
         }
         let outcome = capture(&store, &folder, SnapshotLimits::default(), SnapshotMeta::default());

@@ -461,6 +461,8 @@ mod tests {
             let port = v6.local_addr().unwrap().port();
             assert!(std::net::TcpStream::connect(("::1", port)).is_ok());
             assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "IPv6 only: no IPv4 on the same socket");
+        } else {
+            mighty_test_skip::skipped!("the IPv6 part: no IPv6 here");
         }
         let pinned = listen_on("127.0.0.1:0".parse().unwrap(), 4, Some("lo0")).unwrap();
         assert!(std::net::TcpStream::connect(pinned.local_addr().unwrap()).is_ok(), "pinned to loopback's interface, still reached");
