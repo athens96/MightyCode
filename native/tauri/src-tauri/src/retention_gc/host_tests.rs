@@ -160,7 +160,7 @@ host_test!(a_file_a_phone_is_sending_is_not_swept_under_it, |world| {
     assert_eq!(begun.status, 201);
     let left = aged(&world.host.data_dir.join("mobile-remote").join("uploads").join("left.part"), "x", DAY);
     pass(&world, RetentionPolicy::default()).await;
-    kept(&[left.clone()]);
+    kept(std::slice::from_ref(&left));
     crate::phone::router(&world.host).reset_uploads();
     pass(&world, RetentionPolicy::default()).await;
     gone(&[left]);
@@ -207,7 +207,7 @@ host_test!(a_host_that_does_not_write_or_is_closing_deletes_nothing, |world| {
     );
     assert!(!reader.writes());
     tauri::async_runtime::spawn_blocking(move || run_gc_pass(&reader, &RetentionPolicy::default())).await.unwrap();
-    kept(&[left.clone()]);
+    kept(std::slice::from_ref(&left));
 
     world.host.begin_closing();
     pass(&world, RetentionPolicy::default()).await;

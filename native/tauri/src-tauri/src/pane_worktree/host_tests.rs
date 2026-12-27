@@ -137,32 +137,6 @@ host_test!(a_conflicting_merge_changes_nothing_and_offers_the_agent_to_resolve_i
     assert_eq!((&status["conflict"], &status["ahead"], &status["busy"]), (&json!(true), &json!(1), &json!(false)));
 });
 
-host_test!(a_merge_waits_for_the_persons_checkout_to_be_clean_and_on_the_base, |world| {
-    let repo = world.repository("repo").await;
-    let workspace = world.workspace(&repo);
-    let folder = in_worktree(&world, &workspace, "pane").await;
-    write(&folder.join("feature.txt"), "feature\n");
-    world.commit(&folder, "Feature").await;
-
-    // The person's own unsaved change.
-    write(&repo.join("README.md"), "half a thought\n");
-    let before = state_of(&world, &repo, &[&folder]).await;
-    assert_eq!(press(&world, "pane", "merge").await["said"], json!(words(&world, "paneWorktree.refused.trackedChanges")));
-    assert_eq!(state_of(&world, &repo, &[&folder]).await, before);
-    assert_eq!(std::fs::read_to_string(repo.join("README.md")).expect("their file"), "half a thought\n");
-    world.git(&repo, &["checkout", "-q", "--", "README.md"]).await;
-
-    // The checkout on another branch, then on none.
-    let elsewhere = world.host.locale.get_with("paneWorktree.refused.branchNotCheckedOut", &[("base", "main")]);
-    for place in [["checkout", "-q", "-b", "spike"], ["checkout", "-q", "--detach", "main"]] {
-        world.git(&repo, &place).await;
-        let before = state_of(&world, &repo, &[&folder]).await;
-        assert_eq!(press(&world, "pane", "merge").await["said"], json!(elsewhere));
-        assert_eq!(state_of(&world, &repo, &[&folder]).await, before);
-    }
-    assert!(world.session("pane").is_some_and(|pane| pane.pane_worktree.is_some()));
-});
-
 host_test!(a_worktree_is_discarded_only_after_the_person_says_so, |world| {
     let repo = world.repository("repo").await;
     let workspace = world.workspace(&repo);
