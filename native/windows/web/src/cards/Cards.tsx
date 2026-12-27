@@ -24,9 +24,11 @@ type Call = (method: string, args?: Record<string, unknown>) => Promise<unknown>
 type Reply = (method: string, args?: Record<string, unknown>) => Promise<{ ok: true; value: unknown } | { ok: false; message: string }>;
 
 /** A pane's cards and the way to answer them: every answer is a host method (MainWindow.WebShell.Cards.cs). */
-function usePaneCards(paneId: string, load = false): { cards: readonly Card[]; call: Call; reply: Reply; error: string | null; setError(value: string | null): void } {
+function usePaneCards(paneId: string, requireFresh: boolean) {
   const { bridge, store } = useServices();
   const cards = usePaneStoreSelector((state) => state.cards[paneId] ?? none);
+  // The dashboard and Review can open an inactive pane. Its last cached card may have been answered elsewhere.
+  const [read, setRead] = useState<'checking' | 'ready' | 'failed'>(requireFresh ? 'checking' : 'ready');
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setError(null);
@@ -54,7 +56,6 @@ function usePaneCards(paneId: string, load = false): { cards: readonly Card[]; c
     }
   }, [bridge, paneId]);
   useEffect(() => {
-    if (!load) return undefined;
     let cancelled = false;
     let pushed = false;
     let unsubscribed = false;
@@ -68,18 +69,23 @@ function usePaneCards(paneId: string, load = false): { cards: readonly Card[]; c
     unsubscribe = store.subscribe(() => {
       if (store.getState().cards[paneId] !== before) {
         pushed = true;
+        if (requireFresh) setRead('ready');
         stopListening();
       }
     });
     bridge.call<Card[]>('cards', { paneId }).then((value) => {
-      if (!cancelled && !pushed && value) store.dispatch({ kind: 'cards', paneId, cards: value });
-    }, () => {}).finally(stopListening);
+      if (cancelled || pushed) return;
+      if (value) store.dispatch({ kind: 'cards', paneId, cards: value });
+      if (requireFresh) setRead(value ? 'ready' : 'failed');
+    }, () => {
+      if (requireFresh && !cancelled && !pushed) setRead('failed');
+    }).finally(stopListening);
     return () => {
       cancelled = true;
       stopListening();
     };
-  }, [bridge, store, paneId, load]);
-  return { cards, call, reply, error, setError };
+  }, [bridge, store, paneId, requireFresh]);
+  return { cards, call, reply, error, read };
 }
 
 const none: readonly Card[] = [];
@@ -88,12 +94,28 @@ const none: readonly Card[] = [];
  * The cards over the composer, in the WinUI order (MainWindow.Composer.cs): next actions, the plan history, background work,
  * the permission host (a plan, a question, a tool permission or the Antigravity card) and the web-open prompts.
  */
-export const Cards = memo(function Cards({ paneId, hideBackground = false, requestOnly = false }: { paneId: string; hideBackground?: boolean; requestOnly?: boolean }) {
-  const { cards, call, reply, error } = usePaneCards(paneId, true);
+export const Cards = memo(function Cards({ paneId, hideBackground = false, requestOnly }: {
+  paneId: string; hideBackground?: boolean; requestOnly?: { id?: string; onGone(): void };
+}) {
+  const { t } = useServices();
+  const { cards, call, reply, error, read } = usePaneCards(paneId, !!requestOnly);
   const request = cards.find((card) => card.kind === 'permission' || card.kind === 'questionnaire' || card.kind === 'plan' || card.kind === 'antigravity');
+  // A cards push may precede the shell's updated counts. Do not put a different decision under the pointer.
+  const id = request?.kind === 'antigravity' ? request.cardId : request?.requestId;
+  const key = request && JSON.stringify([paneId, request.kind, id]);
+  const [pinned, setPinned] = useState<string>();
+  const gone = requestOnly && read === 'ready' && (pinned ? pinned !== key : !!id && !!requestOnly.id && requestOnly.id !== id);
+  useLayoutEffect(() => {
+    if (gone) requestOnly.onGone();
+    else if (requestOnly && read === 'ready' && !pinned && key) setPinned(key);
+  }, [gone, requestOnly, read, pinned, key]);
+  if (gone) return null;
+  if (requestOnly && (read !== 'ready' || !request)) {
+    return <div role="status" className="decision-message">{t(read === 'checking' ? 'myWork.checking' : 'myWork.desk.unavailable')}</div>;
+  }
   // `hideBackground`: the Mighty view shows the background work in its progress panel, so the strip over the composer would repeat it.
   const shown = cards.filter((card) => card.kind !== 'login' && card.kind !== 'statusLine' && !(hideBackground && card.kind === 'background'));
-  if ((requestOnly ? !request : shown.length === 0) && !error) return null;
+  if (!shown.length && !error) return null;
   return (
     <div className="cards" data-testid="cards">
       {!requestOnly && cards.map((card) => {
@@ -107,7 +129,7 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
         }
       })}
       {request && (
-        <KeyboardCard>
+        <KeyboardCard key={key}>
           {request.kind === 'permission' && <Permission key={request.requestId} card={request} reply={reply} />}
           {request.kind === 'questionnaire' && <Questionnaire paneId={paneId} key={JSON.stringify([paneId, request.requestId])} card={request} reply={reply} />}
           {request.kind === 'plan' && <Plan key={request.requestId} card={request} reply={reply} />}
