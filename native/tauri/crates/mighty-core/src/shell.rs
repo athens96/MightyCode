@@ -375,23 +375,15 @@ fn dashboard_meta(locale: &Locale, card: &Card, now: DateTimeOffset) -> String {
     }
 }
 
-/// C# `SidebarWaitText`: questions first, then permissions.
+/// The sidebar and dashboard use one label. A question does not hide a permission in the same pane.
 fn wait_text(locale: &Locale, attention: Attention) -> Option<String> {
-    if attention.questions > 0 {
-        Some(locale.get_with("phone.card.questions", &[("count", &attention.questions.to_string())]))
-    } else if attention.permissions > 0 {
-        Some(locale.get_with("phone.card.permissions", &[("count", &attention.permissions.to_string())]))
-    } else {
-        None
-    }
-}
-
-/// C# `DashboardAttentionWord`.
-fn attention_word(locale: &Locale, attention: Attention) -> String {
-    if attention.questions > 0 {
-        locale.get_with("phone.card.questions", &[("count", &attention.questions.to_string())])
-    } else {
-        locale.get_with("phone.card.permissions", &[("count", &attention.permissions.to_string())])
+    let questions = || locale.get_with("phone.card.questions", &[("count", &attention.questions.to_string())]);
+    let permissions = || locale.get_with("phone.card.permissions", &[("count", &attention.permissions.to_string())]);
+    match (attention.questions, attention.permissions) {
+        (0, 0) => None,
+        (0, _) => Some(permissions()),
+        (_, 0) => Some(questions()),
+        _ => Some(format!("{} · {}", questions(), permissions())),
     }
 }
 
@@ -593,6 +585,7 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
         Some(_) => format!("{help}\n{}", locale.get("session.waiting.help")),
         None => help,
     };
+    let wait = wait_text(locale, attention);
     PaneInfo {
         id: s.id().into(),
         workspace_id: s.workspace_id().into(),
@@ -607,7 +600,7 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
         agent: provider.map(str::to_string),
         agent_label: provider.map(|p| provider_label(p).to_string()),
         meta: pane_meta(locale, s.kind(), provider, &detail),
-        wait: wait_text(locale, attention),
+        wait: wait.clone(),
         tab_mark: is_counted(s.kind()) && tone != Tone::Idle,
         waiting: attention.total(),
         pending_questions: attention.questions,
@@ -616,7 +609,7 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
         dash_meta: dashboard_meta(locale, &card, now),
         activity: if s.status() == "running" { card.last_activity.clone() } else { None },
         activity_error: card.activity_is_error,
-        dash_wait: (attention.total() > 0).then(|| attention_word(locale, attention)),
+        dash_wait: wait,
         // A pane in its own worktree carries the branch marker on its row and tab.
         worktree: s
             .pane_worktree
@@ -1977,8 +1970,17 @@ mod tests {
         let info = pane_info(&en, &s, Attention { questions: 1, permissions: 2 }, at("2026-11-13T12:00:00Z"));
         assert_eq!(info.tone, "wait");
         assert_eq!(info.waiting, 3);
-        assert_eq!(info.wait, Some(en.get_with("phone.card.questions", &[("count", "1")])));
+        let question = en.get_with("phone.card.questions", &[("count", "1")]);
+        let permission = en.get_with("phone.card.permissions", &[("count", "2")]);
+        assert_eq!(info.wait, Some(format!("{question} · {permission}")));
         assert_eq!(info.dash_wait, info.wait);
+        assert_eq!(wait_text(&en, Attention { questions: 1, permissions: 0 }), Some(question));
+        assert_eq!(wait_text(&en, Attention { questions: 0, permissions: 2 }), Some(permission));
+        assert_eq!(wait_text(&en, Attention { questions: 0, permissions: 0 }), None);
+        let row = serde_json::to_value(&info).unwrap();
+        assert_eq!(row["pendingQuestions"], 1);
+        assert_eq!(row["pendingPermissions"], 2);
+        assert!(row.get("pendingRequestId").is_none());
         let counts = badges([&s].into_iter(), &|_| Attention { questions: 0, permissions: 2 });
         assert_eq!((counts.permissions, counts.running, counts.idle), (2, 0, 0));
     }
