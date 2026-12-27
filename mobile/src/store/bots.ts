@@ -7,6 +7,10 @@ export interface HostBots {
   /** The last `GET /m1/bots`, and the `botsRevision` of `/m1/state` it was read for. */
   data?: MobileBots;
   revision?: number;
+  /** A new full state can follow a host restart, even when botsRevision is the same. */
+  connection?: symbol;
+  /** Keep the previous bot list readable, but withhold its actions until the new read succeeds. */
+  rechecking?: true;
   /** MC-443: when the phone last received them (ms), said while the computer cannot be reached. */
   receivedAt?: number;
   loading: boolean;
@@ -30,6 +34,7 @@ export function applyBots(
   const held = state[hostId] ?? EMPTY;
   if (revision !== undefined && held.revision !== undefined && revision < held.revision && held.data) return state;
   const next: HostBots = { data, loading: false, unsupported: false };
+  if (held.connection) next.connection = held.connection;
   if (revision !== undefined) next.revision = revision;
   if (receivedAt !== undefined) next.receivedAt = receivedAt;
   return { ...state, [hostId]: next };
@@ -86,6 +91,7 @@ export function forgetHost(state: BotsByHost, hostId: string): BotsByHost {
 
 interface BotsStore {
   hosts: BotsByHost;
+  reconnect: (hostId: string) => void;
   apply: (hostId: string, data: MobileBots, revision: number | undefined, receivedAt?: number) => void;
   mark: (hostId: string, change: { loading?: boolean; error?: string | undefined; unsupported?: boolean }) => void;
   read: (hostId: string, reportId: string) => void;
@@ -95,6 +101,14 @@ interface BotsStore {
 
 export const useBotsStore = create<BotsStore>((set) => ({
   hosts: {},
+  reconnect: (hostId) => set((prev) => {
+    const held = prev.hosts[hostId];
+    if (!held) return prev;
+    const next: HostBots = { ...held, connection: Symbol(), rechecking: true };
+    // Revision order is meaningful only for reads of the same running host.
+    delete next.revision;
+    return { hosts: { ...prev.hosts, [hostId]: next } };
+  }),
   apply: (hostId, data, revision, receivedAt) => set((prev) => ({ hosts: applyBots(prev.hosts, hostId, data, revision, receivedAt) })),
   mark: (hostId, change) => set((prev) => ({ hosts: markBots(prev.hosts, hostId, change) })),
   read: (hostId, reportId) => set((prev) => ({ hosts: readReport(prev.hosts, hostId, reportId) })),

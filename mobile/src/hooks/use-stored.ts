@@ -73,7 +73,8 @@ export function useShownDetail(
  */
 export function useBotsClient(hostId: string): MobileClient | undefined {
   const client = useHostClient(hostId);
-  return useShownBots(hostId)?.storedAt === undefined ? client : undefined;
+  const entry = useShownBots(hostId);
+  return !entry?.rechecking && entry?.storedAt === undefined ? client : undefined;
 }
 
 export type ShownBots = HostBots & { storedAt?: number };

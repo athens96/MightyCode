@@ -209,6 +209,8 @@ export function ApprovalCard({ hostId, hostName, approval }: { hostId: string; h
   const styles = useStyles(makeStyles);
   const client = useBotsClient(hostId);
   const drop = useBotsStore((store) => store.dropApproval);
+  const connection = useBotsStore((store) => store.hosts[hostId]?.connection);
+  const stillConnected = () => useBotsStore.getState().hosts[hostId]?.connection === connection;
   const [busy, setBusy] = useState<'approve' | 'skip' | null>(null);
   const [confirming, setConfirming] = useState(false);
   const now = useNow(60_000);
@@ -222,12 +224,13 @@ export function ApprovalCard({ hostId, hostName, approval }: { hostId: string; h
     return () => { active.current = false; };
   }, []);
   const decide = (verb: 'approve' | 'skip') => {
-    if (!active.current || !client || answering.current || busy) return;
+    if (!active.current || !client || !stillConnected() || answering.current || busy) return;
     answering.current = true;
     setBusy(verb);
     client
       .botApproval(approval.id, verb)
       .then((answer) => {
+        if (!stillConnected()) return;
         drop(hostId, approval.id);
         showToast(
           answer.note ?? t(verb === 'approve' ? 'phone.bots.approvals.ran' : 'phone.bots.approvals.skipped'),
@@ -235,6 +238,7 @@ export function ApprovalCard({ hostId, hostName, approval }: { hostId: string; h
         );
       })
       .catch((error: unknown) => {
+        if (!stillConnected()) return;
         showToast(describeError(error), 'error');
         refreshBots(hostId);
       })

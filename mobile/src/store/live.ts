@@ -6,6 +6,7 @@ import { KEY_SEPARATOR } from '@/lib/keys';
 import type { HostIdentity } from '@/lib/provider-host';
 import { mergeSessionDetail, mergeState } from '@/lib/merge';
 import { workspaceMute } from '@/lib/push/workspace-mute';
+import { useBotsStore } from '@/store/bots';
 import { hostLeaseOptions, onHostRemoved, useHostsStore } from '@/store/hosts';
 
 function detailKey(hostId: string, sessionId: string): string {
@@ -51,6 +52,8 @@ export const useLiveStore = create<LiveStore>((set) => ({
   commands: {},
 
   applyState: (hostId, incoming, fresh) => {
+    // Invalidate decisions before a new full state can expose the last connection's approvals.
+    if (fresh) useBotsStore.getState().reconnect(hostId);
     let applied = undefined as MobileState | undefined;
     set((prev) => {
       const merged = mergeState(prev.states[hostId], incoming, fresh);

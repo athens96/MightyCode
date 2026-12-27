@@ -144,7 +144,7 @@ export function glanceHosts(
     const caps = live.capabilities[id];
     const b = bots[id];
     const l = loops[id];
-    if (hasCapability(caps, 'bots') && b && !b.error && !b.unsupported && b.revision === state.botsRevision) {
+    if (hasCapability(caps, 'bots') && b && !b.rechecking && !b.error && !b.unsupported && b.revision === state.botsRevision) {
       host.bots = b.data;
     }
     if (hasCapability(caps, 'loops') && l && !l.error && !l.unsupported && l.revision === state.loopsRevision) {

@@ -18,6 +18,7 @@ export function BotsPoller({ hostId, everyMs }: { hostId: string; everyMs?: numb
   const known = useLiveStore((store) => store.capabilities[hostId] !== undefined);
   const revision = useLiveStore((store) => store.states[hostId]?.botsRevision);
   const supported = hasCapability(capabilities, 'bots');
+  const connection = useBotsStore((store) => store.hosts[hostId]?.connection);
   const apply = useBotsStore((store) => store.apply);
   const mark = useBotsStore((store) => store.mark);
   const inflight = useRef<AbortController | null>(null);
@@ -30,20 +31,22 @@ export function BotsPoller({ hostId, everyMs }: { hostId: string; everyMs?: numb
     const controller = new AbortController();
     inflight.current = controller;
     const asked = revisionRef.current;
+    // Another poller of this host may still be in flight when the socket comes back.
+    const current = () => !controller.signal.aborted && useBotsStore.getState().hosts[hostId]?.connection === connection;
     mark(hostId, { loading: true });
     client
       .bots(controller.signal)
       .then((raw) => {
         // MC-443: stamped with when it came, said while the computer cannot be reached.
-        if (!controller.signal.aborted) apply(hostId, parseBots(raw), asked, Date.now());
+        if (current()) apply(hostId, parseBots(raw), asked, Date.now());
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted || isAbortError(error)) return;
+        if (!current() || isAbortError(error)) return;
         // A host that answers 404 has no bot routes after all (an older build that listed something else).
         if (error instanceof ApiError && error.status === 404) mark(hostId, { loading: false, unsupported: true, error: undefined });
         else mark(hostId, { loading: false, error: describeError(error) });
       });
-  }, [apply, client, hostId, mark, supported]);
+  }, [apply, client, connection, hostId, mark, supported]);
 
   // An older desktop app: no bots to read; the screen says to update it.
   useEffect(() => {

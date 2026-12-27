@@ -1,4 +1,4 @@
-import { createElement, type ComponentType, type ReactNode } from 'react';
+import { createElement, Fragment, type ComponentType, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { router } from 'expo-router';
@@ -13,6 +13,8 @@ import { parseLoops } from '@/lib/loops';
  */
 
 let mockCurrent = false;
+let mockBotReads: ((bots: MobileBots) => void)[] = [];
+let mockApprovalReplies: ((answer: { note: string }) => void)[] = [];
 let mockParams: Record<string, string> = {};
 /** Every call a screen made on the client, by name. */
 let mockCalls: string[] = [];
@@ -20,6 +22,8 @@ const mockClient = new Proxy({} as Record<string, unknown>, {
   get: (_, name) => (...args: unknown[]) => {
     mockCalls.push(String(name));
     if (name === 'onNotify' || name === 'onStateChange') return () => undefined;
+    if (name === 'bots') return new Promise<MobileBots>((resolve) => mockBotReads.push(resolve));
+    if (name === 'botApproval') return new Promise<{ note: string }>((resolve) => mockApprovalReplies.push(resolve));
     void args;
     return new Promise(() => undefined);
   },
@@ -52,7 +56,7 @@ jest.mock('react-native-gesture-handler', () => {
 });
 jest.mock('@/hooks/use-capabilities', () => ({
   useCapabilities: () => [
-    'mighty', 'files', 'pane', 'history', 'queue', 'queueEdit', 'settings', 'commands', 'savedPrompts', 'attachments', 'submit-mode', 'loops', 'loopControl',
+    'mighty', 'files', 'pane', 'history', 'bots', 'queue', 'queueEdit', 'settings', 'commands', 'savedPrompts', 'attachments', 'submit-mode', 'loops', 'loopControl',
   ],
   useRunsAntigravity: () => true,
 }));
@@ -64,6 +68,7 @@ jest.mock('@/components/icons', () => ({ Icon: () => null }));
 jest.mock('@/store/live', () => ({ ...jest.requireActual('@/store/live'), useHostClient: () => mockClient }));
 
 import { ApprovalCard, PauseAllCard } from '@/components/bots';
+import { BotsPoller } from '@/components/bots-poller';
 import { Button } from '@/components/ui';
 import { QuestionnaireCard } from '@/components/questionnaire-card';
 import { NewSessionSheet } from '@/components/new-session-sheet';
@@ -155,6 +160,8 @@ beforeEach(() => {
   jest.useFakeTimers({ now: NOW });
   mockCalls = [];
   mockCurrent = false;
+  mockBotReads = [];
+  mockApprovalReplies = [];
   jest.mocked(router.push).mockClear();
   useDashboardStore.setState({ polls: {} });
   mockParams = { hostId: HOST, sessionId: PANE, botId: 'b1', loopId: 'l1' };
@@ -373,6 +380,55 @@ describe('my tasks across paired computers (MC-559)', () => {
     expect(root.findAllByType(ApprovalCard)).toHaveLength(0);
     act(() => skip());
     expect(commandsSent()).toEqual([]);
+  });
+
+  it.each([8, 1])('rechecks bot approvals after reconnect from revision %i to 1, ignoring an older read', async (before) => {
+    const old = { id: 'a', rule: 'On issue', type: 'github', subject: 'Old request', what: 'run', at: '2026-12-25T02:59:00Z' };
+    const prior = { ...bots, approvals: [old] };
+    const fresh = { ...bots, approvals: [{ ...old, subject: 'New request' }] };
+    useLiveStore.getState().applyState(HOST, { ...page, botsRevision: before });
+    useBotsStore.getState().apply(HOST, prior, before);
+    useDashboardStore.getState().setPoll(HOST, online);
+    const Screens = () => createElement(Fragment, null, createElement(BotsPoller, { hostId: HOST }),
+      createElement(BotsTab), createElement(AlertsTab));
+    const root = show(Screens);
+    const heading = t('myWork.bots', { count: 1 });
+    expect(texts(root)).toContain(heading);
+    const oldSkip = root.findAllByType(Button).find(({ props }) => props.label === t('automation.approvals.skip'))!.props.onPress;
+    expect(mockBotReads).toHaveLength(1);
+    act(() => useLiveStore.getState().applyState(HOST, { ...page, revision: 1, botsRevision: 1 }, true));
+    expect(texts(root)).not.toContain(heading);
+    expect(texts(root)).not.toContain(old.subject);
+    expect(texts(root)).toContain('kong');
+    expect(mockBotReads).toHaveLength(2);
+    act(() => oldSkip());
+    expect(commandsSent()).toEqual([]);
+    await act(async () => { mockBotReads[1]!(fresh); });
+    expect(texts(root)).toContain('New request');
+    expect(texts(root)).toContain(heading);
+    await act(async () => { mockBotReads[0]!(prior); });
+    expect(texts(root)).toContain('New request');
+    expect(texts(root)).not.toContain(old.subject);
+    act(() => oldSkip());
+    expect(commandsSent()).toEqual([]);
+    act(() => useLiveStore.getState().applyState(HOST, { ...page, revision: 2, botsRevision: 1 }));
+    expect(mockBotReads).toHaveLength(2);
+  });
+
+  it('does not drop a new same-ID approval when a decision on the previous connection finishes', async () => {
+    const prior = { id: 'shared', rule: 'On issue', type: 'github', subject: 'Old request', what: 'run', at: '2026-12-25T02:59:00Z' };
+    useLiveStore.getState().applyState(HOST, { ...page, botsRevision: 1 });
+    useBotsStore.getState().apply(HOST, { ...bots, approvals: [prior] }, 1);
+    useDashboardStore.getState().setPoll(HOST, online);
+    const root = show(BotsTab);
+    const skip = root.findAllByType(Button).find(({ props }) => props.label === t('automation.approvals.skip'))!;
+    act(() => skip.props.onPress());
+    expect(mockApprovalReplies).toHaveLength(1);
+    act(() => useLiveStore.getState().applyState(HOST, { ...page, revision: 1, botsRevision: 1 }, true));
+    act(() => useBotsStore.getState().apply(HOST, { ...bots, approvals: [{ ...prior, subject: 'New request' }] }, 1));
+    await act(async () => { mockApprovalReplies[0]!({ note: 'Done' }); });
+    expect(texts(root)).toContain('New request');
+    expect(commandsSent()).toEqual(['botApproval']);
   });
 
   it('resets the input and rejects a stale approval on a reused route with the same IDs', () => {

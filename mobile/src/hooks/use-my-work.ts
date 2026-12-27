@@ -22,13 +22,12 @@ function connected(poll?: HostPollStatus, status?: HostStatus): boolean {
     reach !== 'offline' && reach !== 'unauthorized' && reach !== 'relay-offline';
 }
 
-function myWork(
+function hostWork(
   hosts: readonly { id: string; name: string }[],
   live: Readonly<Record<string, MobileState>>,
   polls: Readonly<Record<string, HostPollStatus>>,
   status: Readonly<Record<string, HostStatus>>,
   bots: Readonly<BotsByHost>,
-  stored: Readonly<Record<string, { data: MobileState }>>,
 ) {
   const current: Record<string, MobileState> = {};
   const checking: string[] = [];
@@ -43,7 +42,7 @@ function myWork(
     current[host.id] = state;
     // Ignore an old approval between a state update and the matching bot list arriving.
     const bot = bots[host.id];
-    if (!bot?.data || bot.error || bot.unsupported || bot.revision !== state.botsRevision) continue;
+    if (!bot?.data || bot.rechecking || bot.error || bot.unsupported || bot.revision !== state.botsRevision) continue;
     const unique = [...new Map(bot.data.approvals.map((request) => [request.id, request])).values()];
     botsBadge += waitingCount({ ...bot.data, approvals: unique });
     for (const approval of unique) {
@@ -55,22 +54,31 @@ function myWork(
       });
     }
   }
-  const shown = Object.fromEntries(hosts.map(({ id }) => [id, live[id] ?? stored[id]?.data]));
-  const items = buildAttentionList(hosts, shown);
-  const action = items.filter((item) => current[item.hostId] && (item.reason === 'question' || item.reason === 'permission'));
-  // Cached results are still useful to read. They never contribute to the badge.
-  const outcome = items.filter((item) => item.reason === 'error' || item.reason === 'finished');
-  const summary = summarizeActions(action);
-  return { current, botsBadge, checking, approvals, action, outcome, summary };
+  return { hosts, live, current, botsBadge, checking, approvals };
 }
 
-/** One source for the dashboard, the alerts list and the badge. No additional polling. */
-export function useMyWork() {
+/** Keep the same approvals on the Bots and Alerts tabs without sorting conversations on the Bots tab. */
+export function useHostWork() {
   const hosts = useHostsStore((s) => s.hosts);
   const status = useHostsStore((s) => s.status);
   const live = useLiveStore((s) => s.states);
   const polls = useDashboardStore((s) => s.polls);
   const bots = useBotsStore((s) => s.hosts);
+  return useMemo(() => hostWork(hosts, live, polls, status, bots), [hosts, live, polls, status, bots]);
+}
+
+/** One source for the dashboard, the alerts list and the badge. No additional polling. */
+export function useMyWork() {
+  const work = useHostWork();
   const stored = useStoredStore((s) => s.state);
-  return useMemo(() => myWork(hosts, live, polls, status, bots, stored), [hosts, live, polls, status, bots, stored]);
+  return useMemo(() => {
+    const { hosts, live, current, botsBadge, checking, approvals } = work;
+    const shown = Object.fromEntries(hosts.map(({ id }) => [id, live[id] ?? stored[id]?.data]));
+    const items = buildAttentionList(hosts, shown);
+    const action = items.filter((item) => current[item.hostId] && (item.reason === 'question' || item.reason === 'permission'));
+    // Cached results are still useful to read. They never contribute to the badge.
+    const outcome = items.filter((item) => item.reason === 'error' || item.reason === 'finished');
+    const summary = summarizeActions(action);
+    return { current, botsBadge, checking, approvals, action, outcome, summary };
+  }, [work, stored]);
 }

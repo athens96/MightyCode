@@ -6,6 +6,7 @@ import { ApprovalCard, BotRow, PauseAllCard, ReceivedNote, ReportRow } from '@/c
 import { BetaBadge, Button, EmptyState, ErrorBanner, ScreenTitle, SegmentedControl } from '@/components/ui';
 import { groupByKind } from '@/lib/bots';
 import { t } from '@/lib/i18n';
+import { useHostWork } from '@/hooks/use-my-work';
 import { useShownBots, useShownBotsByHost, useShownStates } from '@/hooks/use-stored';
 import { refreshBots, type HostBots } from '@/store/bots';
 import { useDashboardStore } from '@/store/dashboard';
@@ -129,10 +130,7 @@ export default function BotsTab() {
     () => Object.fromEntries(hosts.map((host) => [host.id, states[host.id]?.hostName || host.name])),
     [hosts, states],
   );
-  const approvals = useMemo(
-    () => hosts.flatMap((host) => (byHost[host.id]?.data?.approvals ?? []).map((approval) => ({ host, approval }))),
-    [byHost, hosts],
-  );
+  const { approvals } = useHostWork();
   const unread = useMemo(() => hosts.reduce((total, host) => total + (byHost[host.id]?.data?.unread ?? 0), 0), [byHost, hosts]);
   const refreshing = hosts.some((host) => byHost[host.id]?.loading === true);
   const several = hosts.length > 1;
@@ -190,10 +188,10 @@ export default function BotsTab() {
             <Text accessibilityRole="header" style={styles.groupTitle}>
               {t('automation.approvals.title')}
             </Text>
-            {approvals.map(({ host, approval }) => (
-              <View key={`${host.id}:${approval.id}`} style={styles.approval}>
-                {several ? <Text style={styles.approvalHost}>{names[host.id]}</Text> : null}
-                <ApprovalCard hostId={host.id} hostName={names[host.id] ?? host.name} approval={approval} />
+            {approvals.map(({ key, hostId, hostName, approval }) => (
+              <View key={key} style={styles.approval}>
+                {several ? <Text style={styles.approvalHost}>{hostName}</Text> : null}
+                <ApprovalCard hostId={hostId} hostName={hostName} approval={approval} />
               </View>
             ))}
           </View>
