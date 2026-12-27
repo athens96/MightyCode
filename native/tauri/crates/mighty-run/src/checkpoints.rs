@@ -978,4 +978,68 @@ mod tests {
         assert!(again.is_some() && store.join("objects").is_dir());
         std::fs::remove_dir_all(base).unwrap();
     }
+
+    /// MC-544: a file is removed by its plain path only, reached through plain folders: never one outside, and never the wrong one.
+    #[test]
+    fn a_file_is_removed_only_by_its_plain_path() {
+        let base = sweep_base("plain");
+        let top = base.join("top");
+        std::fs::create_dir_all(top.join("deep/er")).unwrap();
+        for file in ["outside.txt", "top/beside.txt", "top/deep/er/gone.txt"] {
+            std::fs::write(base.join(file), "kept\n").unwrap();
+        }
+        for path in ["../outside.txt", "deep/../beside.txt", "./beside.txt", "deep//er/gone.txt", ""] {
+            assert!(remove_plain(&top, path).is_err_and(|why| why.contains("is not a plain path")), "{path:?}");
+        }
+        assert!(remove_plain(&top, "beside.txt/gone.txt").is_err_and(|why| why.contains("plain folders")), "a file is no folder");
+        assert!(base.join("outside.txt").is_file() && top.join("beside.txt").is_file() && top.join("deep/er/gone.txt").is_file());
+        remove_plain(&top, "deep/er/gone.txt").unwrap();
+        assert!(!top.join("deep").exists() && top.is_dir(), "the folders it left empty go with it, the top stays");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// MC-544: a lock a crash left is taken off once it is old, so its store is usable again; a fresh one is somebody's.
+    #[test]
+    fn a_lock_left_by_a_crash_is_taken_off_when_it_is_old() {
+        let base = sweep_base("stale");
+        let lock = base.join(STORE_LOCK);
+        std::fs::write(&lock, "").unwrap();
+        assert!(try_lock_store(&base).unwrap().is_none() && lock.is_file(), "a fresh lock is respected");
+        let old = SystemTime::now().checked_sub(STALE_LOCK + Duration::from_secs(60)).unwrap();
+        std::fs::File::options().write(true).open(&lock).unwrap().set_modified(old).unwrap();
+        assert!(try_lock_store(&base).unwrap().is_none(), "the one that finds it does not take it at once");
+        assert!(try_lock_store(&base).unwrap().is_some(), "the next one does");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// MC-544: a store a snapshot used since the sweep looked at it stays, though the sweep has its lock by then.
+    #[test]
+    fn a_store_used_since_the_sweep_looked_is_not_removed() {
+        let base = sweep_base("reused");
+        let store = aged_store(&base, "store", 100, Duration::from_secs(20 * 86_400));
+        let seen = SystemTime::now().checked_sub(Duration::from_secs(20 * 86_400)).unwrap();
+        std::fs::write(store.join("used"), "now").unwrap();
+        assert!(!remove_store(&store, seen) && store.join("objects/pack.bin").is_file(), "used a moment ago");
+        assert!(!store.join(STORE_LOCK).exists(), "and its lock is let go");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// MC-544: the sweep takes folders only: a file in the snapshots folder, or a link to a store elsewhere, is not a store.
+    #[test]
+    fn the_sweep_leaves_what_is_no_store_alone() {
+        let base = sweep_base("others");
+        let old = SystemTime::now().checked_sub(Duration::from_secs(20 * 86_400)).unwrap();
+        let note = base.join("note.txt");
+        std::fs::write(&note, "a person's\n").unwrap();
+        std::fs::File::options().write(true).open(&note).unwrap().set_modified(old).unwrap();
+        let elsewhere = sweep_base("elsewhere");
+        let store = aged_store(&elsewhere, "store", 100, Duration::from_secs(20 * 86_400));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&store, base.join("linked")).unwrap();
+        assert_eq!(sweep_with_caps(&base, 14, 1, 1, &HashSet::new()), (0, 0));
+        assert!(note.is_file() && store.join("objects/pack.bin").is_file());
+        assert!(!store.join(STORE_LOCK).exists());
+        std::fs::remove_dir_all(base).unwrap();
+        std::fs::remove_dir_all(elsewhere).unwrap();
+    }
 }
