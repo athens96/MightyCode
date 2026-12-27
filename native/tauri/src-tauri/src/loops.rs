@@ -5744,3 +5744,6 @@ mod judge_pause_words_review {
         }
     }
 }
+
+#[cfg(test)]
+mod host_tests;
