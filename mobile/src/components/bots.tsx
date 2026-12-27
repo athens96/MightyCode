@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { describeError } from '@/api/client';
@@ -213,8 +213,17 @@ export function ApprovalCard({ hostId, hostName, approval }: { hostId: string; h
   const [confirming, setConfirming] = useState(false);
   const now = useNow(60_000);
 
+  // The host may withdraw the row (or another device may answer) with a
+  // confirmation still open. The same guard also closes the gap before re-render.
+  const active = useRef(false);
+  const answering = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const decide = (verb: 'approve' | 'skip') => {
-    if (!client || busy) return;
+    if (!active.current || !client || answering.current || busy) return;
+    answering.current = true;
     setBusy(verb);
     client
       .botApproval(approval.id, verb)
@@ -230,6 +239,7 @@ export function ApprovalCard({ hostId, hostName, approval }: { hostId: string; h
         refreshBots(hostId);
       })
       .finally(() => {
+        answering.current = false;
         setBusy(null);
         setConfirming(false);
       });

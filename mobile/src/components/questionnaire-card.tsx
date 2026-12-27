@@ -37,6 +37,8 @@ import { cardShadow, radius, spacing, typeScale, useStyles, usePalette, type Pal
  * In-memory drafts survive navigation until submission, cancellation, or expiry.
  */
 export function QuestionnaireCard({
+  hostId,
+  sessionId,
   permission,
   questionnaire,
   busy,
@@ -45,6 +47,8 @@ export function QuestionnaireCard({
   onCancel,
   onAnswer,
 }: {
+  hostId: string;
+  sessionId: string;
   permission: MobilePermission;
   questionnaire: Questionnaire;
   busy: boolean;
@@ -56,7 +60,7 @@ export function QuestionnaireCard({
   onAnswer: (answers: QuestionAnswers) => void;
 }) {
   const styles = useStyles(makeStyles);
-  const key = JSON.stringify([permission.runId, permission.id, questionnaire.questions]);
+  const key = JSON.stringify([hostId, sessionId, permission.runId, permission.id, questionnaire.questions]);
   const [state, setState] = useState(() => phoneDraft(key));
   useEffect(() => { phoneDraft(key, state); }, [key, state]);
   const body = useRef<ScrollView | null>(null);

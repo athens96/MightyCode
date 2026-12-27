@@ -397,6 +397,8 @@ export function TaskSheet({ task, hosts, focusReply, onClose, onOpen, onChanged 
         {loading ? <Text style={styles.caption}>{t('glanceMobile.loadingTask')}</Text> : null}
         {question?.questionnaire ? (
           <QuestionnaireCard
+            hostId={task.hostId}
+            sessionId={task.id}
             permission={question}
             questionnaire={question.questionnaire}
             busy={busy}

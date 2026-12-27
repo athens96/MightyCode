@@ -246,6 +246,7 @@ export default function GlanceScreen() {
         )}
       </ScrollView>
       <TaskSheet
+        key={sheet && JSON.stringify([sheet.task.hostId, sheet.task.id, sheet.task.kind])}
         task={sheet?.task}
         hosts={hosts}
         focusReply={!!sheet?.reply}

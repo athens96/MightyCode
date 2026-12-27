@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -79,7 +79,7 @@ import {
 } from '@/components/session-header';
 import { SessionPanel } from '@/components/session-panel';
 import { BottomSheet, ConfirmDialog, MessageSheet, PickerSheet, PromptDialog, SheetRow } from '@/components/sheets';
-import { EmptyState, ErrorBanner, SegmentedControl } from '@/components/ui';
+import { Button, EmptyState, ErrorBanner, SegmentedControl } from '@/components/ui';
 import { useAttachments } from '@/hooks/use-attachments';
 import { usePaneUpBack } from '@/hooks/use-pane-up-back';
 import { useCapabilities, useRunsAntigravity } from '@/hooks/use-capabilities';
@@ -180,7 +180,7 @@ const HOLD_FIRST_ROW = { minIndexForVisible: 1 };
 
 /** A permission request is only unique within its run. */
 function requestKey(request: Pick<MobilePermission, 'id' | 'runId'>): string {
-  return `${request.runId}:${request.id}`;
+  return JSON.stringify([request.runId, request.id]);
 }
 
 /** Which body the screen shows: the transcript or the Mighty block list. */
@@ -813,25 +813,34 @@ export default function SessionScreen() {
     setSettledRequests((prev) => new Set(prev).add(key));
   }, []);
 
+  // A tap, voice callback or confirmation can arrive after another device answered.
+  // Only the currently displayed request on a freshly read page can receive it.
+  const visibleRequests = useRef<ReadonlySet<string> | null>(null);
+  const canAnswer = useCallback((id: string, runId: string) => {
+    if (decidingRef.current || !visibleRequests.current?.has(requestKey({ id, runId }))) return false;
+    const latest = heldSessionDetail(hostId, sessionId);
+    return latest?.permissions.some((request) => request.id === id && request.runId === runId);
+  }, [hostId, sessionId]);
+
   /** `done` replaces the allow/deny toast, e.g. for a questionnaire's cancel. */
   const decide = useCallback(
     async (requestId: string, runId: string, allow: boolean, done?: string) => {
-      if (!client || !sessionId || decidingRef.current) return;
+      if (!client || !sessionId || !canAnswer(requestId, runId)) return;
       decidingRef.current = true;
       setDeciding(true);
       try {
         await client.respondPermission(sessionId, { requestId, runId, allow });
         settle(requestKey({ id: requestId, runId }));
         showToast(done ?? (allow ? t('phone.session.toast.allowed') : t('phone.session.toast.denied')), 'success');
-        poll.refresh();
       } catch (error) {
         showToast(describeError(error), 'error');
       } finally {
+        poll.refresh();
         decidingRef.current = false;
         setDeciding(false);
       }
     },
-    [client, poll, sessionId, settle],
+    [canAnswer, client, poll, sessionId, settle],
   );
 
   /**
@@ -840,7 +849,7 @@ export default function SessionScreen() {
    */
   const answerAntigravity = useCallback(
     async (permission: MobilePermission, decision: AntigravityDecision) => {
-      if (!client || !sessionId || decidingRef.current) return;
+      if (!client || !sessionId || !canAnswer(permission.id, permission.runId)) return;
       decidingRef.current = true;
       setDeciding(true);
       const key = requestKey(permission);
@@ -857,55 +866,55 @@ export default function SessionScreen() {
           settle(key);
           showToast(antigravityAnsweredToast(decision), 'success');
         }
-        poll.refresh();
       } finally {
+        poll.refresh();
         decidingRef.current = false;
         setDeciding(false);
       }
     },
-    [client, poll, sessionId, settle],
+    [canAnswer, client, poll, sessionId, settle],
   );
 
   /** One of the plan card's four answers; the plan leaves the screen once the host took it. */
   const answerPlan = useCallback(
     async (requestId: string, runId: string, decision: PlanDecisionKind, feedback?: string) => {
-      if (!client || !sessionId || decidingRef.current) return;
+      if (!client || !sessionId || !canAnswer(requestId, runId)) return;
       decidingRef.current = true;
       setDeciding(true);
       try {
         await client.answerPlan(sessionId, planAnswerBody({ id: requestId, runId }, decision, feedback));
         settle(requestKey({ id: requestId, runId }));
         showToast(answeredToast(decision), 'success');
-        poll.refresh();
       } catch (error) {
         showToast(describeError(error), 'error');
       } finally {
+        poll.refresh();
         decidingRef.current = false;
         setDeciding(false);
       }
     },
-    [client, poll, sessionId, settle],
+    [canAnswer, client, poll, sessionId, settle],
   );
 
   /** One answer to the terminal prompt card; a 409 shows its text and the next refresh drops the card. */
   const answerTerminalPrompt = useCallback(
     async (prompt: TerminalPrompt, answer: TerminalPromptAnswerKind, text?: string) => {
       const body = terminalPromptBody(prompt, answer, text);
-      if (!client || !sessionId || !body || decidingRef.current) return;
+      if (!client || !sessionId || !body || decidingRef.current || !visibleRequests.current) return;
+      if (heldSessionDetail(hostId, sessionId)?.terminalPrompt?.id !== prompt.id) return;
       decidingRef.current = true;
       setDeciding(true);
       try {
         await client.answerTerminalPrompt(sessionId, body);
-        poll.refresh();
       } catch (error) {
         showToast(describeError(error), 'error');
-        poll.refresh();
       } finally {
+        poll.refresh();
         decidingRef.current = false;
         setDeciding(false);
       }
     },
-    [client, poll, sessionId],
+    [client, hostId, poll, sessionId],
   );
 
   const askOptions = useMemo(
@@ -937,22 +946,22 @@ export default function SessionScreen() {
 
   const answer = useCallback(
     async (requestId: string, runId: string, answers: QuestionAnswers) => {
-      if (!client || !sessionId || decidingRef.current) return;
+      if (!client || !sessionId || !canAnswer(requestId, runId)) return;
       decidingRef.current = true;
       setDeciding(true);
       try {
         await client.answer(sessionId, { requestId, runId, answers });
         settle(requestKey({ id: requestId, runId }));
         showToast(t('phone.session.toast.answered'), 'success');
-        poll.refresh();
       } catch (error) {
         showToast(describeError(error), 'error');
       } finally {
+        poll.refresh();
         decidingRef.current = false;
         setDeciding(false);
       }
     },
-    [client, poll, sessionId, settle],
+    [canAnswer, client, poll, sessionId, settle],
   );
 
   const removeQueued = useCallback(
@@ -1220,14 +1229,8 @@ export default function SessionScreen() {
   useEffect(() => {
     setGuidedGroup(undefined);
   }, [panelStyleId]);
-  // An AskUserQuestion card is the one thing the pane is waiting on: it is docked right
-  // above the composer, as on the Mac, and the guided panel steps aside for it rather
-  // than offering a second thing to press. Ordinary permission cards stay in the list.
-  const questionRequests = useMemo(
-    () =>
-      detail?.permissions.filter(
-        (permission) => permission.questionnaire !== undefined && !settledRequests.has(requestKey(permission)),
-      ) ?? [],
+  const pending = useMemo(
+    () => detail?.permissions.filter((request) => !settledRequests.has(requestKey(request))) ?? [],
     [detail?.permissions, settledRequests],
   );
   // Once the host no longer lists a settled request its key has done its job.
@@ -1242,14 +1245,38 @@ export default function SessionScreen() {
       return kept.length === prev.size ? prev : new Map(kept);
     });
   }, [detail?.permissions]);
-  const questionRequest = questionRequests[0];
-  const questionPending = questionRequest !== undefined;
-  // Claude's plan (ExitPlanMode) docks the same way, with its own four answers.
-  const planRequest = useMemo(
-    () => pendingPlan(detail?.permissions.filter((permission) => !settledRequests.has(requestKey(permission))) ?? []),
-    [detail?.permissions, settledRequests],
-  );
-  const planPending = planRequest !== undefined;
+  // Keep a docked decision tied to its ID. If it disappears while another one
+  // waits, offer a neutral next button instead of putting a new action under a finger.
+  const { questions, docked, ordinary } = useMemo(() => {
+    const questions = pending.filter((request) => request.questionnaire !== undefined);
+    const others = pending.filter((request) => request.questionnaire === undefined);
+    return {
+      questions,
+      docked: [...questions, ...others.filter(isPlanRequest)],
+      ordinary: others.filter((request) => !isPlanRequest(request)),
+    };
+  }, [pending]);
+  const [selected, select] = useState<string>();
+  const initial = questions[0] ?? pendingPlan(pending);
+  const shown = selected ? docked.find((request) => requestKey(request) === selected) : initial;
+  const next = shown ? docked[docked.indexOf(shown) + 1] ?? docked[0] : initial;
+  const questionRequest = shown?.questionnaire ? shown : undefined;
+  const planRequest = shown && !questionRequest && isPlanRequest(shown) ? shown : undefined;
+  const questionPending = questions.length > 0;
+  const planPending = docked.length > questions.length;
+  useEffect(() => {
+    if (!poll.current) return;
+    if (!initial) select(undefined);
+    else if (!selected) select(requestKey(initial));
+  }, [initial, selected, poll.current]);
+  const decisionBusy = deciding || !poll.current;
+  useLayoutEffect(() => {
+    if (decisionBusy) return;
+    const keys = new Set(ordinary.map(requestKey));
+    if (shown) keys.add(requestKey(shown));
+    visibleRequests.current = keys;
+    return () => { visibleRequests.current = null; };
+  }, [decisionBusy, ordinary, shown]);
   // With the keyboard up (typing a "custom answer") the body gets less room, so the
   // transcript above keeps a strip of its own.
   const questionBodyHeight = Math.round(Math.min(320, windowHeight * (keyboardShown ? 0.22 : 0.4)));
@@ -1499,28 +1526,26 @@ export default function SessionScreen() {
   const footerNode = detail ? (
     <View style={styles.footer}>
       {pendingNode}
-      {detail.permissions
-        .filter((permission) => permission.questionnaire === undefined && !isPlanRequest(permission))
-        .map((permission) => {
-          const actions = antigravityActions(permission);
-          return actions ? (
-            <AntigravityPermissionCard
-              key={permission.id}
-              permission={permission}
-              actions={actions}
-              busy={deciding}
-              error={antigravityErrors.get(requestKey(permission))}
-              onAnswer={(decision) => void answerAntigravity(permission, decision)}
-            />
-          ) : (
-            <PermissionCard
-              key={permission.id}
-              permission={permission}
-              busy={deciding}
-              onDecide={(allow) => void decide(permission.id, permission.runId, allow)}
-            />
-          );
-        })}
+      {ordinary.map((permission) => {
+        const actions = antigravityActions(permission);
+        return actions ? (
+          <AntigravityPermissionCard
+            key={requestKey(permission)}
+            permission={permission}
+            actions={actions}
+            busy={decisionBusy}
+            error={antigravityErrors.get(requestKey(permission))}
+            onAnswer={(decision) => void answerAntigravity(permission, decision)}
+          />
+        ) : (
+          <PermissionCard
+            key={requestKey(permission)}
+            permission={permission}
+            busy={decisionBusy}
+            onDecide={(allow) => void decide(permission.id, permission.runId, allow)}
+          />
+        );
+      })}
 
       <QueuedList
         items={detail.queued}
@@ -1705,13 +1730,23 @@ export default function SessionScreen() {
             </Pressable>
           </View>
         ) : null}
+        {next && next !== shown ? (
+          <Button
+            compact
+            label={t('graph.block.nextRequest')}
+            disabled={decisionBusy}
+            onPress={() => select(requestKey(next))}
+          />
+        ) : null}
         {questionRequest?.questionnaire ? (
           <QuestionnaireCard
-            key={requestKey(questionRequest)}
+            key={JSON.stringify([hostId, sessionId, requestKey(questionRequest)])}
+            hostId={hostId}
+            sessionId={sessionId}
             permission={questionRequest}
             questionnaire={questionRequest.questionnaire}
-            busy={deciding}
-            waiting={questionRequests.length}
+            busy={decisionBusy}
+            waiting={questions.length}
             maxBodyHeight={questionBodyHeight}
             onCancel={() =>
               void decide(questionRequest.id, questionRequest.runId, false, t('phone.questionnaire.cancelled'))
@@ -1719,11 +1754,11 @@ export default function SessionScreen() {
             onAnswer={(answers) => void answer(questionRequest.id, questionRequest.runId, answers)}
           />
         ) : null}
-        {!questionPending && planRequest ? (
+        {planRequest ? (
           <PlanCard
             key={requestKey(planRequest)}
             permission={planRequest}
-            busy={deciding}
+            busy={decisionBusy}
             maxBodyHeight={questionBodyHeight}
             onAnswer={(decision, feedback) => void answerPlan(planRequest.id, planRequest.runId, decision, feedback)}
           />
@@ -1732,7 +1767,7 @@ export default function SessionScreen() {
           <TerminalPromptCard
             key={detail.terminalPrompt.id}
             prompt={detail.terminalPrompt}
-            busy={deciding}
+            busy={decisionBusy}
             onAnswer={(answer, text) => void answerTerminalPrompt(detail.terminalPrompt!, answer, text)}
           />
         ) : null}
