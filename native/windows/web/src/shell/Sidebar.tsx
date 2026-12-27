@@ -297,7 +297,7 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
             <span className="sidebar-workspace-name">{workspace.name}</span>
             {workspace.remoteHost && <span className="sidebar-workspace-host">{workspace.remoteHost}</span>}
           </span>
-          <StatusCounts counts={workspace.counts} />
+          <StatusCounts counts={workspace.counts} workspaceId={workspace.id} />
         </button>
         <button type="button" className="sidebar-disclosure" aria-label={disclosure} title={disclosure} aria-expanded={workspace.expanded}
           onClick={() => call('toggleDisclosure', { id: workspace.id })}>

@@ -9,7 +9,9 @@ import { translator } from '../i18n/locale';
 import { ReviewPanel } from '../review/ReviewPanel';
 import { setReviewOpen, setReviewQueue, type ReviewItem } from '../review/queue';
 import { openReportBoxEvent } from '../shell/ReportBox';
-import { ReviewEntry } from '../shell/Sidebar';
+import { WorkspaceHeader } from '../shell/Chrome';
+import { ReviewEntry, Sidebar } from '../shell/Sidebar';
+import type { AppSnapshot } from '../store/models';
 import type { DashboardModel, ShellModel } from '../shell/types';
 import { Store } from '../store/store';
 import { Dashboard } from './Dashboard';
@@ -37,7 +39,7 @@ const click = (selector: string) => act(async () => { button(selector).click(); 
 const call = vi.fn<(method: string, args?: Record<string, unknown>) => Promise<unknown>>();
 const shell = (pane = live) => store.dispatch({ kind: 'shell', shell: {
   panes: [
-    pane, { id: 'bell', waiting: 0, attention: { kind: 'notify' } },
+    pane, { id: 'bell', title: 'terminal', waiting: 0, attention: { kind: 'notify' } },
     ...Array.from({ length: 5 }, (_, n) => ({ id: 'child-' + n, waiting: 0, settled: true })),
   ],
   automationApprovals: 1, workspaces: [],
@@ -74,7 +76,7 @@ it('separates windows, decisions, reviews and automation approvals, and opens ea
   expect(work.textContent).toContain('창 1개 · 답할 요청 3건');
   expect(work.textContent).toContain('질문 2건 · 권한 요청 1건');
   expect(work.querySelectorAll('.review-decision')).toHaveLength(1);
-  expect(find('[data-testid="dashboard-attention"]').textContent).toBe(ko['attention.next']);
+  expect(find('[data-testid="dashboard-attention"]').textContent).toBe(ko['attention.kind.notify'] + ' · terminal');
   expect(work.textContent).toContain('봇 실행 승인 1건');
   expect(work.textContent).toContain('검토할 결과 1건');
   expect(find('[data-testid="sidebar-answer-count"]').textContent).toBe('3');
@@ -181,4 +183,58 @@ it('never reports an empty offline mirror as settled, but ignores unrelated save
   expect(find('[data-testid="sidebar-answer-count"]')).toBeNull();
   await act(async () => render(false));
   expect(find('.work-summary').textContent).toBe(ko['myWork.empty']);
+});
+
+it('removes three offline decisions from all badges and opens the local notification that was clicked', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const counts = { questions: 2, permissions: 1, errors: 0, running: 0, done: 0, stopped: 0, idle: 0 };
+  const local = { ...counts, questions: 1, permissions: 0, running: 2 };
+  const entry = { ...local, questions: 3, permissions: 1 };
+  const workspaces = [
+    { id: 'remote', name: 'Mirror', path: '', mirror: true, local: false, server: 'mac', counts, expanded: false },
+    { id: 'here', name: 'Local', path: '', local: true, counts: local, expanded: false },
+  ];
+  const render = (connected: boolean) => store.dispatch({ kind: 'shell', shell: {
+    workspaces, entry, dashboard: model, servers: [{ id: 'mac', connected, title: 'Mac' }],
+    panes: [
+      { ...live, workspaceId: 'remote', attention: { kind: 'approval' } },
+      { id: 'far-bell', workspaceId: 'remote', title: 'far', attention: { kind: 'bell' } },
+      { id: 'local', workspaceId: 'here', title: 'local', pendingQuestions: 1, attention: { kind: 'question' } },
+      { id: 'terminal', workspaceId: 'here', title: 'shell', attention: { kind: 'notify' } },
+      { id: 'setup', workspaceId: 'here', title: 'setup', attention: { kind: 'setupFailed' } },
+    ],
+  } as unknown as ShellModel });
+  const services = { bridge: { call }, store, t: translator([ko]) } as unknown as AppServices;
+  const header = { id: 'remote', name: 'Mirror', path: '', filesEnabled: false, filesHelp: '', workMapEnabled: false, workMapHelp: '' };
+  await act(async () => {
+    store.dispatch({ kind: 'snapshot', snapshot: { workspaces: [], sessions: [], theme: 'dark' } as unknown as AppSnapshot });
+    render(true);
+    root.render(createElement(ServicesContext.Provider, { value: services },
+      createElement(Dashboard, { model, onUsage() {} }), createElement(Sidebar), createElement(WorkspaceHeader, { counts, header, layoutMode: 'tabs' })));
+  });
+  const wait = (scope: string) => find(scope + ' [data-count-tone="wait"] .status-count-number')?.textContent;
+  const total = '[data-testid="sidebar-dashboard"]';
+  const remote = '[data-workspace-id="remote"]';
+  const here = '[data-workspace-id="here"]';
+  expect(wait(total)).toBe('4');
+  expect(wait(remote)).toBe('3');
+  expect(wait('.workspace-header')).toBe('3');
+  await act(async () => render(false));
+  expect(wait(total)).toBe('1');
+  expect(wait(remote)).toBeUndefined();
+  expect(wait(here)).toBe('1');
+  expect(wait('.workspace-header')).toBeUndefined();
+  expect(find(total + ' [data-count-tone="run"] .status-count-number').textContent).toBe('2');
+  expect(find('[data-testid="sidebar-answer-count"]').textContent).toBe('1');
+  expect([...host.querySelectorAll<HTMLElement>('.dashboard-attention')].map((item) => item.dataset.paneId)).toEqual(['terminal', 'setup']);
+  await click('.dashboard-attention[data-pane-id="setup"]');
+  await click('.dashboard-attention[data-pane-id="terminal"]');
+  expect(call.mock.calls.filter(([name]) => name === 'selectSession')).toEqual([
+    ['selectSession', { id: 'setup' }], ['selectSession', { id: 'terminal' }],
+  ]);
+  expect(call.mock.calls.some(([name]) => name === 'attentionNext')).toBe(false);
+  await act(async () => render(true));
+  expect(wait(total)).toBe('4');
+  expect(wait(remote)).toBe('3');
+  expect(wait('.workspace-header')).toBe('3');
 });

@@ -322,8 +322,10 @@ button { font: inherit; color: inherit; }
 .dashboard-usage-window strong { color: var(--ink); min-width: 30px; text-align: right; }
 .dashboard-empty, .dashboard-none { margin-top: var(--space-lg); color: var(--ink2); }
 .dashboard-work { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-lg); }
-/* MC-26: jump to the most recently marked pane. */
-.dashboard-attention { display: inline-flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-md); padding: var(--space-xs) var(--space-md); border: 0; border-radius: var(--radius-file-row); background: var(--card); color: var(--ink); font-weight: 600; cursor: default; }
+/* MC-26: each terminal and setup notification opens its own pane. */
+.dashboard-notices { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-md); }
+.dashboard-attention { display: inline-flex; align-items: center; gap: var(--space-sm); max-width: 100%; padding: var(--space-xs) var(--space-md); border: 0; border-radius: var(--radius-file-row); background: var(--card); color: var(--ink); font-weight: 600; cursor: default; }
+.dashboard-attention span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dashboard-attention:hover { background: var(--subtle); }
 .dashboard-workspace { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-lg); }
 .dashboard-workspace-head { display: flex; align-items: center; gap: var(--space-md); padding: 0 2px; min-width: 0; }

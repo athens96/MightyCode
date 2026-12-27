@@ -24,6 +24,10 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
   const results = useReviewCount();
   const text = workText(t);
   const { waiting, summary, offline } = useStoreSelector((state) => desktopWork(state.shell));
+  // A generic jump may pick an offline mirror or a newer approval. Each notification opens only its original pane.
+  const notices = Array.from(panes.values()).flatMap(({ id, title, workspaceId, attention }) =>
+    attention && !['question', 'approval'].includes(attention.kind) && !offline.has(workspaceId)
+      ? [{ id, title, kind: attention.kind }] : []);
   const tiles: [string, number | string, string, string][] = [
     ['running', model.running, 'phone.dashboard.stat.running', t('tooltip.dashboard.tileRunning')],
     ['waiting', summary.requests || (summary.checking ? '…' : 0), 'phone.dashboard.stat.waiting', t('tooltip.dashboard.tileWaiting')],
@@ -74,13 +78,16 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
         </div>
         <WaitingRows panes={waiting} />
       </section>
-      {/* Keep the shortcut to terminal and setup notifications, without repeating a list of decisions. */}
-      {model.attention && !summary.checking && Array.from(panes.values()).some((pane) => pane.attention && !['question', 'approval'].includes(pane.attention.kind)) && (
-        <button type="button" className="dashboard-attention" title={t('attention.dashboardHelp')} onClick={() => call('attentionNext')} data-testid="dashboard-attention">
-          <span className="sidebar-attention-dot" aria-hidden="true" />
-          <span>{t('attention.next')}</span>
-        </button>
-      )}
+      {notices.length > 0 && <div className="dashboard-notices">
+        {notices.map((pane) => (
+          <button type="button" key={pane.id} className="dashboard-attention" data-testid="dashboard-attention" data-pane-id={pane.id}
+            title={t('tooltip.dashboard.openPane', { title: pane.title })}
+            onClick={() => { call('hideDashboard'); call('selectSession', { id: pane.id }); }}>
+            <span className="sidebar-attention-dot" aria-hidden="true" />
+            <span>{t('attention.kind.' + pane.kind)} · {pane.title}</span>
+          </button>
+        ))}
+      </div>}
       {model.workspaces.length === 0 && <div className="dashboard-empty">{t('dashboard.empty')}</div>}
       {model.workspaces.map((workspace) => (
         <section key={workspace.id} className="dashboard-workspace" data-testid="dashboard-workspace">

@@ -92,7 +92,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ header, counts, l
           )}
         </div>
       </div>
-      {counts && <StatusCounts counts={counts} long />}
+      {counts && <StatusCounts counts={counts} workspaceId={header.id} long />}
       <button type="button" className="icon-button header-icon-button" title={t('tooltip.header.layout', { mode: layoutLabel })} aria-label={layoutLabel} data-testid="layout-select"
         onClick={(event) => menu.under(event.currentTarget, presets)}><Icon name="layout-grid" size={15} weight={1.5} /></button>
       <button type="button" className="icon-button header-icon-button" disabled={!header.filesEnabled} title={header.filesHelp} aria-label={t('menu.showFiles')} data-testid="open-files"

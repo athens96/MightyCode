@@ -3,6 +3,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import type { Counts, GitInfo, PaneInfo, ShellModel, Tone } from './types';
+import { desktopWork } from '../review/waiting';
 import { usePageOverlay } from './overlay';
 import { Icon, type IconName } from '../icons/Icon';
 
@@ -83,11 +84,18 @@ export const BetaBadge = memo(function BetaBadge() {
 });
 
 /** StatusCountsView: the short form (waiting, running, error) or the long form with the settled states and their words. */
-export const StatusCounts = memo(function StatusCounts({ counts, long = false }: { counts: Counts; long?: boolean }) {
+export const StatusCounts = memo(function StatusCounts({ counts, workspaceId, long = false }: { counts: Counts; workspaceId?: string; long?: boolean }) {
   const { t } = useServices();
+  // The host keeps the disconnected computer's last counts. Its local and other connected peers are still actionable.
+  const waiting = useStoreSelector(({ shell }) => {
+    const { offline, summary } = desktopWork(shell);
+    if (workspaceId && offline.has(workspaceId)) return 0;
+    if (!workspaceId && summary.checking) return summary.requests;
+    return counts.questions + counts.permissions;
+  });
   const entries: [Tone, number, string][] = [
     // What needs the user, then what went wrong, then what is under way (wait > error > run > done).
-    ['wait', counts.questions + counts.permissions, 'phone.dashboard.stat.waiting'],
+    ['wait', waiting, 'phone.dashboard.stat.waiting'],
     ['err', counts.errors, 'session.state.error'],
     ['run', counts.running, 'session.state.running'],
   ];
