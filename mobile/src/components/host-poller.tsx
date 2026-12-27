@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useHostPoll } from '@/hooks/use-host-poll';
-import { registerHostRefresh, useDashboardStore } from '@/store/dashboard';
+import { registerHostRefresh, useDashboardStore, type HostPollStatus } from '@/store/dashboard';
 import { useHostClient } from '@/store/live';
 
 /**
@@ -12,12 +12,12 @@ import { useHostClient } from '@/store/live';
 export function HostPoller({ hostId }: { hostId: string }) {
   const client = useHostClient(hostId);
   const setPoll = useDashboardStore((store) => store.setPoll);
-  const { loading, error, needsRepair, refresh } = useHostPoll(hostId, client);
+  const { current, loading, error, needsRepair, refresh } = useHostPoll(hostId, client);
   useEffect(() => {
-    const status: { loading: boolean; error?: string; needsRepair: boolean } = { loading, needsRepair };
+    const status: HostPollStatus = { current, loading, needsRepair };
     if (error !== undefined) status.error = error;
     setPoll(hostId, status);
-  }, [error, hostId, loading, needsRepair, setPoll]);
+  }, [current, error, hostId, loading, needsRepair, setPoll]);
   useEffect(() => () => setPoll(hostId, undefined), [hostId, setPoll]);
   useEffect(() => registerHostRefresh(hostId, refresh), [hostId, refresh]);
 

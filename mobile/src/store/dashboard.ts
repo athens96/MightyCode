@@ -3,6 +3,7 @@ import { create } from 'zustand';
 /** What a tab-level host poll last said, for the banner and the pull-to-refresh spinner. */
 export interface HostPollStatus {
   loading: boolean;
+  current: boolean;
   error?: string;
   needsRepair: boolean;
 }
@@ -17,18 +18,19 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
   polls: {},
   setPoll: (hostId, status) =>
     set((prev) => {
-      const current = prev.polls[hostId];
+      const held = prev.polls[hostId];
       if (status === undefined) {
-        if (current === undefined) return prev;
+        if (held === undefined) return prev;
         const polls = { ...prev.polls };
         delete polls[hostId];
         return { polls };
       }
       if (
-        current &&
-        current.loading === status.loading &&
-        current.error === status.error &&
-        current.needsRepair === status.needsRepair
+        held &&
+        held.loading === status.loading &&
+        held.current === status.current &&
+        held.error === status.error &&
+        held.needsRepair === status.needsRepair
       ) {
         return prev;
       }

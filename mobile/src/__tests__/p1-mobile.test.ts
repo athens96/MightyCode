@@ -18,6 +18,7 @@ import {
   RelayConnection,
   type NetworkChangeEvent,
   type RelaySocket,
+  type RelayState,
 } from '@/api/relay/transport';
 import { HtmlView } from '@/components/html-view';
 import { useLongPoll } from '@/hooks/use-long-poll';
@@ -434,6 +435,36 @@ describe('useLongPoll AppState background pause and resume', () => {
     Object.defineProperty(AppState, 'currentState', { value: next, configurable: true, writable: true });
     for (const listener of [...appStateListeners]) listener(next);
   }
+
+  it('does not offer the previous page to answer while reconnecting, even once the socket is ready', async () => {
+    let current = false;
+    let link!: (state: RelayState) => void;
+    let reply!: (value: { revision: number }) => void;
+    const watchLink = (listener: typeof link) => { link = listener; return () => undefined; };
+    function Screen() {
+      const poll = useLongPoll({
+        enabled: true,
+        fetchPage: () => new Promise<{ revision: number }>((resolve) => { reply = resolve; }),
+        revisionOf: (data) => data.revision,
+        onData: () => undefined,
+        watchLink,
+      });
+      current = poll.current;
+      return null;
+    }
+    await act(async () => { mounted = TestRenderer.create(createElement(Screen)); });
+    expect(current).toBe(false);
+    await act(async () => { reply({ revision: 2 }); });
+    expect(current).toBe(true);
+    const stale = reply;
+    act(() => link('closed'));
+    expect(current).toBe(false);
+    act(() => link('ready'));
+    await act(async () => { stale({ revision: 3 }); });
+    expect(current).toBe(false);
+    await act(async () => { reply({ revision: 1 }); });
+    expect(current).toBe(true);
+  });
 
   it('aborts in-flight long-poll when moving to background and resumes immediately on return to active', async () => {
     const signals: AbortSignal[] = [];

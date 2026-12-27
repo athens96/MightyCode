@@ -34,6 +34,8 @@ export interface LongPollHandle {
   /** True until the first response of the current focus cycle arrives. */
   loading: boolean;
   needsRepair: boolean;
+  /** True only after this focus cycle received a page on the current connection. */
+  current: boolean;
   refresh: () => void;
 }
 
@@ -48,6 +50,9 @@ export function useLongPoll<T>(options: LongPollOptions<T>): LongPollHandle {
   const [error, setError] = useState<string | undefined>(undefined);
   const [repairNeeded, setRepairNeeded] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [current, setCurrent] = useState(false);
+  const linkReady = useRef(true);
+  const cycle = useRef(0);
   const [generation, setGeneration] = useState(0);
   const [appActive, setAppActive] = useState<boolean>(() => isAppActive());
 
@@ -55,6 +60,10 @@ export function useLongPoll<T>(options: LongPollOptions<T>): LongPollHandle {
   latest.current = { fetchPage, revisionOf, onData, subscribe };
 
   const refresh = useCallback(() => {
+    // Reject an older reply that lands after a reconnect but before React has
+    // cleaned up the previous poll. No stale page can enable a decision.
+    cycle.current += 1;
+    setCurrent(false);
     setGeneration((value) => value + 1);
   }, []);
 
@@ -74,12 +83,16 @@ export function useLongPoll<T>(options: LongPollOptions<T>): LongPollHandle {
       if (!enabled) return undefined;
       const unsubscribeForeground = appForeground.subscribe(refresh);
       let link: RelayState | undefined;
+      linkReady.current = true;
       const unsubscribeLink = watchLink?.((state) => {
         const cameBack = relayCameBack(link, state);
         link = state;
+        linkReady.current = state === 'ready';
+        if (!linkReady.current) setCurrent(false);
         if (cameBack) refresh();
       });
       return () => {
+        setCurrent(false);
         unsubscribeForeground();
         unsubscribeLink?.();
       };
@@ -89,10 +102,12 @@ export function useLongPoll<T>(options: LongPollOptions<T>): LongPollHandle {
   useFocusEffect(
     useCallback(() => {
       if (!active) {
+        setCurrent(false);
         setLoading(false);
         return undefined;
       }
 
+      const started = cycle.current;
       let cancelled = false;
       let restarting = false;
       let controller: AbortController | undefined;
@@ -123,22 +138,24 @@ export function useLongPoll<T>(options: LongPollOptions<T>): LongPollHandle {
           controller = new AbortController();
           try {
             const data = await latest.current.fetchPage(cursor.since, controller.signal);
-            if (cancelled) return;
+            if (cancelled || started !== cycle.current) return;
             const revision = latest.current.revisionOf(data);
             const fresh = isFreshAnswer(cursor.since, revision);
             cursor.since = revision;
             latest.current.onData(data, fresh);
+            setCurrent(linkReady.current);
             backoff = undefined;
             setError(undefined);
             setLoading(false);
           } catch (caught) {
-            if (cancelled) return;
+            if (cancelled || started !== cycle.current) return;
             if (isAbortError(caught)) {
               if (!restarting) return;
               restarting = false;
               continue;
             }
             setLoading(false);
+            setCurrent(false);
             setError(describeError(caught));
             if (needsRepair(caught)) {
               setRepairNeeded(true);
@@ -161,5 +178,5 @@ export function useLongPoll<T>(options: LongPollOptions<T>): LongPollHandle {
     }, [active, generation]),
   );
 
-  return { error, loading, needsRepair: repairNeeded, refresh };
+  return { error, loading, current: active && current && !loading, needsRepair: repairNeeded, refresh };
 }
