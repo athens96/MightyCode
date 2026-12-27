@@ -202,9 +202,16 @@ function patchFor(field: SettingField, id: string): SettingsPatch {
 }
 
 export default function SessionScreen() {
+  const { hostId, sessionId } = useLocalSearchParams<{ hostId: string; sessionId: string }>();
+  // The router may reuse this screen. A new computer or window needs a fresh
+  // poll, composer and decision cards even when the request IDs are identical.
+  const paneKey = JSON.stringify([hostId, sessionId]);
+  return <SessionBody key={paneKey} paneKey={paneKey} hostId={hostId} sessionId={sessionId} />;
+}
+
+function SessionBody({ hostId, sessionId, paneKey }: { hostId: string; sessionId: string; paneKey: string }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
-  const { hostId, sessionId } = useLocalSearchParams<{ hostId: string; sessionId: string }>();
   const connection = useHostClient(hostId);
   const { detail, receivedAt, storedAt } = useShownDetail(hostId, sessionId);
   // MC-545: a conversation kept from an earlier run is there to read. Everything that acts on the pane goes through `client`,
@@ -288,10 +295,12 @@ export default function SessionScreen() {
   );
   const stopAction = usePendingAction();
   const runStop = stopAction.run;
-  const resetStop = stopAction.reset;
-  /** The pane on screen: an answer that comes back for another one changes nothing here. */
-  const shownSession = useRef(sessionId);
-  shownSession.current = sessionId;
+  // Discard callbacks and late replies after this pane left the screen.
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   /** A slash command the phone runs, on its way: the composer shows the pending mark. */
   const [commandRun, setCommandRun] = useState<{ name: string; state: PendingState } | undefined>(undefined);
   const composerInput = useRef<TextInput>(null);
@@ -369,7 +378,7 @@ export default function SessionScreen() {
 
   /** The host no longer knows this pane: say so once, quietly, and leave. */
   const paneGone = useCallback(() => {
-    if (closedRef.current) return;
+    if (!mounted.current || closedRef.current) return;
     closedRef.current = true;
     setClosed(true);
     if (hostId && sessionId) forgetStoredDetail(hostId, sessionId);
@@ -401,7 +410,7 @@ export default function SessionScreen() {
         return data;
       } catch (error) {
         // A pane closed on the Mac answers 404 forever; leave instead of backing off.
-        if (isNotFound(error)) paneGone();
+        if (!signal.aborted && isNotFound(error)) paneGone();
         throw error;
       }
     },
@@ -454,23 +463,6 @@ export default function SessionScreen() {
   const previousLive = useRef<LogEntry[]>(NO_ENTRIES);
 
   const entries = useMemo(() => combineEntries(older, live), [older, live]);
-
-  useEffect(() => {
-    setOlder([]);
-    setExhausted(false);
-    previousLive.current = NO_ENTRIES;
-    closedRef.current = false;
-    setClosed(false);
-    setSettledRevision(undefined);
-    setChosenView(undefined);
-    setText('');
-    setSavedPrompts([]);
-    sentDraft.current = undefined;
-    pendingRef.current = [];
-    setPendingRequests([]);
-    setCommandRun(undefined);
-    resetStop();
-  }, [resetStop, sessionId]);
 
   // The host sends only the newest entries and replaces that window wholesale, so what
   // slides off its front is caught here: no `before=` page could ever bring it back.
@@ -615,10 +607,6 @@ export default function SessionScreen() {
   const [askChoice, setAskChoice] = useState<{ target: string | null; revision: number | undefined } | undefined>(undefined);
   const [askOpen, setAskOpen] = useState(false);
   const [askSaving, setAskSaving] = useState(false);
-  useEffect(() => {
-    setAskChoice(undefined);
-    setAskOpen(false);
-  }, [sessionId]);
   const askTarget = shownAskTarget(askView, askChoice, detail?.revision);
   // Files stay staged while a CLI is asked, but only Claude takes them along.
   const sendsFiles = filesTravel(askTarget);
@@ -637,7 +625,7 @@ export default function SessionScreen() {
    */
   const send = useCallback(
     (value: string, mode?: SubmitMode) => {
-      if (!client || !sessionId || sendingRef.current) return;
+      if (!mounted.current || !client || !sessionId || sendingRef.current) return;
       sendingRef.current = true;
       const clientId = newClientId();
       const at = Date.now();
@@ -659,11 +647,11 @@ export default function SessionScreen() {
           if (sendsFiles && attachFiles.length > 0) {
             request.upload = () => uploadAttachments(client, sessionId);
           }
-          if (canSendOnce) request.sendId = sendIds.idFor(sessionId, value, goingFiles);
+          if (canSendOnce) request.sendId = sendIds.idFor(paneKey, value, goingFiles);
           const result = await sendWithAttachments(request);
-          if (canSendOnce) sendIds.settle(sessionId, value, result.ok, goingFiles);
+          if (canSendOnce) sendIds.settle(paneKey, value, result.ok, goingFiles);
           // The user went to another pane meanwhile: nothing of this answer belongs there.
-          if (shownSession.current !== sessionId) return;
+          if (!mounted.current) return;
           const fail = (message: string, cancelled: boolean) => {
             if (drawn && !cancelled) updatePending((previous) => failRequest(previous, clientId, message, Date.now()));
             else updatePending((previous) => dropRequest(previous, clientId));
@@ -705,12 +693,12 @@ export default function SessionScreen() {
         }
       })();
     },
-    [attachFiles, canSendOnce, clearAttachments, client, poll, sendsFiles, sessionId, updatePending, uploadAttachments],
+    [attachFiles, canSendOnce, clearAttachments, client, paneKey, poll, sendsFiles, sessionId, updatePending, uploadAttachments],
   );
 
   const sendSavedPrompt = useCallback(
     (prompt: MobileSavedPrompt) => {
-      if (!client || !sessionId || sendingRef.current) return;
+      if (!mounted.current || !client || !sessionId || sendingRef.current) return;
       sendingRef.current = true;
       const mode: SubmitMode | undefined = runningRef.current && canSubmitMode ? 'queue' : undefined;
       const promptText = prompt.text;
@@ -734,11 +722,11 @@ export default function SessionScreen() {
         };
         // MC-444: a saved prompt sent again after an unclear failure keeps its send id, so the host runs it once.
         const sendKey = savedPromptKey(prompt.id);
-        const sendId = canSendOnce ? sendIds.idFor(sessionId, sendKey) : undefined;
+        const sendId = canSendOnce ? sendIds.idFor(paneKey, sendKey) : undefined;
         try {
           const res = await client.sendSavedPrompt(sessionId, prompt.id, mode, undefined, sendId);
-          if (sendId) sendIds.settle(sessionId, sendKey, true);
-          if (shownSession.current !== sessionId) return;
+          if (sendId) sendIds.settle(paneKey, sendKey, true);
+          if (!mounted.current) return;
           const answer = parseSubmitResponse(res);
           if (!answer.accepted) {
             fail(t('remote.error.startFailed'));
@@ -771,7 +759,7 @@ export default function SessionScreen() {
           }
           poll.refresh();
         } catch (error) {
-          if (shownSession.current !== sessionId) return;
+          if (!mounted.current) return;
           fail(describeError(error));
         } finally {
           sendingRef.current = false;
@@ -779,7 +767,7 @@ export default function SessionScreen() {
         }
       })();
     },
-    [canSendOnce, canSubmitMode, client, poll, sessionId, updatePending],
+    [canSendOnce, canSubmitMode, client, paneKey, poll, sessionId, updatePending],
   );
 
   // Stop can be pressed on a picture of the pane that is out of date — the run ended
@@ -787,7 +775,7 @@ export default function SessionScreen() {
   // was running" retires the picture the button was drawn from straight away.
   const detailRevision = detail?.revision;
   const stop = useCallback(() => {
-    if (!client || !sessionId) return;
+    if (!mounted.current || !client || !sessionId) return;
     const drawnFrom = detailRevision;
     // The stop button locks and shows the pending mark while the call is out (A3); a second
     // tap meanwhile does nothing. Its outcome is the toast, as before.
@@ -798,7 +786,7 @@ export default function SessionScreen() {
       } catch (error) {
         verdict = stopVerdict({ failure: describeError(error) });
       }
-      if (shownSession.current !== sessionId) return { ok: true };
+      if (!mounted.current) return { ok: true };
       if (verdict.kind === 'requested') showToast(t('phone.session.toast.stopRequested'));
       else if (verdict.kind === 'notRunning') {
         setSettledRevision(drawnFrom);
@@ -1030,7 +1018,7 @@ export default function SessionScreen() {
         setQueueBusy(true);
         try {
           const answer = await client.runQueuedNow(sessionId, item.id);
-          if (shownSession.current !== sessionId) return;
+          if (!mounted.current) return;
           const worktree = answer.ran === 'worktree';
           showToast(t(worktree ? 'phone.session.toast.runNowWorktree' : 'phone.session.toast.nextStarted'), 'success');
           // Nothing is drawn for it, but the views move to its entry when it lands. Started
@@ -1161,14 +1149,14 @@ export default function SessionScreen() {
 
   const runHostCommand = useCallback(
     (action: MessageCommandAction, name: string) => {
-      if (!client || !sessionId || commandRunning.current) return;
+      if (!mounted.current || !client || !sessionId || commandRunning.current) return;
       commandRunning.current = true;
       const since = Date.now();
       setCommandRun({ name, state: { kind: 'pending', since } });
       void (async () => {
         try {
           const result = await client.runCommand(sessionId, action);
-          if (shownSession.current !== sessionId) return;
+          if (!mounted.current) return;
           if (result.message) setMessage({ title: `/${name}`, body: result.message });
           else showToast(t('phone.session.toast.commandRan', { name }), 'success');
           poll.refresh();
@@ -1177,7 +1165,7 @@ export default function SessionScreen() {
         } finally {
           commandRunning.current = false;
           // The message or toast says how it went; the mark only ends by the pending rule.
-          if (shownSession.current === sessionId) setCommandRun({ name, state: { kind: 'done', since, at: Date.now() } });
+          if (mounted.current) setCommandRun({ name, state: { kind: 'done', since, at: Date.now() } });
         }
       })();
     },
@@ -1740,7 +1728,7 @@ export default function SessionScreen() {
         ) : null}
         {questionRequest?.questionnaire ? (
           <QuestionnaireCard
-            key={JSON.stringify([hostId, sessionId, requestKey(questionRequest)])}
+            key={requestKey(questionRequest)}
             hostId={hostId}
             sessionId={sessionId}
             permission={questionRequest}

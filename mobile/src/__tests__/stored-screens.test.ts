@@ -358,6 +358,44 @@ describe('my tasks across paired computers (MC-559)', () => {
     expect(commandsSent()).toEqual([]);
   });
 
+  it('resets the input and rejects a stale approval on a reused route with the same IDs', () => {
+    mockCurrent = true;
+    const permission: MobilePermission = {
+      id: 'approve', runId: 'run', title: 'Review', toolName: 'Read', summary: '', fields: [], canAllow: true,
+    };
+    const data = { ...detail, session: { ...session, status: 'idle' as const, pendingPermissions: 1 }, permissions: [permission] };
+    useLiveStore.getState().applyDetail(HOST, PANE, data);
+    useLiveStore.getState().applyDetail('pc', PANE, data);
+    const root = show(SessionScreen);
+    const input = () => root.findAll((node) => node.props.testID === 'composer-input' && typeof node.type !== 'string')[0]!;
+    const allow = () => root.findAllByType(Button).find(({ props }) => props.label === t('permission.allow'))!.props.onPress;
+    act(() => input().props.onChangeText('Only on Mac'));
+    const oldSend = root.findAll((node) => node.props.accessibilityLabel === t('phone.composer.send') && node.props.onPress)[0]!.props.onPress;
+    const oldAllow = allow();
+    mockParams = { hostId: 'pc', sessionId: PANE };
+    act(() => renderer!.update(createElement(SessionScreen)));
+    expect(input().props.value).toBe('');
+    act(() => oldSend());
+    act(() => oldAllow());
+    expect(commandsSent()).toEqual([]);
+    act(() => allow()());
+    expect(commandsSent()).toEqual(['respondPermission']);
+  });
+
+  it('starts with the first question when only the window changes on a reused route', () => {
+    mockCurrent = true;
+    const permissions = [question('first'), question('second')];
+    useLiveStore.getState().applyDetail(HOST, PANE, { ...detail, session: waiting, permissions });
+    useLiveStore.getState().applyDetail(HOST, 'other', { ...detail, session: { ...waiting, id: 'other' }, permissions });
+    const root = show(SessionScreen);
+    const next = root.findAllByType(Button).find(({ props }) => props.label === t('graph.block.nextRequest'))!;
+    act(() => next.props.onPress());
+    expect(root.findByType(QuestionnaireCard).props.permission.id).toBe('second');
+    mockParams = { hostId: HOST, sessionId: 'other' };
+    act(() => renderer!.update(createElement(SessionScreen)));
+    expect(root.findByType(QuestionnaireCard).props.permission.id).toBe('first');
+  });
+
   it('keeps drafts separate for identical questions in the same pane on two computers', () => {
     const request = question('draft');
     const mount = (hostId: string) => {
