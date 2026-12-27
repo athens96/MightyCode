@@ -87,11 +87,12 @@ async fn ends_the_same_everywhere(world: &World, workspace: &Workspace, record: 
     assert!(!drives(&record.pane_id));
 }
 
-fn noted(world: &World, record: &LoopRecord, key: &str, words: &[(&str, &str)]) {
+/// The line the pane gets once the record is kept.
+async fn noted(world: &World, record: &LoopRecord, key: &str, words: &[(&str, &str)]) {
     let n = record.iterations.len().to_string();
     let all: Vec<(&str, &str)> = [("title", record.title.as_str()), ("n", n.as_str())].into_iter().chain(words.iter().copied()).collect();
     let line = world.host.locale.get_with(key, &all);
-    assert!(world.said(&record.pane_id).contains(&line), "{line}\nnot in:\n{}", world.said(&record.pane_id));
+    until(&line, || world.said(&record.pane_id).contains(&line)).await;
 }
 
 /// The title of the notice a failed loop shows.
@@ -105,7 +106,7 @@ host_test!(a_loop_whose_check_passes_ends_passed_and_is_never_taken_up_again, |w
     let id = started(&world, &workspace, 3).await;
     let record = ended(&world, &id).await;
     assert_eq!((record.state, record.stop_reason, record.iterations.len()), (LoopState::Passed, Some(LoopStop::Passed), 1));
-    noted(&world, &record, "loop.host.note.passed", &[]);
+    noted(&world, &record, "loop.host.note.passed", &[]).await;
     ends_the_same_everywhere(&world, &workspace, &record).await;
     // Nor from the desktop.
     let refused = world.page.call("loopResume", json!({ "id": id })).await;
@@ -125,7 +126,7 @@ host_test!(a_loop_whose_check_keeps_failing_the_same_way_gives_up, |world| {
     let id = started(&world, &workspace, 5).await;
     let record = ended(&world, &id).await;
     assert_eq!((record.state, record.stop_reason, record.iterations.len()), (LoopState::Failed, Some(LoopStop::SameFailure), 2));
-    noted(&world, &record, "loop.host.note.ended", &[("reason", &world.host.locale.get("loop.host.stop.sameFailure"))]);
+    noted(&world, &record, "loop.host.note.ended", &[("reason", &world.host.locale.get("loop.host.stop.sameFailure"))]).await;
     until("the notice", || world.notified(&notice(&world, &record))).await;
     ends_the_same_everywhere(&world, &workspace, &record).await;
     assert!(world.page.call("loopResume", json!({ "id": id })).await.is_err());
@@ -137,7 +138,7 @@ host_test!(a_loop_that_used_its_rounds_ends_at_the_limit, |world| {
     let id = started(&world, &workspace, 1).await;
     let record = ended(&world, &id).await;
     assert_eq!((record.state, record.stop_reason, record.iterations.len()), (LoopState::Failed, Some(LoopStop::MaxIterations), 1));
-    noted(&world, &record, "loop.host.note.ended", &[("reason", &world.host.locale.get("loop.host.stop.maxIterations"))]);
+    noted(&world, &record, "loop.host.note.ended", &[("reason", &world.host.locale.get("loop.host.stop.maxIterations"))]).await;
     until("the notice", || world.notified(&notice(&world, &record))).await;
     ends_the_same_everywhere(&world, &workspace, &record).await;
 });
@@ -156,7 +157,7 @@ host_test!(a_loop_the_person_stops_ends_and_runs_no_check, |world| {
     let record = ended(&world, &id).await;
     assert_eq!((record.state, record.stop_reason), (LoopState::Stopped, Some(LoopStop::Person)));
     assert!(record.criteria.iter().all(|c| c.status != loops::CriterionStatus::Passed), "never checked: {:?}", record.criteria);
-    noted(&world, &record, "loop.host.note.ended", &[("reason", &world.host.locale.get("loop.host.stop.person"))]);
+    noted(&world, &record, "loop.host.note.ended", &[("reason", &world.host.locale.get("loop.host.stop.person"))]).await;
     ends_the_same_everywhere(&world, &workspace, &record).await;
     assert!(!world.notified(&notice(&world, &record)), "the person knows");
     world.host.runs().unwrap().service.stop(&pane).await.expect("the turn stopped");
