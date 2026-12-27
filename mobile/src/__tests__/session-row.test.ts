@@ -208,8 +208,8 @@ describe('rowNote', () => {
 });
 
 describe('waitLabel', () => {
-  it('names questions first, then permission requests, and nothing otherwise', () => {
-    expect(waitLabel(session({ pendingQuestions: 1, pendingPermissions: 2 }))).toBe('질문 1');
+  it('names both kinds when a pane holds questions and permissions', () => {
+    expect(waitLabel(session({ pendingQuestions: 1, pendingPermissions: 2 }))).toBe('질문 1 · 권한 2');
     expect(waitLabel(session({ pendingPermissions: 2 }))).toBe('권한 2');
     expect(waitLabel(session({ status: 'running' }))).toBeUndefined();
   });

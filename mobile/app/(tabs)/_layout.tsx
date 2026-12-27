@@ -8,16 +8,13 @@ import { BotsPoller } from '@/components/bots-poller';
 import { HostPoller } from '@/components/host-poller';
 import { Icon } from '@/components/icons';
 import { LoopsPoller } from '@/components/loops-poller';
-import { waitingCount } from '@/lib/bots';
-import { actionCount, buildAttentionList } from '@/lib/dashboard';
+import { useMyWork } from '@/hooks/use-my-work';
 import { t } from '@/lib/i18n';
 import { waitingLoopCount } from '@/lib/loops';
 import { needsOnboarding } from '@/lib/onboarding';
 import { retryUnreachableHosts, unreachableHostIds } from '@/lib/offline-retry';
 import { tabSettings } from '@/lib/tab-settings';
-import { useBotsStore } from '@/store/bots';
 import { useHostsStore } from '@/store/hosts';
-import { useLiveStore } from '@/store/live';
 import { useLoopsStore } from '@/store/loops';
 import { usePalette } from '@/theme';
 
@@ -33,15 +30,10 @@ export default function TabsLayout() {
   const palette = usePalette();
   const hosts = useHostsStore((store) => store.hosts);
   const loaded = useHostsStore((store) => store.loaded);
-  const states = useLiveStore((store) => store.states);
-  const badge = useMemo(() => actionCount(buildAttentionList(hosts, states)), [hosts, states]);
+  const { botsBadge, summary } = useMyWork();
+  const badge = summary.requests;
   // MC-107: the 봇 tab counts waiting approvals and bots; MC-255: the 루프 tab counts paused loops, on every paired computer.
-  const bots = useBotsStore((store) => store.hosts);
   const loops = useLoopsStore((store) => store.hosts);
-  const botsBadge = useMemo(
-    () => hosts.reduce((total, host) => total + waitingCount(bots[host.id]?.data), 0),
-    [bots, hosts],
-  );
   const loopsBadge = useMemo(
     () => hosts.reduce((total, host) => total + waitingLoopCount(loops[host.id]?.data), 0),
     [hosts, loops],

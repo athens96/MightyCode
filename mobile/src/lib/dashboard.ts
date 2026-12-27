@@ -1,3 +1,4 @@
+import { summarizeWork } from '@/api/my-work';
 import {
   isAgentIOPane,
   type MobileSessionDetail,
@@ -109,6 +110,7 @@ export function buildAttentionList(
   states: Readonly<Record<string, MobileState | undefined>>,
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
+  const seen = new Set<string>();
   for (const host of hosts) {
     const state = states[host.id];
     if (!state) continue;
@@ -116,9 +118,11 @@ export function buildAttentionList(
     for (const session of state.sessions) {
       if (!isUserPane(session)) continue;
       const reason = attentionReason(session);
-      if (!reason) continue;
+      const key = `${host.id}\u0000${session.id}`;
+      if (!reason || seen.has(key)) continue;
+      seen.add(key);
       items.push({
-        key: `${host.id}\u0000${session.id}`,
+        key,
         hostId: host.id,
         hostName,
         session,
@@ -134,13 +138,14 @@ export function buildAttentionList(
   );
 }
 
-/** The tab badge: requests the user has to answer, not outcomes to look at. */
-export function actionCount(items: readonly AttentionItem[]): number {
-  return items.reduce(
-    (total, item) =>
-      item.reason === 'question' || item.reason === 'permission' ? total + item.count : total,
-    0,
-  );
+/** Count each host's pane once, independent of read marks, outcomes and bot approvals. */
+export function summarizeActions(items: readonly AttentionItem[]) {
+  return summarizeWork(items.map(({ hostId, session }) => ({
+    hostId,
+    id: session.id,
+    pendingQuestions: session.pendingQuestions,
+    pendingPermissions: session.pendingPermissions,
+  })));
 }
 
 // ------------------------------------------------------------------ a card's numbers

@@ -1,6 +1,10 @@
-import { useMemo } from 'react';
+import { useState } from 'react';
 import { Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { workText } from '@/api/my-work';
+import { ApprovalCard } from '@/components/bots';
+import { Icon } from '@/components/icons';
+import { MyWork } from '@/components/my-work';
 import { openSession } from '@/components/host-workspaces';
 import { ROW_GAP, ROW_GLYPH, ROW_PADDING, ROW_TEXT_INSET, ageText } from '@/components/session-card';
 import { StatusGlyph } from '@/components/status-glyph';
@@ -8,9 +12,9 @@ import { StoredNote } from '@/components/stored-note';
 import { EmptyState, ScreenTitle } from '@/components/ui';
 import { WebApprovalRow } from '@/components/web-approval';
 import { useNow } from '@/hooks/use-now';
-import { useOldestStoredAt, useShownStates } from '@/hooks/use-stored';
+import { useMyWork, type BotRequest } from '@/hooks/use-my-work';
+import { useOldestStoredAt } from '@/hooks/use-stored';
 import {
-  buildAttentionList,
   displayStatus,
   sessionTone,
   type AttentionItem,
@@ -19,6 +23,7 @@ import {
 import { t } from '@/lib/i18n';
 import { waitLabel } from '@/lib/session-row';
 import { useHostsStore } from '@/store/hosts';
+import { useWebApprovalsStore } from '@/store/web-approvals';
 import { layout, spacing, toneColors, useStyles, usePalette, type Palette } from '@/theme';
 
 const REASON_KEYS: Record<AttentionReason, string> = {
@@ -30,8 +35,8 @@ const REASON_KEYS: Record<AttentionReason, string> = {
 
 /**
  * One pane in a section's list, drawn as the session rows are (concept A): the status
- * glyph, the title, why it is here in its status ink, the host and age, and the amber
- * `질문 1` while it waits on the user. The section's rows read as one rounded list.
+ * glyph, the title, both pending counts or the result, then the host and age.
+ * The section's rows read as one rounded list.
  */
 function AlertRow({ item, first, last }: { item: AttentionItem; first: boolean; last: boolean }) {
   const palette = usePalette();
@@ -41,10 +46,12 @@ function AlertRow({ item, first, last }: { item: AttentionItem; first: boolean; 
   const now = useNow(60_000);
   const age = ageText(item.session.updatedAt, now);
   const ask = waitLabel(item.session);
+  const reason = ask ?? t(REASON_KEYS[item.reason]);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={t('phone.alerts.rowLabel', { title, reason: t(REASON_KEYS[item.reason]), host: item.hostName })}
+      accessibilityLabel={t('phone.alerts.rowLabel', { title, reason, host: item.hostName })}
+      accessibilityHint={ask ? t(REASON_KEYS[item.reason]) : undefined}
       onPress={() => openSession(item.hostId, item.session)}
       style={({ pressed }) => [
         styles.row,
@@ -61,43 +68,58 @@ function AlertRow({ item, first, last }: { item: AttentionItem; first: boolean; 
         <Text numberOfLines={1} style={styles.rowTitle}>
           {title}
         </Text>
-        <Text numberOfLines={1} style={[styles.reason, { color: colors.ink }]}>
-          {t(REASON_KEYS[item.reason])}
+        <Text style={[styles.reason, { color: colors.ink }]}>
+          {reason}
         </Text>
         <Text numberOfLines={1} style={styles.meta}>
           {age ? `${item.hostName} · ${age}` : item.hostName}
         </Text>
       </View>
-      {ask ? <Text style={styles.ask}>{ask}</Text> : null}
+      <Icon name="chevronRight" color={palette.textFaint} size={16} />
     </Pressable>
   );
 }
 
-/**
- * "알림": panes waiting on the user (questions, permission requests) and panes with an
- * outcome to look at (errors, finished runs), across every paired host. Built only from
- * the pane lists the phone already holds; tapping a row opens the pane. A list kept from an
- * earlier run (MC-545) brings its outcomes, never a request: those it does not keep.
- */
+/** Opening the row only reveals this approval. Another one never inherits its buttons. */
+function BotRow({ request }: { request: BotRequest }) {
+  const styles = useStyles(makeStyles);
+  const [open, setOpen] = useState(false);
+  const { hostId, hostName, approval } = request;
+  return (
+    <View style={styles.bot}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((value) => !value)}
+        style={({ pressed }) => [styles.row, styles.first, styles.last, pressed && styles.pressed]}
+      >
+        <View style={styles.body}>
+          <Text style={styles.rowTitle}>{approval.title || approval.subject}</Text>
+          <Text style={styles.meta}>{hostName} · {approval.rule}</Text>
+        </View>
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} color={styles.meta.color} size={16} />
+      </Pressable>
+      {open && <ApprovalCard hostId={hostId} hostName={hostName} approval={approval} />}
+    </View>
+  );
+}
+
 export default function AlertsTab() {
   const styles = useStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const hosts = useHostsStore((store) => store.hosts);
-  const states = useShownStates();
+  const hasBrowser = useWebApprovalsStore((store) => hosts.some(({ id }) => !!store.waiting[id]));
+  const work = useMyWork();
   const storedAt = useOldestStoredAt();
-  const items = useMemo(() => buildAttentionList(hosts, states), [hosts, states]);
-
-  const sections = useMemo(() => {
-    const action = items.filter((item) => item.reason === 'question' || item.reason === 'permission');
-    const outcome = items.filter((item) => item.reason === 'error' || item.reason === 'finished');
-    return [
-      { key: 'action', title: t('phone.alerts.section.action'), data: action },
-      { key: 'outcome', title: t('phone.alerts.section.outcome'), data: outcome },
-    ].filter((section) => section.data.length > 0);
-  }, [items]);
+  const word = workText(t);
+  const sections = [
+    { key: 'action', title: t('phone.alerts.section.action'), data: work.action },
+    { key: 'bots', title: word.bots(work.approvals.length), data: work.approvals },
+    { key: 'outcome', title: t('phone.alerts.section.outcome'), data: work.outcome },
+  ].filter((section) => section.data.length > 0);
 
   return (
-    <SectionList
+    <SectionList<AttentionItem | BotRequest>
       style={styles.screen}
       contentContainerStyle={[
         styles.content,
@@ -105,12 +127,14 @@ export default function AlertsTab() {
       ]}
       sections={sections}
       keyExtractor={(item) => item.key}
-      renderItem={({ item, index, section }) => (
+      renderItem={({ item, index, section }) => 'approval' in item ? (
+        <BotRow key={item.key} request={item} />
+      ) : (
         <AlertRow item={item} first={index === 0} last={index === section.data.length - 1} />
       )}
       renderSectionHeader={({ section }) => (
-        <Text accessibilityRole="header" style={styles.sectionTitle}>
-          {section.title}
+        <Text accessibilityRole="header" accessibilityHint={section.key === 'outcome' ? section.title : undefined} style={styles.sectionTitle}>
+          {section.key === 'outcome' ? word.results(section.data.length) : section.title}
         </Text>
       )}
       stickySectionHeadersEnabled={false}
@@ -118,13 +142,14 @@ export default function AlertsTab() {
         <>
           <ScreenTitle title={t('phone.tabs.alerts')} style={styles.title} />
           <StoredNote at={storedAt} />
+          {hosts.length > 0 && <MyWork work={work} />}
           {/* A new browser's card closed without an answer is still here while it waits (MC-393). */}
           {hosts.map((host) => (
             <WebApprovalRow key={host.id} hostId={host.id} />
           ))}
         </>
       }
-      ListEmptyComponent={
+      ListEmptyComponent={work.checking.length > 0 || hasBrowser ? null :
         <EmptyState
           title={t('phone.alerts.empty.title')}
           description={t('phone.alerts.empty.description')}
@@ -173,5 +198,5 @@ const makeStyles = (palette: Palette) =>
     rowTitle: { color: palette.text, fontSize: 15, fontWeight: '600', lineHeight: 20 },
     reason: { fontSize: 12.5, fontWeight: '600', lineHeight: 17 },
     meta: { color: palette.textMuted, fontSize: 12.5, lineHeight: 17 },
-    ask: { color: palette.warning, fontSize: 12.5, fontWeight: '700', lineHeight: 20 },
+    bot: { gap: spacing.sm, marginBottom: spacing.sm },
   });

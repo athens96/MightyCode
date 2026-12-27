@@ -118,7 +118,10 @@ Windows 电脑也一样，只是需要一条 Windows 防火墙规则，以免连
 - **一次性请求**:机器人在对话中提议只检查一次的请求(例如某个公告板出现新帖时通知一次)时,该机器人的页面和对话上方会出现与桌面相同的 {{ui:botOnce.title}} 卡片。查看在哪里检查、检查什么、检查到何时,按 {{ui:botOnce.start}} 才会开始;按 {{ui:botOnce.cancel}} 则什么都不登记。打开 {{ui:botOnce.ask.yes}} 即可确认提议的截止时间。地址或要找的词等剩下的问题和想改的地方写在对话里,机器人会修改卡片后重新显示({{ui:botOnce.fix}} 会填好对话输入框)。已开始的请求显示在机器人页面的 {{ui:botOnce.wait.title}} 中,附带状态、截止时间以及上次和下次检查时间,{{ui:botOnce.wait.cancel}} 只停止这一个请求。因超出每日预算而未能开始的运行带有 {{ui:phone.bots.usage}} 按钮,可打开今天的使用记录。
 
 ## 批准与提问 {#approvals}
-智能体请求批准或提问时，{{ui:phone.tabs.alerts}}标签页上会显示数量。
+在{{ui:phone.tabs.dashboard}}中点按**{{ui:myWork.title}}**即可打开{{ui:phone.tabs.alerts}}。同一个窗口有两个问题和一个权限请求时，会显示一个窗口、三个待回复请求。标签页上的数字也是 3。机器人运行审批和待查看结果会单独列出。
+
+确认电脑名称和窗口标题，点按相应的行可打开原对话。已读的问题会保留到回复为止。在其他设备上回复后，只有对应的请求会消失。如果同一窗口还有其他问题，请点按{{ui:graph.block.nextRequest}}查看。电脑断开连接时会显示{{ui:myWork.checking}}，在收到最新列表之前，该电脑的请求不计入总数。
+
 - 权限请求：轻点{{ui:permission.allow}}或{{ui:permission.deny}}。
 - Antigravity 权限卡片：每项被拒绝的操作都会显示类型以及命令、地址或路径。可选择{{ui:permission.allowOnce}}、{{ui:antigravity.permission.allowAlways}}或{{ui:antigravity.permission.deny}}；允许后会在同一个对话中继续（[Antigravity 的权限卡片](approvals.md#antigravity-permission)）。如果卡片中只有没有规则可以允许的操作，则只有{{ui:antigravity.permission.deny}}，并提示你更改权限模式。如果命令会串联、使用管道、重定向或可能删除数据，则不显示{{ui:antigravity.permission.allowAlways}}。如果主机无法接受你的答复，卡片会保留并显示原因。不认识这种卡片的旧版手机应用会把它显示为普通的权限请求。
 - 提问：选择答案后，轻点{{ui:phone.questionnaire.submit}}。

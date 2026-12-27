@@ -4,7 +4,6 @@ import type {
   MobileState,
 } from '@/api/types';
 import {
-  actionCount,
   attentionReason,
   buildAttentionList,
   contextPercentOf,
@@ -14,6 +13,7 @@ import {
   freshGlance,
   liveElapsed,
   relativeAge,
+  summarizeActions,
   sumStats,
   sessionTone,
 } from '@/lib/dashboard';
@@ -80,7 +80,8 @@ describe('countStats', () => {
     ]);
     expect(countStats(list).waiting).toBe(3);
     expect(countAttention(list)).toBe(4);
-    expect(countStats(list).waiting).toBe(actionCount(buildAttentionList([{ id: 'h', name: 'h' }], { h: list })));
+    const items = buildAttentionList([{ id: 'h', name: 'h' }], { h: list });
+    expect(countStats(list).waiting).toBe(summarizeActions(items).requests);
   });
 
   it("leaves an agent's own terminal out of running and done", () => {
@@ -173,7 +174,7 @@ describe('buildAttentionList', () => {
         session({ id: 'd', status: 'completed' }),
       ]),
     });
-    expect(actionCount(items)).toBe(3);
+    expect(summarizeActions(items)).toMatchObject({ windows: 2, requests: 3, questions: 2, permissions: 1 });
   });
 
   it('counts every request on a pane that holds both kinds', () => {

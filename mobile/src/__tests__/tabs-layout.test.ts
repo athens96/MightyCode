@@ -1,7 +1,7 @@
 // MC-255: the bottom bar gives 루프 the emphasised tab and hides 봇 (a beta) until 설정 turns it on.
 import React from 'react';
 import renderer, { act, type ReactTestRenderer } from 'react-test-renderer';
-import type { MobileLoop } from '@/api/types';
+import type { MobileLoop, MobileSessionSummary } from '@/api/types';
 import { resetLanguage, t } from '@/lib/i18n';
 
 type ScreenProps = { name: string; options: Record<string, unknown> };
@@ -51,6 +51,10 @@ jest.mock('@/store/hosts', () => {
   return { useHostsStore, onHostRemoved: () => () => undefined };
 });
 
+import { parseBots } from '@/lib/bots';
+import { useBotsStore } from '@/store/bots';
+import { useLiveStore } from '@/store/live';
+import { useDashboardStore } from '@/store/dashboard';
 import { useLoopsStore } from '@/store/loops';
 import { tabSettings } from '@/lib/tab-settings';
 import TabsLayout from '../../app/(tabs)/_layout';
@@ -75,6 +79,9 @@ function render(): ReactTestRenderer {
 beforeEach(() => {
   resetLanguage('ko');
   useLoopsStore.setState({ hosts: {} });
+  useLiveStore.setState({ states: {} });
+  useBotsStore.setState({ hosts: {} });
+  useDashboardStore.setState({ polls: {} });
 });
 
 describe('the bottom tab bar (MC-255)', () => {
@@ -115,6 +122,37 @@ describe('the bottom tab bar (MC-255)', () => {
     expect(screens().loops?.tabBarBadge).toBe(1);
     expect(screens().loops?.tabBarAccessibilityLabel).toBe(t('phone.tabs.loopsLabel', { count: 1 }));
     expect(screens().bots?.tabBarBadge).toBeUndefined();
+    act(() => tree.unmount());
+  });
+
+  it('badges only live requests and keeps them when a notification dot clears', () => {
+    const pane: MobileSessionSummary = {
+      id: 'pane', workspaceId: 'w', title: 'Login', kind: 'claude', provider: 'claude', model: 'opus', status: 'running',
+      revision: 1, terminal: false, pendingPermissions: 1, pendingQuestions: 2, queued: 0, updatedAt: '2026-12-25T01:59:00Z',
+    };
+    const page = (revision: number, session: MobileSessionSummary) => {
+      useLiveStore.setState({ states: { h1: { protocol: 1, hostName: 'Mac', revision, workspaces: [], sessions: [session] } } });
+    };
+    page(1, { ...pane, attention: { kind: 'question', text: 'Ready?', at: pane.updatedAt } });
+    const tree = render();
+    expect(screens().alerts?.tabBarBadge).toBeUndefined();
+    const online = { current: true, loading: false, needsRepair: false };
+    act(() => useDashboardStore.getState().setPoll('h1', online));
+    expect(screens().alerts?.tabBarBadge).toBe(3);
+    act(() => page(2, pane));
+    expect(screens().alerts?.tabBarBadge).toBe(3);
+    act(() => page(3, { ...pane, pendingQuestions: 1 }));
+    expect(screens().alerts?.tabBarBadge).toBe(2);
+    const approval = { id: 'a', rule: 'On issue', type: 'github', subject: 'Check it', what: 'run', at: '2026-12-25T02:59:00Z' };
+    act(() => useBotsStore.getState().apply('h1', parseBots({ approvals: [approval, approval] }), undefined));
+    expect(screens().bots?.tabBarBadge).toBe(1);
+    expect(screens().alerts?.tabBarBadge).toBe(2);
+    act(() => page(4, { ...pane, attention: { kind: 'approval', text: 'Seen', at: pane.updatedAt }, pendingPermissions: 0, pendingQuestions: 0 }));
+    expect(screens().alerts?.tabBarBadge).toBeUndefined();
+    act(() => page(5, pane));
+    act(() => useDashboardStore.getState().setPoll('h1', { ...online, current: false }));
+    expect(screens().bots?.tabBarBadge).toBeUndefined();
+    expect(screens().alerts?.tabBarBadge).toBeUndefined();
     act(() => tree.unmount());
   });
 

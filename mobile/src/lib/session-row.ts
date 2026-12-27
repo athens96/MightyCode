@@ -12,11 +12,12 @@ import { kindLabel, providerIsBeta, providerLabel } from '@/theme';
  * from the views that draw them.
  */
 
-/** What the pane waits on, as the amber word at a row's right: `질문 1`, else `권한 1`. */
+/** Both kinds of request can coexist in a single pane. */
 export function waitLabel(session: MobileSessionSummary): string | undefined {
-  if (session.pendingQuestions > 0) return t('phone.card.questions', { count: session.pendingQuestions });
-  if (session.pendingPermissions > 0) return t('phone.card.permissions', { count: session.pendingPermissions });
-  return undefined;
+  const parts: string[] = [];
+  if (session.pendingQuestions > 0) parts.push(t('phone.card.questions', { count: session.pendingQuestions }));
+  if (session.pendingPermissions > 0) parts.push(t('phone.card.permissions', { count: session.pendingPermissions }));
+  return parts.join(' · ') || undefined;
 }
 
 /** Background work is still busy. Keep the running glyph and leave the question badge for the person. */

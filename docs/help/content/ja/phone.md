@@ -118,7 +118,10 @@ Android の共有メニューからリンク、テキスト、写真、PDF を M
 - **一度だけの依頼**: ボットが会話で一度だけ確認する依頼（たとえば掲示板に新しい投稿が出たら一度知らせる）を提案すると、そのボットの画面と会話の上にデスクトップと同じ {{ui:botOnce.title}} カードが出ます。どこで何をいつまで確認するかを見て {{ui:botOnce.start}} を押すと始まり、{{ui:botOnce.cancel}} を押すと何も登録しません。提案された期限は {{ui:botOnce.ask.yes}} をオンにして確認します。アドレスや探す言葉など残りの質問や直したい点は会話に書くと、ボットがカードを直してもう一度表示します（{{ui:botOnce.fix}} は会話の入力欄を埋めます）。始めた依頼はボットの画面の {{ui:botOnce.wait.title}} に状態、期限、前回と次回の確認とともに表示され、{{ui:botOnce.wait.cancel}} でその依頼だけを止められます。1日の予算を超えて始められなかった実行には {{ui:phone.bots.usage}} ボタンがあり、今日の利用状況を開きます。
 
 ## 許可と質問 {#approvals}
-エージェントが許可を求めたり質問したりすると、{{ui:phone.tabs.alerts}}タブに件数が表示されます。
+{{ui:phone.tabs.dashboard}}の**{{ui:myWork.title}}**をタップすると、{{ui:phone.tabs.alerts}}が開きます。同じウインドウに質問が2件と権限のリクエストが1件あれば、ウインドウは1件、回答待ちは3件です。タブのバッジにも3と表示されます。ボットの実行承認と確認する結果は別に表示されます。
+
+パソコン名とウインドウのタイトルを確かめて行をタップすると、元の会話が開きます。質問は読んでも回答するまで残ります。別の端末で回答すると、そのリクエストだけが消えます。同じウインドウに他の質問が残っている場合は、{{ui:graph.block.nextRequest}}をタップして確認できます。接続が切れたパソコンには{{ui:myWork.checking}}と表示され、新しい一覧が届くまでそのパソコンのリクエストは件数に含まれません。
+
 - 権限のリクエスト: {{ui:permission.allow}}または{{ui:permission.deny}}をタップします。
 - Antigravityの権限カード: 拒否された操作ごとに種類とコマンド・アドレス・パスが表示されます。{{ui:permission.allowOnce}}、{{ui:antigravity.permission.allowAlways}}、{{ui:antigravity.permission.deny}}から選びます。許可すると同じ会話が続きます([Antigravityの権限カード](approvals.md#antigravity-permission))。ルールで許可できない操作だけのカードでは{{ui:antigravity.permission.deny}}だけが表示され、権限モードを変えるよう案内が出ます。コマンドをつなぐ、パイプやリダイレクトを使う、またはデータを消す可能性があるコマンドがあると、{{ui:antigravity.permission.allowAlways}}は表示されません。ホストが答えを受け付けられないときは、理由とともにカードが残ります。このカードを知らない古いスマートフォンアプリでは、通常の権限リクエストとして表示されます。
 - 質問: 答えを選んで{{ui:phone.questionnaire.submit}}をタップします。

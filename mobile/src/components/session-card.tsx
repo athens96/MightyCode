@@ -4,7 +4,6 @@ import { ProviderMark } from '@/components/provider-mark';
 import { BetaBadge } from '@/components/ui';
 import { StatusGlyph } from '@/components/status-glyph';
 import {
-  attentionOf,
   displayStatus,
   freshGlance,
   relativeAge,
@@ -90,19 +89,18 @@ export function SessionRow({
   const settled = tone === 'done' || tone === 'stop' || tone === 'idle';
   const title = session.title || t('phone.card.untitled');
   const age = running ? undefined : ageText(session.updatedAt, now);
-  const attention = attentionOf(session);
   const ask = waitLabel(session);
   const { lead, beta, rest } = rowMeta(session, numbers, age, useRunsAntigravity(hostId));
   const mark = rowMark(session);
   const note = rowNote(session);
-  const child = note?.kind === 'background' ? undefined : childStateLabel(session);
+  const child = ask || note?.kind === 'background' ? undefined : childStateLabel(session);
   const word = note?.kind === 'background'
     ? note.text
-    : child?.text ?? (attention > 0 ? t('phone.card.attention', { count: attention }) : statusWord(status));
+    : child?.text ?? statusWord(status);
   const worktree = session.worktree;
   const marked = attentionOfPane(session);
   const markLine = attentionLine(session);
-  const spokenWord = note?.kind === 'reason' ? `${word}, ${note.text}` : word;
+  const spokenWord = ask ?? (note?.kind === 'reason' ? `${word}, ${note.text}` : word);
   const spokenStatus = markLine ? `${spokenWord}, ${markLine}` : spokenWord;
 
   return (
@@ -204,5 +202,5 @@ const makeStyles = (palette: Palette) =>
     metaRest: { flexShrink: 1 },
     note: { ...monoText, color: palette.textMuted, fontSize: 11.3, lineHeight: 16, marginTop: spacing.sm },
     reason: { color: palette.danger },
-    ask: { color: palette.warning, fontSize: 12.5, fontWeight: '700', lineHeight: 20 },
+    ask: { color: palette.warning, maxWidth: '45%', textAlign: 'right', fontSize: 12.5, fontWeight: '700', lineHeight: 20 },
   });

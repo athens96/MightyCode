@@ -1,7 +1,8 @@
 import { createElement, type ComponentType, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
-import type { MobileBots, MobileLoops, MobileSessionDetail, MobileSessionSummary, MobileState } from '@/api/types';
+import { router } from 'expo-router';
+import type { MobileBots, MobileLoops, MobilePermission, MobileSessionDetail, MobileSessionSummary, MobileState } from '@/api/types';
 import { parseBots } from '@/lib/bots';
 import { resetLanguage, t } from '@/lib/i18n';
 import { parseLoops } from '@/lib/loops';
@@ -11,6 +12,7 @@ import { parseLoops } from '@/lib/loops';
  * in the moment between a tunnel opening and its first answers: only that the data is the stored one keeps a command from going.
  */
 
+let mockCurrent = false;
 let mockParams: Record<string, string> = {};
 /** Every call a screen made on the client, by name. */
 let mockCalls: string[] = [];
@@ -55,16 +57,20 @@ jest.mock('@/hooks/use-capabilities', () => ({
   useRunsAntigravity: () => true,
 }));
 jest.mock('@/hooks/use-long-poll', () => ({
-  useLongPoll: () => ({ loading: true, error: undefined, needsRepair: false, refresh: jest.fn() }),
+  useLongPoll: () => ({ current: mockCurrent, loading: !mockCurrent, error: undefined, needsRepair: false, refresh: jest.fn() }),
 }));
 jest.mock('@/lib/push/runtime', () => ({ pushViewing: { enter: jest.fn(), leave: jest.fn() } }));
 jest.mock('@/components/icons', () => ({ Icon: () => null }));
 jest.mock('@/store/live', () => ({ ...jest.requireActual('@/store/live'), useHostClient: () => mockClient }));
 
 import { ApprovalCard, PauseAllCard } from '@/components/bots';
+import { Button } from '@/components/ui';
+import { QuestionnaireCard } from '@/components/questionnaire-card';
 import { NewSessionSheet } from '@/components/new-session-sheet';
 import { SessionRow } from '@/components/session-card';
+import { TerminalPromptCard } from '@/components/terminal-prompt-card';
 import { useBotsStore } from '@/store/bots';
+import { useDashboardStore } from '@/store/dashboard';
 import { useHostsStore } from '@/store/hosts';
 import { useLiveStore } from '@/store/live';
 import { useLoopsStore } from '@/store/loops';
@@ -134,12 +140,13 @@ const READS = ['onNotify', 'onStateChange', 'commands', 'savedPrompts', 'session
 const commandsSent = (): string[] => mockCalls.filter((name) => !READS.includes(name));
 
 /** Presses everything on the screen, whether it is drawn as off or not. */
-function pressEverything(root: ReactTestInstance): void {
+async function pressEverything(root: ReactTestInstance): Promise<void> {
   // Taken before the first press: one press can take the others' controls off the screen.
   const presses = root
     .findAll((item) => typeof item.props.onPress === 'function' && typeof item.type !== 'string')
     .map((node) => node.props.onPress as () => void);
-  for (const press of presses) act(() => press());
+  // Let clipboard and workspace mute updates settle without waiting on an open host request.
+  for (const press of presses) await act(async () => { press(); });
 }
 
 beforeAll(() => resetLanguage('en'));
@@ -147,12 +154,15 @@ afterAll(() => resetLanguage());
 beforeEach(() => {
   jest.useFakeTimers({ now: NOW });
   mockCalls = [];
+  mockCurrent = false;
+  jest.mocked(router.push).mockClear();
+  useDashboardStore.setState({ polls: {} });
   mockParams = { hostId: HOST, sessionId: PANE, botId: 'b1', loopId: 'l1' };
   const paired = {
     id: HOST, name: 'Mac', serverId: 's', relayUrl: 'wss://relay.test', hostPublicKeyB64: 'k', hostId: 'h', appVersion: '0.8.12',
     pairedAt: '2026-12-01T00:00:00Z',
   };
-  useHostsStore.setState({ hosts: [paired], keys: {}, tokens: { [HOST]: 'token' }, loaded: true });
+  useHostsStore.setState({ hosts: [paired], keys: {}, tokens: { [HOST]: 'token' }, loaded: true, status: {} });
   useLiveStore.setState({ states: {}, details: {}, detailReceivedAt: {}, capabilities: {}, hostIdentity: {}, commands: {} });
   useBotsStore.setState({ hosts: {} });
   useLoopsStore.setState({ hosts: {} });
@@ -160,8 +170,8 @@ beforeEach(() => {
   useStoredStore.setState({ info: {}, state: kept(state), bots: kept(bots), loops: kept(loops), details: {} });
   useStoredStore.getState().putDetail(HOST, PANE, { data: detail, receivedAt: RECEIVED });
 });
-afterEach(() => {
-  act(() => renderer?.unmount());
+afterEach(async () => {
+  await act(async () => renderer?.unmount());
   renderer = undefined;
   jest.useRealTimers();
 });
@@ -175,12 +185,12 @@ describe('screens with stored data (MC-545)', () => {
     ['a bot', BotScreen as ComponentType<never>, 'kong'],
     ['a loop', LoopScreen, 'Make it green'],
     ['a conversation', SessionScreen, 'then the tests'],
-  ])('shows %s with one note of when it was received, and sends no command from it', (_, Screen, content) => {
+  ])('shows %s with one note of when it was received, and sends no command from it', async (_, Screen, content) => {
     const root = show(Screen);
     expect(texts(root)).toContain(content);
     expect(notes(root)).toBe(1);
     expect(texts(root)).toContain('Stored data');
-    pressEverything(root);
+    await pressEverything(root);
     expect(commandsSent()).toEqual([]);
   });
 
@@ -259,25 +269,169 @@ describe('screens with stored data (MC-545)', () => {
     }
   });
 
-  it('has the bot buttons off while the bots are stored', () => {
+  it('has the bot buttons off while the bots are stored', async () => {
     const approval = { id: 'a1', botId: 'b1', handle: 'kong', text: 'Run it?' } as never;
     for (const [Card, props] of [
       [PauseAllCard, { hostId: HOST, hostName: 'Mac', paused: true }],
       [ApprovalCard, { hostId: HOST, hostName: 'Mac', approval }],
     ] as [ComponentType<never>, Record<string, unknown>][]) {
       const root = show(Card, props);
-      pressEverything(root);
-      pressEverything(root);
+      await pressEverything(root);
+      await pressEverything(root);
       expect(commandsSent()).toEqual([]);
       act(() => {
         useBotsStore.getState().apply(HOST, bots, 1);
       });
-      pressEverything(root);
-      pressEverything(root);
+      await pressEverything(root);
+      await pressEverything(root);
       expect(commandsSent().length).toBeGreaterThan(0);
       act(() => renderer!.unmount());
       mockCalls = [];
       useBotsStore.setState({ hosts: {} });
     }
+  });
+});
+
+describe('my tasks across paired computers (MC-559)', () => {
+  const waiting = { ...session, pendingQuestions: 2, pendingPermissions: 1 };
+  const complete = { ...session, status: 'completed' as const, id: 'done', title: 'Finished' };
+  const page = { ...state, sessions: [waiting, complete] };
+  const online = { current: true, loading: false, needsRepair: false };
+  const question = (id: string): MobilePermission => ({
+    id, runId: 'run', title: id, toolName: 'AskUserQuestion', summary: '', fields: [], canAllow: false,
+    questionnaire: {
+      questions: [{ header: id, question: id, multiSelect: false, options: [{ label: 'Yes', description: '' }] }],
+    },
+  });
+  const summary = (windows: number, requests: number) => t('myWork.summary', { windows, requests });
+  const breakdown = (count: number) => t('myWork.questions', { count }) + ' · ' + t('myWork.permissions', { count: 1 });
+
+  it('opens alerts with both counts, then drops stale requests from the dashboard when the link fails', () => {
+    useLiveStore.setState({ states: { [HOST]: page } });
+    useDashboardStore.getState().setPoll(HOST, online);
+    const root = show(DashboardTab);
+    expect(texts(root)).toContain(summary(1, 3));
+    expect(texts(root)).toContain(breakdown(2));
+    expect(texts(root)).toContain(t('myWork.results', { count: 1 }));
+    const shortcut = root.findAll((node) => node.props.accessibilityHint === t('phone.tabs.alerts') && node.props.onPress)[0]!;
+    act(() => shortcut.props.onPress());
+    expect(router.push).toHaveBeenCalledWith('/alerts');
+    act(() => useDashboardStore.getState().setPoll(HOST, { ...online, error: 'No tunnel', current: false }));
+    expect(texts(root)).toContain(t('myWork.checking'));
+    expect(texts(root)).not.toContain(summary(1, 3));
+    expect(texts(root)).not.toContain(t('phone.card.questions', { count: 2 }));
+    expect(commandsSent()).toEqual([]);
+  });
+
+  it('keeps same-ID panes on two computers distinct, independent of read marks and bot approvals', () => {
+    const host = useHostsStore.getState().hosts[0]!;
+    useHostsStore.setState({ hosts: [host, { ...host, id: 'pc', name: 'PC' }] });
+    useLiveStore.setState({ states: {
+      [HOST]: { ...page, sessions: [waiting, waiting, complete] },
+      pc: { ...page, hostName: 'PC', sessions: [{ ...session, pendingPermissions: 1 }] },
+    } });
+    useDashboardStore.setState({ polls: { [HOST]: online, pc: online } });
+    const approval = { id: 'a', rule: 'On issue', type: 'github', subject: 'Check it', what: 'run', at: '2026-12-25T02:59:00Z' };
+    useBotsStore.getState().apply(HOST, { ...bots, approvals: [approval, approval] }, undefined);
+    const root = show(AlertsTab);
+    expect(texts(root)).toContain(summary(2, 4));
+    expect(texts(root)).toContain(t('myWork.bots', { count: 1 }));
+    expect(texts(root)).toContain(t('myWork.results', { count: 1 }));
+    const row = root.findAll((node) => node.props.onPress && node.props.accessibilityLabel?.includes(', PC'))[0]!;
+    act(() => row.props.onPress());
+    expect(router.push).toHaveBeenCalledWith('/host/pc/session/pane-1');
+    const reveal = root.findAll((node) => node.props.onPress && node.props.accessibilityState?.expanded === false)[0]!;
+    act(() => reveal.props.onPress());
+    expect(root.findAllByType(ApprovalCard)).toHaveLength(1);
+    const skip = root.findAllByType(Button).find(({ props }) => props.label === t('automation.approvals.skip'))!.props.onPress;
+    act(() => useHostsStore.setState({ status: { pc: { reachability: 'offline' } } }));
+    expect(texts(root)).toContain(summary(1, 3));
+    expect(texts(root)).toContain(t('myWork.checking'));
+    // The user read the window, then answered just one question on another device.
+    act(() => useLiveStore.getState().applyState(HOST, {
+      ...page, revision: 51, botsRevision: 7, sessions: [{ ...waiting, pendingQuestions: 1 }, complete],
+    }));
+    expect(texts(root)).toContain(summary(1, 2));
+    expect(texts(root)).toContain(breakdown(1));
+    expect(root.findAllByType(ApprovalCard)).toHaveLength(0);
+    act(() => skip());
+    expect(commandsSent()).toEqual([]);
+  });
+
+  it('keeps drafts separate for identical questions in the same pane on two computers', () => {
+    const request = question('draft');
+    const mount = (hostId: string) => {
+      const root = show(QuestionnaireCard as ComponentType<never>, {
+        hostId, sessionId: PANE, permission: request, questionnaire: request.questionnaire, busy: false, waiting: 1,
+        maxBodyHeight: 240, onCancel: jest.fn(), onAnswer: jest.fn(),
+      });
+      return () => root.findAll((node) => node.props.accessibilityLabel === 'Yes' && node.props.onPress)[0]!;
+    };
+    const mac = mount(HOST);
+    act(() => mac().props.onPress());
+    expect(mac().props.accessibilityState.checked).toBe(true);
+    act(() => renderer!.unmount());
+    const pc = mount('pc');
+    expect(pc().props.accessibilityState.checked).toBe(false);
+    act(() => renderer!.unmount());
+    expect(mount(HOST)().props.accessibilityState.checked).toBe(true);
+  });
+
+  it('lets the user choose which pending question to answer and sends only a single answer', () => {
+    mockCurrent = true;
+    const first = question('q1');
+    const second = question('q2');
+    useLiveStore.getState().applyDetail(HOST, PANE, { ...detail, session: waiting, permissions: [first, second] });
+    const root = show(SessionScreen);
+    const expired = root.findByType(QuestionnaireCard).props.onAnswer;
+    const next = root.findAllByType(Button).find(({ props }) => props.label === t('graph.block.nextRequest'))!;
+    act(() => next.props.onPress());
+    const active = root.findByType(QuestionnaireCard).props;
+    expect(active.permission.id).toBe('q2');
+    act(() => expired({ q1: { selectedOptions: ['Yes'] } }));
+    expect(commandsSent()).toEqual([]);
+    act(() => {
+      active.onAnswer({ q2: { selectedOptions: ['Yes'] } });
+      active.onAnswer({ q2: { selectedOptions: ['Yes'] } });
+    });
+    expect(commandsSent()).toEqual(['answer']);
+  });
+
+  it('rejects an expired terminal prompt and a tap after the connection drops', () => {
+    mockCurrent = true;
+    const prompt = { id: 'term-1', handle: 'h', text: 'Continue?', kind: 'yesNo' as const, options: [] };
+    useLiveStore.getState().applyDetail(HOST, PANE, { ...detail, terminalPrompt: prompt });
+    const root = show(SessionScreen);
+    const first = root.findByType(TerminalPromptCard).props.onAnswer;
+    const second = { ...detail, revision: 91, terminalPrompt: { ...prompt, id: 'term-2' } };
+    act(() => useLiveStore.getState().applyDetail(HOST, PANE, second));
+    act(() => first('yes'));
+    const current = root.findByType(TerminalPromptCard).props.onAnswer;
+    mockCurrent = false;
+    act(() => useLiveStore.getState().applyDetail(HOST, PANE, { ...second, revision: 92 }));
+    act(() => current('yes'));
+    expect(commandsSent()).toEqual([]);
+  });
+
+  it('does not send from an expired question or replace it with the next actionable card', () => {
+    mockCurrent = true;
+    const first = question('first');
+    const second = question('second');
+    useLiveStore.getState().applyDetail(HOST, PANE, { ...detail, session: waiting, permissions: [first, second] });
+    const root = show(SessionScreen);
+    const before = root.findByType(QuestionnaireCard).props;
+    expect(before.permission.id).toBe('first');
+    act(() => useLiveStore.getState().applyDetail(HOST, PANE, { ...detail, revision: 91, permissions: [second] }));
+    expect(root.findAllByType(QuestionnaireCard)).toHaveLength(0);
+    act(() => before.onAnswer({ first: { selectedOptions: ['Yes'] } }));
+    expect(commandsSent()).toEqual([]);
+    const next = root.findAllByType(Button).find((node) => node.props.label === t('graph.block.nextRequest'))!;
+    act(() => next.props.onPress());
+    const remaining = root.findByType(QuestionnaireCard).props;
+    expect(remaining.permission.id).toBe('second');
+    mockCurrent = false;
+    act(() => useLiveStore.getState().applyDetail(HOST, PANE, { ...detail, revision: 92, permissions: [second] }));
+    act(() => remaining.onAnswer({ second: { selectedOptions: ['Yes'] } }));
+    expect(commandsSent()).toEqual([]);
   });
 });

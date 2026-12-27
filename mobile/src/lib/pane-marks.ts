@@ -49,10 +49,16 @@ function isUserPane(session: MobileSessionSummary): boolean {
   return !isAgentIOPane(session.kind);
 }
 
+/** Keep navigation to other alerts, without another entry point for a pane listed in My tasks. */
+function dashboardMark(session: MobileSessionSummary) {
+  if (!isUserPane(session) || session.pendingQuestions || session.pendingPermissions) return undefined;
+  return attentionOfPane(session);
+}
+
 /** 나를 기다리는 창: the panes of one host the desktop marks as waiting for you. */
 export function countMarked(state: MobileState | undefined): number {
   if (!state) return 0;
-  return state.sessions.filter((session) => isUserPane(session) && attentionOfPane(session) !== undefined).length;
+  return state.sessions.filter((session) => dashboardMark(session) !== undefined).length;
 }
 
 /** The pane marked last across the hosts (where the dashboard's line goes), or nothing while none is marked. */
@@ -63,8 +69,8 @@ export function newestMarked(
   let best: { hostId: string; sessionId: string; at: number } | undefined;
   for (const host of hosts) {
     for (const session of states[host.id]?.sessions ?? []) {
-      const mark = attentionOfPane(session);
-      if (!mark || !isUserPane(session)) continue;
+      const mark = dashboardMark(session);
+      if (!mark) continue;
       const at = Date.parse(mark.at);
       const when = Number.isFinite(at) ? at : 0;
       if (!best || when > best.at) best = { hostId: host.id, sessionId: session.id, at: when };

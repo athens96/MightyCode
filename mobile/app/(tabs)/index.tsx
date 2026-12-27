@@ -7,15 +7,17 @@ import { LiveDot, reachabilityKeys } from '@/components/host-status';
 import { HostWorkspaces } from '@/components/host-workspaces';
 import { Icon } from '@/components/icons';
 import { LoopsSummaryBanner } from '@/components/loops';
+import { MyWork } from '@/components/my-work';
 import { StoredNote } from '@/components/stored-note';
 import { EmptyState, ErrorBanner, ScreenTitle } from '@/components/ui';
+import { useMyWork } from '@/hooks/use-my-work';
 import { useShownState } from '@/hooks/use-stored';
 import { countStats, sumStats } from '@/lib/dashboard';
-import { countMarked, newestMarked } from '@/lib/pane-marks';
 import { t } from '@/lib/i18n';
+import { countMarked, newestMarked } from '@/lib/pane-marks';
+import { cleanState } from '@/lib/stored-data';
 import { refreshHostPoll, useDashboardStore } from '@/store/dashboard';
 import { useHostsStore, type PairedHost } from '@/store/hosts';
-import { useLiveStore } from '@/store/live';
 import {
   cardShadow,
   headingFontFamily,
@@ -74,10 +76,12 @@ function StatTile({
  * One paired computer in "현황": its name with the live dot (the row opens the host), its repair or poll banner, and
  * its workspaces with their panes, as the Mac and Windows sidebars list each computer.
  */
-function HostSection({ host }: { host: PairedHost }) {
+function HostSection({ host, current }: { host: PairedHost; current: boolean }) {
   const palette = usePalette();
   const styles = useStyles(makeStyles);
-  const { state, storedAt } = useShownState(host.id);
+  const { state: shown, storedAt } = useShownState(host.id);
+  // A lost link leaves the last in-memory page behind. Hide stale requests just as on cold start.
+  const state = useMemo(() => current ? shown : cleanState(shown), [current, shown]);
   const poll = useDashboardStore((store) => store.polls[host.id]);
   const reachability = useHostsStore((store) => store.status[host.id]?.reachability ?? 'unknown');
   const name = state?.hostName || host.name;
@@ -112,7 +116,7 @@ function HostSection({ host }: { host: PairedHost }) {
       <HostWorkspaces
         hostId={host.id}
         state={state}
-        stored={storedAt !== undefined}
+        stored={!current}
         loading={poll?.loading ?? true}
         glance
         onCreated={() => refreshHostPoll(host.id)}
@@ -131,7 +135,9 @@ export default function DashboardTab() {
   const insets = useSafeAreaInsets();
   const hosts = useHostsStore((store) => store.hosts);
   const loaded = useHostsStore((store) => store.loaded);
-  const states = useLiveStore((store) => store.states);
+  const work = useMyWork();
+  const states = work.current;
+  const waiting = work.summary.requests || (work.checking.length ? undefined : 0);
   const refreshing = useDashboardStore((store) =>
     hosts.some((host) => store.polls[host.id]?.loading === true),
   );
@@ -188,10 +194,12 @@ export default function DashboardTab() {
         {hosts.length > 0 ? (
           <View style={styles.stats}>
             <StatTile count={stats?.running} label={t('phone.dashboard.stat.running')} tone="run" wide />
-            <StatTile count={stats?.waiting} label={t('phone.dashboard.stat.waiting')} tone="wait" />
+            <StatTile count={waiting} label={t('phone.dashboard.stat.waiting')} tone="wait" />
             <StatTile count={stats?.done} label={t('phone.dashboard.stat.done')} tone="done" quiet />
           </View>
         ) : null}
+
+        {hosts.length > 0 ? <MyWork work={work} shortcut /> : null}
 
         {marked > 0 ? (
           <Pressable
@@ -210,7 +218,7 @@ export default function DashboardTab() {
         {hosts.length > 0 ? <LoopsSummaryBanner /> : null}
 
         {hosts.length > 0 ? (
-          hosts.map((host) => <HostSection key={host.id} host={host} />)
+          hosts.map((host) => <HostSection key={host.id} host={host} current={!!states[host.id]} />)
         ) : loaded ? (
           <EmptyState
             title={t('phone.hosts.empty.title')}
