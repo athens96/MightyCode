@@ -1790,3 +1790,6 @@ mod first_run_tests {
         assert_eq!(super::retry_reason(&l, None), l.get("automation.reason.retry"));
     }
 }
+
+#[cfg(test)]
+mod host_tests;
