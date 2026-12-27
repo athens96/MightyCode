@@ -1,0 +1,29 @@
+/* The pane, count by request type, and a direct route to the original conversation. */
+.work-heading, .work-links, .work-link, .review-decision { display: flex; align-items: center; gap: var(--space-sm); }
+.work-heading, .work-links { flex-wrap: wrap; }
+.work-heading h2 { margin: 0; font: 650 var(--type-header) var(--font-heading); }
+.work-summary { color: var(--ink2); font-size: var(--type-small); }
+.work-links { margin-inline-start: auto; }
+.work-link {
+  padding: var(--space-xs) var(--space-sm); background: var(--subtle); border: none; border-radius: var(--radius-row);
+  color: var(--ink); font-size: var(--type-small); font-weight: 600;
+}
+.work-link:hover, .review-decision:hover, .review-decision[aria-expanded="true"] { background: var(--accent-soft); }
+.decision-list { border: 1px solid var(--line); border-radius: var(--radius-row); background: var(--card); }
+.decision-list:empty { border: none; }
+.decision-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: var(--space-xs);
+}
+.decision-row + .decision-row { border-top: 1px solid var(--line); }
+.review-decision {
+  border: none; border-radius: var(--radius-row); padding: var(--space-xs) var(--space-sm); background: transparent;
+  color: var(--ink); min-width: 0; text-align: left; font-size: var(--type-small);
+}
+.review-decision > svg { flex: none; }
+.decision-source { flex: 1; min-width: 0; }
+.decision-source strong, .decision-source small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.decision-source small, .decision-message { color: var(--ink2); font-size: var(--type-pill); }
+.decision-count { max-width: 52%; color: var(--wait-text); text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.decision-open { grid-row: 1; grid-column: 2; margin-inline: var(--space-xs); }
+.decision-row > .cards, .decision-message { grid-column: 1 / -1; padding: var(--space-sm); }
+.review-decision:focus-visible, .work-link:focus-visible { outline: var(--stroke-focus) solid var(--accent); outline-offset: 1px; }

@@ -1,7 +1,8 @@
 // 검토 대기열 (src-tauri review.rs): the model the host keeps of everything ready to review, the push that brings it up to date, the
 // panel's open state, and what each item's actions call. The host reads git only when the queue is refreshed (a run ended, the panel
 // opened, its refresh button, after an action), so the page holds the last model and draws it.
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
+import { useServices } from '../app/context';
 import type { ChecksWarning } from '../git/checksModel';
 
 export type ReviewKind = 'worktree' | 'child' | 'request';
@@ -78,6 +79,21 @@ export function dispatchReview(message: ReviewPush): void {
 
 export function useReviewQueue(): ReviewQueue | null {
   return useSyncExternalStore(subscribe, () => queue, () => queue);
+}
+
+// The sidebar can be folded when the dashboard opens. Share that first read, and never overwrite a newer push.
+let reading = false;
+export function useReviewCount(): number {
+  const { bridge } = useServices();
+  const current = useReviewQueue();
+  useEffect(() => {
+    if (queue || reading) return;
+    reading = true;
+    void bridge.call<ReviewQueue>('reviewQueue').then((next) => {
+      if (!queue) setReviewQueue(next);
+    }, () => {}).finally(() => { reading = false; });
+  }, [bridge]);
+  return current?.count ?? 0;
 }
 
 export function setReviewOpen(next: boolean): void {

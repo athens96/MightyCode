@@ -30,6 +30,20 @@ export function useCall(): (method: string, args?: unknown) => void {
   return useCallback((method: string, args?: unknown) => void bridge.call(method, args).catch(() => {}), [bridge]);
 }
 
+export function SidebarToggle() {
+  const { t } = useServices();
+  const call = useCall();
+  const collapsed = useStoreSelector((state) => state.snapshot?.sidebarCollapsed ?? false);
+  const label = t(collapsed ? 'sidebar.expand' : 'sidebar.collapse') + ' (Ctrl+B)';
+  const tip = t(collapsed ? 'tooltip.sidebar.expand' : 'tooltip.sidebar.collapse');
+  return (
+    <button type="button" className="icon-button sidebar-toggle" title={tip} aria-label={label} data-testid="sidebar-toggle"
+      onClick={() => call('setSidebarCollapsed', { collapsed: !collapsed })}>
+      <Icon name="panel-left" size={16} weight={1.5} />
+    </button>
+  );
+}
+
 /** The symbol an idle pane that is not an agent's shows in place of the ring (M/DashboardView.swift paneSymbol). */
 function paneSymbol(kind: string): IconName {
   if (kind === 'files') return 'folder';

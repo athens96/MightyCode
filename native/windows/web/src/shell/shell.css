@@ -93,6 +93,13 @@ button { font: inherit; color: inherit; }
 .sidebar-entry.selected { background: var(--card); box-shadow: 0 1px 1px rgba(0, 0, 0, .06); }
 .sidebar-entry-tile { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; background: var(--run); color: var(--on-status); flex: none; }
 .sidebar-entry-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-entry-tile.review-tile { background: var(--accent); }
+.sidebar-review-count {
+  flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; gap: 3px;
+  background: var(--accent); color: var(--on-primary); font-size: var(--type-pill); font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.sidebar-entry.review-entry { gap: var(--space-sm); }
+.review-entry .sidebar-review-count.answers { color: var(--disc-wait-ink); background: var(--disc-wait); }
 .sidebar-section {
   display: flex; align-items: center; gap: var(--space-sm); padding: var(--inset-sidebar-section-t) var(--inset-sidebar-section-h) var(--inset-sidebar-section-b);
   color: var(--sidebar-ink2); font-size: var(--type-small); font-weight: 600;
@@ -144,7 +151,7 @@ button { font: inherit; color: inherit; }
 .sidebar-pane-meta { display: flex; align-items: center; gap: 3px; min-height: 15px; font-size: var(--type-small); color: var(--sidebar-ink2); min-width: 0; white-space: nowrap; }
 .sidebar-pane.active .sidebar-pane-meta { color: var(--ink2); }
 .sidebar-pane-detail { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.sidebar-pane-wait { font-size: var(--type-small); font-weight: 700; flex: none; margin-left: var(--space-sm); line-height: 17px; }
+.sidebar-pane-wait { max-width: 50%; overflow-wrap: anywhere; text-align: right; font-size: var(--type-small); font-weight: 700; flex: none; margin-left: var(--space-sm); line-height: 17px; }
 .sidebar-add {
   display: flex; align-items: center; gap: var(--space-sm); min-height: 22px; padding: var(--inset-sidebar-row-v) var(--space-lg) var(--inset-sidebar-row-v) 28px;
   border: 0; border-radius: var(--radius-row); background: transparent; color: var(--sidebar-accent); font-size: var(--type-pill); text-align: left; cursor: default;
@@ -314,7 +321,8 @@ button { font: inherit; color: inherit; }
 .dashboard-usage-window { display: inline-flex; gap: var(--space-sm); align-items: center; flex: 1; color: var(--ink2); }
 .dashboard-usage-window strong { color: var(--ink); min-width: 30px; text-align: right; }
 .dashboard-empty, .dashboard-none { margin-top: var(--space-lg); color: var(--ink2); }
-/* MC-26: "나를 기다리는 창 n개", a click to the newest. */
+.dashboard-work { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-lg); }
+/* MC-26: jump to the most recently marked pane. */
 .dashboard-attention { display: inline-flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-md); padding: var(--space-xs) var(--space-md); border: 0; border-radius: var(--radius-file-row); background: var(--card); color: var(--ink); font-weight: 600; cursor: default; }
 .dashboard-attention:hover { background: var(--subtle); }
 .dashboard-workspace { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-lg); }
@@ -437,7 +445,7 @@ button { font: inherit; color: inherit; }
 .dashboard-row-fork { display: inline-flex; align-items: center; gap: 3px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; }
 .dashboard-row-fork > svg { color: var(--accent); flex: none; }
 .dashboard-row-activity { color: var(--ink2); font-size: 11.3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: var(--space-xxs); }
-.dashboard-row-wait { font-size: 12px; font-weight: 700; line-height: 20px; margin-left: var(--space-md); }
+.dashboard-row-wait { max-width: 50%; overflow-wrap: anywhere; text-align: right; font-size: 12px; font-weight: 700; line-height: 20px; margin-left: var(--space-md); }
 .welcome, .empty-panes { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-md); height: 100%; text-align: center; padding: var(--space-xl); }
 /* M/WorkspaceView.swift welcome: a 18pt stack between two spacers, the platform line 25 from the foot. */
 .welcome { justify-content: flex-start; gap: 18px; padding: 0 var(--space-xl) 25px; }

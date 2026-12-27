@@ -23,8 +23,9 @@ import { ModeSwitch } from '../jarvis/ModeSwitch';
 import appIcon from '../assets/app-icon.png';
 import { Pending } from '../pending/Pending';
 import { PaneSignals } from '../pane/PaneSignals';
-import { waitingPanes } from '../review/waiting';
-import { setReviewQueue, toggleReview, useReviewOpen, useReviewQueue, type ReviewQueue } from '../review/queue';
+import { workText } from '@mobile/api/my-work';
+import { decisionLabel, desktopWork } from '../review/waiting';
+import { toggleReview, useReviewCount, useReviewOpen } from '../review/queue';
 import { LoopTab } from '../loops/LoopTab';
 import { closeLoopDetail, openLoopDetail } from '../loops/events';
 import { loopCounts, loopMatches, loopOfBotPane } from '../loops/model';
@@ -37,17 +38,23 @@ export const sidebarSearchId = 'sidebar-search';
  * mounts (the host reads it the first time); the host's pushes keep the badge up to date.
  */
 export const ReviewEntry = memo(function ReviewEntry() {
-  const { t, bridge } = useServices();
-  const queue = useReviewQueue();
+  const { t } = useServices();
+  const text = workText(t);
+  const results = useReviewCount();
   const open = useReviewOpen();
-  useEffect(() => { void bridge.call<ReviewQueue>('reviewQueue').then(setReviewQueue, () => {}); }, [bridge]);
-  const waiting = useStoreSelector((state) => waitingPanes(state.shell?.panes).length);
-  const count = (queue?.count ?? 0) + waiting;
+  const counts = useStoreSelector((state) => desktopWork(state.shell).summary, shallowEqual);
+  const detail = [decisionLabel(counts, text), results ? text.results(results) : ''].filter(Boolean).join(' · ');
   return (
-    <button type="button" className={'sidebar-entry' + (open ? ' selected' : '')} title={t('review.sidebarHelp')} data-testid="sidebar-review" onClick={toggleReview}>
+    <button type="button" className={'sidebar-entry review-entry' + (open ? ' selected' : '')} title={detail || t('review.sidebarHelp')}
+      aria-label={[t('review.sidebar'), detail].filter(Boolean).join(' · ')} data-testid="sidebar-review" onClick={toggleReview}>
       <span className="sidebar-entry-tile review-tile" aria-hidden="true"><Icon name="list-checks" size={12} weight={2.6} /></span>
       <span className="sidebar-entry-title">{t('review.sidebar')}</span>
-      {count > 0 && <span className="sidebar-review-count" data-testid="sidebar-review-count" aria-label={t('review.summary', { count })}>{count}</span>}
+      {counts.requests > 0 && <span className="sidebar-review-count answers" data-testid="sidebar-answer-count" title={text.requests(counts.requests)}>
+        <Icon name="message-circle-question-mark" size={12} weight={2.1} />{counts.requests}
+      </span>}
+      {results > 0 && <span className="sidebar-review-count" data-testid="sidebar-review-count" title={text.results(results)}>
+        <Icon name="clipboard-check" size={12} weight={2.1} />{results}
+      </span>}
     </button>
   );
 });
@@ -119,6 +126,7 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
   const menu = useMenu();
   const choose = useChoosePane();
   const { has } = useOffers();
+  const offline = useStoreSelector((state) => !!info.wait && desktopWork(state.shell).offline.has(info.workspaceId));
   const narrow = useStoreSelector((state) => (state.snapshot?.sidebarWidth ?? sidebarDefaultWidth) < narrowSidebar);
   // MC-141: while the app checks or judges, the pane itself is at rest: its row says the loop goes on.
   const doing = useLoopLine(info.id);
@@ -168,7 +176,7 @@ const PaneRow = memo(function PaneRow({ info, active, child }: { info: PaneInfo;
         </span>
       </span>
       {child?.stateWord ? <span className={'sidebar-pane-wait tone-text-' + (child.stateTone ?? 'idle')}>{child.stateWord}</span>
-        : info.wait && <span className="sidebar-pane-wait tone-text-wait">{info.wait}</span>}
+        : info.wait && <span className="sidebar-pane-wait tone-text-wait">{offline ? t('myWork.checking') : info.wait}</span>}
     </button>
   );
 });
