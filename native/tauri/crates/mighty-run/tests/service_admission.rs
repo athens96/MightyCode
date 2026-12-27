@@ -366,7 +366,7 @@ fn with_rules(rules: AntigravityRuleLeases) -> Option<Configure> {
 async fn a_first_run_that_never_got_up_gives_back_what_it_took() {
     let desk = Desk::new("never-up");
     // The agent's CLI is looked for until the check says what was found.
-    for stopped in [false, true] {
+    for (stopped, waits) in [(false, true), (true, true), (false, false), (true, false)] {
         let (looking, reached) = oneshot::channel::<()>();
         let (found, answer) = oneshot::channel::<()>();
         let gate = Arc::new(Mutex::new(Some((looking, answer))));
@@ -381,11 +381,11 @@ async fn a_first_run_that_never_got_up_gives_back_what_it_took() {
             })
         });
         let before = first_time(&desk, "gemini");
-        let folder = desk.folder.join(if stopped { "stopped" } else { "failed" });
+        let folder = desk.folder.join(format!("stopped-{stopped}-waits-{waits}"));
         let service = Arc::new(desk.service_with(vec![before.clone()], finder, with_rules(rules(&folder, leases::portable_replace))));
         let starting = tokio::spawn({
             let (service, request) = (service.clone(), first_request(&desk));
-            async move { service.start_reached(request).await }
+            async move { if waits { service.start_reached(request).await } else { service.start(request).await } }
         });
         tokio::time::timeout(Duration::from_secs(20), reached).await.expect("the CLI is looked for").unwrap();
         assert!(taken(&service), "the start took them: {:?}", pane_of(&service));
@@ -395,9 +395,47 @@ async fn a_first_run_that_never_got_up_gives_back_what_it_took() {
         let _ = found.send(());
         let started = starting.await.unwrap();
         let (cancelled, status) = (matches!(started, Err(mighty_run::RunError::Cancelled(_))), if stopped { "stopped" } else { "error" });
-        assert!(started.is_err() && cancelled == stopped, "{started:?}");
+        if waits {
+            assert!(started.is_err() && cancelled == stopped, "{started:?}");
+        } else {
+            // MC-552: a phone's send returns before the process is up; its pane gets them back with the run's end.
+            assert_eq!(started.unwrap(), Some(()));
+            common::until(|| pane_of(&service).status() == status, 20_000, "the run ends").await;
+        }
         assert_eq!(pane_of(&service).status(), status);
         given_back(&service, &before);
+        service.dispose().await;
+    }
+    common::remove_when_free(&desk.folder).await;
+}
+
+/// A run whose process was up was told all of it: a stop or a failure after that gives nothing back, whether or not the send waited.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_run_that_was_up_keeps_what_it_took() {
+    let desk = Desk::new("was-up");
+    let binary = text(&desk.folder.join("agent-cli"));
+    // A stop needs a send that waited: nothing else says the process is up.
+    for (stopped, waits) in [(false, true), (true, true), (false, false)] {
+        let what = format!("stopped {stopped}, waits {waits}");
+        desk.processes.push(FakeScript { hang: stopped, exit_code: 7, ..FakeScript::default() });
+        let binary = binary.clone();
+        let finder: Finder = Arc::new(move |_: String| {
+            let binary = binary.clone();
+            Box::pin(async move { Some(CliCommand::new(binary, vec![], Some("1.0.0"))) })
+        });
+        let folder = desk.folder.join(format!("up-{stopped}-{waits}"));
+        let service = desk.service_with(vec![first_time(&desk, "gemini")], finder, with_rules(rules(&folder, leases::portable_replace)));
+        let before = desk.processes.spawned().len();
+        let request = first_request(&desk);
+        let started = if waits { service.start_reached(request).await } else { service.start(request).await };
+        assert_eq!(started.unwrap(), Some(()), "{what}");
+        if stopped {
+            service.stop(PANE).await.unwrap();
+        }
+        let status = if stopped { "stopped" } else { "error" };
+        common::until(|| pane_of(&service).status() == status, 20_000, "the run ends").await;
+        assert_eq!(desk.processes.spawned().len(), before + 1, "{what}: its process was started");
+        assert!(taken(&service), "{what}: {:?}", pane_of(&service));
         service.dispose().await;
     }
     common::remove_when_free(&desk.folder).await;
