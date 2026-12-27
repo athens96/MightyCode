@@ -172,6 +172,15 @@ pub fn permission(_host: &Host) -> NotificationPermission {
     with(|state| state.permission)
 }
 
+/// A unit test's host may notify (its notifier is a recording one). The OS is never asked for its settings.
+#[cfg(test)]
+pub(crate) fn allow_in_a_test() {
+    with(|state| {
+        state.permission = NotificationPermission::Allowed;
+        state.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(24 * 3600));
+    });
+}
+
 /// The OS's notification settings read again (the Mac's `getNotificationSettings`; nothing on Windows, whose answer is the
 /// registration's).
 fn refresh() {

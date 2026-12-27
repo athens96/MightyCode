@@ -476,6 +476,12 @@ pub fn sync_later(host: &Arc<Host>, next_fire: Option<DateTime<Utc>>, urgency: U
     tauri::async_runtime::spawn_blocking(move || sync(&host, next_fire, urgency));
 }
 
+/// A unit test's host leaves the machine's own launchd or Task Scheduler alone ([`sync`] does nothing), whatever it starts.
+#[cfg(test)]
+pub(crate) fn leave_the_os_alone() {
+    wake().under_launchd.store(true, Ordering::SeqCst);
+}
+
 /// The app quits: the wake left right for the next fire (a later one registered without waiting).
 pub fn at_quit(host: &Host) {
     if crate::server::started_for_schedules() {

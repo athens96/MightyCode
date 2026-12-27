@@ -214,3 +214,6 @@ pub fn register(methods: &mut Registry) {
         serde_json::to_value(report).map_err(|e| e.to_string())
     });
 }
+
+#[cfg(test)]
+mod host_tests;

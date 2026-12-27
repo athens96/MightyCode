@@ -249,6 +249,8 @@ impl World {
             None,
             crate::methods::registry(),
         );
+        crate::automation::wake::leave_the_os_alone();
+        crate::notifications::allow_in_a_test();
         crate::files::start(&host, platform.paths.file_originals_dir());
         let folders = crate::workmap::Folders::new(platform.paths.as_ref(), true);
         let hooks = folders.hooks.clone();
@@ -375,11 +377,25 @@ impl World {
         self.host.view().error.clone()
     }
 
+    /// Whether the app showed an OS notification titled `title`.
+    pub fn notified(&self, title: &str) -> bool {
+        self.notices.shown().iter().any(|notice| notice.title == title)
+    }
+
+    /// What the scripted agent saw and did in `folder` (`fake_claude`'s log); None when none ran there.
+    pub fn agent_log(&self, folder: &Path) -> Option<String> {
+        std::fs::read_to_string(self.root.join("agent").join("logs").join(format!("{}.jsonl", agent_key(folder)))).ok()
+    }
+
     /// What the scripted agent does in `folder`: its n-th turn for the n-th prompt of one run (`fake_claude`'s steps).
     pub fn script(&self, folder: &Path, turns: Value) {
-        let key: String = folder.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        write(&self.root.join("agent").join("scripts").join(format!("{key}.json")), &json!({ "turns": turns }).to_string());
+        write(&self.root.join("agent").join("scripts").join(format!("{}.json", agent_key(folder))), &json!({ "turns": turns }).to_string());
     }
+}
+
+/// The scripted agent's name for a folder (Claude Code's project folder name).
+fn agent_key(folder: &Path) -> String {
+    folder.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
 pub fn write(file: &Path, text: &str) {
@@ -424,6 +440,13 @@ mod tests {
         assert!(world.page.call("noSuchMethod", Value::Null).await.is_err());
         assert!(world.host.data_dir.starts_with(&world.root));
         assert!(world.host.approve_local(&repo).is_ok());
+    });
+
+    host_test!(a_test_host_starts_no_agent_of_the_person, |world| {
+        let program = world.root.join("claude");
+        let asked = world.host.processes.spawn(SpawnRequest::new(&program, ["--version"], &world.root)).await;
+        assert!(matches!(asked, Err(PlatformError::Refused(_))));
+        assert_eq!(world.refused_programs(), [program]);
     });
 
     #[test]
