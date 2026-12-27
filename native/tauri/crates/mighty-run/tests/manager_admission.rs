@@ -4,11 +4,11 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Poll;
 
 use indexmap::IndexMap;
-use mighty_core::model::Workspace;
+use mighty_core::model::{RunSettings, Workspace};
 use mighty_platform::fake::{FakeProcessHost, FakeScript};
 use mighty_run::manager::{Emit, ResolveWorkspace};
 use mighty_run::model::{CliCommand, RunEvent, StartRunRequest};
@@ -26,6 +26,7 @@ struct Desk {
     processes: Arc<FakeProcessHost>,
     events: Arc<Mutex<Vec<RunEvent>>>,
     cards: Arc<Mutex<Vec<ToolPermissionRequest>>>,
+    catalog: Arc<ProviderCatalog>,
     manager: RunManager,
 }
 
@@ -40,6 +41,16 @@ impl Desk {
         let processes = Arc::new(FakeProcessHost::default());
         let catalog = Arc::new(ProviderCatalog::new(processes.clone(), common::environment(), Some(finder)));
         Desk::over(folder, processes, catalog)
+    }
+
+    /// Another manager over the same children, `emit` hearing it, with no approval surface.
+    fn manager_saying(&self, emit: Emit) -> RunManager {
+        let workspace = self.workspace.clone();
+        let resolve: ResolveWorkspace = Arc::new(move |_| {
+            let workspace = workspace.clone();
+            Box::pin(async move { Ok(workspace) })
+        });
+        RunManager::new(self.catalog.clone(), RunManagerOptions::new(&common::plugin(Path::new(&self.folder)), resolve, emit))
     }
 
     fn over(folder: PathBuf, processes: Arc<FakeProcessHost>, catalog: Arc<ProviderCatalog>) -> Desk {
@@ -57,7 +68,7 @@ impl Desk {
         let cards: Arc<Mutex<Vec<ToolPermissionRequest>>> = Arc::default();
         let shown = cards.clone();
         options.permission_requested = Some(Arc::new(move |value| shown.lock().unwrap().push(value)));
-        Desk { folder, workspace, processes, events, cards, manager: RunManager::new(catalog, options) }
+        Desk { folder, workspace, processes, events, cards, catalog: catalog.clone(), manager: RunManager::new(catalog, options) }
     }
 
     fn request(&self, pane: &str, provider: &str) -> StartRunRequest {
@@ -121,6 +132,59 @@ async fn a_seventeenth_run_waits_for_one_of_sixteen_to_end() {
     desk.script(&[]);
     desk.manager.start_reached(desk.request("pane-17", "claude")).await.unwrap();
     assert!(desk.manager.is_running("pane-17") && desk.manager.is_running("pane-16"));
+    desk.close().await;
+}
+
+/// A run admitted on the word that the pane's last one is over begins only once that one has let go of everything: no second child
+/// beside it, and the older one's end leaves the newer on the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_begins_only_once_the_one_before_it_has_ended() {
+    let desk = Desk::new("one-after-another");
+    let (manager, processes) = (Arc::new(OnceLock::<RunManager>::new()), desk.processes.clone());
+    let beside = Arc::new(Mutex::new(None));
+    let (next, watched, seen) = (manager.clone(), processes.clone(), beside.clone());
+    let request = desk.request("pane", "claude");
+    let second = desk.manager_saying(Arc::new(move |event: RunEvent| {
+        let Some(manager) = next.get().filter(|_| event.status.as_deref() == Some("stopped") && seen.lock().unwrap().is_none()) else {
+            return;
+        };
+        // The first run is on its way out: it goes on once this returns.
+        let admitted = manager.admit(request.clone(), false).map(drop);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(700);
+        while watched.spawned().len() == 1 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        *seen.lock().unwrap() = Some((admitted.map_err(|e| e.to_string()), watched.spawned().len()));
+    }));
+    manager.set(second.clone()).ok().unwrap();
+    desk.script(&[]);
+    second.start_reached(desk.request("pane", "claude")).await.unwrap();
+    desk.script(&[]);
+    second.stop("pane").await.unwrap();
+    assert_eq!(*beside.lock().unwrap(), Some((Ok(()), 1)), "admitted, and no child of it while the first still ends");
+    common::until(|| processes.spawned().len() == 2, 20_000, "the second run's child").await;
+    assert!(second.is_running("pane"), "the first one's end left the second on the list");
+    second.dispose().await;
+    desk.close().await;
+}
+
+/// What is refused before anything of a run is made: Codex asking for approval where nobody is shown the question, and a manager that
+/// is closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_manager_and_one_without_an_approval_surface_start_nothing() {
+    let desk = Desk::new("no-surface");
+    let mute = desk.manager_saying(Arc::new(|_| {}));
+    let asking = StartRunRequest {
+        settings: Some(RunSettings { permission_mode: "onRequest".into(), ..RunSettings::default() }),
+        ..desk.request("pane", "codex")
+    };
+    let refused = mute.start(asking).await.expect_err("no approval surface");
+    assert!(refused.message().contains("local approval surface"), "{refused:?}");
+    assert!(!mute.is_running("pane"));
+    mute.dispose().await;
+    let refused = mute.start(desk.request("pane", "claude")).await.expect_err("closed");
+    assert!(refused.message().contains("closed"), "{refused:?}");
+    assert!(!mute.is_running("pane") && desk.processes.spawned().is_empty());
     desk.close().await;
 }
 
