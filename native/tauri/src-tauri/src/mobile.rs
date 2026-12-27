@@ -823,3 +823,6 @@ mod tests {
         assert!(!gate.should_observe(false, 1, 2, 1, 1), "stays skipped while disabled");
     }
 }
+
+#[cfg(test)]
+mod host_tests;

@@ -185,6 +185,38 @@ impl Page {
         self.call("dialogAnswer", json!({ "id": id, "answer": answer })).await.expect("dialogAnswer");
     }
 
+    /// What the native surface `id` shows now (its view as the page has it); None once it is closed.
+    pub fn surface(&self, id: &str) -> Option<Value> {
+        let pushed = lock(&self.pushed);
+        pushed.iter().rfind(|m| m["kind"] == "native" && m["id"] == json!(id)).and_then(|m| m.get("view")).cloned()
+    }
+
+    /// The native dialogs shown now, as (surface id, view).
+    pub fn native_dialogs(&self) -> Vec<(String, Value)> {
+        let ids: std::collections::BTreeSet<String> = {
+            let pushed = lock(&self.pushed);
+            let ids = pushed.iter().filter(|m| m["kind"] == "native").filter_map(|m| m["id"].as_str());
+            ids.filter(|id| id.starts_with("dialog-")).map(str::to_string).collect()
+        };
+        ids.into_iter().filter_map(|id| self.surface(&id).map(|view| (id, view))).collect()
+    }
+
+    /// The control `aid` of the surface `id`, once it shows, used as the page uses it.
+    pub async fn press(&self, id: &str, aid: &str, op: &str, value: Value) {
+        fn control(node: &Value, aid: &str) -> Option<Value> {
+            match node {
+                Value::Object(fields) if fields.get("aid").is_some_and(|a| a == aid) => fields.get("id").cloned(),
+                Value::Object(fields) => fields.values().find_map(|child| control(child, aid)),
+                Value::Array(items) => items.iter().find_map(|child| control(child, aid)),
+                _ => None,
+            }
+        }
+        let found = || self.surface(id).and_then(|view| control(&view, aid));
+        until(aid, || found().is_some()).await;
+        let args = json!({ "view": id, "id": found().expect("just seen"), "op": op, "value": value });
+        assert_ne!(self.call("nativeAction", args).await.expect("its result"), json!(false), "{aid} took nothing");
+    }
+
     /// How many dialogs the host asked so far.
     pub fn dialogs(&self) -> usize {
         lock(&self.pushed).iter().filter(|m| m["kind"] == "dialog").count()

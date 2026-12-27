@@ -96,3 +96,5 @@ mighty-platform-macos.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "macros", "test-util"] }
 # MC-544: Tauri's mock runtime for the test Host (src/test_host.rs). A dev-dependency's feature reaches only test builds (resolver 3).
 tauri = { workspace = true, features = ["test"] }
+# MC-532: the relay and the browser of the web connection's checks (src/mobile/host_tests.rs), as mighty-remote has it for the app.
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
