@@ -11,6 +11,7 @@ import { leadingNotices } from './delegationNotice';
 import { NoticeChip } from './NoticeChip';
 import { cachedOutput, outputKey, rememberOutput } from './activityOutput';
 import { imageBase, logImageUrl } from '../pictures/logImages';
+import { usePaneStoreSelector } from '../pane/shown';
 
 export interface EntryProps {
   entry: LogEntry;
@@ -120,10 +121,17 @@ function ToolChip({ entry, paneId, activity, live, expanded, onToggle }: EntryPr
             {t(expanded ? 'transcript.tool.hideDetail' : 'transcript.tool.showDetail')}
           </button>
         )}
+        {live && <ToolProgress paneId={paneId} activityId={activity.id} />}
       </div>
       {output !== null && expanded && (cut ? <WholeOutput paneId={paneId} entryId={entry.id} preview={output} bytes={activity.outputBytes} /> : <CodeBlock text={output} />)}
     </div>
   );
+}
+
+/** MC-528: what a running call's MCP server last said of its progress: one plain line, cut to the card. */
+function ToolProgress({ paneId, activityId }: { paneId: string; activityId: string }) {
+  const text = usePaneStoreSelector((state) => state.snapshot?.sessions.find((pane) => pane.id === paneId)?.toolProgress?.[activityId]);
+  return text ? <span className="tool-progress" dir="auto" title={text}>{text}</span> : null;
 }
 
 /**
