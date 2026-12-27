@@ -818,7 +818,8 @@ impl Inner {
         let tail = pane.logs().iter().rev().find(|e| matches!(e.kind(), "assistant" | "user" | "error" | "output"));
         let agent = pane.kind() == "claude";
         let style = if agent { self.desk.active_style(pane) } else { None };
-        let antigravity = self.desk.antigravity_card(pane.id()).is_some() as i64;
+        let card = self.desk.antigravity_card(pane.id());
+        let antigravity = card.is_some() as i64;
         let queued = match self.desk.queue_count(pane.id()) {
             Some(count) => count as i64 + self.desk.held_items(pane.id()).len() as i64,
             None => self.desk.extras(pane).queued.len() as i64,
@@ -859,6 +860,11 @@ impl Inner {
         out.prop_int("queued", queued);
         if let Some(scope) = &self.web {
             out.prop_bool("hostOnly", self.desk.web_host_only(pane.id()));
+            // A terminal prompt (hostOnly) is additional. These cards are already in pendingPermissions.
+            let computer = pending.iter().filter(|p| web::computer_only(p)).count() + usize::from(card.is_some_and(|c| !c.can_allow()));
+            if computer > 0 {
+                out.prop_int("computerPermissions", computer as i64);
+            }
             let questions = pending.iter().filter(|p| p.can_answer_questions).count();
             let attention = Attention { questions, permissions: pending.len() - questions + antigravity as usize };
             let shown = |id: &str| {

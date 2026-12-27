@@ -421,6 +421,9 @@ pub struct PaneInfo {
     pub pending_questions: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub pending_permissions: usize,
+    /// First visible decision on the desktop. Its identity can change while the counts stay the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_request_id: Option<String>,
     pub dash_meta: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
@@ -609,6 +612,7 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
         waiting: attention.total(),
         pending_questions: attention.questions,
         pending_permissions: attention.permissions,
+        pending_request_id: None,
         dash_meta: dashboard_meta(locale, &card, now),
         activity: if s.status() == "running" { card.last_activity.clone() } else { None },
         activity_error: card.activity_is_error,

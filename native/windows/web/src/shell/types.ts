@@ -36,6 +36,8 @@ export interface PaneInfo {
   /** Actual decision cards, independent of the notification dot. Zero counts are omitted. */
   pendingQuestions?: number;
   pendingPermissions?: number;
+  /** First visible decision on the desktop, in the same order as the composer's cards. */
+  pendingRequestId?: string;
   dashMeta: string;
   activity?: string;
   activityError: boolean;

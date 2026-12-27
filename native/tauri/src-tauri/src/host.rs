@@ -1364,21 +1364,27 @@ impl Host {
 
     fn shell_model_with(&self, view: &mut View, now: chrono::DateTime<chrono::Utc>, app_update: Option<&AppUpdateFrame>) -> ShellModel {
         // Opening a pane clears its notification dot, but the decision stays pending.
+        let mut first_request = HashMap::new();
         let attention: HashMap<String, Attention> = view
             .snapshot
             .sessions()
             .iter()
             .filter(|pane| pane.kind() == "claude")
             .filter_map(|pane| {
-                let mut count = Attention { questions: 0, permissions: 0 };
-                for req in crate::panes::requests(self, pane.id()).iter().filter(|r| r.state == "pending") {
-                    if req.can_answer_questions {
-                        count.questions += 1;
-                    } else {
-                        count.permissions += 1;
-                    }
+                // The Antigravity decision has its own board. Like a regular card, it stays pending after the dot is read.
+                let antigravity = self.runs().and_then(|runs| runs.service.antigravity_card(pane.id()));
+                let requests = crate::panes::requests(self, pane.id());
+                if requests.is_empty() && antigravity.is_none() {
+                    return None;
                 }
-                (count.total() > 0).then(|| (pane.id().to_owned(), count))
+                // Use the composer's order, including styled questions. The ID pins a review to this card even
+                // when the pane is inactive and does not receive the detailed cards push.
+                let pending = mighty_composer::cards::card_requests(&requests, crate::styles::card_flags(pane).0);
+                let first = pending.first().map(|p| &p.id).or_else(|| antigravity.as_ref().map(|card| &card.id))?;
+                first_request.insert(pane.id().to_owned(), first.clone());
+                let questions = pending.iter().filter(|req| req.can_answer_questions).count();
+                let permissions = pending.len() - questions + usize::from(antigravity.is_some());
+                Some((pane.id().to_owned(), Attention { questions, permissions }))
             })
             .collect();
         let empty_git: HashMap<String, WorkspaceGitInfo> = HashMap::new();
@@ -1417,6 +1423,11 @@ impl Host {
             app_update,
         };
         let mut model = shell_model(snapshot, &context, layout_defaults);
+        if !first_request.is_empty() {
+            for pane in &mut model.panes {
+                pane.pending_request_id = first_request.remove(&pane.id);
+            }
+        }
         // The remote mirror's servers, strips and status words (mirror.rs, W9-J), read with the state locked.
         crate::mirror::frame(self, snapshot, &mut model);
         // MC-33: the SSH machines' headers and their workspaces' rows (ssh.rs).

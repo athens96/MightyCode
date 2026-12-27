@@ -41,6 +41,12 @@ fn denied() -> MobileError {
     request(403, "Not allowed from this browser.")
 }
 
+/// This subset of pending permissions is counted as computer-only in the inbox.
+/// Plans and questions have their own response routes, independent of "allow once".
+pub(super) fn computer_only(p: &ToolPermissionRequest) -> bool {
+    !p.can_answer_plan && !p.can_answer_questions && !p.can_allow
+}
+
 fn parts(path: &str) -> Result<Vec<String>, MobileError> {
     let (base, query) = path.split_once('?').unwrap_or((path, ""));
     if !base.starts_with("/m1/") || path.contains(['#', '\\']) || path.chars().any(char::is_control) {
@@ -393,8 +399,7 @@ impl WebRouter {
                 check_fields(input, &["requestId", "runId", "allow"])?;
                 let card = inner.desk.pending_antigravity_card(id, request_id, run);
                 // A request only the app can answer is the contract's 403 (앱 전용), not a request that changed.
-                let app_only = pending.as_ref().is_some_and(|p| !p.can_answer_plan && !p.can_answer_questions && !p.can_allow)
-                    || card.as_ref().is_some_and(|c| !c.can_allow());
+                let app_only = pending.as_ref().is_some_and(computer_only) || card.as_ref().is_some_and(|c| !c.can_allow());
                 if app_only {
                     return Err(request(403, "Answer this request in the app."));
                 }

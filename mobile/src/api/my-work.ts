@@ -5,6 +5,8 @@ export interface WorkPane {
   hostId?: string;
   pendingQuestions?: number;
   pendingPermissions?: number;
+  /** The subset of pendingPermissions the web client cannot answer, even with response rights. */
+  computerPermissions?: number;
   /** Older desktop snapshots only supplied a total. Never guess the split from a dot. */
   waitingCount?: number;
   /** A terminal prompt in the web view. Separate from the pane's decision cards. */
@@ -33,13 +35,14 @@ export function summarizeWork(
     }
     const questions = count(pane.pendingQuestions);
     const permissions = count(pane.pendingPermissions);
+    const computer = Math.min(permissions, count(pane.computerPermissions));
     const unspecified = Math.max(0, count(pane.waitingCount) - questions - permissions);
-    const requests = questions + permissions + unspecified;
-    if (!requests && !pane.hostOnly) continue;
+    const requests = questions + permissions - computer + unspecified;
+    if (!requests && !computer && !pane.hostOnly) continue;
     const key = JSON.stringify([pane.hostId, pane.id]);
     if (seen.has(key)) continue;
     seen.add(key);
-    if (pane.hostOnly) summary.computer++;
+    summary.computer += computer + (pane.hostOnly ? 1 : 0);
     if (!respond) {
       summary.computer += requests;
       continue;
@@ -47,7 +50,7 @@ export function summarizeWork(
     if (requests) summary.windows++;
     summary.requests += requests;
     summary.questions += questions;
-    summary.permissions += permissions;
+    summary.permissions += permissions - computer;
     summary.unspecified += unspecified;
   }
   return summary;
