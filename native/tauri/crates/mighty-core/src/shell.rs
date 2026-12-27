@@ -417,6 +417,10 @@ pub struct PaneInfo {
     pub wait: Option<String>,
     pub tab_mark: bool,
     pub waiting: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pending_questions: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pending_permissions: usize,
     pub dash_meta: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
@@ -603,6 +607,8 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
         wait: wait_text(locale, attention),
         tab_mark: is_counted(s.kind()) && tone != Tone::Idle,
         waiting: attention.total(),
+        pending_questions: attention.questions,
+        pending_permissions: attention.permissions,
         dash_meta: dashboard_meta(locale, &card, now),
         activity: if s.status() == "running" { card.last_activity.clone() } else { None },
         activity_error: card.activity_is_error,

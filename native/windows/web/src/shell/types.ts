@@ -33,6 +33,9 @@ export interface PaneInfo {
   wait?: string;
   tabMark: boolean;
   waiting: number;
+  /** Actual decision cards, independent of the notification dot. Zero counts are omitted. */
+  pendingQuestions?: number;
+  pendingPermissions?: number;
   dashMeta: string;
   activity?: string;
   activityError: boolean;
