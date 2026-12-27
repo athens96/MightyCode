@@ -281,6 +281,10 @@ impl World {
             None,
             crate::methods::registry(),
         );
+        // The person's own switches: an update's pass holds the panes of the agent it looks at.
+        let mut settings = host.view();
+        settings.update(|state| (state.auto_update_clis, state.auto_update_plugins) = (Some(false), Some(false))).expect("the switches");
+        drop(settings);
         crate::automation::wake::leave_the_os_alone();
         crate::notifications::allow_in_a_test();
         crate::files::start(&host, platform.paths.file_originals_dir());

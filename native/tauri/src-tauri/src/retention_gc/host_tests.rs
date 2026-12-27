@@ -62,8 +62,8 @@ host_test!(a_pass_removes_only_what_is_past_its_keeping, |world| {
         aged(&data.join("sessions").join("half-written.tmp"), text, 11 * MINUTE),
         aged(&data.join("workspace-state.json.unreadable-1"), text, 60 * DAY),
         aged(&data.join("mobile-remote").join("uploads").join("left.part"), text, 16 * MINUTE),
-        aged(&data.join("snapshots").join("0ld").join("used"), text, 15 * DAY),
     ];
+    let unused = aged(&data.join("snapshots").join("0ld").join("used"), text, 15 * DAY);
     let keep = [
         aged(&data.join("being-written.tmp"), text, MINUTE),
         // The person's own data and the one copy from before the split, whatever their age.
@@ -82,10 +82,9 @@ host_test!(a_pass_removes_only_what_is_past_its_keeping, |world| {
     let report = pass(&world, RetentionPolicy::default()).await;
     gone(&remove);
     kept(&keep);
-    assert_eq!(
-        (report.temp_files_removed, report.quarantine_removed, report.upload_parts_removed, report.snapshot_stores_swept),
-        (2, 1, 1, 1)
-    );
+    // The snapshots' own sweep at the start may take the store first, so the pass does not always count it.
+    crate::test_host::until("the unused store gone", || !unused.exists()).await;
+    assert_eq!((report.temp_files_removed, report.quarantine_removed, report.upload_parts_removed), (2, 1, 1));
     let status = world.page.call("memoryPolicyStatus", Value::Null).await.unwrap();
     assert_eq!(status["lastReport"], serde_json::to_value(&report).unwrap());
 });
