@@ -12,6 +12,13 @@
 fail-fast = false
 failure-output = "immediate-final"
 
+# A test that could not run here says `SKIPPED <test>: <reason>` and passes (mighty-test-skip, MC-544), and nextest shows no output of
+# a passing test. success-output = "final" would print libtest's lines of every test too, thousands of them; the report keeps the
+# output instead: `grep -o 'SKIPPED .*' target/nextest/default/junit.xml` after a run lists the skips.
+[profile.default.junit]
+path = "junit.xml"
+store-success-output = true
+
 # The checks that wait out real time by design start first, so they do not run on alone at the end of the run:
 # a delegation answer after 31 s (the pipe's 45 s bound), a PTY's SIGINT → SIGTERM → SIGKILL steps, a run no one polls stopped.
 [[profile.default.overrides]]

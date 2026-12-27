@@ -30,6 +30,9 @@ node scripts/help/build.mjs --check
 - `cargo nextest` runs the test binaries side by side, as CI does (MC-317; about a minute on the Mac where `cargo test` took 20).
   Install it once with `brew install cargo-nextest` or `cargo install cargo-nextest --locked`. It runs no doctests, so
   `cargo test --workspace --doc` follows it. `cargo test --workspace` still runs every test, one binary at a time.
+- A Rust test that cannot run here (no git, `sandbox-exec`, `uv`, IPv6, link right) passes with a line `SKIPPED <test>: <reason>`
+  (`mighty_test_skip::skipped!`). After a nextest run, `grep -o 'SKIPPED .*' native/tauri/target/nextest/default/junit.xml` lists them;
+  with `MIGHTY_TEST_REQUIRE_TOOLS=1` they fail instead, as in the release preflight on the Mac. CI does not set it (MC-544).
 - CI runs `cargo fmt --check`. A format failure blocks the release.
 - The web client (`web/`) builds from `locales/`, `native/windows/web/src/` (its packages too: the flow view, MC-503), `native/contracts/fixtures/`
   and `mobile/src/api/`, so run the web line when any of them changed too (MC-498; CI: `web.yml`). Both need Node 24.15+ (24.x) or 26+;

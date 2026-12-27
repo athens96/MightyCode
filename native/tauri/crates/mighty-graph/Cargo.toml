@@ -29,6 +29,7 @@ percent-encoding.workspace = true
 chrono.workspace = true
 
 [dev-dependencies]
+mighty-test-skip.workspace = true
 mighty-platform.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
 

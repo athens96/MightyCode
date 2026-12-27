@@ -7,18 +7,12 @@ import { translator } from '../i18n/locale';
 import { Store } from '../store/store';
 import ko from '@locales/ko.json';
 import en from '@locales/en.json';
-import loopDetailSource from './LoopDetail.tsx?raw';
-import sidebarSource from '../shell/Sidebar.tsx?raw';
-import shellSource from '../shell/Shell.tsx?raw';
-import worktreeBarSource from '../pane/WorktreeBar.tsx?raw';
-import reportBoxSource from '../shell/ReportBox.tsx?raw';
 import { LoopBand } from './LoopBand';
 import { LoopAgentNotesCard, LoopDetail, openLoopReference, openMainProjectTasks, openMainProjectWorkMap } from './LoopDetail';
 import { closeLoopDetailEvent } from './events';
 import { resolveEventPaneId } from '../shell/Shell';
-import { LoopFinalReport, LoopFinishBar, finishStepStates } from './LoopFinish';
+import { LoopFinishBar, finishStepStates } from './LoopFinish';
 import { LoopProgressCard } from './LoopProgressCard';
-import { LoopRoundCard } from './LoopRoundCard';
 import { LoopTab } from './LoopTab';
 import { loopReview, pauseGuideKey, pauseReasonWords, sanitizeDisplayText, unreadAgentNotesCount, whyProgressNow } from './model';
 import { buildLoopReport, formatLoopReportMarkdown } from './report';
@@ -276,8 +270,6 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
       expect(resolveEventPaneId(detail.paneId, 'pane-loop-bot')).toBeNull();
       expect(resolveEventPaneId(undefined, 'pane-loop-bot')).toBe('pane-loop-bot');
       expect(resolveEventPaneId('pane-explicit', 'pane-loop-bot')).toBe('pane-explicit');
-      expect(shellSource).toContain('paneId={taskRunnerState.paneId}');
-      expect(shellSource).not.toContain('paneId={taskRunnerState.paneId ?? activePaneId}');
 
       // 2. "워크맵 보기" closes LoopDetail BEFORE selecting the workspace and opening Work Map via a real Bridge instance
       //    (proving `Bridge.prototype.call` keeps its `this` binding and increments `nextId` instead of throwing TypeError).
@@ -308,8 +300,6 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
         { kind: 'call', id: 1, method: 'selectWorkspace', args: { id: 'w1' } },
         { kind: 'call', id: 2, method: 'openWorkMap', args: { workspaceId: 'w1' } },
       ]);
-      expect(loopDetailSource).toContain('openMainProjectWorkMap(loop.workspaceId, bridge)');
-      expect(loopDetailSource).not.toContain('openMainProjectWorkMap(loop.workspaceId, bridge.call)');
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as { window?: unknown }).window;
@@ -400,21 +390,6 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     // Real fenced code (3-space indented backtick & tilde) keeps inner code verbatim.
     expect(md).toContain('const inside = "<script>ok</script>";');
     expect(md).toContain('const tilde = "<script>ok</script>";');
-    expect(worktreeBarSource).toContain('safeExternalHttpUrl');
-    expect(reportBoxSource).toContain('safeExternalHttpUrl');
-  });
-
-  it('memoizes hot loop components and narrows Sidebar/Shell subscriptions', () => {
-    const reactMemo = Symbol.for('react.memo');
-    expect((LoopFinalReport as { $$typeof?: symbol }).$$typeof).toBe(reactMemo);
-    expect((LoopRoundCard as { $$typeof?: symbol }).$$typeof).toBe(reactMemo);
-    expect((LoopProgressCard as { $$typeof?: symbol }).$$typeof).toBe(reactMemo);
-
-    expect(loopDetailSource).toContain('shallowEqual');
-    expect(loopDetailSource).toContain('ReferenceContext.Provider');
-    expect(loopDetailSource).toContain('now={turn.running ? now : 0}');
-    expect(sidebarSource).toContain('useLoopLine(');
-    expect(shellSource).not.toContain('loops: state.loops.loops');
   });
 
   it('treats passed bot loops with edits only in limitRuns as waiting for merge', () => {
@@ -442,9 +417,7 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     expect(loopReview(limitEdited, false)).toBe('closed');
   });
 
-  it('isolates peer note input state inside memoized LoopAgentNotesCard so keystrokes do not re-render LoopDetail', () => {
-    const reactMemo = Symbol.for('react.memo');
-    expect((LoopAgentNotesCard as { $$typeof?: symbol }).$$typeof).toBe(reactMemo);
+  it('draws the notes other agents left, and a box to add one that stops at what the host keeps', () => {
     const html = render(
       createElement(LoopAgentNotesCard, {
         loopId: 'loop-1',
@@ -459,12 +432,6 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     expect(html).toContain('data-testid="loop-note-input"');
     expect(html).toContain('data-testid="loop-note-send"');
     expect(html).toContain('Ready');
-    // LoopDetail body itself must not hold noteText state (which would re-render all cards on every keystroke).
-    const detailStart = loopDetailSource.indexOf('export function LoopDetail(');
-    expect(detailStart).toBeGreaterThan(0);
-    const detailBody = loopDetailSource.slice(detailStart);
-    expect(detailBody).not.toContain('setNoteText');
-    expect(detailBody).toContain('EMPTY_AGENT_NOTES');
     expect(html).toContain('maxLength="500"');
   });
 

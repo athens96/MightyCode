@@ -152,6 +152,8 @@ mod machine_name_tests {
     fn a_mac_has_a_name_without_hostname() {
         if std::env::var("COMPUTERNAME").is_err() && std::env::var("HOSTNAME").is_err() {
             assert!(!super::machine_name().is_empty());
+        } else {
+            mighty_test_skip::left_out!("the checks run with HOSTNAME set");
         }
     }
 }

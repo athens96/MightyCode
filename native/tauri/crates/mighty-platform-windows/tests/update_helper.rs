@@ -354,6 +354,8 @@ async fn running_from_the_install_folder_sees_the_app_there_only() {
     assert!(running_from(&upper, true).unwrap(), "folders compare without case");
     if let Some(short) = short_path(&install) {
         assert!(running_from(&short, true).unwrap(), "an 8.3 spelling of the folder is the same folder: {}", short.display());
+    } else {
+        mighty_test_skip::left_out!("the short-name part: this volume keeps no 8.3 names");
     }
     assert!(!running_from(&elsewhere, true).unwrap(), "another folder");
     assert!(!running_from(&root.join("inst"), true).unwrap(), "a folder whose name only starts the same is another folder");

@@ -746,6 +746,7 @@ mod tests {
     #[tokio::test]
     async fn macos_dry_run_sandbox_blocks_writes_to_target_folder_on_disk() {
         if !Path::new(mighty_run::sandbox::SANDBOX_EXEC).is_file() {
+            mighty_test_skip::skipped!("sandbox-exec is not here");
             return;
         }
         let root = std::env::temp_dir().join(format!("mighty-dryrun-sb-{}", uuid::Uuid::new_v4().simple()));

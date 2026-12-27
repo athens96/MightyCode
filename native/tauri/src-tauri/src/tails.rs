@@ -761,7 +761,6 @@ mod tests {
             Ok(()) => true,
             Err(error) => {
                 assert!(std::env::var_os("CI").is_none(), "CI makes file links: {error}");
-                eprintln!("skipped: no file link could be made here ({error})");
                 false
             }
         }
@@ -783,6 +782,8 @@ mod tests {
             let started = std::time::Instant::now();
             assert!(read_output(&share.to_string_lossy()).is_none(), "a link to a share");
             assert!(started.elapsed() < Duration::from_secs(2), "refused without reaching for the share: {:?}", started.elapsed());
+        } else {
+            mighty_test_skip::skipped!("this account may not make a symbolic link");
         }
         std::fs::remove_dir_all(root).unwrap();
     }

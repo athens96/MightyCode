@@ -24,6 +24,7 @@ chrono.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+mighty-test-skip.workspace = true
 serde_json.workspace = true
 # The phone's background task rows, checked against a style's plan state (tests/claude_plan.rs).
 mighty-graph.workspace = true

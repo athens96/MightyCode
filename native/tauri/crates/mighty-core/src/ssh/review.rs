@@ -376,6 +376,7 @@ mod tests {
             assert!(status.status.success(), "{status:?}");
         }
         if !std::path::Path::new("/usr/bin/git").exists() && which_git().is_none() {
+            mighty_test_skip::skipped!("git is not here");
             return;
         }
         let root = std::env::temp_dir().join(format!("mc-ssh-review-{}", uuid::Uuid::new_v4().simple()));

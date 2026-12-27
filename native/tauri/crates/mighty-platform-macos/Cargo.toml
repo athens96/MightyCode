@@ -70,6 +70,7 @@ tokio-native-tls = "0.3"
 # M-B: the ported Swift checks over UserDefaults read the shared settings rules (text appearance, language, help site); M-A's and
 # M-H's checks (the update transport against a loopback server) run on tokio's runtime.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+mighty-test-skip.workspace = true
 mighty-core.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "io-util"] }
 

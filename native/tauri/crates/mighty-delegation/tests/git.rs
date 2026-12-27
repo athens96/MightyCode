@@ -1116,7 +1116,7 @@ mod checks {
             if Path::new(&short).is_dir() {
                 assert!(same(&paths.canonical(&short), &paths.canonical(&real)), "a short 8.3 name resolves to the long one");
             } else {
-                eprintln!("note: the volume of {folder_text} keeps no 8.3 names, so the short-name check was skipped");
+                mighty_test_skip::left_out!("the short-name part: the volume of {folder_text} keeps no 8.3 names");
             }
             remove_folder(&folder);
         }

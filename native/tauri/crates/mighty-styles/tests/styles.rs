@@ -656,6 +656,8 @@ fn styles_state_boundaries() {
     let linked = std::os::unix::fs::symlink(outside.join("private.md"), root.join("escape.md"));
     if linked.is_ok() {
         assert!(files::read(&root.0, "escape.md", decoder::MAXIMUM_BYTES).is_none(), "symlink outside root refused");
+    } else {
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
     }
     for path in ["../private.md", "C:\\private.md", "\\\\host\\share", "/private.md", "..\\private.md", "file:stream"] {
         assert!(!decoder::safe_relative_path(path), "Windows escape refused {path}");

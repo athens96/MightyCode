@@ -131,6 +131,8 @@ fn markdown_pictures_outside_code_fences_follow_the_path_rule() {
     assert!(refused(&temporary.join("x.png").to_string_lossy()));
     if common::symlink_file(&outside.join("secret.png"), &workspace.join("link.png")) {
         assert!(refused("link.png"), "a link pointing outside");
+    } else {
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
     }
     assert!(matches!(locate("https://example.com/x.png"), AgentImageLocation::Remote { ref host, .. } if host == "example.com"));
     assert_eq!(locate("data:image/png;base64,AAAA"), AgentImageLocation::Inline { media_type: "image/png".into(), base64: "AAAA".into() });

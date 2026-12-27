@@ -474,6 +474,8 @@ mod outside_tests {
             if data.exists() {
                 assert_eq!(outside(&data.join(".ssh/id_ed25519")), None, "a private folder through the data volume");
                 assert_eq!(outside(&data.join(".netrc")), None, "home through the data volume");
+            } else {
+                mighty_test_skip::skipped!("the data volume part: this Mac has none");
             }
         }
         assert!(outside(&mock.join("index.html")).is_some(), "an ordinary file outside is still offered");

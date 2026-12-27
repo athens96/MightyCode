@@ -2130,6 +2130,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_headers_git_status_runs_no_program_of_the_repositorys() {
         if mighty_workmap::git::executable().is_none() {
+            mighty_test_skip::skipped!("git is not here");
             return;
         }
         let parent = std::env::temp_dir().join(format!("mighty-host-git-{}", std::process::id()));

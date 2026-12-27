@@ -1,6 +1,8 @@
-import { createElement } from 'react';
+// @vitest-environment jsdom
+import { act, createElement, StrictMode, type ReactElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import en from '@locales/en.json';
 import { ServicesContext, type AppServices } from './app/context';
 import { translator } from './i18n/locale';
@@ -9,13 +11,34 @@ import { pickLoopAgent } from './loops/LoopCreateSheet';
 import { createVoiceController, type VoicePhase, type VoiceStartResult } from './composer/voiceModel';
 import { shareRun } from './mighty/share';
 import { entries as terminalEntries, pruneClosedTerminals, type TerminalEntry } from './panes/terminal/entries';
-import type { MightyGraphRun } from './store/models';
-import botHomeSource from './shell/BotHome.tsx?raw';
-import shellSource from './shell/Shell.tsx?raw';
-import gitWorkbenchSource from './git/GitWorkbenchPanel.tsx?raw';
-import timelineSource from './mighty/Timeline.tsx?raw';
+import { GitDiffBody } from './git/GitWorkbenchPanel';
+import type { GitWorkbenchFile } from './git/gitWorkbenchModel';
+import { Timeline } from './mighty/Timeline';
+import type { TimelineGroup, TimelineRow } from './mighty/types';
+import { BotHomeHost, openBotHome } from './shell/BotHome';
+import type { BotHomeModel } from './shell/botHomeRules';
+import { overlayBoxes } from './shell/overlay';
+import type { LogEntry, MightyGraphAgent, MightyGraphRun, RunSession } from './store/models';
+import { Store } from './store/store';
 
 const t = translator([en]);
+
+let unmount = () => {};
+/** Draws `node` in the page, with `call` answering the host. */
+async function mount(node: ReactElement, call: (method: string) => unknown = () => null): Promise<HTMLElement> {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  unmount = () => { act(() => root.unmount()); host.remove(); };
+  const services = { bridge: { call: (method: string) => Promise.resolve(call(method)) }, store: new Store(), t } as unknown as AppServices;
+  await act(async () => root.render(createElement(StrictMode, null, createElement(ServicesContext.Provider, { value: services }, node))));
+  return host;
+}
+afterEach(() => {
+  unmount();
+  unmount = () => {};
+  vi.unstubAllGlobals();
+});
 
 describe('web UI audit fixes', () => {
   it('ApprovalCard disables Run when automation is paused while keeping Skip enabled', () => {
@@ -57,11 +80,33 @@ describe('web UI audit fixes', () => {
     expect(pickLoopAgent(agents, 'gemini')).toBe('gemini');
   });
 
-  it('keeps BotHome marked as a page overlay, preserves explicit null paneId in Shell, blocks staging truncated hunks, and keeps Timeline setOpen pure', () => {
-    expect(botHomeSource).toContain('data-page-overlay=""');
-    expect(shellSource).toContain("detail?.paneId !== undefined ? detail.paneId : activePaneId");
-    expect(gitWorkbenchSource).toContain('!activeFile.conflicted && hunk.rawPatch.length > 0');
-    expect(timelineSource).not.toMatch(/setOpen\(\(s\)\s*=>\s*\{[^}]*onOpenRow/);
+  it('an open bot home is one of the overlays a native terminal steps aside for', async () => {
+    const home: BotHomeModel = {
+      pane: 'p', handle: 'kong', title: 'kong', agent: 'Claude Code', permission: 'Ask', wide: false, asleep: false, muted: false, paused: false,
+      spent: 0, approvals: [], jobs: [], runs: [],
+    };
+    const host = await mount(createElement(BotHomeHost), (method) => (method === 'botHome' ? home : null));
+    expect(overlayBoxes(document)).toHaveLength(0);
+    await act(async () => openBotHome('p'));
+    expect(host.querySelector('[data-testid="bot-home"]')).not.toBeNull();
+    expect(overlayBoxes(document)).toHaveLength(1);
+  });
+
+  it('offers to stage a hunk only when its whole patch is here and the file has no conflict', () => {
+    const file = (conflicted: boolean): GitWorkbenchFile => ({
+      path: 'a.ts', mark: conflicted ? '!' : 'M', indexStatus: ' ', worktreeStatus: 'M', staged: false, unstaged: true, untracked: false, conflicted,
+    });
+    const offered = (rawPatch: string, conflicted = false) => renderToStaticMarkup(createElement(GitDiffBody, {
+      diff: {
+        path: 'a.ts', staged: false, binary: false, truncated: rawPatch === '',
+        hunks: [{ index: 0, header: '@@ -1 +1 @@', oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, rawPatch, lines: [{ kind: 'add', text: 'x', newLine: 1 }] }],
+      } as unknown as Parameters<typeof GitDiffBody>[0]['diff'],
+      activeFile: file(conflicted), diffLoading: false, viewingStagedDiff: false, busy: false,
+      emptyLabel: '', stageHunkLabel: 'Stage', unstageHunkLabel: 'Unstage', onStageOrUnstageHunk: () => {},
+    })).includes('data-testid="git-hunk-action-0"');
+    expect(offered('@@ -1 +1 @@\n+x\n')).toBe(true);
+    expect(offered('')).toBe(false);
+    expect(offered('@@ -1 +1 @@\n+x\n', true)).toBe(false);
   });
 
   it('starts no other engine after the host said a start ended while it started, and stops one left behind by two quick starts (MC-154)', async () => {
@@ -322,8 +367,43 @@ describe('web UI audit fixes', () => {
     terminalEntries.clear();
   });
 
-  it('Timeline uses shownRuns for agentIndex parity and renders main rows when row.input is present', () => {
-    expect(timelineSource).toContain('shownRuns([...older, ...(session.graphRuns ?? [])])');
-    expect(timelineSource).toContain('{open && (entries || row.input) && <RowBody entries={entries ?? []}');
+  describe('the log view\'s rows', () => {
+    const entry = (id: string, text: string): LogEntry => ({ id, kind: 'assistant', text, timestamp: '2026-11-30T00:00:00Z', provider: 'claude' });
+    const agent = (id: string, text: string, background: boolean): MightyGraphAgent => ({
+      id, title: id, input: '', status: 'completed', entries: [entry(id + '-e', text)], background,
+    });
+    const run: MightyGraphRun = {
+      id: 'run-1', input: 'ship it', status: 'completed', rootEntries: [], resultEntries: [],
+      // A background block is drawn in its notice run, so the host counts the rows' agents without it.
+      agents: [agent('bg', 'said in the background', true), agent('worker', 'said by the worker', false)],
+    };
+    const row = (over: Partial<TimelineRow>): TimelineRow => ({ nodeId: 'n', kind: 'agent', kindLabel: '', title: 'row', tone: 'done', statusWord: '', ...over } as TimelineRow);
+    const group: TimelineGroup = {
+      runId: 'run-1', ordinal: 1, title: 'Request 1', status: 'completed', statusWord: 'Done', tone: 'done', input: 'ship it', tally: '', open: true, older: false, resultFolds: false,
+      rows: [row({ nodeId: 'main', kind: 'main', input: 'ship it, all of it' }), row({ nodeId: 'worker', agentIndex: 0 })],
+    };
+    const draw = (onOpenRow: (id: string) => void) => mount(createElement(Timeline, {
+      session: { id: 'p', provider: 'claude', graphRuns: [run] } as unknown as RunSession, groups: [group], older: [], onOpenRow,
+    }));
+    const open = (host: HTMLElement, id: string) => act(async () => host.querySelector<HTMLButtonElement>(`[data-node-id="${id}"] .timeline-card-head`)!.click());
+
+    it('opens a request row on its words, and an agent row on that agent\'s own transcript', async () => {
+      const host = await draw(() => {});
+      await open(host, 'main');
+      expect(host.querySelector('[data-node-id="main"] .timeline-body')?.textContent).toBe('ship it, all of it');
+      await open(host, 'worker');
+      expect(host.querySelector('[data-node-id="worker"] .timeline-body')?.textContent).toContain('said by the worker');
+      expect(host.textContent).not.toContain('said in the background');
+    });
+
+    it('aims the diagram once at a row that opens, and not at one that folds', async () => {
+      // Drawn under StrictMode, which runs a state updater twice: an aim sent from inside one would go out twice.
+      const aimed: string[] = [];
+      const host = await draw((id) => aimed.push(id));
+      await open(host, 'worker');
+      expect(aimed).toEqual(['worker']);
+      await open(host, 'worker');
+      expect(aimed).toEqual(['worker']);
+    });
   });
 });

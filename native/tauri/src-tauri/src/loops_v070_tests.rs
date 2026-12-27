@@ -512,6 +512,8 @@ fn scan_local_file_matches_mark_hash_on_oversized_file_bounds_sparse_dos_and_rej
             });
             let res = rx.recv_timeout(Duration::from_secs(2)).expect("special file must never block scan_local_file");
             assert!(res.is_none(), "non-regular special file must not be hashed as a regular file");
+        } else {
+            mighty_test_skip::skipped!("the socket part: no socket could be made here");
         }
     }
 }

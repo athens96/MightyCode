@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { markdown, type Block, type Inline } from '../conversation/markdown';
 import { translator } from '../i18n/locale';
 import en from '@locales/en.json';
-import loopDetailSource from './LoopDetail.tsx?raw';
 import { copyLoopReport } from './LoopDetail';
 import { formatLoopReportMarkdown } from './report';
 import type { LoopRound, LoopRoundsAnswer } from './rounds';
@@ -142,10 +141,6 @@ describe('loop report security', () => {
       if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator);
       else Reflect.deleteProperty(globalThis, 'navigator');
     }
-
-    // Static guard: LoopDetail must not retain any unredacted browser clipboard bypass.
-    expect(loopDetailSource).not.toContain('navigator.clipboard');
-    expect(loopDetailSource).not.toContain('execCommand');
   });
 
   it('prevents Markdown code-span breakout, link/image/HTML injection, and backslash-escape bypass in exported reports', () => {

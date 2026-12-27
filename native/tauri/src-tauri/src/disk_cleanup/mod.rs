@@ -776,6 +776,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn git_names_unmerged_work_uncommitted_files_and_ignored_caches() {
         if mighty_workmap::git::executable().is_none() {
+            mighty_test_skip::skipped!("git is not here");
             return;
         }
         let parent = std::env::temp_dir().join(format!("mighty-disk-cleanup-git-{}", std::process::id()));

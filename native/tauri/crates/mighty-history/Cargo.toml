@@ -26,3 +26,6 @@ memchr = "2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 # `CompareOptions.IgnoreWidth | IgnoreNonSpace` of the resume list's search.
 unicode-normalization = "0.1"
+
+[dev-dependencies]
+mighty-test-skip.workspace = true

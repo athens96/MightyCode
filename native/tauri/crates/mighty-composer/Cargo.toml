@@ -20,3 +20,6 @@ encoding_rs = "0.8"
 quick-xml = "0.38"
 percent-encoding = "2"
 regex = "1"
+
+[dev-dependencies]
+mighty-test-skip.workspace = true

@@ -761,6 +761,8 @@ mod tests {
         for csh in ["/bin/csh", "/bin/tcsh"] {
             if std::path::Path::new(csh).is_file() {
                 shells.push((csh.to_string(), with_bin.clone()));
+            } else {
+                mighty_test_skip::skipped!("the {csh} part: it is not here");
             }
         }
         for (shell, path) in shells {

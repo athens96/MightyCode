@@ -30,6 +30,8 @@ fn an_exclusive_listener_holds_its_port_alone() {
     drop(again);
     if let Ok(v6) = network.bind_exclusive(SocketAddr::new(IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1]), 0), 36) {
         assert!(v6.local_addr().unwrap().is_ipv6());
+    } else {
+        mighty_test_skip::skipped!("the IPv6 part: no IPv6 here");
     }
 }
 

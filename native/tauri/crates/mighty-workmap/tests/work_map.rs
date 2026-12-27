@@ -329,9 +329,10 @@ fn work_map_release_files_are_read_inside_the_folder_and_bounded() {
     let linked = std::os::windows::fs::symlink_file(outside.join("VERSION"), root.join("VERSION")).is_ok();
     #[cfg(unix)]
     let linked = std::os::unix::fs::symlink(outside.join("VERSION"), root.join("VERSION")).is_ok();
-    // Making a link may need a privilege this account lacks; the reader's link check is mighty-composer's own then.
     if linked {
         assert_eq!(read_text(&root, "VERSION", VERSION_BYTES), None, "a VERSION that is a link is not followed");
+    } else {
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
     }
     remove(&root);
     remove(&outside);
@@ -374,6 +375,7 @@ mod real {
     #[tokio::test(flavor = "multi_thread")]
     async fn work_map_a_real_git_repository_is_read_by_tags_merges_version_and_release_state() {
         if mighty_workmap::git::executable().is_none() {
+            mighty_test_skip::skipped!("git is not here");
             return;
         }
         let parent = temp("repo");
@@ -526,6 +528,7 @@ mod real {
     #[tokio::test(flavor = "multi_thread")]
     async fn work_map_a_repository_without_tags_is_one_unreleased_version() {
         if mighty_workmap::git::executable().is_none() {
+            mighty_test_skip::skipped!("git is not here");
             return;
         }
         let parent = temp("untagged");
@@ -554,7 +557,10 @@ mod real {
     /// for want of a reproduction); the work map's reads, and even an explicit `--show-signature` through its git, never do.
     #[tokio::test(flavor = "multi_thread")]
     async fn work_map_a_repositorys_signature_settings_run_no_program() {
-        let Some(program) = mighty_workmap::git::executable() else { return };
+        let Some(program) = mighty_workmap::git::executable() else {
+            mighty_test_skip::skipped!("git is not here");
+            return;
+        };
         let parent = temp("signature");
         let git = git(&parent);
         let folder = parent.join("repo");
@@ -620,6 +626,7 @@ mod real {
     #[tokio::test(flavor = "multi_thread")]
     async fn work_map_tags_of_one_version_number_keep_one_order() {
         if mighty_workmap::git::executable().is_none() {
+            mighty_test_skip::skipped!("git is not here");
             return;
         }
         let parent = temp("tag-order");
@@ -674,6 +681,7 @@ mod real {
     #[tokio::test(flavor = "multi_thread")]
     async fn work_map_the_service_summarizes_one_version_at_a_time_and_saves_it() {
         if mighty_workmap::git::executable().is_none() {
+            mighty_test_skip::skipped!("git is not here");
             return;
         }
         let parent = temp("service");
@@ -873,6 +881,7 @@ mod ssh {
     #[tokio::test(flavor = "multi_thread")]
     async fn work_map_an_ssh_workspaces_history_reads_as_the_local_one() {
         if mighty_workmap::git::executable().is_none() {
+            mighty_test_skip::skipped!("git is not here");
             return;
         }
         let parent = std::fs::canonicalize(temp("ssh")).unwrap();
