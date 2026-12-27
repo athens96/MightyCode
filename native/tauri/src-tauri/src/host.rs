@@ -38,7 +38,7 @@ use mighty_platform::{ProcessHost, SpawnRequest};
 use mighty_run::{RunService, ServiceEvent};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
-use tauri::{AppHandle, Emitter};
+use tauri::Emitter;
 
 use crate::delta::Bridge;
 use crate::logfile::LogFile;
@@ -66,6 +66,14 @@ impl Smoke {
         match *self {}
     }
 }
+
+/// The runtime the app's windows and events go through: Tauri's own (wry) in every build that ships or runs. The crate's unit tests
+/// take Tauri's mock one, so they drive this same [`Host`] with no window, no webview and no event loop (test_host.rs, MC-544).
+#[cfg(not(test))]
+pub type Shell = tauri::Wry;
+#[cfg(test)]
+pub type Shell = tauri::test::MockRuntime;
+pub type AppHandle = tauri::AppHandle<Shell>;
 
 /// The event every host → page message travels on, and the window it goes to.
 pub const EVENT: &str = "host-message";

@@ -291,7 +291,7 @@ pub fn standard(language: &str) -> Standard {
 pub type Recorder = Arc<dyn Fn(&str) + Send + Sync>;
 
 static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
-static SIDEBAR_ITEM: Mutex<Option<MenuItem<tauri::Wry>>> = Mutex::new(None);
+static SIDEBAR_ITEM: Mutex<Option<MenuItem<crate::host::Shell>>> = Mutex::new(None);
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -311,7 +311,7 @@ pub fn sync_sidebar(host: &Host) {
 }
 
 /// Installs the menu bar (the Mac only): its events handled from now on, the menu made once the host (its language) is there.
-pub fn install(app: &tauri::AppHandle) -> tauri::Result<()> {
+pub fn install(app: &crate::host::AppHandle) -> tauri::Result<()> {
     if !crate::platform::has_menu_bar() {
         return Ok(());
     }
@@ -346,7 +346,7 @@ pub fn character_key(accelerator: &str) -> Option<&str> {
     accelerator.strip_prefix("Cmd+").filter(|key| *key == "?")
 }
 
-fn build_item(app: &tauri::AppHandle, host: &Host, item: &Item) -> tauri::Result<MenuItem<tauri::Wry>> {
+fn build_item(app: &crate::host::AppHandle, host: &Host, item: &Item) -> tauri::Result<MenuItem<crate::host::Shell>> {
     let mut entry = MenuItemBuilder::with_id(item.id, item_title(host, item));
     // Tauri's accelerators name key codes; a character key (⌘?) is set on the item by the platform after the menu is in.
     if let Some(accelerator) = item.accelerator.filter(|a| character_key(a).is_none()) {
@@ -360,10 +360,10 @@ fn build_item(app: &tauri::AppHandle, host: &Host, item: &Item) -> tauri::Result
 }
 
 /// The menu bar in the app's language.
-pub fn build(app: &tauri::AppHandle, host: &Host) -> tauri::Result<Menu<tauri::Wry>> {
+pub fn build(app: &crate::host::AppHandle, host: &Host) -> tauri::Result<Menu<crate::host::Shell>> {
     let locale = &host.locale;
     let words = standard(locale.language());
-    let own = |title: &str, items: &[Item]| -> tauri::Result<Submenu<tauri::Wry>> {
+    let own = |title: &str, items: &[Item]| -> tauri::Result<Submenu<crate::host::Shell>> {
         let mut built = SubmenuBuilder::new(app, title);
         for item in items {
             built = if item.id == "-" { built.separator() } else { built.item(&build_item(app, host, item)?) };
@@ -417,7 +417,7 @@ pub fn build(app: &tauri::AppHandle, host: &Host) -> tauri::Result<Menu<tauri::W
 }
 
 /// An item chosen (or its key equivalent pressed).
-fn chosen(app: &tauri::AppHandle, id: &str) {
+fn chosen(app: &crate::host::AppHandle, id: &str) {
     let Some(item) = items().find(|item| item.id == id) else { return };
     let recorder = lock(&RECORDER).clone();
     if let Some(record) = recorder {

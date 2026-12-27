@@ -143,7 +143,7 @@ pub fn window_visible(visible: bool) {
 
 /// MC-328: follows the main window's visibility for the long tasks and the host's clocks (`Host::set_window_occluded`). Not in a smoke
 /// (a CI runner's window may count as covered; the smoke's timings stay as they were).
-pub fn watch_window(host: &Arc<Host>, window: &tauri::Window) {
+pub fn watch_window(host: &Arc<Host>, window: &tauri::Window<crate::host::Shell>) {
     if host.smoke.is_some() {
         return;
     }

@@ -1136,7 +1136,7 @@ pub fn prompt_input(host: &Host, pane: &str) -> Option<TerminalPromptInput> {
 }
 
 /// Every terminal closed while the app quits (main.rs), the wait bounded.
-pub fn close_all(app: &tauri::AppHandle) {
+pub fn close_all(app: &crate::host::AppHandle) {
     if let Some(terminals) = app.try_state::<Arc<Terminals>>() {
         let terminals = terminals.inner().clone();
         tauri::async_runtime::block_on(terminals.close_all());

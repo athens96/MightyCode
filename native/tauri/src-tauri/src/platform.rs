@@ -31,16 +31,23 @@ pub fn profile() -> mighty_platform::PlatformProfile {
 }
 
 /// The native views over `window`'s page (the Mac's terminal, the companion pet).
-pub fn surfaces(window: tauri::Window) -> Arc<dyn SurfaceFactory> {
-    os::surfaces(window)
+pub fn surfaces(window: tauri::Window<crate::host::Shell>) -> Arc<dyn SurfaceFactory> {
+    #[cfg(not(test))]
+    return os::surfaces(window);
+    // The unit tests' mock runtime (`host::Shell`) has no window to draw on: here and below, what takes Tauri's own window or webview.
+    #[cfg(test)]
+    {
+        let _ = window;
+        Arc::new(mighty_platform::fake::FakeSurfaces::new(false))
+    }
 }
 
 /// W9-C: the main window whose session messages `Platform::session` reports (Windows subclasses it; call on the window's thread). The
 /// Mac's session port watches `NSWorkspace`'s notifications itself (M-F), so there is nothing to hand it.
-pub fn watch_session(window: &tauri::Window) -> Result<()> {
-    #[cfg(windows)]
+pub fn watch_session(window: &tauri::Window<crate::host::Shell>) -> Result<()> {
+    #[cfg(all(windows, not(test)))]
     return os::session::watch_window(window);
-    #[cfg(not(windows))]
+    #[cfg(any(not(windows), test))]
     {
         let _ = window;
         Ok(())
@@ -141,10 +148,10 @@ pub fn now_playing() -> NowPlaying {
 
 /// MC-328: `seen` told whether `window` can be seen at all (the Mac's occlusion state and its displays' sleep), at once and on each
 /// change. Windows tells nothing: its page engine reports its own hidden state and has the Long Tasks API.
-pub fn watch_window_visible(window: &tauri::Window, seen: Arc<dyn Fn(bool) + Send + Sync>) -> Result<()> {
-    #[cfg(target_os = "macos")]
+pub fn watch_window_visible(window: &tauri::Window<crate::host::Shell>, seen: Arc<dyn Fn(bool) + Send + Sync>) -> Result<()> {
+    #[cfg(all(target_os = "macos", not(test)))]
     return os::window_visibility::watch(window, seen);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(not(target_os = "macos"), test))]
     {
         let _ = (window, seen);
         Ok(())
@@ -525,25 +532,49 @@ pub fn setup_files() -> Arc<dyn mighty_platform::SetupFiles> {
 /// The page's whole picture as PNG bytes (the help capture, W9-H): WebView2's `CapturePreview` on Windows; WKWebView's snapshot on the
 /// Mac (`mighty-platform-macos` `page`, M-G).
 #[cfg(feature = "dev-harness")]
-pub async fn page_picture(page: &tauri::Webview) -> std::result::Result<Vec<u8>, String> {
-    #[cfg(windows)]
+pub async fn page_picture(page: &tauri::Webview<crate::host::Shell>) -> std::result::Result<Vec<u8>, String> {
+    #[cfg(all(windows, not(test)))]
     return os::page::capture_preview(page).await.map_err(|e| e.to_string());
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     return os::page::snapshot(page, None).await;
+    #[cfg(test)]
+    {
+        let _ = page;
+        Err("no page in a unit test".into())
+    }
 }
 
 /// The picture of a box of the page (x, y, width, height in CSS pixels) as PNG bytes (the help capture's popovers): WKWebView's snapshot
 /// of that rectangle (M-G); Windows clips through the DevTools protocol instead ([`page_devtools`]).
 #[cfg(all(feature = "dev-harness", target_os = "macos"))]
-pub async fn page_picture_of(page: &tauri::Webview, clip: (f64, f64, f64, f64)) -> std::result::Result<Vec<u8>, String> {
-    os::page::snapshot(page, Some(clip)).await
+pub async fn page_picture_of(
+    page: &tauri::Webview<crate::host::Shell>,
+    clip: (f64, f64, f64, f64),
+) -> std::result::Result<Vec<u8>, String> {
+    #[cfg(not(test))]
+    return os::page::snapshot(page, Some(clip)).await;
+    #[cfg(test)]
+    {
+        let _ = (page, clip);
+        Err("no page in a unit test".into())
+    }
 }
 
 /// A DevTools protocol call on the page (the help capture's clipped pictures and reduced motion, W9-H): Windows' WebView2 only; the
 /// Mac's WKWebView has none (M-G clips its snapshot instead).
 #[cfg(all(feature = "dev-harness", windows))]
-pub async fn page_devtools(page: &tauri::Webview, method: &str, arguments: &str) -> std::result::Result<String, String> {
-    os::page::devtools(page, method, arguments).await.map_err(|e| e.to_string())
+pub async fn page_devtools(
+    page: &tauri::Webview<crate::host::Shell>,
+    method: &str,
+    arguments: &str,
+) -> std::result::Result<String, String> {
+    #[cfg(not(test))]
+    return os::page::devtools(page, method, arguments).await.map_err(|e| e.to_string());
+    #[cfg(test)]
+    {
+        let _ = (page, method, arguments);
+        Err("no page in a unit test".into())
+    }
 }
 
 /// Where a release build counts as installed (the write policy, startup.rs): the folder the setup program installs into on Windows
@@ -797,7 +828,10 @@ pub fn has_menu_bar() -> bool {
 }
 
 /// AppKit told which menus are the Window and Help menus (its window list and its help search go there).
-pub fn name_standard_menus(window: &tauri::menu::Submenu<tauri::Wry>, help: &tauri::menu::Submenu<tauri::Wry>) -> tauri::Result<()> {
+pub fn name_standard_menus(
+    window: &tauri::menu::Submenu<crate::host::Shell>,
+    help: &tauri::menu::Submenu<crate::host::Shell>,
+) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
         window.set_as_windows_menu_for_nsapp()?;
@@ -832,10 +866,10 @@ pub fn press_menu_key(key: &str, code: u16, modifiers: u64) -> Option<bool> {
 }
 
 /// "Reconnect Input Method": the page's webview takes the keyboard back; the locale key of how it ended.
-pub async fn reconnect_input_method(page: &tauri::Webview) -> std::result::Result<&'static str, String> {
-    #[cfg(target_os = "macos")]
+pub async fn reconnect_input_method(page: &tauri::Webview<crate::host::Shell>) -> std::result::Result<&'static str, String> {
+    #[cfg(all(target_os = "macos", not(test)))]
     return os::input_method::reconnect(page).await.map(|done| done.key()).map_err(|e| e.to_string());
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     {
         let _ = page;
         Err("not on this platform".into())
@@ -843,10 +877,13 @@ pub async fn reconnect_input_method(page: &tauri::Webview) -> std::result::Resul
 }
 
 /// "Save Input Method Diagnostics": the snapshot written under `<data>/diagnostics`; its path.
-pub async fn save_input_diagnostics(page: &tauri::Webview, data_dir: &std::path::Path) -> std::result::Result<PathBuf, String> {
-    #[cfg(target_os = "macos")]
+pub async fn save_input_diagnostics(
+    page: &tauri::Webview<crate::host::Shell>,
+    data_dir: &std::path::Path,
+) -> std::result::Result<PathBuf, String> {
+    #[cfg(all(target_os = "macos", not(test)))]
     return os::input_method::save_diagnostics(page, data_dir).await.map_err(|e| e.to_string());
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     {
         let _ = (page, data_dir);
         Err("not on this platform".into())
@@ -892,7 +929,7 @@ pub async fn notification_authorization() -> Option<Option<bool>> {
 /// MC-81: AppKit's own quits (⌘Q, the Dock's Quit, logging out) ask `ask` first, which answers true when it held the quit (main.rs).
 /// Windows' quits come as Tauri's exit request already.
 #[cfg(target_os = "macos")]
-pub fn hold_quits(app: &tauri::AppHandle, log: Arc<dyn Fn(&str) + Send + Sync>, ask: impl Fn() -> bool + Send + Sync + 'static) {
+pub fn hold_quits(app: &crate::host::AppHandle, log: Arc<dyn Fn(&str) + Send + Sync>, ask: impl Fn() -> bool + Send + Sync + 'static) {
     let _ = app.run_on_main_thread(move || {
         if !os::quit::hold(ask) {
             log("quit: AppKit's quit not held (no delegate)");
@@ -901,7 +938,7 @@ pub fn hold_quits(app: &tauri::AppHandle, log: Arc<dyn Fn(&str) + Send + Sync>, 
 }
 
 /// A menu item (by its title) given a ⌘ character key equivalent, on the main thread after the menu is in (menu.rs).
-pub fn set_menu_character_key(app: &tauri::AppHandle, title: &str, key: &str) {
+pub fn set_menu_character_key(app: &crate::host::AppHandle, title: &str, key: &str) {
     #[cfg(target_os = "macos")]
     {
         let (title, key) = (title.to_string(), key.to_string());

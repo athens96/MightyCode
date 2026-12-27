@@ -210,7 +210,7 @@ pub fn live_panes(host: &Host) -> HashSet<String> {
 /// Pushes straight to the page's event (the host's ordered outbox is host.rs's own). Each surface push carries its whole state, so
 /// its order relative to call results does not matter; the `host` push is emitted before `ready` is handled, so it reaches the
 /// page before the snapshot.
-pub fn page_push(app: tauri::AppHandle) -> Push {
+pub fn page_push(app: crate::host::AppHandle) -> Push {
     Arc::new(move |message| {
         // MC-299: counted by kind with the outbox's (perf_meter.rs); the text emit would have written is written once here.
         let text = message.to_string();

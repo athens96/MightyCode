@@ -65,7 +65,7 @@ struct PhoneState {
 
 /// The desk: the app's state and window as the router sees them, read through the app handle (the host owns the router's state).
 struct Desk {
-    app: tauri::AppHandle,
+    app: crate::host::AppHandle,
     kept: Arc<Mutex<Kept>>,
 }
 

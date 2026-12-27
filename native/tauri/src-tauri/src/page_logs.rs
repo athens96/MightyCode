@@ -79,7 +79,7 @@ fn image_response(bytes: Vec<u8>, kind: &str) -> tauri::http::Response<Vec<u8>> 
 /// picture cache off the page's thread (an SVG drawn to PNG, at most 8 MB, as `imageData` did), at most [`IMAGE_READS`] at once;
 /// 404 for anything else. Only the app's own window asks.
 pub fn image_protocol(
-    context: tauri::UriSchemeContext<'_, tauri::Wry>,
+    context: tauri::UriSchemeContext<'_, crate::host::Shell>,
     request: tauri::http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {

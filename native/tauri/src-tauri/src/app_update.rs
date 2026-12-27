@@ -1000,7 +1000,7 @@ fn housekeeping_at_start(install: &Path, version: &str, installer: &dyn UpdateIn
 
 /// main.rs, once the main window exists (on its thread): the session-ending watch on it. Not in a smoke (C#: inside
 /// `BeginAutomaticAppUpdateCheck`).
-pub fn watch_window(host: &Host, window: &tauri::Window) {
+pub fn watch_window(host: &Host, window: &tauri::Window<crate::host::Shell>) {
     if host.smoke.is_some() {
         return;
     }

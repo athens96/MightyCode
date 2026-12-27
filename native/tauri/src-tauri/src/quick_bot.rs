@@ -1,8 +1,8 @@
 //! MC-181: a separate capture window with no access to the main page's host_post channel.
-use crate::{AppOrigin, HostNonce, WindowParts, host::Host};
+use crate::{AppOrigin, HostNonce, WindowParts, host::AppHandle, host::Host};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const KEY: &str = "CommandOrControl+Shift+B";
@@ -67,7 +67,12 @@ pub fn open(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub async fn capture(webview: tauri::Webview, nonce: Option<String>, action: String, args: Value) -> Result<Value, String> {
+pub async fn capture(
+    webview: tauri::Webview<crate::host::Shell>,
+    nonce: Option<String>,
+    action: String,
+    args: Value,
+) -> Result<Value, String> {
     let app = webview.app_handle();
     if webview.label() != LABEL
         || !webview.url().is_ok_and(|url| app.state::<AppOrigin>().trusts(&url))

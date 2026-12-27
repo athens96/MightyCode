@@ -232,7 +232,7 @@ use crate::surface::SurfaceManager;
 fn host_post(
     message: Value,
     nonce: Option<String>,
-    webview: tauri::Webview,
+    webview: tauri::Webview<crate::host::Shell>,
     inbound: tauri::State<'_, Inbound>,
     origin: tauri::State<'_, AppOrigin>,
     expected: tauri::State<'_, HostNonce>,
@@ -276,13 +276,13 @@ impl HostNonce {
 
 /// This run's host nonce, for smoke probes that run via `page.eval` after the bridge has captured and deleted `window.__MIGHTY_HOST_NONCE__`.
 #[cfg(feature = "dev-harness")]
-pub(crate) fn host_nonce(app: &tauri::AppHandle) -> String {
+pub(crate) fn host_nonce(app: &crate::host::AppHandle) -> String {
     app.try_state::<HostNonce>().map(|nonce| nonce.0.clone()).unwrap_or_default()
 }
 
 /// Re-navigates the main webview to `index.html` when a cold headless WebKit XPC launch drops the initial page load in smoke/help-capture.
 #[cfg(feature = "dev-harness")]
-pub(crate) fn navigate_home(app: &tauri::AppHandle) -> bool {
+pub(crate) fn navigate_home(app: &crate::host::AppHandle) -> bool {
     let Some(home) = app.try_state::<AppOrigin>().and_then(|origin| origin.home()) else { return false };
     let Some(page) = app.get_webview(WINDOW) else { return false };
     page.navigate(home).is_ok()
@@ -341,7 +341,7 @@ async fn smoke_probe(probe: Value, host: tauri::State<'_, Arc<Host>>) -> Result<
 
 struct Inbound(tokio::sync::mpsc::UnboundedSender<Value>);
 
-fn surfaces(app: &tauri::AppHandle) -> Option<Arc<SurfaceManager>> {
+fn surfaces(app: &crate::host::AppHandle) -> Option<Arc<SurfaceManager>> {
     app.try_state::<Arc<SurfaceManager>>().map(|state| state.inner().clone())
 }
 
@@ -370,7 +370,7 @@ impl WindowParts {
 /// The main window made, then what hangs on it: the session-ending watch, the focus watch, the native views over its page and the
 /// pet. On the main thread only (the setup, or `run_on_main_thread`); nothing when the window is there already. `theme` is the
 /// state's, for the window's first colour.
-fn open_main_window(app: &tauri::AppHandle, theme: &str) -> Result<(), String> {
+fn open_main_window(app: &crate::host::AppHandle, theme: &str) -> Result<(), String> {
     if app.get_webview_window(WINDOW).is_some() {
         return Ok(());
     }
@@ -712,8 +712,9 @@ fn main() {
     let adopted = startup::adopts_csharp_web_data(&options, policy);
     let web_folders = platform.paths.web_folders(adopted);
 
-    let builder =
-        tauri::Builder::default().plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    let builder = tauri::Builder::<host::Shell>::new()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
     #[cfg(feature = "dev-harness")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         host_post,

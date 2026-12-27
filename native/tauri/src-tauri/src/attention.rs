@@ -435,7 +435,7 @@ fn pr_help(locale: &mighty_core::locale::Locale, number: i64, state: &str, check
 }
 
 /// The window's focus followed (main.rs, as the main window is made: at the start, or later in an app started without one).
-pub fn watch_window(host: &Arc<Host>, window: &tauri::WebviewWindow) {
+pub fn watch_window(host: &Arc<Host>, window: &tauri::WebviewWindow<crate::host::Shell>) {
     let weak = Arc::downgrade(host);
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::Focused(front) = event {

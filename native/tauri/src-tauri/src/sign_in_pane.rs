@@ -70,13 +70,13 @@ fn title(launch: &TerminalLaunch, locale: &mighty_core::locale::Locale) -> Strin
 
 /// The Mac's sign-in "window": a shell pane of the window.
 pub struct PaneSignIn {
-    pub app: tauri::AppHandle,
+    pub app: crate::host::AppHandle,
 }
 
 /// The Mac's setup install "window": a shell pane of the window with the setup script typed into it (the setup screen's
 /// `TerminalLauncher` on the Mac, setup.rs `start_install`).
 pub struct SetupPane {
-    pub app: tauri::AppHandle,
+    pub app: crate::host::AppHandle,
 }
 
 /// The pane holds no process of the launcher's: the sign-in is seen by its status, as a Windows Terminal tab's is.
@@ -114,7 +114,7 @@ impl TerminalLauncher for SetupPane {
 /// Settings and the setup screen close (Swift closes its sheet so the pane can be added); the chosen local workspace becomes the
 /// active one and gets the shell pane now, so a refusal (no local workspace, the 128-pane limit) is the caller's error; then the
 /// command is typed into it once its shell is up (styles.rs `type_into_pane`, Swift's `autoRun`).
-fn open_pane(app: &tauri::AppHandle, launch: TerminalLaunch) -> mighty_platform::Result<Box<dyn TerminalWindow>> {
+fn open_pane(app: &crate::host::AppHandle, launch: TerminalLaunch) -> mighty_platform::Result<Box<dyn TerminalWindow>> {
     let Some(host) = app.try_state::<Arc<Host>>().map(|host| host.inner().clone()) else {
         return Err(PlatformError::unsupported("terminal pane", "open"));
     };

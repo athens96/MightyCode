@@ -38,9 +38,9 @@ use mighty_files::{pane, preview, raster, reference};
 use mighty_graph::view::MightyPane;
 use mighty_platform::{BoxFuture, ClipboardImage, FilePorts, SaveDialog, SaveRequest};
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager};
+use tauri::Manager;
 
-use crate::host::{Host, Registry, View, lock};
+use crate::host::{AppHandle, Host, Registry, View, lock};
 use crate::methods::{flag, number, text};
 
 /// The custom protocol HTML frames are served on (`http://mightyhtml.<host>/…` on Windows, `mightyhtml://<host>/…` on the Mac).
@@ -880,7 +880,7 @@ fn html_address(files: &Files, root: &Path, file: &Path, scheme: &str) -> Option
 /// through the root it was resolved under again, at most [`FRAME_READS`] at once; 404 for anything else. Only the app's own window
 /// asks.
 pub fn protocol(
-    context: tauri::UriSchemeContext<'_, tauri::Wry>,
+    context: tauri::UriSchemeContext<'_, crate::host::Shell>,
     request: tauri::http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {

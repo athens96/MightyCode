@@ -259,7 +259,7 @@ pub fn load(profile: &PlatformProfile, prefs: &dyn PrefsStore, snapshot: &mut Ap
 }
 
 /// The host's saver, with each state it saves: [`sync`] with the app's settings store and write policy.
-pub fn mirror(app: &tauri::AppHandle, snapshot: &AppSnapshot) {
+pub fn mirror(app: &crate::host::AppHandle, snapshot: &AppSnapshot) {
     let profile = crate::platform::profile();
     if !in_prefs(&profile) {
         return;

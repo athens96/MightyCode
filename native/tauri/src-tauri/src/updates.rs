@@ -32,9 +32,9 @@ use mighty_updates::cli_update::{CliUpdateCoordinator, CliUpdateResult, CliUpdat
 use mighty_updates::plugins::{PluginAutoUpdateResult, PluginOperations};
 use mighty_updates::runner::{CancellationToken, HostCliRunner};
 use mighty_updates::view::{self, CliUpdateActions, CliUpdateBox};
-use tauri::{AppHandle, Manager};
+use tauri::Manager;
 
-use crate::host::{Host, View};
+use crate::host::{AppHandle, Host, View};
 
 /// The manual updater's stand-in in a smoke (C# `smokeCliUpdater`).
 pub type SmokeUpdater = Arc<dyn Fn(String, CancellationToken) -> BoxFuture<'static, CliUpdateResult> + Send + Sync>;

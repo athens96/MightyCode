@@ -93,7 +93,7 @@ pub fn started(host: &Arc<Host>) {
 /// keyboard from the app the person is in (a Terminal that ran `mighty server start`, the login's first app); an app started without
 /// a window hands it back by hiding itself (it has nothing to show).
 #[cfg(target_os = "macos")]
-pub fn launched(app: &tauri::AppHandle) {
+pub fn launched(app: &crate::host::AppHandle) {
     if started_headless() && app.get_webview_window(WINDOW).is_none() {
         let _ = app.hide();
     }
@@ -193,7 +193,7 @@ fn hide_window(host: &Host) {
 }
 
 /// main.rs, as the main window is made: in an app started without one, closing the window hides it (the app keeps running).
-pub fn watch_window(host: &Arc<Host>, window: &tauri::WebviewWindow) {
+pub fn watch_window(host: &Arc<Host>, window: &tauri::WebviewWindow<crate::host::Shell>) {
     if !started_headless() {
         return;
     }

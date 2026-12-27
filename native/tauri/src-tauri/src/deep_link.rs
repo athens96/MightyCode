@@ -214,7 +214,7 @@ pub fn appending(block: &str, draft: &str) -> String {
 
 /// Addresses the OS opened the app with (`RunEvent::Opened`): each `open` link handled in turn once the app has its host.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "RunEvent::Opened is the Mac's (and iOS's); Windows has no such event"))]
-pub fn opened(app: &tauri::AppHandle, urls: &[tauri::Url]) {
+pub fn opened(app: &crate::host::AppHandle, urls: &[tauri::Url]) {
     let links: Vec<String> = urls.iter().map(|u| u.to_string()).collect();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

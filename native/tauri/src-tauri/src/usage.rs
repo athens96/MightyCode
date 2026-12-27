@@ -71,7 +71,7 @@ fn probe(host: &Host) -> usage::InteractiveProbe {
 
 /// The HTTPS GET port as the app manages it, looked up when a read asks: the ports are managed after the frame's clocks first read
 /// the usage. None yet: refused, so nothing leaves.
-struct AppHttps(tauri::AppHandle);
+struct AppHttps(crate::host::AppHandle);
 
 impl mighty_platform::HttpsSend for AppHttps {
     fn get(
