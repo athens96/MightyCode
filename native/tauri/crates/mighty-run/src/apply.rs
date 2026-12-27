@@ -10,6 +10,7 @@ use mighty_core::normalize::{self, LIVE_HISTORY_LIMIT};
 use mighty_core::time::DateTimeOffset;
 use mighty_core::wire;
 
+use crate::activity;
 use crate::flow_steps;
 use crate::model::RunEvent;
 use crate::plan_mode;
@@ -182,6 +183,7 @@ pub fn apply_session(session: &RunSession, event: &RunEvent, now: DateTimeOffset
             }
             if ended {
                 value.current_activity = None;
+                value.tool_progress.clear();
                 let settled = if status == "stopped" { "stopped" } else { "error" };
                 value.logs = Some(
                     value
@@ -228,6 +230,15 @@ pub fn apply_session(session: &RunSession, event: &RunEvent, now: DateTimeOffset
             }
         }
         "activity" => match event.activity.as_ref().filter(|a| a.provider == session.provider()) {
+            // MC-528: a tool call's progress stands beside the pane's activity until the call or the run ends.
+            Some(progress) if activity::is_progress(progress) => {
+                if terminal(&progress.state) || progress.summary.is_empty() || session.status() != "running" {
+                    value.tool_progress.shift_remove(&progress.id);
+                } else if value.tool_progress.len() < activity::MAXIMUM_PROGRESS_CALLS || value.tool_progress.contains_key(&progress.id) {
+                    value.tool_progress.insert(progress.id.clone(), progress.summary.clone());
+                }
+                value
+            }
             Some(activity) => RunSession { current_activity: normalize::activity(activity, false), ..value },
             None => value,
         },

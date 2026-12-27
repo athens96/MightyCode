@@ -1031,3 +1031,70 @@ async fn computer_turn_is_bound_to_one_local_request_and_the_persons_reply() {
         service.dispose().await;
     }
 }
+
+/// MC-528: Codex 0.180.0 sends `item/mcpToolCall/progress` with only the call's id: it becomes the `item.updated` of that call, for this
+/// thread's and turn's running MCP calls only, and an app that takes the run up still knows them.
+#[test]
+fn mcp_progress_is_tied_to_its_running_call() {
+    let f = Fixture::new(None);
+    f.ready();
+    let updates = |f: &Fixture| -> Vec<Value> {
+        let events = f.lists.lock().unwrap().events.clone();
+        events.iter().map(|e| common::json(e)).filter(|e| e["type"] == "item.updated").collect()
+    };
+    let progress = |f: &Fixture, thread: &str, turn: &str, item: &str, message: Value| {
+        f.notice("item/mcpToolCall/progress", json!({"threadId": thread, "turnId": turn, "itemId": item, "message": message}));
+    };
+    let item = |id: &str, status: &str| json!({"id": id, "type": "mcpToolCall", "server": "build", "tool": "run", "arguments": {"query": "all"}, "status": status});
+    progress(&f, "thread-1", "turn-1", "call-1", json!("too early"));
+    f.notice("item/started", json!({"threadId": "thread-1", "turnId": "turn-1", "item": item("call-1", "inProgress")}));
+    f.notice("item/started", json!({"threadId": "thread-1", "turnId": "turn-1", "item": {"id": "cmd", "type": "commandExecution", "command": "ls", "status": "inProgress"}}));
+    assert!(updates(&f).is_empty(), "a call without progress is shown as before");
+    progress(&f, "other", "turn-1", "call-1", json!("another thread"));
+    progress(&f, "thread-1", "other", "call-1", json!("another turn"));
+    progress(&f, "thread-1", "turn-1", "unknown", json!("unknown call"));
+    progress(&f, "thread-1", "turn-1", "cmd", json!("not an MCP call"));
+    progress(&f, "thread-1", "turn-1", "call-1", json!("  "));
+    progress(&f, "thread-1", "turn-1", "call-1", json!(5));
+    assert!(updates(&f).is_empty());
+    progress(&f, "thread-1", "turn-1", "call-1", json!("Working"));
+    let shown = updates(&f);
+    assert_eq!(shown.len(), 1);
+    let call = &shown[0]["item"];
+    assert_eq!(
+        (&call["id"], &call["type"], &call["server"], &call["progress"]),
+        (&json!("call-1"), &json!("mcp_tool_call"), &json!("build"), &json!("Working"))
+    );
+
+    let later = Fixture::new(None);
+    later.channel.restore(&f.channel.kept(65_536));
+    progress(&later, "thread-1", "turn-1", "call-1", json!("Still working"));
+    assert_eq!(updates(&later).last().unwrap()["item"]["progress"], "Still working");
+
+    f.notice("item/completed", json!({"threadId": "thread-1", "turnId": "turn-1", "item": item("call-1", "completed")}));
+    progress(&f, "thread-1", "turn-1", "call-1", json!("late"));
+    assert_eq!(updates(&f).len(), 1, "a finished call takes no more progress");
+}
+
+/// MC-528: a turn that ends with a question keeps the run open: the call it left without an end is said again without its progress.
+#[test]
+fn a_turn_left_waiting_on_an_answer_ends_the_progress_of_its_calls() {
+    let f = Fixture::new(None);
+    f.ready();
+    let own = |mut value: Value| {
+        value["threadId"] = json!("thread-1");
+        value["turnId"] = json!("turn-1");
+        value
+    };
+    f.notice(
+        "item/started",
+        own(json!({"item": {"id": "call-1", "type": "mcpToolCall", "server": "s", "tool": "t", "arguments": {}, "status": "inProgress"}})),
+    );
+    f.notice("item/mcpToolCall/progress", own(json!({"itemId": "call-1", "message": "Working"})));
+    f.notice("item/completed", own(json!({"item": {"type": "agentMessage", "id": "a1", "text": "", "questions": [{"title": "Continue?", "options": ["Yes", "No"]}]}})));
+    f.notice("turn/completed", json!({"threadId": "thread-1", "turn": {"id": "turn-1", "status": "completed"}}));
+    assert!(!f.channel.turn_completed());
+    let last = common::json(f.lists.lock().unwrap().events.last().unwrap());
+    assert_eq!(last["item"]["id"], "call-1");
+    assert!(last["item"].get("progress").is_none());
+}

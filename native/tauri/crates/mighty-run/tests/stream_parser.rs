@@ -834,3 +834,122 @@ fn codex_warnings_and_generic_tool_calls() {
         }
     }
 }
+
+fn mcp_call(kind: &str, id: &str, status: &str, progress: Option<&str>) -> String {
+    let mut item = json!({"id": id, "type": "mcp_tool_call", "server": "build", "tool": "run", "arguments": {"query": "all"},
+        "result": null, "error": null, "status": status});
+    if let Some(progress) = progress {
+        item["progress"] = json!(progress);
+    }
+    json!({"type": kind, "item": item}).to_string()
+}
+
+/// The progress updates among `seen`: the row's id and its words, None where they end.
+fn progress_of(seen: &[AgentActivity]) -> Vec<(String, Option<String>)> {
+    let updates = seen.iter().filter(|a| activity::is_progress(a));
+    updates.map(|a| (a.id.clone(), (a.state == "running").then(|| a.summary.clone()))).collect()
+}
+
+/// MC-528: Codex 0.180.0's `item.updated` of an MCP call says its latest progress: the row itself is not sent again, the same words
+/// again send nothing, and the line goes when the call ends.
+#[test]
+fn codex_mcp_progress_comes_and_goes_with_the_call() {
+    let seen = Seen::default();
+    let parser = OutputParser::new("codex", "run", seen.hooks(false));
+    parser.parse(&mcp_call("item.updated", "early", "in_progress", None));
+    parser.parse(&mcp_call("item.started", "a", "in_progress", None));
+    parser.parse(&mcp_call("item.started", "b", "in_progress", None));
+    let rows = seen.activity().len();
+    parser.parse(&mcp_call("item.updated", "a", "in_progress", Some("Working")));
+    parser.parse(&mcp_call("item.updated", "a", "in_progress", Some("Working")));
+    parser.parse(&mcp_call("item.updated", "a", "in_progress", Some(" Working\n")));
+    parser.parse(&mcp_call("item.updated", "b", "in_progress", Some("Waiting for input")));
+    parser.parse(&mcp_call("item.completed", "a", "completed", Some("Working")));
+    parser.parse(&mcp_call("item.updated", "a", "in_progress", Some("late")));
+    let (a, b) = (activity::id("run", "a"), activity::id("run", "b"));
+    let all = seen.activity();
+    assert_eq!(progress_of(&all), [(a.clone(), Some("Working".into())), (b.clone(), Some("Waiting for input".into())), (a.clone(), None)]);
+    let own: Vec<_> = all[rows..].iter().filter(|v| !activity::is_progress(v)).collect();
+    assert!(own.len() == 1 && own[0].id == a && own[0].state == "completed", "progress never sends the row again: {own:?}");
+    assert!(own[0].output.is_none(), "progress is no output");
+    // A failed call and a stopped run end it too.
+    parser.parse(&mcp_call("item.completed", "b", "failed", None));
+    assert_eq!(progress_of(&seen.activity()).last(), Some(&(b, None)));
+    parser.parse(&mcp_call("item.started", "c", "in_progress", None));
+    parser.parse(&mcp_call("item.updated", "c", "in_progress", Some("Working")));
+    parser.finish_activities(true);
+    assert_eq!(progress_of(&seen.activity()).last(), Some(&(activity::id("run", "c"), None)));
+}
+
+/// MC-528: an interrupted turn can end without the call's `item.completed`.
+#[test]
+fn codex_mcp_progress_ends_with_the_turn() {
+    for end in [json!({"type": "turn.completed", "usage": {}}), json!({"type": "turn.failed", "error": {"message": "interrupted"}})] {
+        let seen = Seen::default();
+        let parser = OutputParser::new("codex", "run", seen.hooks(false));
+        parser.parse(&mcp_call("item.started", "a", "in_progress", None));
+        parser.parse(&mcp_call("item.updated", "a", "in_progress", Some("Working")));
+        parser.parse(&end.to_string());
+        assert_eq!(progress_of(&seen.activity()).last(), Some(&(activity::id("run", "a"), None)));
+    }
+}
+
+/// MC-528: a Codex before 0.180.0 says no progress: its MCP calls send their two rows and nothing else.
+#[test]
+fn codex_mcp_calls_without_progress_are_as_before() {
+    let seen = Seen::default();
+    let parser = OutputParser::new("codex", "run", seen.hooks(false));
+    parser.parse(&mcp_call("item.started", "a", "in_progress", None));
+    parser.parse(&mcp_call("item.updated", "a", "in_progress", None));
+    parser.parse(&mcp_call("item.completed", "a", "completed", None));
+    parser.finish_activities(false);
+    let rows: Vec<_> = seen.activity().iter().map(|a| (a.kind.clone(), a.state.clone(), a.tool_name.clone())).collect();
+    let row = |state: &str| ("tool".to_string(), state.to_string(), Some("build.run".to_string()));
+    assert_eq!(rows, [row("running"), row("completed")]);
+}
+
+/// MC-528: an external MCP server writes the words: one line of visible characters, cut between characters.
+#[test]
+fn mcp_progress_is_one_plain_line() {
+    assert_eq!(activity::progress_text("a\u{1b}[31mb\u{1b}[0m\u{202e}c\u{2066}\u{200b}\u{7}\r\n\t d\u{2028}e"), "abc d e".to_string());
+    assert_eq!(activity::progress_text("\u{202e}\n "), "");
+    assert_eq!(activity::progress_text("[x](https://e.org) <b>"), "[x](https://e.org) <b>", "left as it is: the page draws it as text");
+    let long = activity::progress_text(&"가나🙂".repeat(4000));
+    assert!(long.chars().count() == activity::MAXIMUM_PROGRESS_CHARS + 1 && long.ends_with('…'), "{long}");
+}
+
+/// MC-528: the pane holds the line only while its run goes: beside its log and its activity, never in what is saved.
+#[test]
+fn mcp_progress_stays_out_of_the_log_and_the_saved_pane() {
+    use mighty_core::json::{JsonOut, Wire};
+    let now = mighty_core::time::DateTimeOffset::now();
+    let pane = RunSession { provider: Some("codex".into()), status: Some("running".into()), ..RunSession::default() };
+    let event = |value: AgentActivity| RunEvent { activity: Some(value), ..RunEvent::new(pane.id(), "activity") };
+    let apply = |pane: &RunSession, event: &RunEvent| mighty_run::apply::apply_session(pane, event, now);
+    let working = event(activity::progress("activity-a", "codex", Some("Working")));
+    assert!(working.valid() && event(activity::progress("activity-a", "codex", None)).valid());
+    let shown = apply(&pane, &working);
+    assert_eq!(shown.tool_progress.get("activity-a").map(String::as_str), Some("Working"));
+    assert!(shown.logs().is_empty() && shown.current_activity.is_none());
+    assert!(!shown.same_non_list_fields(&pane), "the page is told");
+    assert!(shown.same_non_list_fields(&apply(&shown, &working)), "the same words tell it nothing");
+
+    let mut page = JsonOut::page();
+    shown.write_page(&mut page);
+    assert!(page.finish().contains(r#""toolProgress":{"activity-a":"Working"}"#));
+    assert!(!shown.to_json().contains("toolProgress"));
+    let (mut index, mut body) = (JsonOut::new(), JsonOut::new());
+    shown.write_index(&mut index, 1);
+    shown.write_body(&mut body, 1);
+    assert!(!index.finish().contains("Working") && !body.finish().contains("Working"));
+
+    let two = apply(&shown, &event(activity::progress("activity-b", "codex", Some("Waiting for input"))));
+    assert_eq!(two.tool_progress.len(), 2);
+    let one = apply(&two, &event(activity::progress("activity-a", "codex", None)));
+    assert!(one.tool_progress.len() == 1 && one.tool_progress.contains_key("activity-b"));
+    for status in ["completed", "error", "stopped"] {
+        let ended = apply(&one, &RunEvent::state(pane.id(), status, None));
+        assert!(ended.tool_progress.is_empty(), "{status}");
+        assert!(apply(&ended, &working).tool_progress.is_empty(), "nothing comes back after the run");
+    }
+}
