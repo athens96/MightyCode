@@ -287,6 +287,8 @@ struct Run {
     request: StartRunRequest,
     cancel: Cancel,
     accepted: Mutex<Option<oneshot::Sender<std::result::Result<(), RunError>>>>,
+    /// The process is up with its input open ([`Admitted::up`]).
+    up: Arc<AtomicBool>,
     child: Mutex<Option<Arc<dyn ChildControl>>>,
     /// The CLI's process id once it started (0 before): the pane's ports are read from it and what it started (MC-26).
     child_pid: AtomicU32,
@@ -430,13 +432,21 @@ pub struct RunManager {
 /// A run [`RunManager::admit`] registered: what is left of its start (C# `run.Accepted`), awaited when the request waits for its
 /// process.
 #[must_use]
-pub struct Admitted(Option<oneshot::Receiver<std::result::Result<(), RunError>>>);
+pub struct Admitted {
+    accepted: Option<oneshot::Receiver<std::result::Result<(), RunError>>>,
+    up: Arc<AtomicBool>,
+}
 
 impl Admitted {
+    /// Set once the run's process is up with its input open, whether or not the request waits for that.
+    pub(crate) fn up(&self) -> Arc<AtomicBool> {
+        self.up.clone()
+    }
+
     /// Returns once the run's process is up with its input open, or why it never got that far; at once when the request does not
     /// wait. A run whose task ended without saying (it panicked, or the runtime went away) did not start.
     pub async fn reached(self) -> Result<()> {
-        match self.0 {
+        match self.accepted {
             Some(accepted) => accepted.await.unwrap_or_else(|_| Err(RunError::State("The run ended before it started.".into()))),
             None => Ok(()),
         }
@@ -725,6 +735,7 @@ impl RunManager {
             return Err(RunError::State("Codex approval requests require a local approval surface.".into()));
         }
         let receiver;
+        let up = Arc::new(AtomicBool::new(false));
         {
             let disposed = lock(&self.inner.disposed);
             if *disposed {
@@ -749,6 +760,7 @@ impl RunManager {
                 request: request.clone(),
                 cancel: Cancel::new(),
                 accepted: Mutex::new(waits.then_some(sender)),
+                up: up.clone(),
                 child: Mutex::new(None),
                 child_pid: AtomicU32::new(0),
                 input: Mutex::new(None),
@@ -800,7 +812,7 @@ impl RunManager {
                 Exec::run(inner, run).await;
             });
         }
-        Ok(Admitted(receiver))
+        Ok(Admitted { accepted: receiver, up })
     }
 
     fn run(&self, id: &str) -> Option<Arc<Run>> {
@@ -2978,6 +2990,7 @@ impl Exec {
                 pipe.close();
             }
         }
+        run.up.store(true, Ordering::SeqCst);
         if let Some(sender) = lock(&run.accepted).take() {
             let _ = sender.send(Ok(()));
         }
@@ -3307,6 +3320,7 @@ mod tests {
             request,
             cancel: Cancel::new(),
             accepted: Mutex::new(None),
+            up: Arc::new(AtomicBool::new(false)),
             child: Mutex::new(None),
             child_pid: AtomicU32::new(0),
             input: Mutex::new(None),

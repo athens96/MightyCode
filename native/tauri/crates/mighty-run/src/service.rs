@@ -149,6 +149,41 @@ struct Route {
     cancelled: bool,
     /// Which start this route is (C10): the temporary Antigravity rules it holds are released only by its own end.
     holder: u64,
+    /// MC-552: what the request took from its pane, given back when the run ends before its process was up.
+    taken: Option<Taken>,
+}
+
+/// What a pane's first request takes from it: told, forked or handed over once.
+struct Taken {
+    /// The pane worktree's `note_given` as it was.
+    note_given: Option<Option<bool>>,
+    /// The fork and the session it was to fork.
+    forked: Option<(Option<mighty_core::model::ForkedFrom>, Option<String>)>,
+    continued: Option<Option<mighty_core::model::ContinuationLink>>,
+    /// Set once the run's process is up ([`crate::manager::Admitted::up`]); None before the runner has the request.
+    up: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Taken {
+    fn give_back(self, state: &mut State, session_id: &str) {
+        if self.up.is_some_and(|up| up.load(std::sync::atomic::Ordering::SeqCst)) {
+            return;
+        }
+        for session in state.snapshot.sessions_mut().iter_mut().filter(|session| session.id() == session_id) {
+            let mut held = RunSession::clone(session);
+            if let (Some(note_given), Some(worktree)) = (self.note_given, held.pane_worktree.as_mut()) {
+                worktree.note_given = note_given;
+            }
+            if let Some((forked, resume_id)) = &self.forked {
+                held.forked_from = forked.clone();
+                held.resume_id = resume_id.clone();
+            }
+            if let Some(continued) = &self.continued {
+                held.continued_from = continued.clone();
+            }
+            *session = Arc::new(held);
+        }
+    }
 }
 
 struct State {
@@ -222,7 +257,11 @@ impl Shared {
         let ended = value.kind == "status" && matches!(value.status.as_deref(), Some("stopped" | "completed" | "error"));
         let mut delegation_ended = false;
         if ended {
-            state.routes.remove(&value.session_id);
+            let taken = state.routes.remove(&value.session_id).and_then(|route| route.taken);
+            // Under the lock that ends the run: the pane's next request finds all of it again.
+            if let Some(taken) = taken.filter(|_| value.status.as_deref() != Some("completed")) {
+                taken.give_back(state, &value.session_id);
+            }
             delegation_ended = self.delegation.as_ref().is_some_and(|hooks| {
                 hooks.ended(&value.session_id, value.status.as_deref().unwrap_or_default(), state.closing || state.letting_go)
             });
@@ -932,9 +971,6 @@ impl RunService {
         let remote;
         let run_id;
         let holder;
-        let mut prev_note_given: Option<Option<bool>> = None;
-        let mut prev_forked: Option<(Option<mighty_core::model::ForkedFrom>, Option<String>)> = None;
-        let mut prev_continued: Option<Option<mighty_core::model::ContinuationLink>> = None;
         {
             let mut state = lock(&self.shared.state);
             if state.closing {
@@ -999,6 +1035,7 @@ impl RunService {
             }
             holder = antigravity::next_holder();
             state.routes.insert(request.session_id.clone(), Route { holder, ..Route::default() });
+            let (mut prev_note_given, mut prev_forked, mut prev_continued) = (None, None, None);
             // After the route is added, as C# `DelegationRunBegan(pane)`: a child's run is recorded running before anything else of it.
             run_id = match &self.shared.delegation {
                 Some(hooks) => hooks.began(&pane),
@@ -1148,6 +1185,11 @@ impl RunService {
                 memory.skills = skills.as_deref().and_then(|source| source.list(skill_folder.as_deref()));
                 request.input = crate::bot::with_memory(bot, &memory, &request.input);
             }
+            if (prev_note_given.is_some() || prev_forked.is_some() || prev_continued.is_some())
+                && let Some(route) = state.routes.get_mut(&request.session_id)
+            {
+                route.taken = Some(Taken { note_given: prev_note_given, forked: prev_forked, continued: prev_continued, up: None });
+            }
             // MC-204: 실험실's "에이전트 창의 새 세션을 코드 모드로 시작", for a new Claude session the person starts in an agent pane on
             // this computer (after the fork above: a forked pane's first run that forks nothing starts a new session). The CLI's
             // version is the one the app already found: an unknown one is no reason to skip, and a CLI without Code Mode ignores it.
@@ -1192,29 +1234,6 @@ impl RunService {
         let session_id = request.session_id.clone();
         // An allowed Antigravity card's rules are in place before its run starts; a remote pane's host puts them in its own settings.
         let held = if remote { Ok(()) } else { self.hold_antigravity_rules(&request).await };
-        let restore_first_run = |state: &mut State| {
-            if prev_note_given.is_none() && prev_forked.is_none() && prev_continued.is_none() {
-                return;
-            }
-            for session in state.snapshot.sessions_mut().iter_mut() {
-                if session.id() == session_id {
-                    let mut held = RunSession::clone(session);
-                    if let Some(note_given) = prev_note_given
-                        && let Some(wt) = held.pane_worktree.as_mut()
-                    {
-                        wt.note_given = note_given;
-                    }
-                    if let Some((ref forked, ref resume_id)) = prev_forked {
-                        held.forked_from = forked.clone();
-                        held.resume_id = resume_id.clone();
-                    }
-                    if let Some(ref continued) = prev_continued {
-                        held.continued_from = continued.clone();
-                    }
-                    *session = Arc::new(held);
-                }
-            }
-        };
         let started = match held {
             Err(error) => Err(error),
             Ok(()) => {
@@ -1222,7 +1241,6 @@ impl RunService {
                     let mut state = lock(&self.shared.state);
                     let cancelled = state.closing || state.routes.get(&session_id).is_none_or(|r| r.cancelled);
                     if cancelled {
-                        restore_first_run(&mut state);
                         let stopped = RunEvent::state(&session_id, "stopped", None);
                         let received = self.shared.receive_locked(&mut state, &stopped);
                         drop(state);
@@ -1240,7 +1258,13 @@ impl RunService {
                     }
                     // The runner registers the run under this lock, as C# starts `local.StartAsync` inside it: a stop that finds the
                     // route started always finds the run too.
-                    (!remote).then(|| self.manager.admit(request.clone(), reach))
+                    let admitted = (!remote).then(|| self.manager.admit(request.clone(), reach));
+                    if let Some(Ok(admitted)) = &admitted
+                        && let Some(taken) = state.routes.get_mut(&session_id).and_then(|route| route.taken.as_mut())
+                    {
+                        taken.up = Some(admitted.up());
+                    }
+                    admitted
                 };
                 match admitted {
                     Some(admitted) => match admitted {
@@ -1255,17 +1279,14 @@ impl RunService {
         match started {
             Ok(Some(())) => Ok(Some(run_id)),
             Ok(None) => {
-                restore_first_run(&mut lock(&self.shared.state));
                 self.shared.receive(RunEvent::state(&session_id, "stopped", None));
                 Ok(None)
             }
             Err(RunError::Cancelled(message)) => {
-                restore_first_run(&mut lock(&self.shared.state));
                 self.shared.receive(RunEvent::state(&session_id, "stopped", None));
                 Err(RunError::Cancelled(message))
             }
             Err(error) => {
-                restore_first_run(&mut lock(&self.shared.state));
                 self.shared.receive(RunEvent::log(&session_id, "error", error.message(), None));
                 self.shared.receive(RunEvent::state(&session_id, "error", None));
                 self.shared.continuation_failed(&request, error.message());
@@ -1321,7 +1342,7 @@ impl RunService {
                     member.environment(pane.working_folder.as_deref()?, &folder).map(|values| values.into_iter().collect())
                 });
             let holder = antigravity::next_holder();
-            state.routes.insert(request.session_id.clone(), Route { holder, started: true, cancelled: false });
+            state.routes.insert(request.session_id.clone(), Route { holder, started: true, ..Route::default() });
             // After the route is added, as a launch tells delegation: a child's run goes on, recorded running before anything else of it.
             if let Some(hooks) = &self.shared.delegation {
                 hooks.adopted(&pane);
