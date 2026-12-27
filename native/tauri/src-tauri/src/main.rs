@@ -188,6 +188,8 @@ mod surface_terminal;
 mod tails;
 mod terminal;
 mod terminal_resume;
+#[cfg(test)]
+mod test_host;
 mod trackers;
 mod update_helper;
 mod updates;

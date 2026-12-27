@@ -2772,3 +2772,6 @@ mod smoke_step {
         let _ = tauri::async_runtime::spawn_blocking(move || std::fs::remove_dir_all(folder)).await;
     }
 }
+
+#[cfg(test)]
+mod host_tests;
