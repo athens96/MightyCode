@@ -256,9 +256,16 @@ R2에는 `mightycode/phone/android/<런타임>/update.json`(지금 번들의 봉
 
 로컬 APK 빌드(`eas build --local`)는 빌드 폴더에서 다시 계산한 지문이 이 PC의 지문과 다르면 멈춘다. `node_modules`를 손으로 고쳤거나 그 안에 빌드 찌꺼기가 있으면 생기므로(`mobile/android`에서 Gradle을 돌리면 고쳐지는 masked-view 매니페스트는 MC-435부터 지문에서 빠진다), `npx expo-updates fingerprint:generate --platform android --debug`를 두 곳에서 돌려 `sources`를 비교하고 그 파일을 되돌린다.
 
+## 도움말 갱신
+
+앱 버전과 화면도 바뀌므로 릴리스마다 `verify` 뒤에 [도움말](help/README.md)을 갱신한다.
+
+1. 릴리스 앱을 빌드한 macOS 실행에서 `gh run download <실행 ID> -n MightyCode-macos-help-shots -D <빈 폴더>`로 화면을 받는다. 실행 ID는 `state.json`의 `data.runs.macos`에서 확인한다.
+2. `node scripts/help/build.mjs --shots <폴더>`로 빌드한다. 네 언어의 `manifest.json`에 적힌 `appVersion`이 `VERSION`과 같아야 하고 모든 화면이 있어야 한다. 이전에 받은 화면이나 미리보기로 대신하지 않는다.
+3. `scripts/help/upload.sh --dry-run`으로 올릴 파일을 확인하고 `scripts/help/upload.sh`로 올린다. 두 명령 모두 빌드 뒤 원문이나 출력 파일이 바뀌면 멈춘다. 공개 도움말 네 언어의 앱 버전과 화면이 맞는지 확인한다.
+
 ## 그 밖
 
-- 도움말 사이트를 바꿨다면 따로 올린다: `node scripts/help/build.mjs --shots <dir>` 후 `scripts/help/upload.sh --dry-run`, 그다음 `scripts/help/upload.sh`.
 - 테스트: `python -m unittest scripts/tests/test_release.py scripts/tests/test_make_phone_update.py` (네트워크·실제 키 없이 페이지 치환, 매니페스트 서명 확인, CI 서명 호출·실행 찾기·받기(가짜 gh와 일회용 키), 러너를 못 받은 잡 가려내기·한 번 다시 돌리기, `pr-watch`의 판정·첫 실패에서 멈추기·gh 오류 재시도, `check`가 통과한 릴리스 PR 끝의 push 안 된 병합만 받아들이기, `push`가 한 번에 올리기, 단계 순서, wrangler 명령, 폰 번들의 매니페스트·서명·확인·올리는 순서를 본다).
 
 ## Claude Code로 릴리스할 때

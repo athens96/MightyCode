@@ -1311,7 +1311,8 @@ def step_verify(state, a):
         raise ReleaseError("확인 실패:\n  " + "\n  ".join(problems))
     mark_done(state, "verify")
     emit_release_done(version)
-    say(f"릴리스 {version} 끝. (도움말 사이트를 바꿨다면 scripts/help/upload.sh)")
+    say(f"릴리스 {version} 끝. 같은 macOS 실행의 MightyCode-macos-help-shots로 도움말도 갱신하세요. "
+        "node scripts/help/build.mjs --shots <폴더> → scripts/help/upload.sh --dry-run → scripts/help/upload.sh")
 
 
 def emit_release_done(version):

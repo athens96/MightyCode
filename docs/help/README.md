@@ -13,16 +13,19 @@ The user help for Mighty Code, built into one page per language and published on
 
 ```sh
 node scripts/help/build.mjs --check                  # validate only
-node scripts/help/build.mjs                          # pages; pictures not encoded before are placeholders
-node scripts/help/build.mjs --shots ~/Downloads/MightyCode-macos-help-shots   # with the CI pictures (needs cwebp)
+node scripts/help/build.mjs                          # offline preview with placeholders
+node scripts/help/build.mjs --shots ~/Downloads/MightyCode-macos-help-shots   # build for publication
+node scripts/help/build.mjs --check-site             # verify the built site without network access
 scripts/help/upload.sh --dry-run                     # list what would be uploaded
 scripts/help/upload.sh                               # upload what changed, 8 at a time (--jobs N)
 scripts/help/upload.sh --all                         # upload everything, e.g. after a content type or cache rule changed
 ```
 
-The upload compares each object's public ETag, content type and cache-control with the local file and skips the ones that match.
+For each release, extract `MightyCode-macos-help-shots` from the [macOS run that built the app](../release.md#도움말-갱신) into an empty folder. Each language's `manifest.json` must report a successful capture with `appVersion` equal to `VERSION`. The builder checks every expected theme and PNG in that same folder. Use `--check --shots <dir>` to check the artifact without writing.
 
-`--shots` takes the unzipped artifact as it is. A picture missing for one language falls back to the Korean one.
+`--shots` always encodes fresh images with `cwebp` when installed, otherwise it copies the PNGs. The image URLs include the app version. A successful build writes a local `.help-build.json` with checksums of the inputs and outputs. A preview or failed build invalidates it. Use `--out <dir>` for a separate preview.
+
+Both the uploader (including `--dry-run` and `--all`) and `scripts/site/sync-help.sh` run `--check-site` first. If the build is missing, incomplete or stale, rebuild with the matching artifact. The uploader compares each object's public ETag, content type and cache-control with the local file and skips the ones that match.
 
 ## Writing a page
 
