@@ -815,6 +815,46 @@ function makeLoopRecord(overrides: Partial<LoopRecord> = {}): LoopRecord {
     expect(host.querySelector('[data-testid="layout"]')).not.toBeNull();
   });
 
+  it('a background loop\'s progress draws its own sidebar row, not the other rows or the shell (MC-544)', () => {
+    const store = makeFixtureStore();
+    const tick = (step: string) => store.dispatch({
+      kind: 'loops',
+      enabled: true,
+      loops: [makeLoopRecord({ id: 'loop-4', paneId: 'p-4', progress: { step, since: new Date().toISOString() } as LoopRecord['progress'] })],
+    });
+    tick('build');
+    let rows = 0;
+    const services = { ...makeServices(store), t: (key: string) => { if (key === 'tooltip.sidebar.paneRowHint') rows += 1; return key; } } as unknown as AppServices;
+    mount(createElement(ServicesContext.Provider, { value: services }, createElement(Sidebar)));
+    rows = 0;
+    act(() => tick('judge'));
+    expect(rows).toBe(1);
+
+    // Without its sidebar (collapsed) nothing the shell draws shows this loop.
+    store.dispatch({ kind: 'snapshot', snapshot: { ...store.getState().snapshot!, sidebarCollapsed: true } });
+    const counter = new RenderCounter();
+    mount(createElement(ServicesContext.Provider, { value: services }, createElement(Profiler, { id: 'Shell', onRender: counter.onRender }, createElement(Shell))));
+    counter.reset();
+    act(() => tick('recheck'));
+    expect(counter.get('Shell')).toBe(0);
+  });
+
+  it.each([
+    ['mighty:open-git-workbench', 'gitWorkbenchStatus', () => import('../git/GitWorkbenchPanel')],
+    ['mighty:open-tasks', 'repoTasksList', () => import('../tasks/TaskRunnerPanel')],
+  ] as const)('%s works on the workspace\'s own folder when it names no pane, on the active pane when it says nothing (MC-544)', async (event, method, panel) => {
+    await panel();
+    const asked: unknown[] = [];
+    const store = makeFixtureStore();
+    mount(createElement(ServicesContext.Provider, { value: makeServices(store, (name, args) => { if (name === method) asked.push(args); }) }, createElement(Shell)));
+    for (const [detail, paneId] of [[{ workspaceId: 'ws-1', paneId: null }, null], [{ workspaceId: 'ws-1' }, 'p-1'], [{ workspaceId: 'ws-1', paneId: 'p-2' }, 'p-2']] as const) {
+      asked.length = 0;
+      await act(async () => { window.dispatchEvent(new CustomEvent(event, { detail })); });
+      await vi.waitFor(() => expect(asked.length).toBeGreaterThan(0));
+      expect(asked[0]).toEqual({ workspaceId: 'ws-1', paneId });
+    }
+  });
+
   it('hides sidebar "in bots" / "in loops" search buttons immediately when search box is cleared (review #1b)', () => {
     const store = makeFixtureStore();
     const shell = makeShell();

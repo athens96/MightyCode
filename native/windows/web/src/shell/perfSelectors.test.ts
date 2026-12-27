@@ -1,11 +1,12 @@
 // MC-311: pins every data-testid, data-* attribute, and class selector that native/tauri/src-tauri/src/perf.rs's page scripts
 // query against the elements the React components actually render, so a selector rename fails vitest instead of capping CI runs at 30 s.
-import { createElement } from 'react';
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+// The one source read here: perf.rs's selectors live in page scripts inside a Rust file, so only its text names them.
 import perfRsSource from '../../../../tauri/src-tauri/src/perf.rs?raw';
-import addMenuSource from './addMenu.tsx?raw';
-import partsSource from './parts.tsx?raw';
 import { ServicesContext, type AppServices } from '../app/context';
 import { Composer } from '../composer/Composer';
 import type { ComposerState } from '../composer/types';
@@ -21,6 +22,7 @@ import type { TimelineGroup } from '../mighty/types';
 import { newPendingRequest } from '../pending/requests';
 import { Store } from '../store/store';
 import type { AppSnapshot, RunSession } from '../store/models';
+import { MenuHost } from './parts';
 import { Sidebar } from './Sidebar';
 import type { LayoutModel, ShellModel } from './types';
 
@@ -73,7 +75,7 @@ describe('perf.rs page script selectors (MC-311)', () => {
     }
   });
 
-  it('renders the sidebar workspace and add button selectors used by addPane', () => {
+  it('renders the sidebar workspace, its add button and the add menu\'s agent row used by addPane', async () => {
     const session = makeSession();
     const store = new Store();
     store.dispatch({
@@ -110,19 +112,27 @@ describe('perf.rs page script selectors (MC-311)', () => {
       status: { machine: 'local', panes: '1', running: '0' },
     } as unknown as ShellModel;
     store.dispatch({ kind: 'shell', shell });
-    const html = renderToStaticMarkup(
-      createElement(ServicesContext.Provider, { value: makeServices(store) },
-        createElement(Sidebar)),
-    );
-    expect(html).toContain('data-testid="sidebar-workspace"');
-    expect(html).toContain('data-workspace-id="ws-1"');
-    expect(html).toContain('data-testid="sidebar-add"');
+    // The add menu's rows are the host's entries: a click on the button asks for them and draws the menu.
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const call = vi.fn((method: string) => Promise.resolve(method === 'addMenu'
+      ? { workspaceId: 'ws-1', disabled: false, entries: [{ entry: 'agent:claude', label: 'Claude Code', provider: 'claude' }] } : null));
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(ServicesContext.Provider, { value: { ...makeServices(store), bridge: { call } } as unknown as AppServices },
+        createElement(MenuHost, null, createElement(Sidebar)))));
+      const workspace = host.querySelector('[data-testid="sidebar-workspace"][data-workspace-id="ws-1"]');
+      expect(workspace).not.toBeNull();
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="sidebar-add"]')!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="add-entry-agent:claude"]')!.click());
+      expect(call).toHaveBeenCalledWith('addPaneEntry', { entry: 'agent:claude', groupId: undefined, workspaceId: 'ws-1' });
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
-  it('builds add-entry-agent:claude testId in addMenu.tsx and renders data-testid on menu items in parts.tsx', () => {
-    expect(addMenuSource).toContain("testId: 'add-entry-' + entry.entry");
-    expect(partsSource).toContain('data-testid={item.testId}');
-  });
 
   it('renders the resumeChoice and paneWorktreeChoice buttons used by addPane', () => {
     const store = new Store();

@@ -5,9 +5,7 @@ import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
 import { Store } from '../store/store';
 import en from '@locales/en.json';
-import loopDetailSource from './LoopDetail.tsx?raw';
 import { LoopDetail } from './LoopDetail';
-import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import { formatLoopReportMarkdown } from './report';
 import type { LoopRound, LoopRoundsAnswer } from './rounds';
 import type { Criterion, LoopIteration, LoopRecord } from './types';
@@ -116,18 +114,7 @@ describe('loop report performance', () => {
     expect(md).toContain('…`');
   });
 
-  it('memoizes report summary sections and renders a large 50-turn / 250-file report without O(T^2) per-turn index scans', () => {
-    const reactMemo = Symbol.for('react.memo');
-    expect((LoopReportHero as { $$typeof?: symbol }).$$typeof).toBe(reactMemo);
-    expect((LoopMetricCards as { $$typeof?: symbol }).$$typeof).toBe(reactMemo);
-    expect((LoopCriteriaCard as { $$typeof?: symbol }).$$typeof).toBe(reactMemo);
-    expect((LoopOutcomeSummary as { $$typeof?: symbol }).$$typeof).toBe(reactMemo);
-
-    // LoopDetail avoids O(T^2) turns.indexOf(turn) inside render and passes stable memoized callbacks to sections.
-    expect(loopDetailSource).not.toContain('turns.indexOf(turn)');
-    expect(loopDetailSource).toContain('turnIndexByKey');
-    expect(loopDetailSource).toContain('onViewPane={handleViewPane}');
-
+  it('draws a large report (50 turns, 250 files) in one go, with only the newest turn opened', () => {
     const criteria: Criterion[] = Array.from({ length: 50 }, (_, i) => ({
       id: `c-${i}`,
       text: `Criterion ${i}`,

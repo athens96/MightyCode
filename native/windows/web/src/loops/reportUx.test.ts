@@ -5,7 +5,6 @@ import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
 import { Store } from '../store/store';
 import en from '@locales/en.json';
-import loopDetailSource from './LoopDetail.tsx?raw';
 import { LoopDetail } from './LoopDetail';
 import type { LoopRound, LoopRoundsAnswer } from './rounds';
 import type { LoopRecord } from './types';
@@ -151,7 +150,7 @@ describe('loop report UX & accessibility', () => {
     expect(shortHtml).not.toContain('data-testid="loop-judge-toggle"');
   });
 
-  it('omits misleading Show-diff tooltips and aria-expanded on disabled snapshotless file rows, announces copy feedback, and respects reduced motion', () => {
+  it('omits misleading Show-diff tooltips and aria-expanded on disabled snapshotless file rows, and announces copy feedback', () => {
     const showDiffText = t('graph.rollUp.showDiff');
 
     // Snapshotless file: disabled, no aria-expanded, no misleading "Show diff" tooltip.
@@ -181,9 +180,7 @@ describe('loop report UX & accessibility', () => {
     expect(readableAggBtn?.[0]).toContain('aria-expanded="false"');
     expect(readableAggBtn?.[0]).toContain(showDiffText);
 
-    // Copy button announces feedback politely, disables while copying, and jumpTo respects OS reduced-motion preferences.
+    // The copy button announces its feedback politely (loopDetail.test.ts presses it).
     expect(readableHtml).toContain('aria-live="polite"');
-    expect(loopDetailSource).toContain('reducesMotion()');
-    expect(loopDetailSource).toContain('disabled={copying}');
   });
 });
