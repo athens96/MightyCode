@@ -2102,6 +2102,9 @@ pub struct RunSession {
     pub session_usage: Option<SessionUsage>,
     /// `[JsonIgnore]`: the activity a running pane shows now, never saved.
     pub current_activity: Option<AgentActivity>,
+    /// MC-528: what each tool call still running last said of its progress, by its row's activity id: sent to the page
+    /// (`toolProgress`, only when there is any), never saved.
+    pub tool_progress: IndexMap<String, String>,
     pub agent_view_mode: Option<String>,
     pub mighty_style: Option<String>,
     pub mighty_style_hash: Option<String>,
@@ -2271,6 +2274,7 @@ impl Default for RunSession {
             run_timing: None,
             session_usage: None,
             current_activity: None,
+            tool_progress: IndexMap::new(),
             agent_view_mode: None,
             mighty_style: None,
             mighty_style_hash: None,
@@ -2361,6 +2365,7 @@ impl Wire for RunSession {
                 Some(v) => SessionUsage::from_json(v),
             },
             current_activity: None,
+            tool_progress: IndexMap::new(),
             agent_view_mode: o
                 .get("agentViewMode")
                 .and_then(Value::as_str)
@@ -2496,6 +2501,15 @@ impl RunSession {
         out.prop_str("draft", self.draft.as_deref());
         out.prop("runTiming", self.run_timing.as_ref());
         out.prop("sessionUsage", self.session_usage.as_ref());
+        // The page's copy only: its delta's fields and its whole snapshot.
+        if (fields == PaneFields::WithoutLists || out.for_page()) && !self.tool_progress.is_empty() {
+            out.name("toolProgress");
+            out.begin_object();
+            for (id, text) in &self.tool_progress {
+                out.prop_str(id, Some(text));
+            }
+            out.end_object();
+        }
         if let Some(mode) = &self.agent_view_mode {
             // AgentViewModeConverter writes anything but its two words as null.
             out.name("agentViewMode");
@@ -2690,6 +2704,7 @@ impl RunSession {
             run_timing,
             session_usage,
             current_activity,
+            tool_progress,
             agent_view_mode,
             mighty_style,
             mighty_style_hash,
@@ -2744,6 +2759,7 @@ impl RunSession {
             run_timing: *run_timing,
             session_usage: session_usage.clone(),
             current_activity: current_activity.clone(),
+            tool_progress: tool_progress.clone(),
             agent_view_mode: agent_view_mode.clone(),
             mighty_style: mighty_style.clone(),
             mighty_style_hash: mighty_style_hash.clone(),
@@ -2800,6 +2816,7 @@ impl RunSession {
             run_timing,
             session_usage,
             current_activity: _,
+            tool_progress,
             agent_view_mode,
             mighty_style,
             mighty_style_hash,
@@ -2869,6 +2886,7 @@ impl RunSession {
             })
             && plan_history == &other.plan_history
             && todo_progress == &other.todo_progress
+            && tool_progress == &other.tool_progress
             && background_work == &other.background_work
             && pane_worktree == &other.pane_worktree
             && linked_task == &other.linked_task

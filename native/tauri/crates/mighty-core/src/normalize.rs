@@ -2151,6 +2151,7 @@ fn normalize_session(
         run_timing: timing,
         session_usage: usage,
         current_activity: if restoring { None } else { s.current_activity.as_ref().and_then(|a| activity(a, false)) },
+        tool_progress: if restoring || s.status() != "running" { IndexMap::new() } else { s.tool_progress.clone() },
         agent_view_mode: view_mode,
         graph_view_mode: if shell { None } else { crate::model::graph_view_mode(s.graph_view_mode.as_deref()) },
         graph_result_size: if shell { None } else { s.graph_result_size.as_ref().and_then(GraphBlockSize::normalized) },

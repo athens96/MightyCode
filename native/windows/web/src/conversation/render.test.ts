@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { ServicesContext, type AppServices } from '../app/context';
 import { fixtureEntries } from '../bridge/devHost';
 import { translator } from '../i18n/locale';
-import type { LogEntry } from '../store/models';
+import type { AppSnapshot, LogEntry } from '../store/models';
+import { Store } from '../store/store';
 import { Entry } from './Entry';
 
 const services = {
@@ -66,6 +67,22 @@ describe('Entry', () => {
     expect(open).toContain('Loading the full output');
     // A preview of blank lines still offers the fold.
     expect(render({ ...entry, activity: { ...entry.activity!, output: '\n' } })).toContain('Show details');
+  });
+
+  it('draws a running call\'s progress as one line of plain text, gone with it (MC-528)', () => {
+    const running = (state: string): LogEntry => ({ id: 'mcp', kind: 'system', text: '', timestamp: '', activity: { id: 'activity-a', provider: 'codex', kind: 'tool', state, summary: 'all', toolName: 'build.run' } });
+    const html = (entry: LogEntry, live: boolean, toolProgress?: Record<string, string>) => {
+      const store = new Store();
+      store.dispatch({ kind: 'snapshot', snapshot: { sessions: [{ id: 'p', logs: [], toolProgress }] } as unknown as AppSnapshot });
+      const element = createElement(Entry, { entry, paneId: 'p', provider: 'codex', shell: false, live, expanded: false, onToggle: () => {} });
+      return renderToStaticMarkup(createElement(ServicesContext.Provider, { value: { ...services, store } }, element));
+    };
+    const words = '<b>50%</b> [link](https://example.org)';
+    expect(html(running('running'), true, { 'activity-a': words })).toMatch(/<span class="tool-progress"[^>]*>&lt;b&gt;50%&lt;\/b&gt; \[link\]\(https:\/\/example\.org\)<\/span>/);
+    // An older Codex, another call's words, and a call that ended show the card alone.
+    expect(html(running('running'), true)).not.toContain('tool-progress');
+    expect(html(running('running'), true, { 'activity-b': words })).not.toContain('tool-progress');
+    expect(html(running('completed'), false, { 'activity-a': words })).not.toContain('tool-progress');
   });
 
   it('draws a log picture from the host\'s address once it is known', () => {
