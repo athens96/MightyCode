@@ -10,7 +10,7 @@ use std::sync::Arc;
 use common::temp_dir;
 use mighty_core::json::Wire;
 use mighty_core::locale::Locale;
-use mighty_core::model::{AppSnapshot, LogEntry, RunSession, Workspace};
+use mighty_core::model::{AppSnapshot, LogEntry, MirrorReference, RunSession, Workspace};
 use mighty_core::store::{self, Store, read_body_deltas_since};
 
 const PANE: &str = "11111111-1111-4111-8111-111111111111";
@@ -231,5 +231,36 @@ fn a_journal_is_compacted_at_its_own_revision_and_only_by_a_store_that_writes() 
     assert_eq!(store.body_revision(PANE), 3);
     assert_eq!(blocks(&store::read_cold_body_logs(&dir, PANE).unwrap()), ["e0", "e1", "e2"]);
     assert!(!store.compact_pane_journal(PANE), "no journal any more");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A journal's lines are its pane's: one naming another pane ends what is read of it.
+#[test]
+fn a_journal_is_read_up_to_a_line_of_another_pane() {
+    let dir = temp_dir("journal-foreign");
+    let _store = running(&dir, 3);
+    let lines: Vec<String> = fs::read_to_string(journal(&dir)).unwrap().lines().map(str::to_string).collect();
+    fs::write(journal(&dir), format!("{}\n{}\n{}\n", lines[0], lines[1].replace(PANE, OTHER), lines[2])).unwrap();
+    assert_eq!(since(&dir, 1), Some(vec![2]));
+    assert_eq!(blocks(&store::read_cold_body_logs(&dir, PANE).unwrap()), ["e0", "e1"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A mirrored pane's body is its host's and has no file here: it never leaves memory for one. Nor does a pane of a kind that has none.
+#[test]
+fn a_pane_without_a_file_of_its_own_keeps_its_body_in_memory() {
+    let dir = temp_dir("evict-mirror");
+    let mut store = running(&dir, 1);
+    let pane = store.snapshot.session(PANE).unwrap().clone();
+    let mirror = MirrorReference {
+        connection_id: "connection".into(),
+        host_session_id: "there".into(),
+        host_workspace_id: "workspace".into(),
+        host_name: "other".into(),
+    };
+    assert!(store.evict_live_body(&Arc::new(RunSession { mirror: Some(mirror), ..(*pane).clone() })).is_none());
+    assert!(store.evict_live_body(&Arc::new(RunSession { kind: Some("another".into()), ..(*pane).clone() })).is_none());
+    assert!(journal(&dir).exists() && !store.snapshot.session(PANE).unwrap().body_on_disk);
+    assert!(store.evict_live_body(&pane).is_some(), "the pane as it is does leave");
     fs::remove_dir_all(dir).unwrap();
 }
