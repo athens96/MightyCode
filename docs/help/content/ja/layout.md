@@ -29,7 +29,7 @@ section: layout
 サイドバーには上から順に次のものがあります。
 - {{ui:sidebar.searchPlaceholder}}: {{kbd:⌘K}}を押すと検索欄に直接移動します。
 - {{ui:phone.dashboard.title}}: すべてのワークスペースのペインの状態を1か所で確認します。
-- {{ui:review.sidebar}}: レビューする変更があるペインとリクエストをまとめて確認します([レビュー待ち](#review))。
+- {{ui:review.sidebar}}で、回答待ちのリクエストとレビュー対象の変更を分けて確認できます（[レビュー待ち](#review)）。
 - {{ui:sidebar.workspacesHeader}}の一覧: ワークスペースをクリックすると、そのワークスペースに切り替わります。横の矢印をクリックすると、ペインの一覧を展開したり折りたたんだりします。
 - 下部: ヘルプボタン、画面テーマのボタン(ダーク/ライト)と設定ボタン。
 
@@ -54,15 +54,19 @@ section: layout
 ## 作業状況 {#dashboard}
 サイドバーの検索欄の下にある{{ui:phone.dashboard.title}}をクリックすると、すべてのワークスペースのペインを状態順にまとめて表示します。
 - 上部の欄で、{{ui:phone.dashboard.stat.running}}、{{ui:phone.dashboard.stat.waiting}}、{{ui:phone.dashboard.stat.done}}の件数を確認します。
+- {{ui:myWork.title}}には回答待ちのウインドウ数とリクエスト数が表示されます。1つのウインドウに質問が2件と権限リクエストが1件あれば、合計3件です。読んでも回答するまで残ります。
+- 行を展開すると先頭のリクエストに回答できます。このパソコンまたは別の端末で回答した後、同じ行をもう一度展開すると次のリクエストを確認できます。横の矢印で元のウインドウを開きます。
+- ボットの実行承認と確認待ちの結果は別々に表示されます。選択すると、承認の一覧または[レビュー待ち](#review)を開きます。
+- ミラーリング中のパソコンとの接続が切れると、そのパソコンのリクエスト数は再接続まで確認中と表示されます。このパソコンのリクエストには引き続き回答できます。
 - {{ui:dashboard.usage.title}}カードでアカウントの使用量を確認します。同じアカウントを使うほかのアプリやセッションと共有する上限です。
 - ワークスペースごとに{{ui:files.pane.title}}ボタンと{{ui:workspace.addPane}}メニューがあります。
-- カードをクリックすると、そのペインに移動します。ワークスペースかペインを選ぶと、作業状況から抜けます。
+- 下のワークスペースかペインを選ぶと、作業状況を離れて選択した場所に移動します。
 
 ![[dashboard]]
 
 ## レビュー待ち {#review}
-レビューするものを一か所にまとめて見ます。サイドバーの{{ui:phone.dashboard.title}}の下にある{{ui:review.sidebar}}を押すか、{{kbd:⇧⌘R}}(Windows: {{kbd:Ctrl+Shift+R}})を押すと{{ui:review.open}}パネルが開きます。項目の横の数字は待っている件数です。
-- 表示されるもの: 変更を残して終わった[worktreeペイン](delegation.md#pane-worktree)と[子ペイン](delegation.md#states)、そしてペインごとに最後に終わったリクエストのうち変更したファイルが保管されたもの([リクエストの変更をレビュー](agent-pane.md#request-changes))です。まだ作業中のペインは終わるまで表示されません。 すべてのファイルをこの方法でレビューしたリクエストは外れます。
+レビューするものを一か所にまとめて見ます。サイドバーの{{ui:phone.dashboard.title}}の下にある{{ui:review.sidebar}}を押すか、{{kbd:⇧⌘R}}(Windows: {{kbd:Ctrl+Shift+R}})を押すと{{ui:review.open}}パネルが開きます。吹き出しの横は回答待ちのリクエスト数、クリップボードの横は確認待ちの結果数です。パネル上部で質問や権限リクエストに回答できます。
+- レビュー対象は、変更を残して終わった[worktreeペイン](delegation.md#pane-worktree)と[子ペイン](delegation.md#states)、そしてペインごとに最後に終わったリクエストのうち変更したファイルが保管されたもの([リクエストの変更をレビュー](agent-pane.md#request-changes))です。まだ作業中のペインは終わるまで表示されません。 すべてのファイルをこの方法でレビューしたリクエストは外れます。
 - 各行にペインの名前、エージェント、種類、ワークスペース、ブランチとベースブランチ、変更したファイル数と追加・削除した行数、状態({{ui:review.status.ready}}、{{ui:review.status.conflict}}、{{ui:review.status.merged}})が表示されます。競合が一番上、マージ済みが一番下です。
 - ボタン: {{ui:review.action.changes}}、{{ui:review.action.merge}}(コミットしていないファイルがあるworktreeペインは{{ui:review.action.commitMerge}})、{{ui:editor.open}}、{{ui:review.action.pr}}(worktreeペイン)、{{ui:review.action.discard}}、{{ui:review.action.focus}}、{{ui:review.action.dismiss}}。マージ・破棄・PRはペインのバーや子のカードと同じ操作なので、同じ確認を経ます。リクエストの{{ui:review.action.changes}}はリクエストの変更レビューを開きます。
 - {{ui:review.action.dismiss}}を押すと、その項目は作業が再び変わるまで隠れます。

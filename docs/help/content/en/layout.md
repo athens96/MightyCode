@@ -29,7 +29,7 @@ Choose a target, type or dictate your request, then send it yourself. You can re
 From the top, the sidebar has:
 - {{ui:sidebar.searchPlaceholder}}: press {{kbd:⌘K}} to jump to the search field.
 - {{ui:phone.dashboard.title}}: the state of every pane in every workspace, in one place.
-- {{ui:review.sidebar}}: the panes and requests with changes to review, gathered together ([Review queue](#review)).
+- {{ui:review.sidebar}} separates requests you can answer from changes to review ([Review queue](#review)).
 - The {{ui:sidebar.workspacesHeader}} list: click a workspace to switch to it. Click the arrow beside it to show or hide its panes.
 - At the bottom: the help button, the theme button (dark or light) and the settings button.
 
@@ -54,15 +54,19 @@ The sidebar stays collapsed after you reopen the app. Pressing {{kbd:⌘K}} whil
 ## Work status {#dashboard}
 Click {{ui:phone.dashboard.title}} under the search field in the sidebar to see the panes of all workspaces, sorted by state.
 - The tiles at the top count {{ui:phone.dashboard.stat.running}}, {{ui:phone.dashboard.stat.waiting}} and {{ui:phone.dashboard.stat.done}}.
+- {{ui:myWork.title}} shows how many windows need you and how many requests are waiting. Two questions and one permission request in a single window count as three requests. Reading them leaves them pending.
+- Expand a row to answer its first request. After you answer here or on another device, expand it again for the next request. The arrow beside the row opens the original window.
+- Bot approvals and results have separate counts. Select either to open the approvals list or the [review queue](#review).
+- If a mirrored computer disconnects, its requests show as pending verification until it reconnects. You can still answer requests on this computer.
 - The {{ui:dashboard.usage.title}} card shows your account usage. The limits are shared with other apps and sessions on the same account.
 - Each workspace has a {{ui:files.pane.title}} button and an {{ui:workspace.addPane}} menu.
-- Click a card to go to that pane. Choosing a workspace or pane leaves the dashboard.
+- Choose a workspace or pane below to open it and leave the dashboard.
 
 ![[dashboard]]
 
 ## Review queue {#review}
-Everything ready to review, in one place. Click {{ui:review.sidebar}} under {{ui:phone.dashboard.title}} in the sidebar, or press {{kbd:⇧⌘R}} (Windows: {{kbd:Ctrl+Shift+R}}), to open the {{ui:review.open}} panel. The number beside the entry is how many items wait.
-- What it lists: [worktree panes](delegation.md#pane-worktree) and [child panes](delegation.md#states) that finished with changes, and each pane's newest finished request whose changed files were kept ([reviewing a request's changes](agent-pane.md#request-changes)). A pane that is still working shows once it finishes. A request whose files were all reviewed this way leaves the list.
+Everything ready to review, in one place. Click {{ui:review.sidebar}} under {{ui:phone.dashboard.title}} in the sidebar, or press {{kbd:⇧⌘R}} (Windows: {{kbd:Ctrl+Shift+R}}), to open the {{ui:review.open}} panel. The speech bubble counts requests to answer. The clipboard counts results to review. Answer questions and permission requests at the top of the panel.
+- Results include [worktree panes](delegation.md#pane-worktree) and [child panes](delegation.md#states) that finished with changes, and each pane's newest finished request whose changed files were kept ([reviewing a request's changes](agent-pane.md#request-changes)). A pane that is still working shows once it finishes. A request whose files were all reviewed this way leaves the list.
 - Each row shows the pane's title, its agent, kind and workspace, the branch and its base, the files changed with lines added and removed, and its state ({{ui:review.status.ready}}, {{ui:review.status.conflict}}, {{ui:review.status.merged}}). Conflicts come first, merged items last.
 - Buttons: {{ui:review.action.changes}}, {{ui:review.action.merge}} ({{ui:review.action.commitMerge}} for a worktree pane with files not committed), {{ui:editor.open}}, {{ui:review.action.pr}} (worktree panes), {{ui:review.action.discard}}, {{ui:review.action.focus}} and {{ui:review.action.dismiss}}. Merge, discard and PR are the same actions as the pane's bar or the child's card, with the same confirmations. A request's {{ui:review.action.changes}} opens the request's changes review.
 - {{ui:review.action.dismiss}} hides an item until its work changes again.
