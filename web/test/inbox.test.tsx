@@ -239,6 +239,25 @@ test('the sidebar and inbox count a mixed pane once and keep computer-only steps
   expect(list.getAllByRole('button').filter((button) => button.classList.contains('item'))).toHaveLength(4)
 })
 
+test('background activity and a bot attention dot alone do not ask for an answer', async () => {
+  const activity = { ...details.session!, pendingQuestions: 0, pendingPermissions: 0, waiting: { total: 4 } }
+  const bot = { id: activity.id, handle: 'reviewer', kind: 'workspace', state: 'needsYou', asleep: false, schedules: [] }
+  const { user } = await openDesk((_, __, path) => {
+    if (path === '/m1/state') return { ...fixture.state, sessions: [activity, fixture.state.sessions[2]] }
+    if (path === '/m1/bots') return { ...bots, bots: [bot] }
+    if (path === '/m1/loops') return loops
+    throw Error('a summary should not fetch any pane')
+  })
+  await user.click(sidebarInbox())
+  const list = listing()
+  await list.findByText(t('myWork.empty'))
+  expect(sidebarInbox().querySelector('.sidebar-review-count')).toBeNull()
+  expect(sidebarInbox().getAttribute('aria-description')).toBeNull()
+  expect(list.queryByText(activity.title)).toBeNull()
+  expect(list.getByRole('heading', { name: t('myWork.results', { count: '1' }) })).toBeTruthy()
+  expect(list.getByText('Build')).toBeTruthy()
+})
+
 test('a reader is sent to the computer for each decision, with no response badge or run controls', async () => {
   const session = { ...details.session!, pendingQuestions: 2, pendingPermissions: 2, computerPermissions: 1, hostOnly: true }
   const { user } = await openDesk((_, __, path) => {
