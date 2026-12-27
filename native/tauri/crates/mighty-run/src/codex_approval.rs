@@ -81,6 +81,8 @@ struct State {
     pending: IndexMap<String, Pending>,
     rpc: HashMap<String, String>,
     files: HashMap<String, Value>,
+    /// MC-528: the turn's MCP calls still running, as `exec --json` names them, for the progress that comes with only their id.
+    calls: HashMap<String, Value>,
     seen: HashSet<String>,
     thread_id: Option<String>,
     turn_id: Option<String>,
@@ -249,6 +251,7 @@ impl CodexApprovalChannel {
                 pending: IndexMap::new(),
                 rpc: HashMap::new(),
                 files: HashMap::new(),
+                calls: HashMap::new(),
                 seen: HashSet::new(),
                 thread_id: None,
                 turn_id: None,
@@ -535,6 +538,10 @@ impl CodexApprovalChannel {
                 }
                 state.awaiting_answer = true;
                 state.files.clear();
+                // The run waits on; a call the turn left without an end stops showing its progress.
+                for (_, call) in std::mem::take(&mut state.calls) {
+                    Self::legacy(effects, &json!({"type": "item.updated", "item": call}));
+                }
                 return;
             }
             Self::complete(state, effects);
@@ -580,6 +587,16 @@ impl CodexApprovalChannel {
             }
             return;
         }
+        // MC-528: Codex 0.180.0 follows an MCP task to its end and says its latest status.
+        if method == "item/mcpToolCall/progress" {
+            let call = meta::text(parameters, "itemId").and_then(|id| state.calls.get(id));
+            if let (Some(call), Some(message)) = (call, meta::text(parameters, "message").filter(|m| !m.trim().is_empty())) {
+                let mut call = call.clone();
+                call["progress"] = Value::String(message.into());
+                Self::legacy(effects, &json!({"type": "item.updated", "item": call}));
+            }
+            return;
+        }
         let Some(item) = meta::prop(parameters, "item") else { return };
         let started = method == "item/started";
         if !started && method != "item/completed" {
@@ -617,6 +634,18 @@ impl CodexApprovalChannel {
             effects.push(Effect::Warning(copy::declined_elicitation()));
         }
         if let Some(mapped) = legacy_item(item) {
+            if mapped["type"] == "mcp_tool_call" {
+                if !started {
+                    state.calls.remove(item_id);
+                } else if state.calls.len() < 128 {
+                    let mut call = mapped.clone();
+                    // The row keeps the words it was made with when the arguments are too long to hold.
+                    if item.to_string().len() > MAXIMUM_INPUT_BYTES {
+                        call["arguments"] = Value::Null;
+                    }
+                    state.calls.insert(item_id.to_string(), call);
+                }
+            }
             Self::legacy(effects, &json!({"type": if started { "item.started" } else { "item.completed" }, "item": mapped}));
         }
     }
@@ -849,6 +878,14 @@ impl CodexApprovalChannel {
                     files.insert(item.clone(), value.clone());
                 }
             }
+            let mut calls = Map::new();
+            for (item, value) in &state.calls {
+                let size = value.to_string().len();
+                if used + size <= budget {
+                    used += size;
+                    calls.insert(item.clone(), value.clone());
+                }
+            }
             json!({
                 "threadId": state.thread_id,
                 "turnId": state.turn_id,
@@ -863,6 +900,7 @@ impl CodexApprovalChannel {
                 "closed": state.closed,
                 "usage": state.usage,
                 "files": files,
+                "calls": calls,
                 "requests": requests,
             })
         };
@@ -899,6 +937,9 @@ impl CodexApprovalChannel {
                 for (item, value) in files.iter().take(128) {
                     state.files.insert(item.clone(), value.clone());
                 }
+            }
+            if let Some(Value::Object(calls)) = kept.get("calls") {
+                state.calls = calls.iter().take(128).map(|(item, value)| (item.clone(), value.clone())).collect();
             }
             for frame in kept.get("requests").and_then(Value::as_array).into_iter().flatten() {
                 let Some(root) = frame.as_str().and_then(|f| serde_json::from_str::<Value>(f).ok()) else { continue };
@@ -1029,6 +1070,7 @@ impl CodexApprovalChannel {
         }
         state.closed = true;
         state.files.clear();
+        state.calls.clear();
         state.rpc.clear();
         let ids: Vec<String> = state.pending.keys().cloned().collect();
         for id in ids {
