@@ -1970,8 +1970,17 @@ mod tests {
         let info = pane_info(&en, &s, Attention { questions: 1, permissions: 2 }, at("2026-11-13T12:00:00Z"));
         assert_eq!(info.tone, "wait");
         assert_eq!(info.waiting, 3);
-        assert_eq!(info.wait, Some(en.get_with("phone.card.questions", &[("count", "1")])));
+        let question = en.get_with("phone.card.questions", &[("count", "1")]);
+        let permission = en.get_with("phone.card.permissions", &[("count", "2")]);
+        assert_eq!(info.wait, Some(format!("{question} · {permission}")));
         assert_eq!(info.dash_wait, info.wait);
+        assert_eq!(wait_text(&en, Attention { questions: 1, permissions: 0 }), Some(question));
+        assert_eq!(wait_text(&en, Attention { questions: 0, permissions: 2 }), Some(permission));
+        assert_eq!(wait_text(&en, Attention { questions: 0, permissions: 0 }), None);
+        let row = serde_json::to_value(&info).unwrap();
+        assert_eq!(row["pendingQuestions"], 1);
+        assert_eq!(row["pendingPermissions"], 2);
+        assert!(row.get("pendingRequestId").is_none());
         let counts = badges([&s].into_iter(), &|_| Attention { questions: 0, permissions: 2 });
         assert_eq!((counts.permissions, counts.running, counts.idle), (2, 0, 0));
     }
