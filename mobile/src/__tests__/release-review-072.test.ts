@@ -53,16 +53,22 @@ jest.mock('@/store/toast', () => ({
 import { PauseAllCard } from '@/components/bots';
 import BotsTab from '../../app/(tabs)/bots';
 
+let tree: ReactTestRenderer | undefined;
+afterEach(() => {
+  act(() => tree?.unmount());
+  tree = undefined;
+  focusCallbacks.length = 0;
+});
+
 beforeAll(() => resetLanguage('en'));
 afterAll(() => resetLanguage());
 
 describe('release review 0.7.2 mobile fixes', () => {
   it('keeps hostName visible on PauseAllCard when paused is true', () => {
-    let tree!: ReactTestRenderer;
     act(() => {
       tree = renderer.create(React.createElement(PauseAllCard, { hostId: 'h1', hostName: 'Studio Mac', paused: true }));
     });
-    const text = tree.root
+    const text = tree!.root
       .findAllByType('Text' as React.ElementType)
       .map((node) => node.props.children)
       .flat()
@@ -75,7 +81,7 @@ describe('release review 0.7.2 mobile fixes', () => {
     focusCallbacks.length = 0;
     mockParams = { view: 'loops' };
     act(() => {
-      renderer.create(React.createElement(BotsTab));
+      tree = renderer.create(React.createElement(BotsTab));
     });
     expect(focusCallbacks.length).toBeGreaterThan(0);
     act(() => {

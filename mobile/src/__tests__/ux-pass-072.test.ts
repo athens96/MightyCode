@@ -53,6 +53,13 @@ jest.mock('@/store/toast', () => ({
 import { SegmentedControl } from '@/components/ui';
 import BotsTab from '../../app/(tabs)/bots';
 
+let tree: ReactTestRenderer | undefined;
+afterEach(() => {
+  act(() => tree?.unmount());
+  tree = undefined;
+  focusCallbacks.length = 0;
+});
+
 beforeAll(() => resetLanguage('en'));
 afterAll(() => resetLanguage());
 
@@ -62,24 +69,23 @@ describe('ux pass 0.7.2 mobile fixes', () => {
     focusCallbacks.length = 0;
     mockParams = { view: 'reports' };
 
-    let tree!: ReactTestRenderer;
     act(() => {
       tree = renderer.create(React.createElement(BotsTab));
     });
 
-    const control = tree.root.findByType(SegmentedControl);
+    const control = tree!.root.findByType(SegmentedControl);
     expect(control.props.value).toBe('reports');
 
     act(() => {
       control.props.onChange('bots');
     });
-    expect(tree.root.findByType(SegmentedControl).props.value).toBe('bots');
+    expect(tree!.root.findByType(SegmentedControl).props.value).toBe('bots');
 
     // Switching away and returning focuses BotsTab again without changing params.view.
     act(() => {
       focusCallbacks[focusCallbacks.length - 1]!();
     });
-    expect(tree.root.findByType(SegmentedControl).props.value).toBe('bots');
+    expect(tree!.root.findByType(SegmentedControl).props.value).toBe('bots');
   });
 
   it('continues redirecting legacy /bots?view=loops links on repeat focus', () => {
@@ -87,7 +93,7 @@ describe('ux pass 0.7.2 mobile fixes', () => {
     focusCallbacks.length = 0;
     mockParams = { view: 'loops' };
     act(() => {
-      renderer.create(React.createElement(BotsTab));
+      tree = renderer.create(React.createElement(BotsTab));
     });
     act(() => {
       focusCallbacks[focusCallbacks.length - 1]!();
