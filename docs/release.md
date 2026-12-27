@@ -258,9 +258,10 @@ R2에는 `mightycode/phone/android/<런타임>/update.json`(지금 번들의 봉
 
 ## 도움말 갱신
 
-앱 버전과 화면도 바뀌므로 릴리스마다 `verify` 뒤에 [도움말](help/README.md)을 갱신한다.
+앱 버전과 화면도 바뀌므로 릴리스마다 `verify` 뒤에 [도움말](help/README.md)을 갱신한다. 홈페이지의 문서 링크도 앱과 같은 R2 도움말로 연결된다. `scripts/site/sync-help.sh`는 오프라인에서 쓸 로컬 사본을 만들 때만 쓴다.
 
 1. 릴리스 앱을 빌드한 macOS 실행에서 `gh run download <실행 ID> -n MightyCode-macos-help-shots -D <빈 폴더>`로 화면을 받는다. 실행 ID는 `state.json`의 `data.runs.macos`에서 확인한다.
+   `ci --commit`으로 CI를 고친 커밋을 골랐다면 푸시 실행은 화면 촬영을 건너뛸 수 있다. 화면이 없으면 `gh run list --workflow native-macos.yml --event workflow_dispatch --commit <data.buildCommit> --status success`에서 전체 실행(`full=true`)을 찾는다. `gh run view <실행 ID> --json headSha,conclusion`으로 커밋이 `data.buildCommit`과 같고 성공했는지 확인한 뒤 그 실행에서 화면만 받는다. 일치하는 전체 실행이나 화면이 없으면 도움말 게시를 멈춘다.
 2. `node scripts/help/build.mjs --shots <폴더>`로 빌드한다. 네 언어의 `manifest.json`에 적힌 `appVersion`이 `VERSION`과 같아야 하고 모든 화면이 있어야 한다. 이전에 받은 화면이나 미리보기로 대신하지 않는다.
 3. `scripts/help/upload.sh --dry-run`으로 올릴 파일을 확인하고 `scripts/help/upload.sh`로 올린다. 두 명령 모두 빌드 뒤 원문이나 출력 파일이 바뀌면 멈춘다. 공개 도움말 네 언어의 앱 버전과 화면이 맞는지 확인한다.
 

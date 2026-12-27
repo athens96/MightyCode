@@ -46,12 +46,17 @@ SITE="${SITE:-$ROOT/docs/help/site}"
 # The wait between tries is attempt × this many seconds; the test sets 0 so it does not sleep.
 RETRY_DELAY="${HELP_UPLOAD_RETRY_DELAY:-5}"
 
-if [ ! -f "$SITE/index.html" ]; then
-  echo "help upload: $SITE/index.html not found; run node scripts/help/build.mjs --shots <dir> first" >&2
+if [ -L "$SITE" ] || [ ! -f "$SITE/index.html" ] || [ ! -f "$SITE/.help-build.json" ]; then
+  echo "help upload: need a verified build at $SITE; run node scripts/help/build.mjs --shots <dir> first" >&2
   exit 1
 fi
-# Check the actual output before even checking public URLs, including --dry-run and --all.
-node "$ROOT/scripts/help/build.mjs" --check-site --out "$SITE" >/dev/null
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/mighty-help-upload.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+# Keep the bytes we verified, even if a preview rebuilds SITE during the HEAD checks.
+# Start with no Wrangler cache in the directory from which we run Wrangler.
+mkdir "$WORK/site"
+cp -RP "$SITE/.help-build.json" "$SITE"/* "$WORK/site/"
+node "$ROOT/scripts/help/build.mjs" --check-site --out "$WORK/site" >/dev/null
 if [ "$DRY_RUN" -eq 0 ] && ! command -v wrangler >/dev/null 2>&1; then
   echo "help upload: wrangler is not installed" >&2
   exit 1
@@ -72,8 +77,6 @@ else
   fi
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/mighty-help-upload.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/state" "$WORK/log"
 
 content_type() {
@@ -171,7 +174,7 @@ put_one() { # put_one <index> <file> <key>
 export BUCKET PUBLIC_BASE WORK RETRY_DELAY MD5_TOOL
 export -f content_type cache_control local_md5 header_value check_one put_one
 
-cd "$SITE"
+cd "$WORK/site"
 # The plan, in upload order. PHASE: 1 pictures and other files, 2 language pages, 3 root.
 FILES=(); KEYS=(); PHASES=()
 add() { FILES+=("$1"); KEYS+=("$2"); PHASES+=("$3"); }

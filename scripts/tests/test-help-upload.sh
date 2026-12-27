@@ -86,11 +86,16 @@ $P/search.json"
 
 BIN="$WORK/bin"
 mkdir -p "$BIN"
-# The fixture is deliberately tiny. Assert the uploader asks the real builder's
-# verification command about this exact directory. help-build.test.mjs tests that command.
+# Verify a private copy, then simulate a concurrent preview changing the original.
 cat > "$BIN/node" <<'EOF'
 #!/bin/bash
-[ "$*" = "$FAKE_ROOT/scripts/help/build.mjs --check-site --out $FAKE_SITE" ] || exit 2
+set -eu
+[ "$1 $2 $3" = "$FAKE_ROOT/scripts/help/build.mjs --check-site --out" ]
+[ "$4" != "$FAKE_SITE" ]
+[ ! -e "$4/.wrangler" ]
+cmp "$4/.help-build.json" "$FAKE_SITE/.help-build.json"
+cmp "$4/en/img/a.webp" "$FAKE_SITE/en/img/a.webp"
+if [ "${FAKE_REBUILD:-0}" = 1 ]; then printf 'changed' > "$FAKE_SITE/en/img/a.webp"; fi
 exit "${FAKE_CHECK_STATUS:-0}"
 EOF
 cat > "$BIN/curl" <<'EOF'
@@ -133,6 +138,10 @@ done
 key="${target#mightycode/}"
 [ "$remote" -eq 1 ] || { echo "fake wrangler: put without --remote" >&2; exit 2; }
 [ -f "$file" ] || { echo "fake wrangler: no file $file" >&2; exit 2; }
+if [ "$file" = "./en/img/a.webp" ] && [ "$(cat "$file")" != "picture a" ]; then
+  echo "fake wrangler: sent a changed picture" >&2
+  exit 2
+fi
 touch "$FAKE_RUN/active.$$"
 active="$(ls "$FAKE_RUN" | grep -c '^active\.')"
 echo "$active" >> "$FAKE_RUN/concurrency.log"
@@ -182,7 +191,9 @@ for mode in --dry-run --all; do
 done
 
 # 1. --dry-run checks every key, lists what it would send, and sends nothing.
-run dry --dry-run
+FAKE_REBUILD=1 run dry --dry-run
+[ "$(cat "$SITE/en/img/a.webp")" = changed ] || fail "the dry run did not verify a snapshot"
+printf 'picture a\n' > "$SITE/en/img/a.webp"
 [ "$STATUS" -eq 0 ] || fail "$(show "the dry run failed")"
 [ ! -s "$RUN/wrangler.log" ] || fail "the dry run called wrangler: $(cat "$RUN/wrangler.log")"
 listed="$(printf '%s\n' "$OUT" | sed -n 's#^would put mightycode/\([^ ]*\) .*#\1#p' | sort)"
@@ -224,7 +235,8 @@ FAKE_PUT_SECONDS=0.1 run serial --jobs 1
 [ "$(sort -n "$RUN/concurrency.log" | tail -n 1)" -eq 1 ] || fail "--jobs 1 ran puts at the same time"
 
 # 4. --all puts every key without checking.
-run all --all
+FAKE_REBUILD=1 run all --all
+printf 'picture a\n' > "$SITE/en/img/a.webp"
 [ "$STATUS" -eq 0 ] || fail "$(show "the --all upload failed")"
 [ "$(put_keys)" = "$ALL_KEYS" ] || fail "$(show "--all did not put every object: $(put_keys)")"
 [ ! -s "$RUN/curl.log" ] || fail "--all still checked the bucket"

@@ -25,7 +25,9 @@ For each release, extract `MightyCode-macos-help-shots` from the [macOS run that
 
 `--shots` always encodes fresh images with `cwebp` when installed, otherwise it copies the PNGs. The image URLs include the app version. A successful build writes a local `.help-build.json` with checksums of the inputs and outputs. A preview or failed build invalidates it. Use `--out <dir>` for a separate preview.
 
-Both the uploader (including `--dry-run` and `--all`) and `scripts/site/sync-help.sh` run `--check-site` first. If the build is missing, incomplete or stale, rebuild with the matching artifact. The uploader compares each object's public ETag, content type and cache-control with the local file and skips the ones that match.
+The uploader (including `--dry-run` and `--all`) runs `--check-site` on a private copy and uploads only those verified files. If the build is missing, incomplete or stale, rebuild with the matching artifact. Use an empty output folder if unrelated files or links are present. The uploader compares each object's public ETag, content type and cache-control with the local file and skips the ones that match.
+
+The website redirects document links to the same R2 help pages as the app. `scripts/site/sync-help.sh` copies a verified build into `site/help/` for offline use only.
 
 ## Writing a page
 

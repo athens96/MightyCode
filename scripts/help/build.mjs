@@ -50,9 +50,6 @@ const OUT = path.resolve(option('--out') ?? path.join(ROOT, 'docs/help/site'));
 const SHOTS_DIR = option('--shots') ? path.resolve(option('--shots')) : null;
 const RECEIPT = path.join(OUT, '.help-build.json');
 if (CHECK_SITE && (CHECK_ONLY || SHOTS_DIR)) fail('--check-site checks an existing build; use it without --check or --shots');
-// A failed build or preview must never leave the previous build cleared for publication.
-if (!CHECK_SITE && !CHECK_ONLY) fs.rmSync(RECEIPT, { force: true });
-if (SHOTS_DIR && !fs.existsSync(SHOTS_DIR)) fail(`--shots folder not found: ${SHOTS_DIR}`);
 
 const CONTENT = path.join(ROOT, 'docs/help/content');
 const MASTER = 'ko';
@@ -84,6 +81,36 @@ function readJSON(file) {
 const shotList = readJSON(path.join(ROOT, 'docs/help/shots.json'));
 const SECTIONS = shotList.sections ?? [];
 const SHOTS = new Map((shotList.shots ?? []).map((shot) => [shot.id, shot]));
+const digest = (data) => createHash('sha256').update(data).digest('hex');
+// Inspect an existing destination before writing through any of its paths. A caller can
+// point --out at an unrelated folder, and a name ending in -dark.png proves no ownership.
+function checkDestination() {
+  if (CHECK_ONLY) return {};
+  for (const file of [OUT, RECEIPT]) {
+    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) fail(`refusing a symlink: ${file}`);
+  }
+  if (CHECK_SITE || !fs.existsSync(OUT)) return {};
+  const previous = fs.existsSync(RECEIPT) ? readJSON(RECEIPT) : undefined;
+  if (previous !== undefined && (!previous?.appVersion || !previous.inputs || !previous.files?.['index.html'])) {
+    fail(`unrecognized build record: ${RECEIPT}; use an empty --out folder`);
+  }
+  const existing = siteFiles();
+  for (const [name, hash] of Object.entries(existing)) {
+    const owned = previous?.files?.[name] === hash;
+    const image = /^(?:ko|en|zh|ja)\/img\/(?:thumbs\/)?([^/]+)-(?:light|dark)\.(?:png|webp)$/.exec(name);
+    if (image && (owned || SHOTS.has(image[1]))) continue;
+    if (/^((ko|en|zh|ja)\/)?index\.html$/.test(name)) {
+      const marker = name === 'index.html' ? '<title>Mighty Code Help</title>' : 'mc-help-theme';
+      if (owned || fs.readFileSync(path.join(OUT, name), 'utf8').includes(marker)) continue;
+    }
+    fail(`unexpected file in site: ${name}; use an empty --out folder`);
+  }
+  // A failed build or preview must never leave the previous build cleared for publication.
+  if (previous) fs.rmSync(RECEIPT);
+  return existing;
+}
+const existing = checkDestination();
+if (SHOTS_DIR && !fs.existsSync(SHOTS_DIR)) fail(`--shots folder not found: ${SHOTS_DIR}`);
 const VERSION = fs.existsSync(path.join(ROOT, 'VERSION'))
   ? fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim()
   : '';
@@ -471,6 +498,7 @@ function readCapture(code) {
   for (const shot of SHOTS.values()) {
     for (const theme of shot.themes?.length ? shot.themes : DEFAULT_THEMES) {
       const base = `${shot.id}-${theme}`;
+      if (!/^[a-z0-9-]+-(light|dark)$/.test(base)) fail(`invalid screenshot name: ${base}`);
       const file = `${base}.png`;
       const entry = entries.get(file);
       if (entry?.status !== 'ok' || entry.id !== shot.id || entry.theme !== theme) fail(`${code}: missing or failed ${file} in manifest.json`);
@@ -851,7 +879,6 @@ if (CHECK_ONLY) {
 
 // Bind a successful capture build to its inputs and every file the uploader can send.
 // Hidden files (including this record and Wrangler's cache) never leave the build folder.
-const digest = (data) => createHash('sha256').update(data).digest('hex');
 function inputsDigest() {
   return digest(JSON.stringify({ shotList, languages, locales, builder: digest(fs.readFileSync(import.meta.filename)) }));
 }
@@ -862,14 +889,10 @@ function siteFiles(folder = '') {
     if (entry.name.startsWith('.')) continue;
     const name = folder + entry.name;
     if (entry.isDirectory()) {
+      if (!/^(ko|en|zh|ja)(\/img(\/thumbs)?)?$/.test(name)) fail(`unexpected folder in site: ${name}`);
       Object.assign(files, siteFiles(name + '/'));
-    } else if (!entry.isFile()) {
-      fail(`expected a regular file: ${name}`);
-    } else if (!CHECK_SITE && !outputs.has(name)) {
-      // Drop obsolete encodings, old thumbnails and removed shots on the next capture build.
-      if (!/^(ko|en|zh|ja)\/img\/(thumbs\/)?[^/]+-(light|dark)\.(png|webp)$/.test(name)) fail(`unexpected file in site: ${name}`);
-      fs.rmSync(path.join(OUT, name));
     } else {
+      if (!entry.isFile() || fs.lstatSync(path.join(OUT, name)).nlink !== 1) fail(`expected a regular, unlinked file: ${name}`);
       files[name] = digest(fs.readFileSync(path.join(OUT, name)));
     }
   }
@@ -893,6 +916,12 @@ fs.writeFileSync(output('index.html'), renderRedirect());
 if (SHOTS_DIR) {
   const files = siteFiles();
   for (const name of outputs) if (!files[name]) fail(`missing build output: ${name}`);
+  for (const [name, hash] of Object.entries(files)) {
+    if (outputs.has(name)) continue;
+    if (existing[name] !== hash) fail(`unexpected file in site: ${name}`);
+    fs.rmSync(path.join(OUT, name));
+    delete files[name];
+  }
   fs.writeFileSync(RECEIPT, JSON.stringify({ appVersion: VERSION, inputs: inputsDigest(), files }));
   if (!CWEBP) console.log('help: cwebp not found; the PNGs are copied as they are');
 } else {

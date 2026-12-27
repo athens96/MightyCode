@@ -259,7 +259,7 @@ test('--shots checks all four captures before writing and replaces newer cached 
     assert.equal(fs.existsSync(site), false);
     const img = path.join(site, 'en/img');
     fs.mkdirSync(path.join(img, 'thumbs'), { recursive: true });
-    for (const file of ['welcome-light.webp', 'welcome-light.png', 'thumbs/welcome-light.webp', 'removed-dark.png']) {
+    for (const file of ['welcome-light.webp', 'welcome-light.png', 'thumbs/welcome-light.webp']) {
       fs.writeFileSync(path.join(img, file), 'old');
       const future = new Date(Date.now() + 60_000);
       fs.utimesSync(path.join(img, file), future, future);
@@ -279,6 +279,69 @@ test('--shots checks all four captures before writing and replaces newer cached 
     assert.equal(run(preview).status, 0);
     assert.match(fs.readFileSync(path.join(site, 'en/index.html'), 'utf8'), /class="ph t-light"/);
     assert.match(run(verify).stderr, /unverified site/);
+  });
+});
+
+test('a wrong --out preserves unrelated files and blocks the build before it writes', () => {
+  withFixture({}, (dir) => {
+    const { site, build, verify } = captureFixture(dir);
+    const custom = path.join(site, 'en/img/custom-dark.png');
+    fs.mkdirSync(path.dirname(custom), { recursive: true });
+    fs.writeFileSync(custom, 'mine');
+    assert.match(run(build).stderr, /unexpected file.*custom-dark.png/);
+    assert.equal(fs.readFileSync(custom, 'utf8'), 'mine');
+    assert.equal(fs.existsSync(path.join(site, 'ko')), false);
+    assert.match(run(verify).stderr, /unverified site/);
+    fs.rmSync(custom);
+    const index = path.join(site, 'index.html');
+    fs.writeFileSync(index, 'my home page');
+    assert.match(run(build).stderr, /unexpected file.*index.html/);
+    assert.equal(fs.readFileSync(index, 'utf8'), 'my home page');
+  });
+});
+
+test('a removed shot is cleaned up only while its bytes still match the last build', () => {
+  withFixture({}, (dir) => {
+    const { site, folder, build, verify } = captureFixture(dir);
+    assert.equal(run(build).status, 0);
+    fs.writeFileSync(path.join(dir, 'docs/help/shots.json'), JSON.stringify({ ...SHOTS, shots: [SHOTS.shots[0]] }));
+    for (const code of ['ko', 'en', 'zh', 'ja']) {
+      const page = path.join(dir, 'docs/help/content', code, 'layout.md');
+      fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace('![[pet]]', ''));
+      const file = path.join(folder(code), 'manifest.json');
+      const manifest = JSON.parse(fs.readFileSync(file));
+      manifest.shots.pop();
+      fs.writeFileSync(file, JSON.stringify(manifest));
+    }
+    const images = path.join(site, 'en/img');
+    const old = path.join(images, fs.readdirSync(images).find((name) => name.startsWith('pet-dark.')));
+    const original = fs.readFileSync(old);
+    fs.writeFileSync(old, 'mine');
+    assert.match(run(build).stderr, /unexpected file.*pet-dark/);
+    assert.equal(fs.readFileSync(old, 'utf8'), 'mine');
+    fs.writeFileSync(old, original);
+    assert.equal(run(build).status, 0);
+    assert.equal(fs.existsSync(old), false);
+    assert.equal(run(verify).status, 0);
+  });
+});
+
+test('the build never follows a symlink out of the output folder', () => {
+  withFixture({}, (dir) => {
+    const { site, build, preview } = captureFixture(dir);
+    const outside = path.join(dir, 'outside');
+    fs.mkdirSync(outside);
+    const marker = path.join(outside, '.help-build.json');
+    fs.writeFileSync(marker, '{}');
+    fs.symlinkSync(outside, site);
+    assert.match(run(build).stderr, /symlink/);
+    assert.deepEqual(fs.readdirSync(outside), ['.help-build.json']);
+    fs.unlinkSync(site);
+    fs.mkdirSync(site);
+    fs.symlinkSync(outside, path.join(site, 'ko'));
+    assert.notEqual(run(preview).status, 0);
+    assert.notEqual(run(build).status, 0);
+    assert.deepEqual(fs.readdirSync(outside), ['.help-build.json']);
   });
 });
 
