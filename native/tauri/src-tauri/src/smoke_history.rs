@@ -40,8 +40,10 @@ const PROBE: &str = r#"(async () => {
   const map = (s) => slot(mapId)?.querySelector(s);
   const report = {};
   try {
-    // The work map: the header's button, once the folder reads as a repository.
-    const button = await until(() => { const b = document.querySelector('[data-testid=open-workmap]'); return b && !b.disabled ? b : null; }, 20000);
+    // The work map: the header's 도구 menu, once the folder reads as a repository.
+    await until(() => document.querySelector('.workspace-header [data-testid=git-capsule]'), 20000);
+    document.querySelector('[data-testid=open-tools]')?.click();
+    const button = await until(() => { const b = document.querySelector('[data-testid=open-workmap]'); return b && !b.disabled ? b : null; }, 5000);
     report.buttonEnabled = !!button;
     if (button) button.click(); else await step('openMap');
     report.mapOverview = !!(await until(() => map('[data-testid=workmap-overview] .workmap-cell') && !slot(mapId).classList.contains('hidden'), 20000));

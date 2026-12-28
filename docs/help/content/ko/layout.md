@@ -51,6 +51,12 @@ section: layout
 
 ![[sidebar-collapsed]]
 
+## 워크스페이스 머리의 단추 {#header-tools}
+작업 영역 맨 위 오른쪽에는 자주 쓰는 {{ui:menu.showFiles}}, {{ui:conversationSearch.open}}, 창 배치 단추와 {{ui:header.tools}} 메뉴가 있습니다. {{ui:header.tools}} 메뉴에는 나머지가 이름과 설명과 함께 두 묶음으로 나옵니다.
+- 프로젝트: {{ui:git.workbench.open}}, {{ui:projectTasks.open}}, {{ui:workMap.open}}, {{ui:integrations.menu.browse}}
+- 에이전트: {{ui:agentContext.open}}, {{ui:sharedMemory.open}}
+- 사이드바에서 워크스페이스를 오른쪽 클릭한 메뉴에도 같은 순서로 있습니다. 다른 컴퓨터의 워크스페이스에서는 거기서 쓸 수 있는 것만 나옵니다.
+
 ## 작업 현황 {#dashboard}
 사이드바 검색칸 아래의 {{ui:phone.dashboard.title}}을 누르면 모든 워크스페이스의 실행 창을 상태 순으로 모아 봅니다.
 - 위쪽 칸에서 {{ui:phone.dashboard.stat.running}}, {{ui:phone.dashboard.stat.waiting}}, {{ui:phone.dashboard.stat.done}} 개수를 봅니다.
@@ -74,7 +80,7 @@ section: layout
 - worktree 창과 자식 창의 줄에는 머지 전 점검 요약({{ui:review.checks.ok}} 또는 경고 개수)이 붙습니다. 누르면 그 창의 {{ui:git.checks.tab}} 탭이 열립니다([점검](#checks)). 요약은 마지막으로 읽은 점검과 앱이 이미 아는 것(커밋 안 된 파일, 남은 할 일, 창의 PR 상태)으로 만들고, 이 목록 때문에 gh를 따로 부르지는 않습니다.
 
 ## 커밋·PR {#git}
-워크스페이스의 git 작업을 한 패널에서 합니다. 사이드바 워크스페이스 메뉴의 {{ui:git.workbench.open}} 항목, 워크스페이스 머리의 브랜치 표시, 입력창의 `/git`으로 엽니다. worktree 창에서 열면 그 창의 worktree에서 일합니다.
+워크스페이스의 git 작업을 한 패널에서 합니다. 사이드바 워크스페이스 메뉴의 {{ui:git.workbench.open}} 항목, 워크스페이스 머리의 {{ui:header.tools}} 메뉴와 브랜치 표시, 입력창의 `/git`으로 엽니다. worktree 창에서 열면 그 창의 worktree에서 일합니다.
 - {{ui:git.checks.changesTab}} 탭: 바뀐 파일과 diff, 파일·청크 단위 스테이징, 브랜치 전환, 커밋 메시지 초안, 커밋, push, PR 만들기, 실패한 CI 고치기 요청이 있습니다. 기본 브랜치에서는 PR을 만들지 않습니다.
 - {{ui:git.checks.tab}} 탭: 병합이나 머지 전에 확인할 것을 한 화면에 모읍니다([점검](#checks)).
 

@@ -1,11 +1,12 @@
 // Small pieces the frame draws in many places: the status glyph (MightyCode.Core/StatusGlyph.cs tones), the beta capsule,
 // the status counts (StatusCountsView), the Git capsule and one context menu at a time.
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import type { Counts, GitInfo, PaneInfo, ShellModel, Tone } from './types';
 import { desktopWork } from '../review/waiting';
 import { usePageOverlay } from './overlay';
 import { Icon, type IconName } from '../icons/Icon';
+import { hostCapabilities } from '../slot/host';
 
 /** The frame's model, or null before the host sent it. */
 export function useShell(): ShellModel | null {
@@ -35,7 +36,7 @@ export function SidebarToggle() {
   const { t } = useServices();
   const call = useCall();
   const collapsed = useStoreSelector((state) => state.snapshot?.sidebarCollapsed ?? false);
-  const label = t(collapsed ? 'sidebar.expand' : 'sidebar.collapse') + ' (Ctrl+B)';
+  const label = t(collapsed ? 'sidebar.expand' : 'sidebar.collapse') + (hostCapabilities()?.platform === 'macos' ? ' (⌃⌘S)' : ' (Ctrl+B)');
   const tip = t(collapsed ? 'tooltip.sidebar.expand' : 'tooltip.sidebar.collapse');
   return (
     <button type="button" className="icon-button sidebar-toggle" title={tip} aria-label={label} data-testid="sidebar-toggle"
@@ -158,6 +159,8 @@ export interface MenuItem {
   disabled?: boolean;
   separator?: boolean;
   icon?: ReactNode;
+  /** A quieter line under the label that says what the item is for. */
+  hint?: string;
   shortcut?: string;
   testId?: string;
 }
@@ -245,19 +248,24 @@ export function MenuHost({ children }: { children: ReactNode }) {
     else element.current?.focus({ preventScroll: true });
     return () => { window.removeEventListener('mousedown', close, true); window.removeEventListener('keydown', key, true); window.removeEventListener('blur', blur); };
   }, [menu]);
-  // Kept inside the window: a menu opened near the right or bottom edge opens toward the middle.
-  const style = menu ? { left: Math.min(menu.x, window.innerWidth - 240), top: Math.min(menu.y, window.innerHeight - 32 * menu.items.length - 8) } : undefined;
+  // Kept inside the window: a menu opened near the right or bottom edge opens toward the middle, by the size it really has.
+  useLayoutEffect(() => {
+    const root = element.current;
+    if (!menu || !root) return;
+    root.style.left = Math.max(8, Math.min(menu.x, window.innerWidth - root.offsetWidth - 8)) + 'px';
+    root.style.top = Math.max(8, Math.min(menu.y, window.innerHeight - root.offsetHeight - 8)) + 'px';
+  }, [menu]);
   return (
     <MenuContext.Provider value={open}>
       {children}
       {menu && (
-        <div ref={element} className="menu" role="menu" tabIndex={-1} style={style} data-testid="menu" data-page-overlay="">
+        <div ref={element} className="menu" role="menu" tabIndex={-1} data-testid="menu" data-page-overlay="">
           {menu.items.map((item, index) =>
             item.separator ? <div key={index} className="menu-separator" role="separator" /> : (
               <button key={index} type="button" role="menuitem" className="menu-item" disabled={item.disabled} data-testid={item.testId}
                 onClick={() => { setMenu(null); item.action?.(); }}>
                 <span className="menu-icon">{item.icon}</span>
-                <span className="menu-label">{item.label}</span>
+                <span className="menu-label">{item.label}{item.hint && <span className="menu-hint">{item.hint}</span>}</span>
                 {item.shortcut && <span className="menu-shortcut">{item.shortcut}</span>}
               </button>
             ))}

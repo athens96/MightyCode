@@ -51,6 +51,12 @@ The sidebar stays collapsed after you reopen the app. Pressing {{kbd:⌘K}} whil
 
 ![[sidebar-collapsed]]
 
+## Buttons in the workspace header {#header-tools}
+The top right of the workspace has what you use most: {{ui:menu.showFiles}}, {{ui:conversationSearch.open}} and the pane layout, then the {{ui:header.tools}} menu. {{ui:header.tools}} lists the rest by name, each with what it is for, in two groups.
+- The project: {{ui:git.workbench.open}}, {{ui:projectTasks.open}}, {{ui:workMap.open}}, {{ui:integrations.menu.browse}}
+- Its agents: {{ui:agentContext.open}}, {{ui:sharedMemory.open}}
+- The menu you get by right-clicking a workspace in the sidebar has them in the same order. A workspace on another computer lists only what works there.
+
 ## Work status {#dashboard}
 Click {{ui:phone.dashboard.title}} under the search field in the sidebar to see the panes of all workspaces, sorted by state.
 - The tiles at the top count {{ui:phone.dashboard.stat.running}}, {{ui:phone.dashboard.stat.waiting}} and {{ui:phone.dashboard.stat.done}}.
@@ -74,7 +80,7 @@ Everything ready to review, in one place. Click {{ui:review.sidebar}} under {{ui
 - Worktree and child pane rows carry a pre-merge checks summary ({{ui:review.checks.ok}} or the number of warnings). Click it to open the pane's {{ui:git.checks.tab}} tab ([Checks](#checks)). The summary comes from the last checks reading and what the app already knows (uncommitted files, remaining to-dos, the pane's PR status); the list never calls gh on its own.
 
 ## Commit & PR {#git}
-Do a workspace's git work in one panel. Open it from {{ui:git.workbench.open}} in the sidebar's workspace menu, the branch in the workspace header, or `/git` in the composer. Opened from a worktree pane, it works in that pane's worktree.
+Do a workspace's git work in one panel. Open it from {{ui:git.workbench.open}} in the sidebar's workspace menu, the {{ui:header.tools}} menu or the branch in the workspace header, or `/git` in the composer. Opened from a worktree pane, it works in that pane's worktree.
 - {{ui:git.checks.changesTab}} tab: changed files and their diffs, staging by file or hunk, switching branches, a drafted commit message, commit, push, creating a PR and asking to fix failed CI. No PR is made from the default branch.
 - {{ui:git.checks.tab}} tab: everything to look at before a merge, on one screen ([Checks](#checks)).
 

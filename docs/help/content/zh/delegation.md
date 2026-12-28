@@ -66,7 +66,7 @@ section: delegation
 - **审阅队列**：工作结束且留下更改的 worktree 窗格和子窗格会汇集到[{{ui:review.open}}](layout.md#review)。栏菜单中的{{ui:editor.openFolder}}会在外部编辑器中打开窗格工作的文件夹。
 
 ## 从 Issue 开始 {#issues}
-选择 GitHub、Linear、Jira、GitLab Issue 或 MightyWork 任务，直接开始工作。在侧边栏工作区的右键菜单中用 {{ui:integrations.menu.browse}} 打开列表。
+选择 GitHub、Linear、Jira、GitLab Issue 或 MightyWork 任务，直接开始工作。在工作区标题栏的 {{ui:header.tools}} 菜单或侧边栏工作区的右键菜单中，用 {{ui:integrations.menu.browse}} 打开列表。
 
 - **连接**：在同一菜单的 {{ui:integrations.menu.settings}} 中进行。GitHub 使用 `gh`。在 {{ui:integrations.tracker.section}} 中选择 Linear、Jira、GitLab 或 MightyWork，并打开 {{ui:integrations.tracker.enabled}}。
   - Linear：{{ui:integrations.tracker.linearToken}} 和 {{ui:integrations.tracker.linearTeam}}(留空为所有团队)。

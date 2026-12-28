@@ -456,8 +456,8 @@ export function AgentContextPanel({
       type="button"
       className="icon-button"
       data-testid="agent-context-refresh"
-      aria-label={t('agentContext.open')}
-      title={t('agentContext.open')}
+      aria-label={t('integrations.refresh')}
+      title={t('integrations.refresh')}
       disabled={loading || busy || Boolean(oauthBusyKey)}
       onClick={() => {
         void reload(false, currentFile.name, edited);

@@ -66,7 +66,7 @@ So that several agent panes of one workspace can work at once, a workspace's age
 - **Review queue**: worktree panes and child panes that finished with changes gather in the [{{ui:review.open}}](layout.md#review). {{ui:editor.openFolder}} in the bar's menu opens the folder the pane works in in your external editor.
 
 ## Start from an issue {#issues}
-Pick a GitHub, Linear, Jira or GitLab issue or a MightyWork task and start working on it. Open the list with {{ui:integrations.menu.browse}} in a workspace's right-click menu in the sidebar.
+Pick a GitHub, Linear, Jira or GitLab issue or a MightyWork task and start working on it. Open the list with {{ui:integrations.menu.browse}} in the workspace header's {{ui:header.tools}} menu or in a workspace's right-click menu in the sidebar.
 
 - **Connecting**: in {{ui:integrations.menu.settings}} in the same menu. GitHub uses `gh`. Under {{ui:integrations.tracker.section}}, pick Linear, Jira, GitLab or MightyWork and turn on {{ui:integrations.tracker.enabled}}.
   - Linear: a {{ui:integrations.tracker.linearToken}} and the {{ui:integrations.tracker.linearTeam}} (empty for all teams).

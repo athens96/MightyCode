@@ -66,7 +66,7 @@ Claude·Codex·Antigravity 창이 실행 중일 때 요청을 쓰고 {{kbd:⌘En
 - **검토 대기열**: 일이 끝나 변경이 남은 worktree 창과 자식 창은 [{{ui:review.open}}](layout.md#review)에 모입니다. 막대의 메뉴에 있는 {{ui:editor.openFolder}}는 창이 일하는 폴더를 외부 편집기에서 엽니다.
 
 ## 이슈에서 시작하기 {#issues}
-GitHub·Linear·Jira·GitLab 이슈나 MightyWork 일감을 골라 바로 작업을 시작합니다. 사이드바 워크스페이스의 오른쪽 클릭 메뉴 {{ui:integrations.menu.browse}}에서 목록을 엽니다.
+GitHub·Linear·Jira·GitLab 이슈나 MightyWork 일감을 골라 바로 작업을 시작합니다. 워크스페이스 머리의 {{ui:header.tools}} 메뉴나 사이드바 워크스페이스의 오른쪽 클릭 메뉴에 있는 {{ui:integrations.menu.browse}}에서 목록을 엽니다.
 
 - **연결**: 같은 메뉴의 {{ui:integrations.menu.settings}}에서 합니다. GitHub는 `gh`를 씁니다. {{ui:integrations.tracker.section}}에서 Linear, Jira, GitLab, MightyWork를 하나씩 고르고 {{ui:integrations.tracker.enabled}}을 켭니다.
   - Linear: {{ui:integrations.tracker.linearToken}}와 {{ui:integrations.tracker.linearTeam}}(비우면 모든 팀).

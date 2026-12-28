@@ -51,6 +51,12 @@ section: layout
 
 ![[sidebar-collapsed]]
 
+## 工作区标题栏的按钮 {#header-tools}
+工作区右上角有最常用的 {{ui:menu.showFiles}}、{{ui:conversationSearch.open}}、窗格布局按钮，以及 {{ui:header.tools}} 菜单。{{ui:header.tools}} 菜单把其余功能分成两组列出，每项都有名称和说明。
+- 项目：{{ui:git.workbench.open}}、{{ui:projectTasks.open}}、{{ui:workMap.open}}、{{ui:integrations.menu.browse}}
+- 代理：{{ui:agentContext.open}}、{{ui:sharedMemory.open}}
+- 在侧边栏右键点击工作区的菜单中也按同样的顺序排列。其他电脑上的工作区只列出在那里可用的项目。
+
 ## 工作状态 {#dashboard}
 点击侧边栏搜索框下方的{{ui:phone.dashboard.title}}，可以按状态汇总查看所有工作区的窗格。
 - 顶部的格子显示{{ui:phone.dashboard.stat.running}}、{{ui:phone.dashboard.stat.waiting}}和{{ui:phone.dashboard.stat.done}}的数量。
@@ -74,7 +80,7 @@ section: layout
 - worktree 窗格和子窗格的行会附上合并前检查摘要({{ui:review.checks.ok}}或警告数量)。点击即可打开该窗格的{{ui:git.checks.tab}}标签页([检查](#checks))。摘要来自上次读取的检查结果和应用已知的信息(未提交的文件、剩余待办、窗格的 PR 状态)，列表本身不会另外调用 gh。
 
 ## 提交与 PR {#git}
-在一个面板中完成工作区的 git 操作。可从侧边栏工作区菜单中的{{ui:git.workbench.open}}、工作区标题中的分支显示，或输入框中的 `/git` 打开。从 worktree 窗格打开时，它在该窗格的 worktree 中工作。
+在一个面板中完成工作区的 git 操作。可从侧边栏工作区菜单中的{{ui:git.workbench.open}}、工作区标题中的{{ui:header.tools}}菜单和分支显示，或输入框中的 `/git` 打开。从 worktree 窗格打开时，它在该窗格的 worktree 中工作。
 - {{ui:git.checks.changesTab}}标签页：更改的文件及其 diff、按文件或代码块暂存、切换分支、草拟提交信息、提交、push、创建 PR 以及请求修复失败的 CI。不会从默认分支创建 PR。
 - {{ui:git.checks.tab}}标签页：把合并前需要确认的内容集中在一个画面([检查](#checks))。
 

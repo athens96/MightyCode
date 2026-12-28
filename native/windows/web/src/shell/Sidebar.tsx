@@ -16,6 +16,7 @@ import { macHost } from './menu';
 import { BotTab } from './BotList';
 import { showBotEvent, showBotInList } from './botOpen';
 import { useChoosePane } from './choosePane';
+import { toolItems, workspaceTools } from './workspaceTools';
 import { BetaBadge, StatusCounts, StatusGlyph, useCall, useMenu, usePaneInfoById, type MenuItem } from './parts';
 import type { CardAction, ChildCard, PaneCompare, PaneInfo, RemoteServer, SidebarBot, SidebarItem, SidebarWorkspace } from './types';
 import { Icon } from '../icons/Icon';
@@ -231,6 +232,8 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
     }
     return nestForks(visibleItems, forkMap);
   }, [workspace.expanded, visibleItems, forkLinksKey]);
+  // The header's 도구 menu (MC-563). Whether the folder is a repository is not known here: the panel or pane says so.
+  const tools = () => toolItems(workspaceTools({ id: workspace.id, local: workspace.local, workMap: workspace.local || Boolean(workspace.ssh), paneId: null }, t, (method, args) => { closeLoopDetail(); call(method, args); }), false);
   // A mirror workspace is the host's: named and shared there, it leaves when that computer stops sharing it.
   const items: MenuItem[] = workspace.mirror ? [] : [
     { label: t('menu.rename'), action: () => call('renameWorkspace', { id: workspace.id }) },
@@ -240,15 +243,12 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
     { label: t('menu.showInExplorer'), action: () => call('showInExplorer', { id: workspace.id }) },
     { separator: true },
     { label: t('menu.showFiles'), action: () => call('openFiles', { workspaceId: workspace.id }) },
-    { label: t('workMap.open'), action: () => { closeLoopDetail(); call('openWorkMap', { workspaceId: workspace.id }); } },
     // 대화 검색 is the Rust host's (conversation_search.rs).
+    ...(import.meta.env.MODE === 'tauri' ? [{ label: t('conversationSearch.open'), action: () => call('openConversationSearch', { workspaceId: workspace.id }) }] : []),
+    { separator: true },
+    ...tools(),
     ...(import.meta.env.MODE === 'tauri' ? [
-      { label: t('git.workbench.open'), action: () => window.dispatchEvent(new CustomEvent('mighty:open-git-workbench', { detail: { workspaceId: workspace.id, paneId: null } })) },
-      { label: t('projectTasks.open'), action: () => window.dispatchEvent(new CustomEvent('mighty:open-tasks', { detail: { workspaceId: workspace.id, paneId: null } })) },
-      { label: t('agentContext.open'), action: () => window.dispatchEvent(new CustomEvent('mighty:open-agent-context', { detail: { workspaceId: workspace.id, paneId: null } })) },
-      { label: t('sharedMemory.open'), action: () => window.dispatchEvent(new CustomEvent('mighty:open-shared-memory', { detail: { workspaceId: workspace.id, paneId: null } })) },
-      { label: t('conversationSearch.open'), action: () => call('openConversationSearch', { workspaceId: workspace.id }) },
-      { label: t('integrations.menu.browse'), action: () => window.dispatchEvent(new CustomEvent('mighty:open-issues', { detail: { workspaceId: workspace.id, paneId: null, settingsOpen: false } })) },
+      { separator: true },
       { label: t('integrations.menu.settings'), action: () => window.dispatchEvent(new CustomEvent('mighty:open-issues', { detail: { workspaceId: workspace.id, paneId: null, settingsOpen: true } })) },
       // MC-34: the workspace's sandbox (on the Mac; Windows says it is not supported yet).
       { label: t('sandbox.menu.settings'), action: () => window.dispatchEvent(new CustomEvent('mighty:open-sandbox', { detail: { workspaceId: workspace.id } })) },
@@ -271,7 +271,7 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
     // MC-33: an SSH machine's files, read through ssh (read-only).
     { label: t('menu.showFiles'), action: () => call('openFiles', { workspaceId: workspace.id }) },
     // MC-47: its history by version, read on the machine.
-    { label: t('workMap.open'), action: () => { closeLoopDetail(); call('openWorkMap', { workspaceId: workspace.id }); } },
+    ...tools(),
     // MC-47: its agent panes' worktrees, on the machine.
     { separator: true },
     { label: t('paneWorktree.menu.mode'), disabled: true },
@@ -285,7 +285,7 @@ const WorkspaceGroup = memo(function WorkspaceGroup({ workspace, selected, activ
   );
   else if (import.meta.env.MODE === 'tauri') items.push(
     ...(items.length > 0 ? [{ separator: true }] : []),
-    { label: t('sharedMemory.open'), action: () => window.dispatchEvent(new CustomEvent('mighty:open-shared-memory', { detail: { workspaceId: workspace.id, paneId: null } })) },
+    ...tools(),
   );
   const disclosure = t(workspace.expanded ? 'workspace.collapseAccessibility' : 'workspace.expandAccessibility', { workspace: workspace.name });
   return (

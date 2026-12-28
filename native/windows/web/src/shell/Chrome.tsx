@@ -9,6 +9,7 @@ import { openNotices } from './ReportBox';
 import { BetaBadge, GitCapsule, MiddlePath, SidebarToggle, StatusCounts, useCall, useMenu, type MenuItem } from './parts';
 import type { HeaderModel, ShellModel, UsageDetails } from './types';
 import { usePageOverlay } from './overlay';
+import { toolItems, workspaceTools } from './workspaceTools';
 import { Icon } from '../icons/Icon';
 import { ModeSwitch } from '../jarvis/ModeSwitch';
 import { Pending } from '../pending/Pending';
@@ -57,11 +58,13 @@ export const Banners = memo(function Banners({ shell }: { shell?: ShellModel }) 
   );
 });
 
-const layoutPresets = ['grid', 'columns', 'focus', 'tabs', 'custom'] as const;
+// 사용자 배치 is what dragging a pane makes, not a choice: picking it would change nothing.
+const layoutPresets = ['grid', 'columns', 'focus', 'tabs'] as const;
 
 /**
  * The workspace header (M/WorkspaceView.swift workspaceHeader): the sidebar toggle, the name over the path and the Git badge,
- * the long status counts, then the layout presets (the Mac's View menu; Windows has no menu bar) and the files pane's folder.
+ * the long status counts, then what is used most (the files pane, conversation search, the layout presets) and the 도구 menu with
+ * the rest, each with its name and what it is for (MC-563).
  */
 export const WorkspaceHeader = memo(function WorkspaceHeader({ header, counts, layoutMode }: { header: HeaderModel; counts: ShellModel['workspaces'][number]['counts'] | undefined; layoutMode: string }) {
   const { t } = useServices();
@@ -74,6 +77,8 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ header, counts, l
     action: () => call('applyLayoutPreset', { preset }),
   }));
   const layoutLabel = t('layout.mode.' + layoutMode);
+  const mac = hostCapabilities()?.platform === 'macos';
+  const tools = workspaceTools({ id: header.id, local: !header.remoteHost, workMap: header.workMapEnabled, workMapHelp: header.workMapHelp, git: Boolean(header.git) }, t, call);
   return (
     <header className="workspace-header" data-testid="workspace-header" onContextMenu={(event) => menu.atPointer(event, rename)}>
       <SidebarToggle />
@@ -93,32 +98,24 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ header, counts, l
         </div>
       </div>
       {counts && <StatusCounts counts={counts} workspaceId={header.id} long />}
-      <button type="button" className="icon-button header-icon-button" title={t('tooltip.header.layout', { mode: layoutLabel })} aria-label={layoutLabel} data-testid="layout-select"
-        onClick={(event) => menu.under(event.currentTarget, presets)}><Icon name="layout-grid" size={15} weight={1.5} /></button>
-      <button type="button" className="icon-button header-icon-button" disabled={!header.filesEnabled} title={header.filesHelp} aria-label={t('menu.showFiles')} data-testid="open-files"
-        onClick={() => call('openFiles', { workspaceId: header.id })}><Icon name="folder" size={16} weight={1.5} /></button>
-      <button type="button" className="icon-button header-icon-button" disabled={!header.workMapEnabled} title={header.workMapHelp} aria-label={t('workMap.open')} data-testid="open-workmap"
-        onClick={() => call('openWorkMap', { workspaceId: header.id })}><Icon name="map" size={16} weight={1.5} /></button>
-      {/* 대화 검색 (the Rust host's): this computer's session records, so not for a remote workspace (M/WorkspaceView.swift). */}
-      {import.meta.env.MODE === 'tauri' && (
-        <>
-          <button type="button" className="icon-button header-icon-button" disabled={Boolean(header.remoteHost)} aria-label={t('projectTasks.open')} data-testid="open-task-runner"
-            title={t('projectTasks.open')}
-            onClick={() => window.dispatchEvent(new CustomEvent('mighty:open-tasks', { detail: { workspaceId: header.id } }))}><Icon name="play" size={15} weight={1.5} /></button>
-          <button type="button" className="icon-button header-icon-button" disabled={Boolean(header.remoteHost)} aria-label={t('agentContext.open')} data-testid="open-agent-context"
-            title={t('agentContext.open')}
-            onClick={() => window.dispatchEvent(new CustomEvent('mighty:open-agent-context', { detail: { workspaceId: header.id } }))}><Icon name="brain" size={16} weight={1.5} /></button>
-          <button type="button" className="icon-button header-icon-button" aria-label={t('sharedMemory.open')} data-testid="open-shared-memory"
-            title={t('sharedMemory.open')}
-            onClick={() => window.dispatchEvent(new CustomEvent('mighty:open-shared-memory', { detail: { workspaceId: header.id } }))}><Icon name="brain-circuit" size={16} weight={1.5} /></button>
-          <button type="button" className="icon-button header-icon-button" disabled={Boolean(header.remoteHost)} aria-label={t('integrations.open')} data-testid="open-issue-picker"
-            title={t('integrations.open')}
-            onClick={() => window.dispatchEvent(new CustomEvent('mighty:open-issues', { detail: { workspaceId: header.id, settingsOpen: false } }))}><Icon name="list-todo" size={16} weight={1.5} /></button>
+      <div className="header-actions">
+        <button type="button" className="icon-button header-icon-button" disabled={!header.filesEnabled} title={header.filesEnabled ? t('menu.showFiles') + (mac ? ' (⇧⌘E)' : ' (Ctrl+Shift+E)') : header.filesHelp} aria-label={t('menu.showFiles')} data-testid="open-files"
+          onClick={() => call('openFiles', { workspaceId: header.id })}><Icon name="folder" size={16} weight={1.5} /></button>
+        {/* 대화 검색 (the Rust host's): this computer's session records, so not for a remote workspace (M/WorkspaceView.swift). */}
+        {import.meta.env.MODE === 'tauri' && (
           <button type="button" className="icon-button header-icon-button" disabled={Boolean(header.remoteHost)} aria-label={t('conversationSearch.open')} data-testid="open-conversation-search"
-            title={header.remoteHost ? t('conversationSearch.remote') : t('conversationSearch.open') + (hostCapabilities()?.platform === 'macos' ? ' (⇧⌘F)' : ' (Ctrl+Shift+F)')}
+            title={header.remoteHost ? t('conversationSearch.remote') : t('conversationSearch.open') + (mac ? ' (⇧⌘F)' : ' (Ctrl+Shift+F)')}
             onClick={() => call('openConversationSearch', { workspaceId: header.id })}><Icon name="search" size={16} weight={1.5} /></button>
-        </>
-      )}
+        )}
+        <button type="button" className="icon-button header-icon-button" title={t('tooltip.header.layout', { mode: layoutLabel })} aria-label={layoutLabel} aria-haspopup="menu" data-testid="layout-select"
+          onClick={(event) => menu.under(event.currentTarget, presets)}><Icon name="layout-grid" size={15} weight={1.5} /></button>
+        {tools.length > 0 && (
+          <button type="button" className="header-tools-button" title={t('tooltip.header.tools')} aria-haspopup="menu" data-testid="open-tools"
+            onClick={(event) => menu.under(event.currentTarget, toolItems(tools, true))}>
+            {t('header.tools')}<Icon name="chevron-down" size={11} weight={2.2} />
+          </button>
+        )}
+      </div>
     </header>
   );
 });

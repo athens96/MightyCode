@@ -66,7 +66,7 @@ Claude・Codex・Antigravityペインの実行中にリクエストを書いて{
 - **レビュー待ち**: 作業が終わって変更が残ったworktreeペインと子ペインは[{{ui:review.open}}](layout.md#review)に集まります。バーのメニューの{{ui:editor.openFolder}}は、ペインが作業するフォルダを外部エディタで開きます。
 
 ## Issue から始める {#issues}
-GitHub・Linear・Jira・GitLab の Issue や MightyWork のタスクを選んで、すぐに作業を始めます。サイドバーのワークスペースの右クリックメニュー {{ui:integrations.menu.browse}} で一覧を開きます。
+GitHub・Linear・Jira・GitLab の Issue や MightyWork のタスクを選んで、すぐに作業を始めます。ワークスペースのヘッダーの {{ui:header.tools}} メニュー、またはサイドバーのワークスペースの右クリックメニューにある {{ui:integrations.menu.browse}} で一覧を開きます。
 
 - **接続**: 同じメニューの {{ui:integrations.menu.settings}} で行います。GitHub は `gh` を使います。{{ui:integrations.tracker.section}} で Linear、Jira、GitLab、MightyWork を選び、{{ui:integrations.tracker.enabled}} をオンにします。
   - Linear: {{ui:integrations.tracker.linearToken}} と {{ui:integrations.tracker.linearTeam}}(空欄ですべてのチーム)。

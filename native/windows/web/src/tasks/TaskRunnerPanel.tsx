@@ -324,8 +324,8 @@ export function TaskRunnerPanel({
       type="button"
       className="icon-button"
       data-testid="task-runner-refresh"
-      aria-label={t('projectTasks.title')}
-      title={t('projectTasks.title')}
+      aria-label={t('integrations.refresh')}
+      title={t('integrations.refresh')}
       disabled={loading || acting}
       onClick={() => {
         void refresh(false);

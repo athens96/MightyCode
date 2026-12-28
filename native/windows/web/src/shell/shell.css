@@ -188,14 +188,19 @@ button { font: inherit; color: inherit; }
 .banner-error { background: var(--err-soft); }
 .workspace-header {
   display: flex; align-items: center; gap: var(--space-lg); padding: var(--inset-workspace-header-t) var(--inset-workspace-header-h) var(--inset-workspace-header-b);
-  border-bottom: var(--stroke-line) solid var(--line); min-width: 0;
+  border-bottom: var(--stroke-line) solid var(--line); min-width: 0; container: workspace-header / inline-size;
 }
+/* A narrow window keeps the counts' glyphs and numbers; their words are the tooltips'. */
+@container workspace-header (max-width: 760px) { .status-count-word { display: none; } }
 .workspace-header-text { display: flex; flex-direction: column; gap: var(--space-xxs); flex: 1; min-width: 0; margin-left: calc(var(--space-md) - var(--space-lg)); }
 .workspace-header-line { display: flex; align-items: center; gap: var(--space-md); min-width: 0; }
-.workspace-header-name { font-family: var(--font-heading); font-size: var(--type-header); font-weight: 600; white-space: nowrap; line-height: 1.2; }
+.workspace-header-name { font-family: var(--font-heading); font-size: var(--type-header); font-weight: 600; white-space: nowrap; line-height: 1.2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .workspace-header-path-box { display: flex; min-width: 0; }
 .workspace-header-path { color: var(--ink2); }
 .header-icon-button { width: 26px; height: 24px; color: var(--ink2); }
+.header-actions { display: flex; align-items: center; gap: var(--space-xs); flex: none; }
+.header-tools-button { display: inline-flex; align-items: center; gap: var(--space-xs); height: 24px; padding: 0 var(--space-sm); border: var(--stroke-line) solid var(--line); border-radius: var(--radius-segment); background: transparent; color: var(--ink2); font-size: var(--type-row); white-space: nowrap; }
+.header-tools-button:hover, .header-tools-button:focus-visible { background: var(--accent-soft); color: var(--ink); }
 .sidebar-toggle { width: 26px; height: 24px; color: var(--ink2); }
 .status-bar {
   position: relative; display: flex; align-items: center; gap: var(--space-sm); padding: var(--inset-status-bar-v) var(--inset-status-bar-h);
@@ -466,14 +471,16 @@ button { font: inherit; color: inherit; }
 
 /* Menus and the sheets' fields (the sheets themselves: dialogs/dialog.css) */
 .menu {
-  position: fixed; z-index: 50; min-width: 200px; padding: var(--space-xs); border: var(--stroke-line) solid var(--line);
+  position: fixed; z-index: 50; min-width: 200px; max-width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; padding: var(--space-xs); border: var(--stroke-line) solid var(--line);
   border-radius: var(--radius-row); background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, .2);
 }
 .menu-item { display: flex; align-items: center; gap: var(--space-sm); width: 100%; padding: var(--space-xs) var(--space-md); border: 0; border-radius: var(--radius-file-row); background: transparent; text-align: left; font-size: var(--type-row); cursor: default; }
 .menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--accent-soft); outline: none; }
 .menu-item:disabled { color: var(--ink3); }
 .menu-icon { display: inline-grid; place-items: center; width: 14px; color: var(--ink2); }
-.menu-label { flex: 1; }
+.menu-label { flex: 1; min-width: 0; }
+.menu-hint { display: block; color: var(--ink2); font-size: var(--type-small); }
+.menu-item:disabled .menu-hint { color: var(--ink3); }
 .menu-shortcut { color: var(--ink3); font-size: var(--type-small); }
 .menu-separator { height: 1px; margin: var(--space-xs) 0; background: var(--line); }
 .sheet-field { height: 28px; padding: 0 var(--space-sm); border: var(--stroke-line) solid var(--line); border-radius: var(--radius-segment); background: var(--page); color: var(--ink); font: inherit; }

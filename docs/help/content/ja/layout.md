@@ -51,6 +51,12 @@ section: layout
 
 ![[sidebar-collapsed]]
 
+## ワークスペースのヘッダーのボタン {#header-tools}
+作業領域の右上には、よく使う {{ui:menu.showFiles}}、{{ui:conversationSearch.open}}、ペイン配置のボタンと {{ui:header.tools}} メニューがあります。{{ui:header.tools}} メニューには、残りの機能が名前と説明つきで 2 つのグループに並びます。
+- プロジェクト: {{ui:git.workbench.open}}、{{ui:projectTasks.open}}、{{ui:workMap.open}}、{{ui:integrations.menu.browse}}
+- エージェント: {{ui:agentContext.open}}、{{ui:sharedMemory.open}}
+- サイドバーでワークスペースを右クリックしたメニューにも同じ順で並びます。別のコンピュータのワークスペースでは、そこで使えるものだけが表示されます。
+
 ## 作業状況 {#dashboard}
 サイドバーの検索欄の下にある{{ui:phone.dashboard.title}}をクリックすると、すべてのワークスペースのペインを状態順にまとめて表示します。
 - 上部の欄で、{{ui:phone.dashboard.stat.running}}、{{ui:phone.dashboard.stat.waiting}}、{{ui:phone.dashboard.stat.done}}の件数を確認します。
@@ -74,7 +80,7 @@ section: layout
 - worktreeペインと子ペインの行には、マージ前チェックの要約({{ui:review.checks.ok}}または警告の数)が付きます。押すとそのペインの{{ui:git.checks.tab}}タブが開きます([チェック](#checks))。要約は最後に読んだチェックとアプリがすでに知っていること(未コミットのファイル、残りのやること、ペインのPR状態)から作り、この一覧のためにghを呼ぶことはありません。
 
 ## コミット・PR {#git}
-ワークスペースのgit作業を一つのパネルで行います。サイドバーのワークスペースメニューの{{ui:git.workbench.open}}、ワークスペースのヘッダーのブランチ表示、入力欄の`/git`で開きます。worktreeペインから開くと、そのペインのworktreeで作業します。
+ワークスペースのgit作業を一つのパネルで行います。サイドバーのワークスペースメニューの{{ui:git.workbench.open}}、ワークスペースのヘッダーの{{ui:header.tools}}メニューとブランチ表示、入力欄の`/git`で開きます。worktreeペインから開くと、そのペインのworktreeで作業します。
 - {{ui:git.checks.changesTab}}タブ: 変更したファイルとdiff、ファイル・ハンク単位のステージング、ブランチの切り替え、コミットメッセージの下書き、コミット、push、PRの作成、失敗したCIの修正依頼があります。デフォルトブランチからはPRを作りません。
 - {{ui:git.checks.tab}}タブ: マージ前に確認することを一つの画面にまとめます([チェック](#checks))。
 
