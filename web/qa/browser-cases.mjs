@@ -709,7 +709,11 @@ export const deskCases = {
     await d.says('lockedHelp')
     assert.equal(await d.page.locator('.deskComposer [data-testid="composer-primary"]:enabled').count(), 0)
     await d.every('read-only')
-    await d.press('viewRequest')
+    // MC-558: a window offers only what this browser can answer. The inbox still shows what is asked.
+    await d.says('hostOnly', d.page.locator('.conversation'))
+    assert.equal(await d.button('viewRequest').count(), 0)
+    await d.id('sidebar-inbox').click()
+    await d.page.locator('.listing').getByRole('button', { name: /Login fix/ }).first().click()
     await d.said('echo hi')
     await d.says('hostOnly')
     assert.equal(await d.button('permission.allowOnce').count(), 0)
