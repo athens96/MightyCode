@@ -63,14 +63,15 @@ Copy-Item -Recurse $backup $installDirectory
 Set-Content (Join-Path $installDirectory 'added-by-update.txt') 'x'
 if (-not (Test-Path $uninstaller -PathType Leaf)) { throw "the uninstaller did not survive the folder replacement: $uninstaller" }
 Invoke-Quiet $uninstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
-# The uninstaller copies itself to a temporary folder and returns before it finishes.
+# The uninstaller copies itself to a temporary folder and returns before it finishes, so everything it takes away is waited for (MC-561).
+function Get-Left {
+    foreach ($path in @($installDirectory, $entry, $uninstaller, $backup, $shortcut)) { if (Test-Path $path) { $path } }
+    if (Test-OnUserPath) { "$commandFolder on the user's PATH" }
+}
 $deadline = (Get-Date).AddSeconds(60)
-while ((Test-Path $installDirectory) -or (Test-Path $entry) -or (Test-Path $uninstaller)) {
-    if ((Get-Date) -gt $deadline) { throw "uninstall left $installDirectory, its entry or its uninstaller behind" }
+while ($left = @(Get-Left)) {
+    if ((Get-Date) -gt $deadline) { throw "uninstall left behind: $($left -join ', ')" }
     Start-Sleep -Milliseconds 500
 }
-if (Test-Path $backup) { throw "uninstall left the update backup $backup" }
-if (Test-Path $shortcut) { throw "uninstall left the Start menu shortcut" }
-if (Test-OnUserPath) { throw "uninstall left $commandFolder on the user's PATH" }
 Remove-Item $log -ErrorAction SilentlyContinue
 Write-Output 'uninstalled: no folder, entry, backup or shortcut left'
