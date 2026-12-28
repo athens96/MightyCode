@@ -210,7 +210,8 @@ export interface LayoutModel {
 export interface UsageChip {
   provider: string;
   name: string;
-  words: { text: string; warning: boolean }[];
+  /** `forecast`: where the session window is heading by its reset (MC-564). */
+  words: { text: string; warning: boolean; forecast?: { text: string; warning: boolean } }[];
 }
 
 export interface StatusModel {
@@ -241,7 +242,7 @@ export interface UsageDetails {
     title: string;
     beta: boolean;
     account?: string;
-    windows: { label: string; used: string; fraction: number; reset?: string; warning: boolean }[];
+    windows: { label: string; used: string; fraction: number; reset?: string; forecast?: { text: string; warning: boolean }; warning: boolean }[];
     detail?: string;
     note?: string;
     checkedAt?: string;

@@ -1613,6 +1613,10 @@ impl Host {
                             }
                         }
                     });
+                    // MC-564: the account usage read again when its time has come, looked at every 10 s.
+                    if ticks.is_multiple_of(100) {
+                        host.pass("usage", || crate::usage::tick(&host));
+                    }
                     // An agent pane that left the state loses its Agent IO binding (C# `ReconcileAgentIO`; agent_io.rs, W7-C).
                     host.pass("agent-io", || crate::agent_io::reconcile(&host));
                 }

@@ -1300,6 +1300,16 @@ pub struct Dashboard {
 pub struct UsageWord {
     pub text: String,
     pub warning: bool,
+    /// Where the session window is heading by its reset (MC-564).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<UsageForecast>,
+}
+
+/// A window's forecast in words; `warning` when the limit runs out before the reset.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct UsageForecast {
+    pub text: String,
+    pub warning: bool,
 }
 
 /// A status bar chip: its provider, the name a screen reader hears, its words.
@@ -1318,6 +1328,8 @@ pub struct UsageWindowRow {
     pub fraction: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<UsageForecast>,
     pub warning: bool,
 }
 

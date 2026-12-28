@@ -164,7 +164,7 @@ describe('usage reset link validation (Chrome.tsx)', () => {
         machine: 'local',
         panes: '1',
         running: '0',
-        chips: [{ provider: 'codex', name: 'Codex 세션 20%', words: [{ text: '세션 20%', warning: false }] }],
+        chips: [{ provider: 'codex', name: 'Codex 세션 20%', words: [{ text: '세션 20%', warning: false, forecast: { text: '예상 104%', warning: true } }, { text: '주간 5%', warning: false }] }],
         chipsTitle: 'Account usage',
         chipsTooltip: 'Show account usage',
       },
@@ -184,6 +184,9 @@ describe('usage reset link validation (Chrome.tsx)', () => {
     expect(html).toContain('data-testid="usage-chips"');
     expect(html).toContain('data-testid="status-usage-refresh"');
     expect(html).toContain('title="Refresh account usage now"');
+    // MC-564: the forecast stands beside its window and warns when the limit runs out before the reset.
+    expect(html.match(/usage-chip-forecast/g)).toHaveLength(1);
+    expect(html).toContain('<span class="usage-chip-forecast tone-text-wait">(예상 104%)</span>');
   });
 });
 

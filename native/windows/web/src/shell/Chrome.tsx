@@ -1,7 +1,7 @@
 // The detail column's top and bottom (spec sections 1 and 7; MainWindow.Shell.cs, AppUpdate.cs, AccountUsage.cs): the update
 // countdown, the resource band, the error banner, the workspace header, the status bar and the usage popover. Their words
 // are the WinUI frame's own (the host reads them from the same parts it keeps current).
-import { memo, useEffect, useRef } from 'react';
+import { Fragment, memo, useEffect, useRef } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { webUrl } from '../conversation/references';
@@ -154,6 +154,7 @@ function UsagePopover({ usage, onClose }: { usage: UsageDetails; onClose: () => 
                 <div className="usage-window-line"><span>{w.label}</span><span>{w.used}</span></div>
                 <span className="usage-bar"><span className={'usage-bar-fill' + (w.warning ? ' warning' : '')} style={{ width: `${Math.round(Math.min(Math.max(w.fraction, 0), 1) * 100)}%` }} /></span>
                 {w.reset && <div className="quiet small">{w.reset}</div>}
+                {w.forecast && <div className={'small ' + (w.forecast.warning ? 'tone-text-wait' : 'quiet')}>{w.forecast.text}</div>}
               </div>
             ))}
             {card.detail && <div className="quiet small">{card.detail}</div>}
@@ -259,7 +260,12 @@ export const StatusBar = memo(function StatusBar({ shell, usageOpen, setUsageOpe
               {status.chips.map((chip) => (
                 <span key={chip.provider} className="usage-chip" aria-label={chip.name}>
                   <ProviderMark provider={chip.provider} size={10} />
-                  {chip.words.map((word, index) => <span key={index} className={word.warning ? 'tone-text-wait' : ''}>{word.text}</span>)}
+                  {chip.words.map((word, index) => (
+                    <Fragment key={index}>
+                      <span className={word.warning ? 'tone-text-wait' : ''}>{word.text}</span>
+                      {word.forecast && <span className={'usage-chip-forecast' + (word.forecast.warning ? ' tone-text-wait' : '')}>({word.forecast.text})</span>}
+                    </Fragment>
+                  ))}
                 </span>
               ))}
             </button>

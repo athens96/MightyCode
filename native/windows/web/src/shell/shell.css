@@ -215,6 +215,9 @@ button { font: inherit; color: inherit; }
 .status-chips { display: inline-flex; gap: var(--space-sm); border: 0; background: none; padding: 0; color: var(--ink2); font-size: var(--type-small); }
 .status-usage-group { display: inline-flex; align-items: center; gap: var(--space-xs); }
 .usage-chip { display: inline-flex; align-items: center; gap: var(--space-xs); height: 18px; padding: 0 var(--space-sm); border-radius: 9px; background: var(--card); font-variant-numeric: tabular-nums; }
+.usage-chip-forecast:not(.tone-text-wait) { color: var(--ink3); }
+/* A narrow window keeps what was used; the forecast is in the popover. */
+@media (max-width: 860px) { .usage-chip-forecast { display: none; } }
 .status-usage-refresh {
   display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; flex: none;
   border: 0; border-radius: 9px; background: var(--card); color: var(--ink2); cursor: pointer;

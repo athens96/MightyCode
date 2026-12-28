@@ -9,6 +9,7 @@
 //! snapshot, row, error, log line or `Debug` text carries it. The HTTPS GET is a port this crate defines ([`HttpsSend`]) until W6-A's
 //! `mighty_platform::http` lands; the Windows one is WinHTTP with redirects off.
 
+mod forecast;
 mod presentation;
 mod probes;
 mod reset;
@@ -23,9 +24,10 @@ use serde_json::Value;
 use tokio::sync::watch;
 use url::Url;
 
+pub use forecast::{AccountUsageForecast, forecast, passed};
 pub use presentation::{
     AccountUsageBar, AccountUsageBars, AccountUsageCard, AccountUsageChip, AccountUsageSmokeOutcome, AccountUsageStatus,
-    AccountUsageWindowRow, leading, leading_bars_of, local_providers, session_reported,
+    AccountUsageWindowRow, AccountUsageWord, leading, leading_bars_of, local_providers, session_reported,
 };
 pub use probes::{
     AccountUsageStdio, AntigravityAccountProbe, ClaudeAccountProbe, ClaudeKeychain, CodexAccountProbe, Finder, HostCodexStdio,
@@ -53,6 +55,11 @@ crate::copy! {
         shared_limits_note("SharedLimitsNote") = "windows.accountUsage.sharedLimitsNote";
         used_percent_template("UsedPercentTemplate") = "windows.accountUsage.usedPercentTemplate";
         reset_template("ResetTemplate") = "windows.accountUsage.resetTemplate";
+        /// MC-564: the reset came and no newer value was read yet.
+        reset_passed_template("ResetPassedTemplate") = "windows.accountUsage.resetPassedTemplate";
+        chip_forecast_template("ChipForecastTemplate") = "windows.accountUsage.chipForecastTemplate";
+        forecast_template("ForecastTemplate") = "windows.accountUsage.forecastTemplate";
+        forecast_runs_out_template("ForecastRunsOutTemplate") = "windows.accountUsage.forecastRunsOutTemplate";
         checked_at_template("CheckedAtTemplate") = "windows.accountUsage.checkedAtTemplate";
         last_known_prefix("LastKnownPrefix") = "windows.accountUsage.lastKnownPrefix";
         window_five_hour_suffix("WindowFiveHourSuffix") = "windows.accountUsage.windowFiveHourSuffix";

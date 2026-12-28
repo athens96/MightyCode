@@ -2,25 +2,36 @@
 //! rows, AccountUsagePresentation.cs). All of it is here so a check drives it; the host only draws these rows and forwards the
 //! click, the refresh and the switch.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Local, Timelike, Utc};
+use chrono::{DateTime, Local, TimeDelta, Timelike, Utc};
 use mighty_core::model::AppSnapshot;
 use mighty_core::{normalize, wire};
 
 use super::{
-    AccountResetRow, AccountUsageService, AccountUsageSnapshot, AccountUsageWindow, ClaudeResetEntitlements, Clock, copy, date, grouped,
-    percent, window, window_label,
+    AccountResetRow, AccountUsageService, AccountUsageSnapshot, AccountUsageWindow, ClaudeResetEntitlements, Clock, copy, date, forecast,
+    grouped, passed, percent, window, window_label,
 };
 use crate::lock;
 
-/// `AccountUsageChip`: one chip in the bottom status bar; `warning` marks a window at 90% or more.
+/// One word of a chip: a leading window in its own ink; `warning` marks a window at 90% or more. The session window also says where it
+/// is heading (MC-564), which warns when the limit runs out before the reset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountUsageWord {
+    pub text: String,
+    pub warning: bool,
+    pub forecast: Option<String>,
+    pub forecast_warning: bool,
+}
+
+/// `AccountUsageChip`: one chip in the bottom status bar; `text` is its words without the forecast.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountUsageChip {
     pub provider: String,
     pub text: String,
     pub warning: bool,
+    pub words: Vec<AccountUsageWord>,
 }
 
 /// `AccountUsageWindowRow`: one window of a popover card.
@@ -30,6 +41,9 @@ pub struct AccountUsageWindowRow {
     pub used: String,
     pub fraction: f64,
     pub reset: Option<String>,
+    /// The percent at the reset if the pace so far goes on, and when the limit runs out if that comes first (MC-564).
+    pub forecast: Option<String>,
+    pub forecast_warning: bool,
     pub warning: bool,
 }
 
@@ -236,19 +250,23 @@ pub fn leading(windows: &[AccountUsageWindow]) -> Vec<AccountUsageWindow> {
         .collect()
 }
 
-/// `LeadingBars(providers)`: each provider with leading windows, and its bars; a provider with none gets no row.
-pub fn leading_bars_of(providers: &[(String, Vec<AccountUsageWindow>)]) -> Vec<AccountUsageBars> {
+/// `LeadingBars(providers)`: each provider with leading windows, and its bars; a provider with none gets no row. A window whose reset
+/// has come shows no percent until it is read again.
+pub fn leading_bars_of(providers: &[(String, Vec<AccountUsageWindow>)], now: DateTime<Utc>) -> Vec<AccountUsageBars> {
     providers
         .iter()
         .map(|(provider, windows)| AccountUsageBars {
             provider: provider.clone(),
             bars: leading(windows)
                 .iter()
-                .map(|w| AccountUsageBar {
-                    label: window_label(&w.kind),
-                    percent: format!("{}%", percent(w.used_percent)),
-                    fraction: (w.used_percent / 100.0).clamp(0.0, 1.0),
-                    warning: w.used_percent >= 90.0,
+                .map(|w| {
+                    let over = passed(w, now);
+                    AccountUsageBar {
+                        label: window_label(&w.kind),
+                        percent: if over { copy::chip_empty() } else { format!("{}%", percent(w.used_percent)) },
+                        fraction: if over { 0.0 } else { (w.used_percent / 100.0).clamp(0.0, 1.0) },
+                        warning: !over && w.used_percent >= 90.0,
+                    }
                 })
                 .collect(),
         })
@@ -266,8 +284,38 @@ fn is_session_report(detail: &str) -> bool {
     })
 }
 
+/// How often a provider is asked on its own while the window shows, and while it is hidden (MC-564: nothing asked again until then).
+const INTERVAL_SECONDS: i64 = 300;
+const HIDDEN_INTERVAL_SECONDS: i64 = 900;
+/// A run that started or ended asks again, but not more often than this.
+const RUN_SECONDS: i64 = 60;
+/// How long after a window's reset it is asked: the provider's clock may be a little behind.
+const RESET_GRACE_SECONDS: i64 = 5;
+
+/// A forecast's percent, as far as it means anything.
+fn forecast_percent(value: f64) -> String {
+    percent(value.min(999.0))
+}
+
+/// The running agent panes of each provider: a change means a run started or ended.
+fn running(snapshot: &AppSnapshot) -> HashMap<String, BTreeSet<String>> {
+    let mut found: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for session in snapshot.sessions.iter().flatten().filter(|s| s.kind() != "shell" && s.status() == "running") {
+        found.entry(session.provider().to_string()).or_default().insert(session.id().to_string());
+    }
+    found
+}
+
+/// The last time a provider was asked, and its running panes then.
+struct Asked {
+    at: DateTime<Utc>,
+    running: BTreeSet<String>,
+}
+
 #[derive(Default)]
 struct StatusState {
+    asked: HashMap<String, Asked>,
+    running: HashMap<String, BTreeSet<String>>,
     providers: Vec<String>,
     refreshing: bool,
     direct: bool,
@@ -344,6 +392,32 @@ impl AccountUsageStatus {
         state.providers.iter().filter(|p| *p != "claude" || state.direct).cloned().collect()
     }
 
+    /// The targets to ask again now (MC-564): five minutes after the last time (fifteen while the window is hidden), once a window's
+    /// reset has come, and when a run of theirs started or ended.
+    pub fn due(&self, snapshot: &AppSnapshot, hidden: bool) -> Vec<String> {
+        let now = (self.clock)();
+        let targets = self.targets();
+        let interval = TimeDelta::seconds(if hidden { HIDDEN_INTERVAL_SECONDS } else { INTERVAL_SECONDS });
+        let mut state = lock(&self.state);
+        state.running = running(snapshot);
+        targets
+            .into_iter()
+            .filter(|provider| {
+                let Some(asked) = state.asked.get(provider) else { return true };
+                let since = now - asked.at;
+                let reset_came = state.snapshots.get(provider).is_some_and(|held| {
+                    held.windows.iter().filter_map(|w| date(w.resets_at.as_deref())).any(|reset| {
+                        let ready = reset + TimeDelta::seconds(RESET_GRACE_SECONDS);
+                        ready <= now && asked.at < ready
+                    })
+                });
+                let ran = state.running.get(provider).cloned().unwrap_or_default() != asked.running;
+                // A clock set back must not stop the reads.
+                since < TimeDelta::zero() || since >= interval || reset_came || (ran && since >= TimeDelta::seconds(RUN_SECONDS))
+            })
+            .collect()
+    }
+
     /// `RefreshAsync`: one read per provider, one after the other; a value a running session reported is never replaced by an older
     /// read.
     pub async fn refresh(&self, force: bool) {
@@ -352,7 +426,11 @@ impl AccountUsageStatus {
 
     /// [`AccountUsageStatus::refresh`], `interactive` when the user asked for it (Swift `refresh(force:interactive:)`).
     pub async fn refresh_as(&self, force: bool, interactive: bool) {
-        let targets = self.targets();
+        self.refresh_of(self.targets(), force, interactive).await
+    }
+
+    /// [`AccountUsageStatus::refresh_as`] for `targets` alone ([`AccountUsageStatus::due`]).
+    pub async fn refresh_of(&self, targets: Vec<String>, force: bool, interactive: bool) {
         {
             let mut state = lock(&self.state);
             if state.stopped || targets.is_empty() || state.refreshing {
@@ -368,8 +446,13 @@ impl AccountUsageStatus {
         }
         let _done = Done(self.state.clone());
         for provider in targets {
-            if lock(&self.state).stopped {
-                break;
+            {
+                let mut state = lock(&self.state);
+                if state.stopped {
+                    break;
+                }
+                let running = state.running.get(&provider).cloned().unwrap_or_default();
+                state.asked.insert(provider.clone(), Asked { at: (self.clock)(), running });
             }
             let value = self.service.read_as(&provider, force, interactive).await;
             let mut state = lock(&self.state);
@@ -398,24 +481,43 @@ impl AccountUsageStatus {
         let state = lock(&self.state);
         let rows: Vec<(String, Vec<AccountUsageWindow>)> =
             state.providers.iter().map(|p| (p.clone(), state.snapshots.get(p).map(|s| s.windows.clone()).unwrap_or_default())).collect();
-        leading_bars_of(&rows)
+        leading_bars_of(&rows, (self.clock)())
     }
 
     /// `Chips`.
     pub fn chips(&self) -> Vec<AccountUsageChip> {
+        let now = (self.clock)();
         let state = lock(&self.state);
         state
             .providers
             .iter()
             .map(|provider| {
                 if let Some(usage) = state.snapshots.get(provider).filter(|u| !u.windows.is_empty()) {
-                    let leading = leading(&usage.windows);
-                    let text: Vec<String> =
-                        leading.iter().map(|w| format!("{} {}%", super::chip_label(&w.kind), percent(w.used_percent))).collect();
+                    let measured = date(usage.fetched_at.as_deref());
+                    let words: Vec<AccountUsageWord> = leading(&usage.windows)
+                        .iter()
+                        .map(|w| {
+                            let label = super::chip_label(&w.kind);
+                            if passed(w, now) {
+                                let text = format!("{label} {}", copy::chip_empty());
+                                return AccountUsageWord { text, warning: false, forecast: None, forecast_warning: false };
+                            }
+                            // The session window alone: the bar has little room, and the popover forecasts every window.
+                            let heading = measured.filter(|_| rank(&w.kind) == 0).and_then(|at| forecast(w, at, now));
+                            AccountUsageWord {
+                                text: format!("{label} {}%", percent(w.used_percent)),
+                                warning: w.used_percent >= 90.0,
+                                forecast: heading
+                                    .map(|f| copy::chip_forecast_template().replace("{percent}", &forecast_percent(f.percent))),
+                                forecast_warning: heading.is_some_and(|f| f.percent >= 100.0),
+                            }
+                        })
+                        .collect();
                     return AccountUsageChip {
                         provider: provider.clone(),
-                        text: text.join(" "),
-                        warning: leading.iter().any(|w| w.used_percent >= 90.0),
+                        text: words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+                        warning: words.iter().any(|w| w.warning),
+                        words,
                     };
                 }
                 let text = if provider == "claude" && !state.direct {
@@ -425,7 +527,8 @@ impl AccountUsageStatus {
                 } else {
                     copy::chip_empty()
                 };
-                AccountUsageChip { provider: provider.clone(), text, warning: false }
+                let words = vec![AccountUsageWord { text: text.clone(), warning: false, forecast: None, forecast_warning: false }];
+                AccountUsageChip { provider: provider.clone(), text, warning: false, words }
             })
             .collect()
     }
@@ -438,6 +541,7 @@ impl AccountUsageStatus {
 
     /// `Cards`.
     pub fn cards(&self) -> Vec<AccountUsageCard> {
+        let now = (self.clock)();
         let language = display_language();
         let state = lock(&self.state);
         state
@@ -463,6 +567,7 @@ impl AccountUsageStatus {
                         note: Some(note),
                     };
                 };
+                let measured = date(usage.fetched_at.as_deref());
                 let rows: Vec<AccountUsageWindowRow> = usage
                     .windows
                     .iter()
@@ -472,12 +577,37 @@ impl AccountUsageStatus {
                             Some(10080) => copy::window_seven_day_suffix(),
                             _ => String::new(),
                         };
+                        let label = format!("{}{suffix}", window_label(&w.kind));
+                        let reset = date(w.resets_at.as_deref()).map(|at| short_date_time(at, language));
+                        if passed(w, now) {
+                            return AccountUsageWindowRow {
+                                label,
+                                used: copy::chip_empty(),
+                                fraction: 0.0,
+                                reset: reset.map(|at| copy::reset_passed_template().replace("{date}", &at)),
+                                forecast: None,
+                                forecast_warning: false,
+                                warning: false,
+                            };
+                        }
+                        let heading = measured.and_then(|at| forecast(w, at, now));
                         AccountUsageWindowRow {
-                            label: format!("{}{suffix}", window_label(&w.kind)),
+                            label,
                             used: copy::used_percent_template().replace("{percent}", &percent(w.used_percent)),
                             fraction: (w.used_percent / 100.0).clamp(0.0, 1.0),
-                            reset: date(w.resets_at.as_deref())
-                                .map(|at| copy::reset_template().replace("{date}", &short_date_time(at, language))),
+                            reset: reset.map(|at| copy::reset_template().replace("{date}", &at)),
+                            forecast: heading.map(|f| {
+                                let template = match f.runs_out {
+                                    // Within a day the time is enough.
+                                    Some(at) if at - now < TimeDelta::hours(12) => {
+                                        copy::forecast_runs_out_template().replace("{time}", &short_time(at, language))
+                                    }
+                                    Some(at) => copy::forecast_runs_out_template().replace("{time}", &short_date_time(at, language)),
+                                    None => copy::forecast_template(),
+                                };
+                                template.replace("{percent}", &forecast_percent(f.percent))
+                            }),
+                            forecast_warning: heading.is_some_and(|f| f.percent >= 100.0),
                             warning: w.used_percent >= 90.0,
                         }
                     })

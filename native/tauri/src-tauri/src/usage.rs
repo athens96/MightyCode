@@ -3,7 +3,7 @@
 //!
 //! The window's `AccountUsageStatus` (mighty-accounts): the frame model reads it on every pass ([`shell`], with the state locked) —
 //! the status bar's chips, the usage popover and the dashboard's bars — and each pass gives it the state (`Update`), which queues one
-//! read when the providers with an AI pane changed. A read runs off the state's lock, one at a time (`QueueAccountUsageRefresh`), and
+//! read when the providers with an AI pane changed; a clock ([`tick`]) asks again every few minutes, at a window's reset and around runs. A read runs off the state's lock, one at a time (`QueueAccountUsageRefresh`), and
 //! never in a smoke. Codex is asked through its app-server and Antigravity through `agy -p /usage` (`ProcessHost`); Claude only once
 //! the user switched the direct lookup on, through the HTTPS GET port behind mighty-accounts' guard (`api.anthropic.com`, redirects
 //! refused).
@@ -11,12 +11,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mighty_accounts::usage::{
-    self, AccountUsageService, AccountUsageStatus, ClaudeResetEntitlements, Finder, RuntimeProbe, chip_label, copy, leading, percent,
-};
+use mighty_accounts::usage::{self, AccountUsageService, AccountUsageStatus, ClaudeResetEntitlements, Finder, RuntimeProbe, copy};
 use mighty_core::model::AppSnapshot;
 use mighty_core::shell::{
-    UsageBar, UsageBars, UsageCard, UsageChip, UsageDetails, UsageDirect, UsageModel, UsageReset, UsageResetRow, UsageWindowRow, UsageWord,
+    UsageBar, UsageBars, UsageCard, UsageChip, UsageDetails, UsageDirect, UsageForecast, UsageModel, UsageReset, UsageResetRow,
+    UsageWindowRow, UsageWord,
 };
 use mighty_run::{providers, strings};
 use tauri::Manager as _;
@@ -101,19 +100,8 @@ pub fn of(host: &Host) -> Arc<Usage> {
     host.app.state::<Arc<Usage>>().inner().clone()
 }
 
-/// `UsageChipWords`: when the chip's text is exactly its leading windows, each window is its own word in its own ink; otherwise the
-/// chip's one text with its own warning.
-fn chip_words(status: &AccountUsageStatus, provider: &str, text: &str, warning: bool) -> Vec<UsageWord> {
-    if let Some(snapshot) = status.snapshot(provider).filter(|s| !s.windows.is_empty()) {
-        let words: Vec<UsageWord> = leading(&snapshot.windows)
-            .iter()
-            .map(|w| UsageWord { text: format!("{} {}%", chip_label(&w.kind), percent(w.used_percent)), warning: w.used_percent >= 90.0 })
-            .collect();
-        if !words.is_empty() && words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") == text {
-            return words;
-        }
-    }
-    vec![UsageWord { text: text.to_string(), warning }]
+fn heading(text: Option<String>, warning: bool) -> Option<UsageForecast> {
+    text.map(|text| UsageForecast { text, warning })
 }
 
 /// The frame model's usage parts (C# `RenderAccountUsage` then `status.chips`, `WebUsageDetails` and the dashboard's bars), with the
@@ -123,7 +111,7 @@ pub fn shell(host: &Host, snapshot: &AppSnapshot) -> Option<UsageModel> {
     crate::accounts::prune(host, snapshot);
     let usage = of(host);
     if usage.status.update(snapshot) {
-        queue(host, &usage, false, false);
+        queue(host, &usage, None, false, false);
     }
     let status = &usage.status;
     let providers_shown = status.providers();
@@ -131,10 +119,17 @@ pub fn shell(host: &Host, snapshot: &AppSnapshot) -> Option<UsageModel> {
         status
             .chips()
             .into_iter()
-            .map(|chip| UsageChip {
-                name: format!("{} {}", providers::name(&chip.provider), chip.text),
-                words: chip_words(status, &chip.provider, &chip.text, chip.warning),
-                provider: chip.provider,
+            .map(|chip| {
+                let words: Vec<UsageWord> = chip
+                    .words
+                    .into_iter()
+                    .map(|w| UsageWord { text: w.text, warning: w.warning, forecast: heading(w.forecast, w.forecast_warning) })
+                    .collect();
+                let spoken: Vec<&str> = words
+                    .iter()
+                    .flat_map(|w| std::iter::once(w.text.as_str()).chain(w.forecast.as_ref().map(|f| f.text.as_str())))
+                    .collect();
+                UsageChip { name: format!("{} {}", providers::name(&chip.provider), spoken.join(" ")), words, provider: chip.provider }
             })
             .collect()
     });
@@ -150,7 +145,14 @@ pub fn shell(host: &Host, snapshot: &AppSnapshot) -> Option<UsageModel> {
             windows: card
                 .windows
                 .into_iter()
-                .map(|w| UsageWindowRow { label: w.label, used: w.used, fraction: w.fraction, reset: w.reset, warning: w.warning })
+                .map(|w| UsageWindowRow {
+                    label: w.label,
+                    used: w.used,
+                    fraction: w.fraction,
+                    reset: w.reset,
+                    forecast: heading(w.forecast, w.forecast_warning),
+                    warning: w.warning,
+                })
                 .collect(),
             detail: card.detail,
             note: card.note,
@@ -198,22 +200,38 @@ pub fn shell(host: &Host, snapshot: &AppSnapshot) -> Option<UsageModel> {
 
 /// `QueueAccountUsageRefresh`: one read of every target at a time, off the state's lock; none in a smoke, while one is queued, or
 /// with nothing to ask (Claude is among the targets only once the direct lookup is on).
-fn queue(host: &Host, usage: &Arc<Usage>, force: bool, interactive: bool) {
-    if host.smoke.is_some() || host.closing() || usage.status.targets().is_empty() || usage.queued.swap(true, Ordering::SeqCst) {
+fn queue(host: &Host, usage: &Arc<Usage>, only: Option<Vec<String>>, force: bool, interactive: bool) {
+    let targets = only.unwrap_or_else(|| usage.status.targets());
+    if host.smoke.is_some() || host.closing() || targets.is_empty() || usage.queued.swap(true, Ordering::SeqCst) {
         return;
     }
     let usage = usage.clone();
     tauri::async_runtime::spawn(async move {
-        usage.status.refresh_as(force, interactive).await;
+        usage.status.refresh_of(targets, force, interactive).await;
         usage.queued.store(false, Ordering::SeqCst);
     });
+}
+
+/// The clock's look every ten seconds (host.rs `bridge-poll`; MC-564): asks the providers whose time has come
+/// ([`AccountUsageStatus::due`]). Forced, because `due` spaces the reads and a value read just before a reset must not stand in for the
+/// one after it; the service still keeps a provider's own back-off, and nothing here may show the Keychain's dialog.
+pub fn tick(host: &Host) {
+    if host.smoke.is_some() || !host.is_ready() {
+        return;
+    }
+    let usage = of(host);
+    let hidden = host.is_page_hidden();
+    let due = usage.status.due(&host.view().snapshot, hidden);
+    if !due.is_empty() {
+        queue(host, &usage, Some(due), true, false);
+    }
 }
 
 /// `usageRefresh{force}`: C# `QueueAccountUsageRefresh(force)` (the popover opening, its refresh button).
 /// A forced refresh is the user's (the popover's refresh button): it may show the Keychain's dialog and lifts a `permission`
 /// back-off (Swift `refresh(force: true, interactive: true)`; on Windows nothing asks).
 pub fn refresh(host: &Arc<Host>, force: bool) {
-    queue(host, &of(host), force, force);
+    queue(host, &of(host), None, force, force);
 }
 
 /// `usageDirect{on}`: C# `SetUsageDirectLookup(on)` — the direct HTTPS lookup switched: the status told, the state saved (written only
@@ -227,7 +245,7 @@ pub async fn direct(host: &Arc<Host>, on: bool) -> Result<(), String> {
     host.view().update(|state| state.claude_direct_usage_lookup_enabled = on)?;
     host.schedule();
     if on {
-        queue(host, &usage, true, true);
+        queue(host, &usage, None, true, true);
     }
     Ok(())
 }

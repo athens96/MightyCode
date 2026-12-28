@@ -108,9 +108,9 @@ fn unavailable(detail: String) -> UsageError {
 }
 
 /// StringsVerification.cs:269 `AccountUsageMacOS`: the copy the class must show, in Korean.
-const ACCOUNT_USAGE_MACOS: [(&str, &str); 61] = [
+const ACCOUNT_USAGE_MACOS: [(&str, &str); 65] = [
     ("Title", "계정 사용 한도"),
-    ("ChipsTooltip", "계정 사용 한도 · 클릭해 상세 보기"),
+    ("ChipsTooltip", "계정 사용 한도 · 예상은 지금까지의 평균 속도로 계산한 초기화 때의 사용량 · 클릭해 상세 보기"),
     ("RefreshTooltip", "계정 한도 다시 확인"),
     ("RefreshAccessibilityLabel", "계정 한도 새로고침"),
     ("ChipBeforeFirstRun", "실행 후 표시"),
@@ -125,6 +125,10 @@ const ACCOUNT_USAGE_MACOS: [(&str, &str); 61] = [
     ("LastKnownPrefix", "마지막 확인값 · "),
     ("WindowFiveHourSuffix", " (5시간)"),
     ("WindowSevenDaySuffix", " (7일)"),
+    ("ResetPassedTemplate", "{date}에 초기화됨 · 새 값은 아직 확인 전"),
+    ("ChipForecastTemplate", "예상 {percent}%"),
+    ("ForecastTemplate", "이 속도면 초기화 때 {percent}% 예상"),
+    ("ForecastRunsOutTemplate", "이 속도면 {time}쯤 한도 도달 · 초기화 때 {percent}% 예상"),
     ("ClaudeBeforeFirstRunNote", "Claude를 한 번 실행하면 CLI가 보고한 세션·주간 한도가 여기에 표시됩니다."),
     ("CardChecking", "계정 사용 한도를 확인하고 있습니다…"),
     ("CardNotCheckedYet", "아직 확인하지 않았습니다."),
@@ -393,11 +397,14 @@ fn dashboard_usage_bars_are_the_leading_windows() {
         AccountUsageWindow::new("daily", 3.0),
         AccountUsageWindow::new("five_hour", 12.5),
     ];
-    let rows = usage::leading_bars_of(&[
-        ("claude".into(), claude.clone()),
-        ("codex".into(), vec![AccountUsageWindow::new("spend_limit", 80.0)]),
-        ("gemini".into(), vec![]),
-    ]);
+    let rows = usage::leading_bars_of(
+        &[
+            ("claude".into(), claude.clone()),
+            ("codex".into(), vec![AccountUsageWindow::new("spend_limit", 80.0)]),
+            ("gemini".into(), vec![]),
+        ],
+        instant(),
+    );
     assert!(rows.len() == 1 && rows[0].provider == "claude", "only a provider with a session or weekly window gets a usage row");
     let bars = &rows[0].bars;
     assert!(
@@ -1333,8 +1340,9 @@ async fn the_apps_probe_runs_agy_usage() {
     let read = none("gemini".into()).await;
     assert!(matches!(&read, Err(UsageError::Failure(f)) if f.detail == copy::detail_antigravity_not_installed()), "no agy: {read:?}");
 
-    let service = AccountUsageService::new(probe, usage::system_clock());
-    let status = AccountUsageStatus::new(service, usage::system_clock());
+    // Before the reply's resets: a window whose reset has passed shows no percent (MC-564).
+    let clock = clock_at(DateTime::parse_from_rfc3339("2026-11-10T15:00:00Z").unwrap().with_timezone(&Utc));
+    let status = AccountUsageStatus::new(AccountUsageService::new(probe, clock.clone()), clock);
     status.update(&snapshot_of_gemini(&state));
     std::fs::remove_file(state.join("agy-signed-out")).unwrap();
     status.refresh(true).await;
@@ -1436,4 +1444,118 @@ async fn the_reset_rows_follow_the_switch() {
     status.set_direct_claude_lookup(false);
     assert!(status.reset_rows().is_empty() && status.snapshot("claude").is_none(), "switching off drops what only the direct lookup read");
     assert_eq!(status.chips()[0].text, copy::chip_before_first_run(), "and the chip waits for a run");
+}
+
+/// MC-564: a window that opened two hours ago, `used` percent of it gone.
+fn session_window(used: f64) -> AccountUsageWindow {
+    AccountUsageWindow { resets_at: Some(o(instant() + TimeDelta::hours(3))), ..AccountUsageWindow::new("session", used) }
+}
+
+#[test]
+fn a_forecast_carries_the_pace_so_far_to_the_reset() {
+    let at = instant();
+    let steady = usage::forecast(&session_window(20.0), at, at).expect("two of five hours are enough to tell");
+    assert!((steady.percent - 50.0).abs() < 1e-6 && steady.runs_out.is_none(), "20% in two hours is 50% in five");
+    let fast = usage::forecast(&session_window(80.0), at, at).expect("a forecast");
+    assert!((fast.percent - 200.0).abs() < 1e-6, "over 100% when the limit runs out first");
+    assert_eq!(fast.runs_out, Some(at + TimeDelta::minutes(30)), "80% in two hours leaves half an hour");
+    // The length comes from the provider when it gives one.
+    let day = AccountUsageWindow { window_minutes: Some(24 * 60), ..session_window(42.0) };
+    assert!((usage::forecast(&day, at, at).expect("a forecast").percent - 48.0).abs() < 1e-6, "42% in 21 of 24 hours");
+
+    let none = |window: AccountUsageWindow, measured, why: &str| assert_eq!(usage::forecast(&window, measured, at), None, "{why}");
+    none(session_window(0.0), at, "nothing used yet");
+    none(session_window(100.0), at, "nothing left");
+    none(AccountUsageWindow::new("session", 20.0), at, "no reset");
+    none(AccountUsageWindow { kind: "spend_limit".into(), ..session_window(20.0) }, at, "no known length");
+    none(session_window(20.0), at - TimeDelta::minutes(31), "a value too old to speak for now");
+    let opened = AccountUsageWindow { resets_at: Some(o(at + TimeDelta::minutes(290))), ..AccountUsageWindow::new("session", 3.0) };
+    none(opened, at, "ten minutes into the window");
+    let over = AccountUsageWindow { resets_at: Some(o(at)), ..AccountUsageWindow::new("session", 20.0) };
+    assert!(usage::passed(&over, at) && !usage::passed(&session_window(20.0), at), "a reset that came");
+    none(over, at - TimeDelta::minutes(1), "the window is over");
+}
+
+/// MC-564: asked again after five minutes (fifteen while hidden), at a window's reset, and around a run; the chip says where the
+/// session is heading and never shows the last window's percent as this one's.
+#[tokio::test]
+async fn usage_is_read_again_on_time_at_the_reset_and_around_runs() {
+    common::korean();
+    let now = Arc::new(Mutex::new(instant()));
+    let pinned = now.clone();
+    let clock: Clock = Arc::new(move || *pinned.lock().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let probe = probe_of(move |provider| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(AccountUsageSnapshot {
+            windows: vec![session_window(80.0), AccountUsageWindow::new("weekly", 10.0)],
+            status: "available".into(),
+            ..AccountUsageSnapshot::new(&provider)
+        })
+    });
+    let status = AccountUsageStatus::new(AccountUsageService::new(probe, clock.clone()), clock);
+    let state = |codex: &str| {
+        snapshot(json!({
+            "workspaces": [{"id": "w1", "path": "/fixture"}],
+            "sessions": [
+                {"id": "a", "workspaceId": "w1", "kind": "claude", "provider": "claude", "status": "running"},
+                {"id": "b", "workspaceId": "w1", "kind": "claude", "provider": "codex", "status": codex},
+            ],
+        }))
+    };
+    let set = |at: DateTime<Utc>| *now.lock().unwrap() = at;
+    let after = |seconds: i64| instant() + TimeDelta::seconds(seconds);
+    let idle = state("idle");
+    status.update(&idle);
+    assert_eq!(status.due(&idle, false), ["codex"], "never asked yet; Claude is not asked while its lookup is off");
+    status.refresh_of(vec!["codex".into()], true, false).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let chip = status.chips().remove(1);
+    assert_eq!(chip.text, "세션 80% 주간 10%");
+    assert_eq!(chip.words[0].forecast.as_deref(), Some("예상 200%"), "the session's forecast");
+    assert!(chip.words[0].forecast_warning && chip.words[1].forecast.is_none(), "it warns, and the weekly one is the popover's");
+    let row = status.cards().remove(1).windows.remove(0);
+    assert!(row.forecast.is_some_and(|f| f.contains("200%") && f.contains("한도 도달")) && row.forecast_warning, "the popover says when");
+
+    set(after(299));
+    assert!(status.due(&idle, false).is_empty(), "not yet");
+    set(after(300));
+    assert_eq!(status.due(&idle, false), ["codex"], "five minutes later");
+    assert!(status.due(&idle, true).is_empty(), "a hidden window waits longer");
+    set(after(900));
+    assert_eq!(status.due(&idle, true), ["codex"], "fifteen minutes while hidden");
+    status.refresh_of(vec!["codex".into()], true, false).await;
+
+    let running = state("running");
+    set(after(959));
+    assert!(status.due(&running, false).is_empty(), "a run started, but it was asked under a minute ago");
+    set(after(960));
+    assert_eq!(status.due(&running, false), ["codex"], "a run started");
+    status.refresh_of(vec!["codex".into()], true, false).await;
+    set(after(1020));
+    assert!(status.due(&running, false).is_empty(), "the same run goes on");
+    assert_eq!(status.due(&idle, false), ["codex"], "and it ended");
+
+    // Asked half a minute before the reset: the reset itself asks again.
+    let reset = 3 * 3600;
+    set(after(reset - 30));
+    status.due(&idle, false);
+    status.refresh_of(vec!["codex".into()], true, false).await;
+    set(after(reset));
+    let chip = status.chips().remove(1);
+    assert_eq!(chip.text, "세션 — 주간 10%", "the last window's percent is not this one's");
+    assert!(!chip.warning && status.leading_bars()[0].bars[0].percent == "—", "nor on the dashboard");
+    let row = status.cards().remove(1).windows.remove(0);
+    assert!(row.fraction == 0.0 && row.reset.is_some_and(|r| r.contains("초기화됨")), "the popover says it was reset");
+    assert!(status.due(&idle, false).is_empty(), "a few seconds for the provider's clock");
+    set(after(reset + 5));
+    assert_eq!(status.due(&idle, true), ["codex"], "the reset asks again, hidden or not");
+    let before = calls.load(Ordering::SeqCst);
+    status.refresh_of(vec!["codex".into()], true, false).await;
+    assert_eq!(calls.load(Ordering::SeqCst), before + 1, "a value read just before the reset does not stand in");
+    set(after(reset + 20));
+    assert!(status.due(&idle, false).is_empty(), "once for each reset");
+    set(after(0));
+    assert_eq!(status.due(&idle, false), ["codex"], "a clock set back does not stop the reads");
 }

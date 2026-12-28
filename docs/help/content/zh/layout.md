@@ -70,6 +70,13 @@ section: layout
 
 ![[dashboard]]
 
+## 账户用量 {#account-usage}
+窗口底部的状态栏显示每个智能体的会话（5 小时）和每周限额已使用多少。点击可查看所有限额及其重置时间。
+- 每 5 分钟重新检查一次；窗口被隐藏时每 15 分钟一次。限额重置后以及运行开始或结束后也会检查。要立即检查，请点击旁边的刷新按钮。
+- 括号中的预计值是按目前的平均速度继续使用时，到重置时的用量。超过 100% 表示会在重置前达到限额，点击可查看大约时间。限额周期刚开始或上次的值较旧时，不显示预计值。
+- 如果已过重置时间但尚未读取到新值，则显示 {{ui:windows.accountUsage.chipEmpty}}。
+- 对于 Claude，只有开启{{ui:windows.accountUsage.toggleLabel}}后，应用才会自动检查。关闭时，只有在 Claude 运行期间数值才会变化。
+
 ## 审阅队列 {#review}
 把所有待审阅的内容集中在一处。点击侧边栏{{ui:phone.dashboard.title}}下方的{{ui:review.sidebar}}，或按 {{kbd:⇧⌘R}}(Windows：{{kbd:Ctrl+Shift+R}})，即可打开{{ui:review.open}}面板。气泡旁的数字表示待回复的请求数，剪贴板旁的数字表示待审阅的结果数。可在面板顶部回复问题和处理权限请求。
 - 待审阅结果包括留下更改后结束的[worktree 窗格](delegation.md#pane-worktree)和[子窗格](delegation.md#states)，以及每个窗格最近结束、且保存了所改文件的请求([审阅请求更改](agent-pane.md#request-changes))。仍在工作的窗格要等结束后才会出现。 所有文件都以这种方式审阅完的请求会被移除。

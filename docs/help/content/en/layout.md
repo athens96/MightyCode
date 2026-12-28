@@ -70,6 +70,13 @@ Click {{ui:phone.dashboard.title}} under the search field in the sidebar to see 
 
 ![[dashboard]]
 
+## Account usage {#account-usage}
+The status bar at the bottom of the window shows how much of the session (5-hour) and weekly limits each agent has used. Click it to see every limit and when it resets.
+- It is checked again every 5 minutes, or every 15 minutes while the window is hidden. It is also checked right after a limit resets and after a run starts or ends. To check now, click the refresh button beside it.
+- The estimate in parentheses is the usage at the reset if you keep the average pace so far. Over 100% means the limit is reached before the reset; click to see about when. There is no estimate when a limit has only just started or the last value is old.
+- If the reset time has passed and no new value has been read yet, it shows {{ui:windows.accountUsage.chipEmpty}}.
+- For Claude, the app checks on its own only when {{ui:windows.accountUsage.toggleLabel}} is on. While it is off, the value changes only while Claude is running.
+
 ## Review queue {#review}
 Everything ready to review, in one place. Click {{ui:review.sidebar}} under {{ui:phone.dashboard.title}} in the sidebar, or press {{kbd:⇧⌘R}} (Windows: {{kbd:Ctrl+Shift+R}}), to open the {{ui:review.open}} panel. The speech bubble counts requests to answer. The clipboard counts results to review. Answer questions and permission requests at the top of the panel.
 - Results include [worktree panes](delegation.md#pane-worktree) and [child panes](delegation.md#states) that finished with changes, and each pane's newest finished request whose changed files were kept ([reviewing a request's changes](agent-pane.md#request-changes)). A pane that is still working shows once it finishes. A request whose files were all reviewed this way leaves the list.
