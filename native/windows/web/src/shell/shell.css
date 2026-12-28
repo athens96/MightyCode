@@ -93,6 +93,10 @@ button { font: inherit; color: inherit; }
 .sidebar-entry.selected { background: var(--card); box-shadow: 0 1px 1px rgba(0, 0, 0, .06); }
 .sidebar-entry-tile { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; background: var(--run); color: var(--on-status); flex: none; }
 .sidebar-entry-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* MC-565: the counts' line runs under the badges too, so the narrowest sidebar still shows all of it. */
+.sidebar-entry.work-entry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0; }
+.work-entry > .sidebar-entry-tile { grid-row: 1 / span 2; }
+.sidebar-entry-detail { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sidebar-ink2); font-size: var(--type-small); font-weight: 400; font-variant-numeric: tabular-nums; }
 .sidebar-entry-tile.review-tile { background: var(--accent); }
 .sidebar-review-count {
   flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; gap: 3px;
@@ -206,7 +210,6 @@ button { font: inherit; color: inherit; }
   position: relative; display: flex; align-items: center; gap: var(--space-sm); padding: var(--inset-status-bar-v) var(--inset-status-bar-h);
   border-top: var(--stroke-line) solid var(--line); background: var(--subtle); color: var(--ink2); font-size: var(--type-small); white-space: nowrap; min-height: 26px;
 }
-.status-dot-sep { padding: 0 3px; }
 .status-machine { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .status-remote-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--ink3); }
 .status-remote-dot.connected { background: var(--done); }

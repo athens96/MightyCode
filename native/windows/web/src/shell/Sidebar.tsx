@@ -449,7 +449,7 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, entry, not
   const { has } = useOffers();
   const {
     hasSnapshot, hasShell, activeWorkspaceId, theme, activeId, botsEnabled, loopsEnabled,
-    dashboard, workspaces, servers, entryCounts, bots, version,
+    dashboard, workspaces, servers, entryCounts, paneWords, runningWords, bots, version,
   } = useStoreSelector(
     (state) => ({
       hasSnapshot: state.snapshot !== null,
@@ -463,6 +463,8 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, entry, not
       workspaces: state.shell?.workspaces ?? EMPTY_WORKSPACES,
       servers: state.shell?.servers,
       entryCounts: state.shell?.entry,
+      paneWords: state.shell?.status?.panes,
+      runningWords: state.shell?.status?.running,
       bots: state.shell?.bots ?? EMPTY_BOTS,
       version: state.shell?.version ?? '',
     }),
@@ -546,11 +548,19 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, entry, not
         <input id={sidebarSearchId} type="search" placeholder={t('sidebar.searchPlaceholder')} aria-label={t('sidebar.searchPlaceholder')} title={has('sidebarTabKeys') ? t('tooltip.sidebar.search') : undefined} value={search}
           onChange={(event) => setSearch(event.target.value)} />
       </div>
-      {has('showDashboard') && <button type="button" className={'sidebar-entry' + (dashboard ? ' selected' : '')} title={t('dashboard.sidebarHelp')} data-testid="sidebar-dashboard"
+      {has('showDashboard') && <button type="button" className={'sidebar-entry work-entry' + (dashboard ? ' selected' : '')} title={t('dashboard.sidebarHelp')} data-testid="sidebar-dashboard"
         onClick={() => { closeLoopDetail(); call(dashboard ? 'hideDashboard' : 'showDashboard'); }}>
         <span className="sidebar-entry-tile" aria-hidden="true"><Icon name="layout-grid" size={12} weight={2.6} fill /></span>
         <span className="sidebar-entry-title">{t('phone.dashboard.title')}</span>
-        <StatusCounts counts={entryCounts} />
+        <StatusCounts counts={entryCounts} running={false} />
+        {/* MC-565: how many panes there are and how many run, which the status bar used to say. */}
+        {paneWords && (
+          <span className="sidebar-entry-detail">
+            <span title={t('tooltip.status.panes')} data-testid="status-panes">{paneWords}</span>
+            {' · '}
+            <span title={t('tooltip.status.running')} data-testid="status-running">{runningWords}</span>
+          </span>
+        )}
       </button>}
       {has('reviewQueue') && <ReviewEntry />}
       {entry}

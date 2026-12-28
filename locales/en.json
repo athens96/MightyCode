@@ -3741,7 +3741,7 @@
   "header.tools.agentContextHint": "Manage instruction files such as CLAUDE.md, and MCP servers",
   "header.tools.sharedMemoryHint": "See and edit the memory your agents share",
   "tooltip.status.localMachine": "This workspace runs locally on this computer",
-  "tooltip.status.panes": "Number of open panes in the active workspace",
+  "tooltip.status.panes": "Number of open panes in all workspaces",
   "tooltip.status.running": "Number of panes currently running work",
   "tooltip.status.setup": "Check required CLI and tool status or open the setup panel",
   "tooltip.dashboard.tileRunning": "Panes currently running across all workspaces",

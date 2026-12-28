@@ -196,6 +196,7 @@ it('removes three offline decisions from all badges and opens the local notifica
   ];
   const render = (connected: boolean) => store.dispatch({ kind: 'shell', shell: {
     workspaces, entry, dashboard: model, servers: [{ id: 'mac', connected, title: 'Mac' }],
+    status: { machine: '', panes: '5개 실행 창', running: '2개 실행 중' },
     panes: [
       { ...live, workspaceId: 'remote', attention: { kind: 'approval' } },
       { id: 'far-bell', workspaceId: 'remote', title: 'far', attention: { kind: 'bell' } },
@@ -224,7 +225,8 @@ it('removes three offline decisions from all badges and opens the local notifica
   expect(wait(remote)).toBeUndefined();
   expect(wait(here)).toBe('1');
   expect(wait('.workspace-header')).toBeUndefined();
-  expect(find(total + ' [data-count-tone="run"] .status-count-number').textContent).toBe('2');
+  // MC-565: the row says what runs in the host's words; they stay while the other computer is away.
+  expect(find(total + ' [data-testid="status-running"]').textContent).toBe('2개 실행 중');
   expect(find('[data-testid="sidebar-answer-count"]').textContent).toBe('1');
   expect([...host.querySelectorAll<HTMLElement>('.dashboard-attention')].map((item) => item.dataset.paneId)).toEqual(['terminal', 'setup']);
   await click('.dashboard-attention[data-pane-id="setup"]');

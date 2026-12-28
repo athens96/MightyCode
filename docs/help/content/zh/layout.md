@@ -59,6 +59,7 @@ section: layout
 
 ## 工作状态 {#dashboard}
 点击侧边栏搜索框下方的{{ui:phone.dashboard.title}}，可以按状态汇总查看所有工作区的窗格。
+- 名称下方一行始终显示所有工作区的窗格数和正在运行的窗格数。右侧数字是待回复的请求和出错的窗格。
 - 顶部的格子显示{{ui:phone.dashboard.stat.running}}、{{ui:phone.dashboard.stat.waiting}}和{{ui:phone.dashboard.stat.done}}的数量。
 - {{ui:myWork.title}}同时显示待回复的窗口数和请求数。一个窗口有两个问题和一个权限请求时，计为一个窗口、三个请求。已读的请求会保留到回复为止。
 - 展开一行即可回复第一项请求。在这台电脑或其他设备上回复后，请再次展开该行以查看下一项。点击旁边的箭头可打开原窗口。

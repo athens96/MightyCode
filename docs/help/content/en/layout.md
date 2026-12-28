@@ -59,6 +59,7 @@ The top right of the workspace has what you use most: {{ui:menu.showFiles}}, {{u
 
 ## Work status {#dashboard}
 Click {{ui:phone.dashboard.title}} under the search field in the sidebar to see the panes of all workspaces, sorted by state.
+- The line under its name always shows how many panes all workspaces have and how many are running. The numbers on the right are requests waiting for you and panes with an error.
 - The tiles at the top count {{ui:phone.dashboard.stat.running}}, {{ui:phone.dashboard.stat.waiting}} and {{ui:phone.dashboard.stat.done}}.
 - {{ui:myWork.title}} shows how many windows need you and how many requests are waiting. Two questions and one permission request in a single window count as three requests. Reading them leaves them pending.
 - Expand a row to answer its first request. After you answer here or on another device, expand it again for the next request. The arrow beside the row opens the original window.

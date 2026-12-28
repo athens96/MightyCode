@@ -232,9 +232,6 @@ export const StatusBar = memo(function StatusBar({ shell, usageOpen, setUsageOpe
         </>
       )}
       <span className="spacer" />
-      <span data-testid="status-panes" title={t('tooltip.status.panes')}>{status.panes}</span>
-      <span className="status-dot-sep">·</span>
-      <span data-testid="status-running" title={t('tooltip.status.running')}>{status.running}</span>
       {status.update && <button type="button" className="status-update" title={status.updateHelp} onClick={() => call('openSettings')}>{status.update}</button>}
       {status.staged && (
         <span className="status-update">
@@ -253,7 +250,7 @@ export const StatusBar = memo(function StatusBar({ shell, usageOpen, setUsageOpe
       )}
       {status.chips && (
         <>
-          <span className="status-divider" />
+          {(status.update || status.staged || status.setup || automationPaused) && <span className="status-divider" />}
           <span className="status-usage-group">
             <button type="button" className="status-chips" data-usage-chips aria-label={status.chipsTitle} title={status.chipsTooltip} aria-expanded={usageOpen}
               onClick={() => setUsageOpen(!usageOpen)} data-testid="usage-chips">

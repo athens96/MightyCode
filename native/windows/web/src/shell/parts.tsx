@@ -84,8 +84,9 @@ export const BetaBadge = memo(function BetaBadge() {
   return <span className="beta-badge" title={t('tooltip.betaBadge')} aria-label={t('badge.betaAccessibility')}>{t('badge.beta')}</span>;
 });
 
-/** StatusCountsView: the short form (waiting, running, error) or the long form with the settled states and their words. */
-export const StatusCounts = memo(function StatusCounts({ counts, workspaceId, long = false }: { counts: Counts; workspaceId?: string; long?: boolean }) {
+/** StatusCountsView: the short form (waiting, running, error) or the long form with the settled states and their words. `running` off
+ * leaves out what the row already says in words (MC-565). */
+export const StatusCounts = memo(function StatusCounts({ counts, workspaceId, long = false, running = true }: { counts: Counts; workspaceId?: string; long?: boolean; running?: boolean }) {
   const { t } = useServices();
   // The host keeps the disconnected computer's last counts. Its local and other connected peers are still actionable.
   const waiting = useStoreSelector(({ shell }) => {
@@ -98,7 +99,7 @@ export const StatusCounts = memo(function StatusCounts({ counts, workspaceId, lo
     // What needs the user, then what went wrong, then what is under way (wait > error > run > done).
     ['wait', waiting, 'phone.dashboard.stat.waiting'],
     ['err', counts.errors, 'session.state.error'],
-    ['run', counts.running, 'session.state.running'],
+    ['run', running ? counts.running : 0, 'session.state.running'],
   ];
   if (long) entries.push(['done', counts.done, 'session.state.completed'], ['stop', counts.stopped, 'session.state.stopped'], ['idle', counts.idle, 'session.state.idle']);
   const shown = entries.filter(([, count]) => count > 0);

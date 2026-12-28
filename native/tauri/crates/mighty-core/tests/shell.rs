@@ -67,7 +67,7 @@ fn the_demo_frame_lists_every_workspace_and_its_layout() {
     let header = model.header.as_ref().unwrap();
     assert_eq!(header.name, "my-app");
     assert!(!header.work_map_enabled, "no git read: the work map says the folder is no repository");
-    assert_eq!(model.status.panes, "4 panes");
+    assert_eq!(model.status.panes, "12 panes", "every workspace's panes (MC-565)");
     assert_eq!(model.status.machine, "", "a local workspace's status bar names no machine (MC-110)");
     let layout = model.layout.as_ref().unwrap();
     assert_eq!(layout.mode, "grid");
@@ -133,8 +133,8 @@ fn the_frame_speaks_the_chosen_language() {
     let snapshot = demo_snapshot("ko");
     let window = Window::new();
     let model = shell_model(&snapshot, &window.context("ko", None, false), &mut HashMap::new());
-    assert_eq!(model.status.panes, Locale::new("ko").get_with("window.status.paneCount", &[("count", "4")]));
-    assert_ne!(model.status.panes, "4 panes");
+    assert_eq!(model.status.panes, Locale::new("ko").get_with("window.status.paneCount", &[("count", "12")]));
+    assert_ne!(model.status.panes, "12 panes");
 }
 
 /// C# `WebShellModel`'s update rows (W9-C): the banner's `countdown` after `resource`, the status bar's `update` before `updateHelp`

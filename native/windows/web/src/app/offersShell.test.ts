@@ -7,6 +7,7 @@ import en from '@locales/en.json';
 import { Composer } from '../composer/Composer';
 import type { ComposerState } from '../composer/types';
 import { translator } from '../i18n/locale';
+import { StatusBar } from '../shell/Chrome';
 import { Sidebar } from '../shell/Sidebar';
 import type { ShellModel } from '../shell/types';
 import type { AppSnapshot, RunSession } from '../store/models';
@@ -56,6 +57,22 @@ it('draws the whole sidebar in the app', async () => {
   await sidebar();
   for (const id of appOnly) expect(find(id), id).toBeTruthy();
   expect(container.querySelector('.sidebar-workspace-select')!.getAttribute('title')).toContain('/app');
+});
+
+it('says how many panes there are and how many run on the 작업 현황 row, not in the status bar (MC-565)', async () => {
+  const busy = { ...shell, entry: { ...counts, running: 2, errors: 1 }, status: { ...shell.status, panes: '12개 실행 창', running: '2개 실행 중' } } as ShellModel;
+  await draw(createElement(Sidebar), (store) => {
+    store.dispatch({ kind: 'snapshot', snapshot });
+    store.dispatch({ kind: 'shell', shell: busy });
+  });
+  const row = find('sidebar-dashboard')!;
+  expect(row.querySelector('.sidebar-entry-detail')!.textContent).toBe('12개 실행 창 · 2개 실행 중');
+  // The words say what runs; the badges keep what needs a look.
+  expect(row.querySelector('[data-count-tone="run"]')).toBeNull();
+  expect(row.querySelector('[data-count-tone="err"]')!.textContent).toBe('1');
+
+  await draw(createElement(StatusBar, { shell: busy, usageOpen: false, setUsageOpen: () => {} }), () => {});
+  expect(find('status-bar')!.textContent).not.toContain('실행');
 });
 
 it('leaves out of the sidebar what the page cannot do', async () => {

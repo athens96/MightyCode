@@ -59,6 +59,7 @@ section: layout
 
 ## 작업 현황 {#dashboard}
 사이드바 검색칸 아래의 {{ui:phone.dashboard.title}}을 누르면 모든 워크스페이스의 실행 창을 상태 순으로 모아 봅니다.
+- 이름 아래 줄에 모든 워크스페이스의 실행 창 수와 지금 실행 중인 창 수가 늘 보입니다. 오른쪽 숫자는 답할 요청과 오류가 난 창입니다.
 - 위쪽 칸에서 {{ui:phone.dashboard.stat.running}}, {{ui:phone.dashboard.stat.waiting}}, {{ui:phone.dashboard.stat.done}} 개수를 봅니다.
 - {{ui:myWork.title}}은 답할 창 수와 요청 수를 함께 보여 줍니다. 한 창에 질문 두 건과 권한 요청 한 건이 있으면 창 한 개에 답할 요청 세 건입니다. 읽어도 답할 때까지 남아 있습니다.
 - 줄을 펼치면 첫 요청에 답할 수 있습니다. 이 컴퓨터나 다른 기기에서 답한 뒤에는 줄을 다시 펼쳐 다음 요청을 확인하세요. 옆 화살표는 원래 창을 엽니다.

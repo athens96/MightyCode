@@ -3741,7 +3741,7 @@
   "header.tools.agentContextHint": "管理 CLAUDE.md 等指令文件和 MCP 服务器",
   "header.tools.sharedMemoryHint": "查看并编辑代理共用的记忆",
   "tooltip.status.localMachine": "当前工作区在此电脑上本地运行",
-  "tooltip.status.panes": "当前工作区中打开的窗格数量",
+  "tooltip.status.panes": "所有工作区中打开的窗格数量",
   "tooltip.status.running": "当前正在执行任务的窗格数量",
   "tooltip.status.setup": "查看所需 CLI 与工具状态或打开安装面板",
   "tooltip.dashboard.tileRunning": "所有工作区中正在运行的窗格数量",
