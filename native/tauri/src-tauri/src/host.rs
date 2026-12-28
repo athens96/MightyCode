@@ -1695,6 +1695,12 @@ impl Host {
         });
     }
 
+    /// Waits until every save queued so far is written, so none lands in the middle of a test.
+    #[cfg(test)]
+    pub fn saved(&self) {
+        self.saver.flush();
+    }
+
     /// The last save, then the saver's end (C# `DesktopService.DisposeAsync`). Writes only when the store may.
     pub fn close(&self) {
         if self.closed.swap(true, Ordering::SeqCst) {

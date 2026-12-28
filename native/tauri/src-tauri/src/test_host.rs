@@ -326,6 +326,9 @@ impl World {
         app.manage(platform.paths.clone());
         let page = Page::new(&host);
         host.ready();
+        // The switches above queued a save, and a save removes the files of panes the state does not list: on a slow machine it would
+        // take a file the test has just written.
+        host.saved();
         Arc::new(World { root: root.to_path_buf(), host, page, notices, platform, programs, _app: Mutex::new(app) })
     }
 
