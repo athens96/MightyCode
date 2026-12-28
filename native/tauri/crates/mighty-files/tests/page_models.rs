@@ -113,6 +113,36 @@ fn the_files_model_is_the_pages() {
     assert_eq!(model::unavailable(), json!({"available": false}));
 }
 
+/// MC-562: a click opens what the app cannot show in its default app; not what it shows or plays, a file it could not read, or an SVG
+/// refused for the outside content its app would load.
+#[test]
+fn only_what_the_app_cannot_show_opens_outside() {
+    let parent = Temp::new("model-external");
+    let root = parent.path();
+    let (ko, handles) = (ko(), common::handles());
+    let binary: &[u8] = &[0, 1, 2, 3, 0, 255];
+    write(root, "tool.zip", binary);
+    write(root, "broken.png", binary);
+    write(root, "film.mp4", binary);
+    write(root, "a.txt", b"text");
+    write(
+        root,
+        "out.svg",
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"3\"><image href=\"https://example.test/a.png\"/></svg>",
+    );
+    let page = |name: &str| model::file_preview(name, &preview::load(root, name, handles.as_ref(), &ko), &ko, &Plain, &FakePdf::default());
+    for name in ["tool.zip", "broken.png"] {
+        assert_eq!(page(name)["external"], true, "{name}");
+    }
+    let film = page("film.mp4");
+    assert!(film["kind"] == "video" && film["size"] == "6 B" && film["modified"].is_string());
+    let svg = page("out.svg");
+    assert!(svg["image"].is_null() && svg["reason"].is_string(), "the SVG is refused: {svg}");
+    for name in ["film.mp4", "a.txt", "out.svg", "gone.zip"] {
+        assert!(page(name).get("external").is_none(), "{name}");
+    }
+}
+
 /// `WebFilePreview` for text: the source drawn with its line count and its colours as flat `[kind, start, length]` triples (0 keyword,
 /// 1 string, 2 comment, 3 number), CRLF read as LF, the encoding's display name, and the size as C#'s `FormatBytes` writes it.
 #[test]
@@ -375,7 +405,7 @@ fn html_frames_serve_their_folder_only() {
     write(&folder, "style.css", b"h1{color:red}");
     write(&folder, "img/logo.svg", b"<svg/>");
     write(root, "private.txt", b"outside");
-    let serve = |method: &str, path: &str| frames::serve(root, "docs", method, path);
+    let serve = |method: &str, path: &str| frames::serve(root, "docs", method, path, None);
     let served = serve("GET", "/page.html").unwrap();
     assert!(served.media_type == "text/html" && served.bytes.starts_with(b"<h1>"));
     assert_eq!(serve("GET", "/style.css?v=1#x").unwrap().media_type, "text/css");
@@ -402,6 +432,50 @@ fn html_frames_serve_their_folder_only() {
     assert!(serve("GET", "/fits.bin").is_some());
 }
 
+/// MC-562: a film is answered a part at a time by its `Range`, whole without one, and only from inside the folder.
+#[test]
+fn films_are_served_by_range() {
+    let parent = Temp::new("films");
+    let root = parent.path();
+    let part = frames::MAXIMUM_PART_BYTES as usize;
+    let film: Vec<u8> = (0..part + 1000).map(|i| (i % 251) as u8).collect();
+    write(root, "docs/film.mp4", &film);
+    write(root, "docs/clip.MOV", &film[..100]);
+    write(root, "docs/empty.webm", b"");
+    write(root, "outside.mp4", &film[..100]);
+    let ask = |path: &str, range: Option<&str>| frames::serve(root, "docs", "GET", path, range);
+    let total = film.len();
+    for (range, start, end) in [
+        ("bytes=0-1", 0, 2),
+        ("bytes=10-19", 10, 20),
+        ("bytes=0-", 0, part),
+        ("bytes=5-99999999", 5, 5 + part),
+        ("bytes=-10", total - 10, total),
+        (&format!("bytes={}-", total - 1), total - 1, total),
+    ] {
+        let served = ask("/film.mp4", Some(range)).unwrap_or_else(|| panic!("{range}"));
+        assert_eq!(served.media_type, "video/mp4");
+        assert!(served.bytes == film[start..end], "{range}");
+        assert_eq!(served.content_range(), Some(format!("bytes {start}-{}/{total}", end - 1)), "{range}");
+    }
+    let whole = ask("/film.mp4", None).unwrap();
+    assert!(whole.bytes == film && whole.content_range().is_none(), "no range asked: the whole film");
+    assert_eq!(ask("/clip.MOV", Some("bytes=0-9")).unwrap().media_type, "video/quicktime");
+    for refused in
+        ["bytes=9-5", "bytes=99999999-", "bytes=-0", "bytes=", "bytes=-", "bytes=+1-2", "bytes=0-1,4-5", "items=0-1", "bytes=a-b"]
+    {
+        assert!(ask("/film.mp4", Some(refused)).is_none(), "{refused}");
+    }
+    assert!(ask("/empty.webm", Some("bytes=0-")).is_none(), "an empty file has no range");
+    assert!(ask("/../outside.mp4", Some("bytes=0-1")).is_none() && ask("/%2e%2e/outside.mp4", Some("bytes=0-1")).is_none());
+    assert!(frames::serve(root, "docs", "POST", "/film.mp4", Some("bytes=0-1")).is_none(), "GET only");
+    if common::link(&root.join("docs/escape.mp4"), &root.join("outside.mp4"), false) {
+        assert!(ask("/escape.mp4", Some("bytes=0-1")).is_none(), "a link out of the folder is not served");
+    } else {
+        mighty_test_skip::skipped!("the link part: this account may not make a symbolic link");
+    }
+}
+
 /// A served folder is read through its root at every request: once a folder on its way is swapped for a link (on Windows a
 /// junction, which any account may make) out of the root, nothing is served from it.
 #[test]
@@ -416,7 +490,7 @@ fn a_frame_folder_swapped_for_a_link_serves_nothing() {
     let address = hosts.address(&root, &page, |host| format!("http://mightyhtml.{host}")).unwrap();
     let host = address.trim_start_matches("http://mightyhtml.").split('/').next().unwrap();
     let (served_root, folder) = hosts.folder(host).unwrap();
-    assert_eq!(frames::serve(&served_root, &folder, "GET", "/page.html").unwrap().bytes, b"<h1>inside</h1>");
+    assert_eq!(frames::serve(&served_root, &folder, "GET", "/page.html", None).unwrap().bytes, b"<h1>inside</h1>");
     std::fs::remove_dir_all(root.join("site")).unwrap();
     #[cfg(unix)]
     let made = common::link(&root.join("site"), &outside, true);
@@ -433,6 +507,6 @@ fn a_frame_folder_swapped_for_a_link_serves_nothing() {
         mighty_test_skip::skipped!("no link could be made here");
         return;
     }
-    assert!(frames::serve(&served_root, &folder, "GET", "/page.html").is_none(), "the folder now leaves the root: nothing is served");
+    assert!(frames::serve(&served_root, &folder, "GET", "/page.html", None).is_none(), "the folder now leaves the root: nothing is served");
     let _ = std::fs::remove_dir(root.join("site"));
 }

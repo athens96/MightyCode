@@ -33,6 +33,7 @@ describe('reference bubble (ReferencePreview.BubbleSize, FitReferencePreview)', 
     expect(referenceSymbol('README.MD')).toBe('markdown');
     expect(referenceSymbol('x/y.png')).toBe('image');
     expect(referenceSymbol('index.htm')).toBe('html');
+    expect(referenceSymbol('demo.MOV')).toBe('video');
     expect(referenceSymbol('a.d/file')).toBe('source');
     expect(lineScrollTop(1, 17)).toBe(0);
     expect(lineScrollTop(10, 17)).toBe(153);

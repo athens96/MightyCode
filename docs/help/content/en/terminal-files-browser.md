@@ -50,7 +50,8 @@ A read-only pane for browsing the workspace's files. It never changes them.
 | Markdown | Switch between {{ui:files.markdown.rendered}} and {{ui:files.markdown.source}}. A file over 128 KB is shown as source. |
 | HTML | Switch between {{ui:files.markdown.rendered}}, drawn as a page, and {{ui:files.markdown.source}}. |
 | Pictures and PDF | {{ui:files.image.fit}}, {{ui:files.image.actualSize}}, {{ui:files.image.zoomIn}}, {{ui:files.image.zoomOut}}. Only the first page of a PDF is shown. A picture over 50 MB is not previewed, and one over 100 megapixels is shown fitted only. |
-| Anything else | {{ui:files.preview.unsupported}}. Open it with {{ui:menu.showInFinder}}. |
+| Videos | Play MP4, M4V, MOV and WebM files and move to any point. A video that cannot be played here opens in its default app. |
+| Anything else | A click opens it straight in its default app. Choosing it with the arrow keys does not: use {{ui:reference.openExternal}} or {{ui:menu.showInFinder}}. A file that may run code is not opened. |
 
 Files outside the workspace are not shown. If files changed, click {{ui:files.tree.refresh}}.
 

@@ -22,6 +22,12 @@ pub const MAXIMUM_HOSTS: usize = 64;
 /// reads few at once).
 pub const MAXIMUM_ASSET_BYTES: usize = 16 * 1024 * 1024;
 
+/// The most one answer to a `Range` request of a film or a sound carries (MC-562): the webviews ask again for the rest, so a film of any
+/// size plays without being held in memory.
+pub const MAXIMUM_PART_BYTES: u64 = 2 * 1024 * 1024;
+/// The largest film or sound served whole: WebKit asks for a WebM with no `Range`. A larger one does not play in the page.
+pub const MAXIMUM_WHOLE_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+
 /// What `Uri.EscapeDataString` leaves as it is: the unreserved characters.
 const DATA_STRING: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
@@ -39,6 +45,38 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 pub struct Served {
     pub bytes: Vec<u8>,
     pub media_type: &'static str,
+    /// A film's or a sound's answer: which bytes of the file these are.
+    pub part: Option<Part>,
+}
+
+/// Where a served part starts and how long its file is; `whole` for a request that named no range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    pub start: u64,
+    pub total: u64,
+    pub whole: bool,
+}
+
+impl Served {
+    /// The answer's `Content-Range`, for a part of the file.
+    pub fn content_range(&self) -> Option<String> {
+        let part = self.part.filter(|p| !p.whole)?;
+        Some(format!("bytes {}-{}/{}", part.start, part.start + (self.bytes.len() as u64).saturating_sub(1), part.total))
+    }
+}
+
+/// The bytes a `Range` header asks of a file of `total` bytes: its first and last (`bytes=a-b`, `bytes=a-`, `bytes=-n`). None for
+/// several ranges, another unit, words that are no numbers and a range past the end.
+fn requested(range: &str, total: u64) -> Option<(u64, u64)> {
+    let (first, last) = range.trim().strip_prefix("bytes=")?.split_once('-')?;
+    let end = total.checked_sub(1)?;
+    let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse::<u64>().ok()).flatten();
+    let (start, last) = match (first, last) {
+        ("", suffix) => (total.saturating_sub(digits(suffix).filter(|n| *n > 0)?), end),
+        (first, "") => (digits(first)?, end),
+        (first, last) => (digits(first)?, digits(last)?.min(end)),
+    };
+    (start <= last).then_some((start, last))
 }
 
 /// A served folder: the root it was resolved under, its place there ('/' separated, "" for the root itself) and its host.
@@ -103,8 +141,9 @@ impl FrameHosts {
 /// A request's file under the folder a host serves (`folder` under `root`, as [`FrameHosts::folder`] says): GET only; the path
 /// decoded, with no `..` or `.` segment, no backslash and no empty name; read through the files pane's open under the root (no link
 /// out of it, the handle checked) and only when it is still inside the folder as the folder resolves now, at most
-/// [`MAXIMUM_ASSET_BYTES`]. None for anything else (the protocol answers 404).
-pub fn serve(root: &Path, folder: &str, method: &str, raw_path: &str) -> Option<Served> {
+/// [`MAXIMUM_ASSET_BYTES`]. A film or a sound (MC-562) is answered by the `range` asked for, [`MAXIMUM_PART_BYTES`] at a time. None for
+/// anything else (the protocol answers 404).
+pub fn serve(root: &Path, folder: &str, method: &str, raw_path: &str, range: Option<&str>) -> Option<Served> {
     if method != "GET" {
         return None;
     }
@@ -115,11 +154,41 @@ pub fn serve(root: &Path, folder: &str, method: &str, raw_path: &str) -> Option<
     }
     let real_folder = workspace_files::resolve(folder, root).filter(|f| f.is_dir())?;
     let relative = if folder.is_empty() { path } else { format!("{folder}/{path}") };
+    let media = media_type(Path::new(&relative));
+    if media.starts_with("video/") || media.starts_with("audio/") {
+        return serve_media(root, &real_folder, &relative, range);
+    }
     let (opened, bytes) = mighty_composer::files::read_under(&relative, root, MAXIMUM_ASSET_BYTES + 1).ok()?;
     if bytes.len() > MAXIMUM_ASSET_BYTES || !workspace_files::contains(&opened, &real_folder) {
         return None;
     }
-    Some(Served { bytes, media_type: media_type(&opened) })
+    Some(Served { bytes, media_type: media_type(&opened), part: None })
+}
+
+/// A film or a sound: the bytes asked for, read through the same checked open.
+fn serve_media(root: &Path, real_folder: &Path, relative: &str, range: Option<&str>) -> Option<Served> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut opened = mighty_composer::files::open_file(relative, root, mighty_composer::files::file_handles().as_ref()).ok()?;
+    if !workspace_files::contains(&opened.path, real_folder) {
+        return None;
+    }
+    let total = opened.size;
+    let (start, length) = match range {
+        Some(range) => {
+            let (start, last) = requested(range, total)?;
+            (start, (last - start + 1).min(MAXIMUM_PART_BYTES))
+        }
+        None if total <= MAXIMUM_WHOLE_MEDIA_BYTES as u64 => (0, total),
+        None => return None,
+    };
+    opened.file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::with_capacity(length as usize);
+    opened.file.take(length).read_to_end(&mut bytes).ok()?;
+    // Cut short since its size was read: the lengths told would be wrong.
+    if bytes.len() as u64 != length {
+        return None;
+    }
+    Some(Served { bytes, media_type: media_type(&opened.path), part: Some(Part { start, total, whole: range.is_none() }) })
 }
 
 /// The media type a file is served as, by its extension (WebView2's virtual host reads the system's; these are the ones a page uses).
@@ -149,7 +218,8 @@ pub fn media_type(path: &Path) -> &'static str {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
-        "mp4" => "video/mp4",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
         "webm" => "video/webm",
         "pdf" => "application/pdf",
         _ => "application/octet-stream",

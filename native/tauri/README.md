@@ -516,7 +516,7 @@ spelling wins here, the last of all in C#).
   (no browser arguments), making the page again for about 10 s while C#'s WebView2 still holds the folder
   (0x8007139F, right after the update swap).
 - CSP: `tauri.conf.json` sets `app.security.csp` (`default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
-  frame-src http://*.html.mighty.invalid mightyhtml:; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' ipc:
+  frame-src http://*.html.mighty.invalid mightyhtml:; media-src the same two (films, MC-562); object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' ipc:
   http://ipc.localhost`) alongside the page's build-time meta policy (`vite.config.ts`), with `devCsp: null` for Vite HMR in dev and
   `dangerousDisableAssetCspModification: ["style-src"]` so Tauri's asset CSP rewriter preserves `'unsafe-inline'` for runtime inline
   styles; the plain `dist/` build keeps the C# app's policy. HTML previews' frames come from the `mightyhtml` protocol (`http://mightyhtml.h<random>.html.mighty.invalid/…`

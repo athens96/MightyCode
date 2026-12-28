@@ -53,16 +53,19 @@ pub enum PreviewKind {
     Markdown,
     Source(SourceLanguage),
     Image,
+    /// A film the page's own player draws (MC-562); its bytes are never read here.
+    Video,
     Unsupported,
 }
 
 impl PreviewKind {
-    /// The page's word for it (`source`, `markdown`, `image`, `unsupported`).
+    /// The page's word for it (`source`, `markdown`, `image`, `video`, `unsupported`).
     pub fn word(self) -> &'static str {
         match self {
             PreviewKind::Source(_) => "source",
             PreviewKind::Markdown => "markdown",
             PreviewKind::Image => "image",
+            PreviewKind::Video => "video",
             PreviewKind::Unsupported => "unsupported",
         }
     }
@@ -114,6 +117,11 @@ fn source_language(extension: &str) -> Option<SourceLanguage> {
     })
 }
 
+/// The films both webviews play (WKWebView, WebView2); others (mkv, avi) open in their own app.
+pub fn is_video(extension: &str) -> bool {
+    matches!(extension, "mp4" | "m4v" | "mov" | "webm")
+}
+
 /// C# `KindForName`: the kind from the file name alone, or None when only the bytes can tell.
 pub fn kind_for_name(name: &str) -> Option<PreviewKind> {
     let extension = file_extension(name);
@@ -125,6 +133,9 @@ pub fn kind_for_name(name: &str) -> Option<PreviewKind> {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "tif" | "tiff" | "bmp" | "ico" | "svg" | "pdf"
     ) {
         return Some(PreviewKind::Image);
+    }
+    if is_video(&extension) {
+        return Some(PreviewKind::Video);
     }
     let lower = name.to_lowercase();
     if lower == "dockerfile" || lower.starts_with("dockerfile.") || extension == "dockerfile" {
@@ -148,6 +159,8 @@ pub fn looks_like_text(data: &[u8]) -> bool {
 pub fn classify(name: &str, head: &[u8]) -> PreviewKind {
     match kind_for_name(name) {
         Some(PreviewKind::Image) => PreviewKind::Image,
+        // A text file under a film's name is read as text.
+        Some(PreviewKind::Video) if head.is_empty() || !looks_like_text(head) => PreviewKind::Video,
         Some(kind @ (PreviewKind::Markdown | PreviewKind::Source(_))) => {
             if looks_like_text(head) {
                 kind

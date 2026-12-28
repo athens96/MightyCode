@@ -858,11 +858,18 @@ fn frame_policy(scheme: &str, host: &str) -> String {
     format!("sandbox allow-scripts; {content}")
 }
 
-/// Builds a `200` response for any served `mightyhtml` asset: every response carries `Content-Security-Policy` scoped to the requested
-/// host so non-HTML active documents (`.svg`, `.xml`) are sandboxed and cut off from the host and other folders just like HTML.
+/// Builds a `200` response (`206` for a part of a film, MC-562) for any served `mightyhtml` asset: every response carries
+/// `Content-Security-Policy` scoped to the requested host so non-HTML active documents (`.svg`, `.xml`) are sandboxed and cut off from the host and other folders just like HTML.
 fn frame_response(served: frames::Served, scheme: &str, host: &str) -> tauri::http::Response<Vec<u8>> {
-    tauri::http::Response::builder()
-        .status(200)
+    let range = served.content_range();
+    let mut response = tauri::http::Response::builder().status(if range.is_some() { 206 } else { 200 });
+    if served.part.is_some() {
+        response = response.header("Accept-Ranges", "bytes").header("Content-Length", served.bytes.len());
+    }
+    if let Some(range) = range {
+        response = response.header("Content-Range", range);
+    }
+    response
         .header("Content-Type", served.media_type)
         .header("X-Content-Type-Options", "nosniff")
         .header("Cache-Control", "no-store")
@@ -897,7 +904,11 @@ pub fn protocol(
         let Ok(_reading) = FRAME_PERMITS.acquire().await else { return responder.respond(not_found()) };
         let (method, path) = (request.method().as_str().to_string(), request.uri().path().to_string());
         let reading = path.clone();
-        let served = tauri::async_runtime::spawn_blocking(move || frames::serve(&root, &folder, &method, &reading)).await.ok().flatten();
+        let range = request.headers().get("range").and_then(|value| value.to_str().ok()).map(str::to_string);
+        let served = tauri::async_runtime::spawn_blocking(move || frames::serve(&root, &folder, &method, &reading, range.as_deref()))
+            .await
+            .ok()
+            .flatten();
         let Some(served) = served else { return responder.respond(not_found()) };
         let mut log = lock(&files.served);
         if log.len() == 256 {
@@ -1092,10 +1103,14 @@ pub fn register(methods: &mut Registry) {
                 },
             };
             let worker_path = path.clone();
-            let rendered =
+            let mut rendered =
                 bounded(move || model::file_preview(&worker_path, &data, &locale, files.formats.as_ref(), files.ports.pdf.as_ref()))
                     .await
                     .unwrap_or_else(|| model::failed_preview(&path, "", &locale.get("files.preview.failed")));
+            // No app of this computer opens another machine's file (MC-562).
+            if let Some(fields) = rendered.as_object_mut() {
+                fields.remove("external");
+            }
             return Ok(rendered);
         }
         Ok(file_preview(files, host.locale, root, path).await)
@@ -1536,7 +1551,8 @@ pub fn register(methods: &mut Registry) {
         Ok(Value::Null)
     });
     // An HTML file as a page: its folder served under a name of its own for the sandboxed frame the page draws, so its css, scripts
-    // and pictures beside it load. `reference` says the file is a reference bubble's (the pane's run folder), not a files pane's.
+    // and pictures beside it load; or a film's address for the page's player (MC-562). `reference` says the file is a
+    // reference bubble's (the pane's run folder), not a files pane's.
     methods.add("htmlFrame", |host: Arc<Host>, args| async move {
         let pet = args.get("petOrigin").is_some();
         if pet && !flag(&args, "reference") {
@@ -1549,8 +1565,11 @@ pub fn register(methods: &mut Registry) {
         };
         let (Some(root), Some(path)) = (root, path) else { return Ok(Value::Null) };
         let Some(file) = resolve_file(path, root.clone()).await else { return Ok(Value::Null) };
-        let html = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).is_some_and(|e| e == "html" || e == "htm");
-        if !html || (pet && reference_root(&host.view(), &args).as_ref() != Some(&root)) {
+        let shown = file
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .is_some_and(|e| if flag(&args, "video") { mighty_files::classify::is_video(&e) } else { e == "html" || e == "htm" });
+        if !shown || (pet && reference_root(&host.view(), &args).as_ref() != Some(&root)) {
             return Ok(Value::Null);
         }
         let files = state(&host)?;
@@ -1734,7 +1753,7 @@ mod tests {
         let host = format!("h1{}", frames::HOST_SUFFIX);
         let expected_csp = frame_policy("http", &host);
         for media_type in ["text/html", "image/svg+xml", "application/xml", "text/javascript", "text/css", "image/png"] {
-            let response = frame_response(frames::Served { bytes: b"body".to_vec(), media_type }, "http", &host);
+            let response = frame_response(frames::Served { bytes: b"body".to_vec(), media_type, part: None }, "http", &host);
             assert_eq!(response.status(), 200);
             assert_eq!(response.headers().get("Content-Type").and_then(|v| v.to_str().ok()), Some(media_type));
             assert_eq!(response.headers().get("X-Content-Type-Options").and_then(|v| v.to_str().ok()), Some("nosniff"));
@@ -1745,6 +1764,27 @@ mod tests {
                 "{media_type} must receive host-scoped CSP"
             );
         }
+    }
+
+    /// MC-562: a part of a film says which bytes it is; a whole film only that parts may be asked for.
+    #[test]
+    fn a_film_answers_with_its_range() {
+        let host = format!("h1{}", frames::HOST_SUFFIX);
+        let film = |whole| {
+            let part = Some(frames::Part { start: 10, total: 100, whole });
+            frame_response(frames::Served { bytes: vec![0; 5], media_type: "video/mp4", part }, "http", &host)
+        };
+        let header = |response: &tauri::http::Response<Vec<u8>>, name: &str| {
+            response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+        };
+        let part = film(false);
+        assert_eq!(part.status(), 206);
+        assert_eq!(header(&part, "Content-Range").as_deref(), Some("bytes 10-14/100"));
+        assert_eq!(header(&part, "Content-Length").as_deref(), Some("5"));
+        assert_eq!(header(&part, "Content-Security-Policy"), Some(frame_policy("http", &host)));
+        let whole = film(true);
+        assert_eq!((whole.status().as_u16(), header(&whole, "Content-Range")), (200, None));
+        assert_eq!(header(&whole, "Accept-Ranges").as_deref(), Some("bytes"));
     }
 
     /// An untrusted drawing that does not end in time is a failure for the page; one that ends answers.

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { shallowEqual, useServices } from '../app/context';
 import { usePaneStoreSelector } from './shown';
 import { Markdown } from '../conversation/MarkdownView';
@@ -7,6 +7,7 @@ import type { ReferenceTarget } from '../conversation/references';
 import { showsChanges } from '../panes/files/diff';
 import { ImageView, SourceView } from '../panes/files/FilesView';
 import { HtmlFrame, HtmlToggle, isHtmlPreview } from '../panes/files/HtmlView';
+import { VideoView } from '../panes/files/VideoView';
 import type { FileChanges, FilePreview } from '../panes/files/types';
 import { BubbleTail, bubbleDrag, bubbleFrame, lineScrollTop, referenceName, referenceSymbol, tailTop, wantedBubbleSize, type BubbleSize } from './reference';
 
@@ -34,6 +35,7 @@ function HeadSymbol({ kind }: { kind: string }) {
   return (
     <svg className="reference-symbol" viewBox="0 0 14 14" aria-hidden="true">
       {kind === 'image' && <><rect x="1.5" y="2.5" width="11" height="9" rx="1" /><path d="M2.5 10.5l3-3 2 2 1.5-1.5 2.5 2.5" /></>}
+      {kind === 'video' && <><rect x="1.5" y="2.5" width="11" height="9" rx="1" /><path d="M5.8 5v4l3.2-2z" /></>}
       {kind === 'html' && <><circle cx="7" cy="7" r="5.5" /><path d="M1.5 7h11M7 1.5c-2 2-2 9 0 11M7 1.5c2 2 2 9 0 11" /></>}
       {kind === 'markdown' && <><path d="M3 1.5h5.5l2.5 2.5v8.5H3z" /><path d="M5 7h4M5 9h4" /></>}
       {kind === 'source' && <><path d="M3 1.5h5.5l2.5 2.5v8.5H3z" /><path d="M5 6h4M5 8h4M5 10h2" /></>}
@@ -51,6 +53,9 @@ function Notice({ text }: { text: string }) {
   );
 }
 
+/** The clicks already handed to a default app: a bubble drawn again for the same click does not open the file twice. */
+const openedOutside = new WeakSet<ReferenceRequest>();
+
 /**
  * The reference bubble (WinUI MainWindow.ReferencePreview.cs, M/MightyGraphReferenceBubble.swift): a file a pane named, shown in
  * a speech bubble docked 12 inside the pane's content (under the Mighty bar while the Mighty view shows) on the right until
@@ -60,7 +65,8 @@ function Notice({ text }: { text: string }) {
  * host resolves the path inside the workspace (ReferencePreview.Resolve) and reads it (FilePreviewLoader); the size a drag
  * leaves is saved for every pane (ReferenceBubbleWidth/Height), a double click on the grip forgets it. A source or Markdown
  * file the request changed gets 변경사항 | 전체 보기 in the head (referenceChanges, against the request's run when the click
- * came from a run), opening on 변경사항; the choice is this bubble's only.
+ * came from a run), opening on 변경사항; the choice is this bubble's only. A file the app cannot show opens in its default app and the
+ * bubble closes (MC-562); one that was not opened (it may run code, or no app takes it) stays with the reason.
  */
 export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: string; request: ReferenceRequest; top: number; onClose: () => void }) {
   const { bridge, t } = useServices();
@@ -78,6 +84,7 @@ export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: str
   const [showFull, setShowFull] = useState(false);
   const [htmlSource, setHtmlSource] = useState(false);
   const [onLeft, setOnLeft] = useState(false);
+  const [outside, setOutside] = useState<'asking' | 'refused' | null>(null);
   const [live, setLive] = useState<BubbleSize | null>(null);
   const drag = useRef<{ x: number; y: number; start: { width: number; height: number }; moved: boolean } | null>(null);
 
@@ -91,15 +98,32 @@ export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: str
     return () => observer.disconnect();
   }, []);
 
+  const closing = useRef(onClose);
+  closing.current = onClose;
+  const shownRequest = useRef(request);
+  shownRequest.current = request;
+  const openOutside = useCallback((path: string) => {
+    if (openedOutside.has(request)) { setOutside('refused'); return; }
+    openedOutside.add(request);
+    setOutside('asking');
+    void bridge.call<boolean>('referenceOpen', { paneId, path, ...(request.petOrigin ? { petOrigin: request.petOrigin } : {}) }).catch(() => false).then((opened) => {
+      if (shownRequest.current !== request) return;
+      if (opened) closing.current(); else setOutside('refused');
+    });
+  }, [bridge, paneId, request]);
+  useEffect(() => { setOutside(null); }, [request]);
+
   useEffect(() => {
     let current = true;
     setAnswer('loading');
     bridge.call<ReferenceAnswer | null>('referencePreview', { paneId, path: request.path, line: request.line, ...(request.petOrigin ? { petOrigin: request.petOrigin } : {}) }).then((value) => {
       if (!current) return;
-      if (!value) onClose(); else setAnswer(value);
+      if (!value) { onClose(); return; }
+      setAnswer(value);
+      if (value.found && value.relativePath && value.preview?.external) openOutside(value.relativePath);
     }, () => { if (current) setAnswer('failed'); });
     return () => { current = false; };
-  }, [bridge, paneId, request, onClose]);
+  }, [bridge, paneId, request, onClose, openOutside]);
 
   // What the request changed in the file, asked beside the preview; none (or a failure) leaves the full view alone.
   useEffect(() => {
@@ -180,6 +204,12 @@ export function ReferenceBubble({ paneId, request, top, onClose }: { paneId: str
   else if (htmlPage && found.relativePath) content = <HtmlFrame paneId={paneId} path={found.relativePath} name={preview.name} reference petOrigin={request.petOrigin} />;
   else if (preview.kind === 'source' || preview.kind === 'markdown') content = <SourceView preview={preview} />;
   else if (preview.kind === 'image' && preview.image) content = <ImageView preview={preview} zoom={null} />;
+  else if (outside === 'refused') content = <Notice text={t('files.preview.openRefused')} />;
+  else if (outside === 'asking') content = <div className="files-progress" />;
+  else if (preview.kind === 'video' && found.relativePath) {
+    const path = found.relativePath;
+    content = <VideoView key={request.seq} paneId={paneId} path={path} name={preview.name} reference petOrigin={request.petOrigin} onFailed={(played) => { if (!played) openOutside(path); }} />;
+  }
   else content = <Notice text={preview.reason ?? t('files.preview.unsupported')} />;
 
   const relative = found?.relativePath;

@@ -82,7 +82,7 @@ function contentSecurityPolicy(tauri: boolean): Plugin {
     apply: 'build',
     transformIndexHtml: () => [{
       tag: 'meta',
-      attrs: { 'http-equiv': 'Content-Security-Policy', content: "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src " + frames + "; object-src 'none'; base-uri 'none'; form-action 'none'" + ipc },
+      attrs: { 'http-equiv': 'Content-Security-Policy', content: "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src " + frames + "; media-src " + frames + "; object-src 'none'; base-uri 'none'; form-action 'none'" + ipc },
       injectTo: 'head-prepend',
     }],
   };

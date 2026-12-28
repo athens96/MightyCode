@@ -50,7 +50,8 @@ Claude나 Codex가 사용자가 봐야 하는 명령(개발 서버, 로그인 �
 | Markdown | {{ui:files.markdown.rendered}}와 {{ui:files.markdown.source}} 보기를 전환합니다. 128 KB가 넘는 파일은 소스로 보입니다. |
 | HTML | 페이지로 그린 {{ui:files.markdown.rendered}}와 {{ui:files.markdown.source}} 보기를 전환합니다. |
 | 이미지·PDF | {{ui:files.image.fit}}, {{ui:files.image.actualSize}}, {{ui:files.image.zoomIn}}, {{ui:files.image.zoomOut}}. PDF는 첫 쪽만 보입니다. 50 MB가 넘는 이미지는 미리 보지 않고, 1억 화소가 넘는 이미지는 맞춤 크기로만 보입니다. |
-| 그 밖 | {{ui:files.preview.unsupported}}. {{ui:menu.showInFinder}}로 엽니다. |
+| 동영상 | MP4·M4V·MOV·WebM을 재생하고 원하는 곳으로 옮깁니다. 재생할 수 없는 형식이면 기본 앱으로 엽니다. |
+| 그 밖 | 누르면 기본 앱으로 바로 엽니다. 방향키로 고르면 열지 않으며, {{ui:reference.openExternal}}나 {{ui:menu.showInFinder}}를 누릅니다. 실행될 수 있는 파일은 열지 않습니다. |
 
 워크스페이스 밖의 파일은 보이지 않습니다. 파일이 바뀌었으면 {{ui:files.tree.refresh}}을 누릅니다.
 

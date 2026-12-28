@@ -50,7 +50,8 @@ ClaudeやCodexがユーザーに見せる必要のあるコマンド(開発サ�
 | Markdown | {{ui:files.markdown.rendered}}と{{ui:files.markdown.source}}の表示を切り替えます。128 KBを超えるファイルはソースで表示されます。 |
 | HTML | ページとして描いた{{ui:files.markdown.rendered}}と{{ui:files.markdown.source}}の表示を切り替えます。 |
 | 画像・PDF | {{ui:files.image.fit}}、{{ui:files.image.actualSize}}、{{ui:files.image.zoomIn}}、{{ui:files.image.zoomOut}}。PDFは最初のページだけが表示されます。50 MBを超える画像はプレビューせず、1億画素を超える画像は全体表示だけになります。 |
-| その他 | {{ui:files.preview.unsupported}}。{{ui:menu.showInFinder}}で開きます。 |
+| 動画 | MP4・M4V・MOV・WebMを再生し、好きな位置に移動できます。再生できない形式は既定のアプリで開きます。 |
+| その他 | クリックするとすぐに既定のアプリで開きます。矢印キーで選んだときは開かないので、{{ui:reference.openExternal}}か{{ui:menu.showInFinder}}を押します。実行される可能性のあるファイルは開きません。 |
 
 ワークスペース外のファイルは表示されません。ファイルが変更された場合は{{ui:files.tree.refresh}}をクリックします。
 

@@ -236,6 +236,11 @@ fn classification_uses_names_then_sniffing() {
     assert_eq!(classify::classify("program", &binary), PreviewKind::Unsupported);
     assert_eq!(classify::classify("Info.plist", b"bplist00\0"), PreviewKind::Unsupported, "binary plist");
     assert_eq!(classify::classify("archive.zip", &binary), PreviewKind::Unsupported);
+    for film in ["a.mp4", "a.M4V", "a.mov", "a.webm"] {
+        assert_eq!(classify::classify(film, &binary), PreviewKind::Video, "{film}");
+    }
+    assert_eq!(classify::classify("a.mkv", &binary), PreviewKind::Unsupported, "a film the webviews do not play");
+    assert_eq!(classify::classify("notes.mov", text), source(SourceLanguage::Plain), "text under a film's name");
     assert_eq!(classify::classify("empty", b""), source(SourceLanguage::Plain), "empty file is text");
     assert!(classify::file_extension(".gitignore").is_empty() && classify::file_extension("a.b.TS") == "ts", "extensions");
     let korean = "안녕".as_bytes();

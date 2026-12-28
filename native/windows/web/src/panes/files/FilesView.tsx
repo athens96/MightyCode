@@ -8,6 +8,7 @@ import { useReferenceClick, useReferenceKey } from '../../conversation/reference
 import { MiddlePath, useMenu } from '../../shell/parts';
 import { Icon, type IconName } from '../../icons/Icon';
 import { HtmlFrame, isHtmlPreview } from './HtmlView';
+import { VideoView } from './VideoView';
 import { DiffView } from './DiffView';
 import { CodeEditor, FindReplaceBar } from './CodeEditor';
 import {
@@ -43,7 +44,7 @@ type TextViewMode = 'rendered' | 'source' | 'edit' | 'diff';
 /** The symbols of the tree and the head (M/FilePaneView.swift, WinUI FileSymbol): folder, page, picture, source as </>. */
 function Symbol({ row, symbol }: { row?: FileRow; symbol?: string }) {
   const kind = row?.dir ? 'folder' : symbol ?? row?.symbol ?? 'unsupported';
-  const name: IconName = kind === 'folder' ? 'folder' : kind === 'image' ? 'image' : kind === 'markdown' ? 'file-text' : kind === 'source' ? 'code-xml' : 'file';
+  const name: IconName = kind === 'folder' ? 'folder' : kind === 'image' ? 'image' : kind === 'video' ? 'play' : kind === 'markdown' ? 'file-text' : kind === 'source' ? 'code-xml' : 'file';
   return <span className={'files-symbol files-symbol-' + kind} aria-hidden="true"><Icon name={name} size={13} weight={1.6} /></span>;
 }
 
@@ -187,18 +188,27 @@ export function ImageView({ preview, zoom }: { preview: FilePreview; zoom: numbe
   );
 }
 
-function Unsupported({ preview, reveal }: { preview: FilePreview; reveal: () => void }) {
+/** What became of handing the file to its default app: asked, opened, or not (it may run code, or no app takes it). */
+type Outside = 'asking' | 'opened' | 'refused';
+
+function Unsupported({ preview, unplayable, outside, open, reveal }: { preview: FilePreview; unplayable?: boolean; outside: Outside | null; open: () => void; reveal: () => void }) {
   const { t } = useServices();
   return (
     <div className="files-unsupported" data-testid="files-unsupported">
-      <h2>{t('files.preview.unsupported')}</h2>
+      <h2>{t(unplayable ? 'files.video.failed' : 'files.preview.unsupported')}</h2>
       <p className="files-unsupported-name">{preview.name}</p>
       <dl>
         <dt>{t('files.preview.size')}</dt><dd>{preview.size}</dd>
         {preview.modified && <><dt>{t('files.preview.modified')}</dt><dd>{preview.modified}</dd></>}
       </dl>
       {preview.reason && <p className="files-unsupported-reason">{preview.reason}</p>}
-      <button type="button" title={t('tooltip.files.revealInExplorer')} onClick={reveal}>{t('menu.showInExplorer')}</button>
+      {(outside === 'opened' || outside === 'refused') && (
+        <p className="files-unsupported-reason" role="status" data-testid="files-outside">{t(outside === 'opened' ? 'files.preview.openedOutside' : 'files.preview.openRefused')}</p>
+      )}
+      <div className="files-unsupported-actions">
+        <button type="button" onClick={open}>{t('reference.openExternal')}</button>
+        <button type="button" title={t('tooltip.files.revealInExplorer')} onClick={reveal}>{t('menu.showInExplorer')}</button>
+      </div>
     </div>
   );
 }
@@ -290,7 +300,27 @@ export function FilesView({ session }: { session: RunSession }) {
     return set;
   }, [buffers]);
 
-  const show = useCallback(async (path: string, debounce: boolean, forceReload = false) => {
+  // MC-562: a file the pane cannot show goes to its default app, on a click only: not while the arrow keys pass over it, nor when the
+  // pane opens on the file it last showed.
+  const [outside, setOutside] = useState<Outside | null>(null);
+  const [unplayable, setUnplayable] = useState(false);
+  const clicked = useRef(false);
+  const lastOutside = useRef({ path: '', at: 0 });
+  const openOutside = useCallback(async (path: string) => {
+    const mine = request.current;
+    setOutside('asking');
+    const opened = await call<boolean>('filesOpen', { path }).catch(() => false);
+    if (mine === request.current) setOutside(opened ? 'opened' : 'refused');
+  }, [call]);
+  const openClicked = useCallback((path: string) => {
+    // The second click of a double click does not open it twice.
+    const now = Date.now();
+    const again = lastOutside.current.path === path && now - lastOutside.current.at < 1000;
+    lastOutside.current = { path, at: now };
+    if (again) setOutside('opened'); else void openOutside(path);
+  }, [openOutside]);
+
+  const show = useCallback(async (path: string, debounce: boolean, forceReload = false, click = false) => {
     const mine = ++request.current;
     if (debounce) await new Promise((done) => setTimeout(done, 100));
     if (mine !== request.current) return;
@@ -305,6 +335,10 @@ export function FilesView({ session }: { session: RunSession }) {
       if (mine !== request.current) return;
       setPreview(value);
       setZoom(null);
+      setOutside(null);
+      setUnplayable(false);
+      clicked.current = click;
+      if (click && value.external) openClicked(path);
       const existing = buffersRef.current[path];
       const hasDirty = !forceReload && existing && existing.draftText !== existing.baseText;
       if (forceReload && existing) {
@@ -329,7 +363,7 @@ export function FilesView({ session }: { session: RunSession }) {
     } finally {
       if (mine === request.current) setLoading(false);
     }
-  }, [call, t]);
+  }, [call, openClicked, t]);
 
   useEffect(() => {
     let live = true;
@@ -343,7 +377,7 @@ export function FilesView({ session }: { session: RunSession }) {
 
   useEffect(() => listenPane('files', paneId, (message) => {
     void call<FilesModel>('filesState').then((value) => { apply(value); if (value) setFilter(value.filter); }, () => {});
-    void show(message.path, false);
+    void show(message.path, false, false, true);
   }), [call, apply, show, paneId]);
 
   // Poll disk hash while editing or holding unsaved changes so external agent edits surface a conflict/reload prompt immediately.
@@ -618,10 +652,10 @@ export function FilesView({ session }: { session: RunSession }) {
     }
   }, [preview, openFind, isDirty, saveCurrent, selection, sendSelectionToAgent]);
 
-  const choose = useCallback((row: FileRow) => {
+  const choose = useCallback((row: FileRow, click: boolean) => {
     void call<FilesModel>('filesSelect', { path: row.path }).then(apply, () => {});
     setModel((current) => (current ? { ...current, selected: row.path } : current));
-    if (!row.dir) void show(row.path, true);
+    if (!row.dir) void show(row.path, true, false, click);
   }, [call, apply, show]);
   const filtering = model?.filtering ?? false;
   const onRow = useCallback((row: FileRow) => {
@@ -631,7 +665,7 @@ export function FilesView({ session }: { session: RunSession }) {
       setModel((current) => (current ? { ...current, selected: row.path } : current));
       return;
     }
-    choose(row);
+    choose(row, true);
   }, [filtering, call, apply, choose]);
   const onKey = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (!model) return;
@@ -639,7 +673,7 @@ export function FilesView({ session }: { session: RunSession }) {
     if (action.kind === 'none') return;
     event.preventDefault();
     const row = model.rows.find((candidate) => candidate.path === action.path);
-    if (action.kind === 'select') { if (row) choose(row); else setModel({ ...model, selected: action.path }); }
+    if (action.kind === 'select') { if (row) choose(row, false); else setModel({ ...model, selected: action.path }); }
     else if (action.kind === 'toggle') void call<FilesModel>('filesToggle', { path: action.path }).then(apply, () => {});
     else void call<FilesModel>('filesReveal', { path: action.path }).then((value) => { apply(value); if (value) setFilter(value.filter); }, () => {});
   }, [model, call, apply, choose]);
@@ -678,6 +712,7 @@ export function FilesView({ session }: { session: RunSession }) {
   const htmlPage = shows && isHtmlPreview(preview) && textMode === 'rendered';
   const banners = markdownRendered ? preview.renderedBanners ?? [] : htmlPage || textMode === 'diff' ? [] : preview?.banners ?? [];
   const image = preview?.kind === 'image' ? preview.image : undefined;
+  const unsupported = shows && <Unsupported preview={preview} unplayable={unplayable} outside={outside} open={() => void openOutside(preview.path)} reveal={reveal} />;
   const step = (factor: number) => setZoom((current) => Math.min(8, Math.max(0.05, (current ?? 1) * factor)));
   const selectionRangeLabel = selection
     ? selection.startLine === selection.endLine
@@ -947,8 +982,12 @@ export function FilesView({ session }: { session: RunSession }) {
               />
             )
           )}
-          {shows && preview.kind === 'image' && (image ? <ImageView preview={preview} zoom={zoom} /> : <Unsupported preview={preview} reveal={reveal} />)}
-          {shows && preview.kind === 'unsupported' && <Unsupported preview={preview} reveal={reveal} />}
+          {shows && preview.kind === 'image' && (image ? <ImageView preview={preview} zoom={zoom} /> : unsupported)}
+          {shows && preview.kind === 'video' && (unplayable ? unsupported : (
+            <VideoView key={[preview.path, preview.modified, preview.size].join('|')} paneId={paneId} path={preview.path} name={preview.name} reference={false}
+              onFailed={(played) => { setUnplayable(true); if (clicked.current && !played) openClicked(preview.path); }} />
+          ))}
+          {shows && preview.kind === 'unsupported' && unsupported}
         </div>
       </div>
     </div>

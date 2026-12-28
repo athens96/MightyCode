@@ -108,7 +108,8 @@ pub fn from_bytes(relative: &str, bytes: Vec<u8>, longer: bool, locale: &Locale)
                     ..PreviewData::new(&name, relative, size, None, kind)
                 }
             }
-            PreviewKind::Unsupported => PreviewData::new(&name, relative, size, None, PreviewKind::Unsupported),
+            // A film is played from the workspace's own folder, which an SSH machine's file is not in.
+            PreviewKind::Video | PreviewKind::Unsupported => PreviewData::new(&name, relative, size, None, PreviewKind::Unsupported),
         })
     })();
     read.unwrap_or_else(|_| PreviewData {
@@ -158,7 +159,7 @@ fn read(
                 ..PreviewData::new(name, relative, size, modified, kind)
             }
         }
-        PreviewKind::Unsupported => PreviewData::new(name, relative, size, modified, PreviewKind::Unsupported),
+        PreviewKind::Video | PreviewKind::Unsupported => PreviewData::new(name, relative, size, modified, kind),
     })
 }
 

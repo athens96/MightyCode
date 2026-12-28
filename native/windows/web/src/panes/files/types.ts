@@ -9,7 +9,7 @@ export interface FileRow {
   expanded: boolean;
   noise: boolean;
   symlink: boolean;
-  /** source, markdown, image or unsupported: the row's symbol. */
+  /** source, markdown, image, video or unsupported: the row's symbol. */
   symbol?: string;
   /** An opened folder's caption under it; `reports` when it says the folder could not be read or was cut. */
   caption?: string;
@@ -43,7 +43,9 @@ export interface FilePreview {
   name: string;
   /** The file could not be read at all: the reason alone, no head. */
   failure?: string;
-  kind: 'source' | 'markdown' | 'image' | 'unsupported';
+  kind: 'source' | 'markdown' | 'image' | 'video' | 'unsupported';
+  /** The app cannot show it, so a click opens it in its default app (MC-562). */
+  external?: boolean;
   encoding?: string;
   text?: string;
   /** Coloured spans as [kind, start, length] triples: 0 keyword, 1 string, 2 comment, 3 number. */

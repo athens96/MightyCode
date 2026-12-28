@@ -50,7 +50,8 @@ worktree 窗格还会显示该分支 PR 的编号、状态（打开、草稿、�
 | Markdown | 在{{ui:files.markdown.rendered}}和{{ui:files.markdown.source}}视图之间切换。超过 128 KB 的文件以源码显示。 |
 | HTML | 在绘制为页面的{{ui:files.markdown.rendered}}和{{ui:files.markdown.source}}视图之间切换。 |
 | 图片、PDF | {{ui:files.image.fit}}、{{ui:files.image.actualSize}}、{{ui:files.image.zoomIn}}、{{ui:files.image.zoomOut}}。PDF 只显示第一页。超过 50 MB 的图片不预览，超过 1 亿像素的图片只能以适合窗口的大小显示。 |
-| 其他 | {{ui:files.preview.unsupported}}。可以用{{ui:menu.showInFinder}}打开。 |
+| 视频 | 播放 MP4、M4V、MOV 和 WebM，并可跳到任意位置。无法在此播放的视频会用默认应用打开。 |
+| 其他 | 点击后直接用默认应用打开。用方向键选中时不会打开，请点击{{ui:reference.openExternal}}或{{ui:menu.showInFinder}}。可能会运行代码的文件不会打开。 |
 
 工作区以外的文件不会显示。如果文件有变化，请点击{{ui:files.tree.refresh}}。
 

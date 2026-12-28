@@ -90,6 +90,7 @@ fn symbol(name: &str) -> &'static str {
         Some(PreviewKind::Source(_)) => "source",
         Some(PreviewKind::Markdown) => "markdown",
         Some(PreviewKind::Image) => "image",
+        Some(PreviewKind::Video) => "video",
         _ => "unsupported",
     }
 }
@@ -267,6 +268,13 @@ pub fn file_preview(path: &str, data: &PreviewData, locale: &Locale, formats: &d
             out.insert("reason".into(), json!(reason));
         }
         out.insert("banners".into(), json!([]));
+    }
+    // A click on a file the app cannot show hands it to its default app (MC-562). An SVG that was refused is not: the browser it opens
+    // in would load the outside content the preview refused.
+    if (data.kind == PreviewKind::Unsupported || (data.kind == PreviewKind::Image && !out.contains_key("image")))
+        && classify::file_extension(&data.name) != "svg"
+    {
+        out.insert("external".into(), json!(true));
     }
     out.insert("size".into(), json!(size));
     if let Some(modified) = modified {

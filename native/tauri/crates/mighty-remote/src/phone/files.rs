@@ -375,7 +375,8 @@ pub fn prepare(workspace_id: &str, path: &str, root: &Path, handles: &dyn FileHa
             preview.text = Some(read.text);
             Ok(Stage { preview, image: None })
         }
-        PreviewKind::Unsupported => {
+        // The phone has no player for a file of the computer's.
+        PreviewKind::Video | PreviewKind::Unsupported => {
             preview.reason = Some("binary".into());
             Ok(Stage { preview, image: None })
         }

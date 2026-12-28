@@ -50,13 +50,14 @@ export function tailTop(height: number, head: number): number {
 }
 
 /** The head's symbol by what the file is (PaneView.ReferenceSymbol). */
-export function referenceSymbol(path: string): 'markdown' | 'html' | 'image' | 'source' {
+export function referenceSymbol(path: string): 'markdown' | 'html' | 'image' | 'video' | 'source' {
   const dot = path.lastIndexOf('.');
   const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
   const extension = dot > slash ? path.slice(dot).toLowerCase() : '';
   if (['.md', '.markdown', '.mdx'].includes(extension)) return 'markdown';
   if (['.html', '.htm'].includes(extension)) return 'html';
   if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.ico', '.svg'].includes(extension)) return 'image';
+  if (['.mp4', '.m4v', '.mov', '.webm'].includes(extension)) return 'video';
   return 'source';
 }
 

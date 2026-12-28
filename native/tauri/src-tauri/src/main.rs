@@ -1054,6 +1054,7 @@ mod tests {
         assert!(csp.contains("default-src 'self'"));
         assert!(csp.contains("frame-src http://*.html.mighty.invalid mightyhtml:"));
         assert!(csp.contains("img-src 'self' data: mightyimage: http://mightyimage.localhost https://mightyimage.localhost;"), "MC-330");
+        assert!(csp.contains("media-src http://*.html.mighty.invalid mightyhtml:;"), "MC-562");
         assert!(csp.contains("object-src 'none'"));
         assert!(csp.contains("connect-src 'self' ipc: http://ipc.localhost"));
         assert!(security["devCsp"].is_null());
