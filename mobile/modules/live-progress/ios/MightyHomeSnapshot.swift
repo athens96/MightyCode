@@ -40,6 +40,18 @@ struct MightyHomeSnapshot: Codable {
     let waiting: Bool
     /// MC-430: session, bot or loop. Names a row whose title is hidden; older snapshots have none.
     let kind: String?
+    /// MC-570: the task's place in its plan, the step it is on (from 1) of how many. Both or neither.
+    let step: Int?
+    let total: Int?
+
+    var steps: (step: Int, total: Int)? {
+      guard let step, let total else { return nil }
+      return (step, total)
+    }
+    fileprivate var validSteps: Bool {
+      guard let step, let total else { return step == nil && total == nil }
+      return total <= 9_999 && step >= 1 && step <= total
+    }
   }
 
   let version: Int
@@ -94,6 +106,7 @@ struct MightyHomeSnapshot: Codable {
         $0.key.range(of: #"^[A-Za-z0-9_-]{8,100}\z"#, options: .regularExpression) != nil
           && ($0.title.map { label($0) } ?? true) && ($0.host.map { label($0) } ?? true)
           && ($0.kind.map { ["session", "bot", "loop"].contains($0) } ?? true)
+          && $0.validSteps
       }),
       value.timeZone.map({ $0.range(of: #"^[A-Za-z0-9_+/:-]{1,80}\z"#, options: .regularExpression) != nil }) ?? true,
       value.connected > 0 || (value.models.isEmpty && value.quotas.isEmpty && value.tasks.isEmpty && value.tokens == nil && value.cost == nil)

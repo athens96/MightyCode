@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseBots } from '@/lib/bots';
 import { parseLoops } from '@/lib/loops';
-import { hostQuotas, parseGlanceUsage, quotaAge, summarize, taskKey } from '@/lib/glance/model';
+import { hostQuotas, hostTasks, parseGlanceUsage, quotaAge, summarize, taskKey } from '@/lib/glance/model';
 import { widgetSettled, widgetShouldWrite, widgetSnapshot, widgetWriter, type WidgetSnapshot } from '@/lib/glance/widget';
 import { host, now, pane, salt, state, todayUntil, usage } from './glance-fixtures';
 
@@ -251,5 +251,26 @@ describe('widget cost after review (MC-431, MC-432)', () => {
     expect(widgetShouldWrite(asleep, ['offline'], scope, { ...scope, showNames: true })).toBe(true);
     expect(widgetShouldWrite(asleep, ['offline'], scope, { ...scope, hosts: ['computer-local', 'second'] })).toBe(true);
     expect(widgetShouldWrite(summarize([], now), [], { hosts: [], showNames: false }, scope)).toBe(true);
+  });
+});
+
+describe('MC-570: a task and its place in the plan', () => {
+  it('reads the steps of each pane, and drops only an entry it cannot read', () => {
+    const parsed = parseGlanceUsage({
+      ...usage(),
+      steps: [['pane-app', 3, 7], ['pane-waiting', 0, 2], ['pane-waiting', 3, 2], ['', 1, 2], ['x', 1.5, 2], ['x', 1, 10_000], 'x', ['x']],
+    }, now);
+    expect(parsed?.steps).toEqual([['pane-app', 3, 7]]);
+    for (const steps of [undefined, 'x', []]) expect(parseGlanceUsage({ ...usage(), steps }, now)).toEqual(usage());
+  });
+
+  it('gives them to the task of that pane, and to its widget row', () => {
+    const one = { ...host(), usage: { ...usage(), steps: [['pane-app', 3, 7], ['gone', 1, 2]] as [string, number, number][] } };
+    const tasks = hostTasks(one);
+    expect(tasks.find((task) => task.id === 'pane-app')).toMatchObject({ step: 3, total: 7 });
+    expect(tasks.filter((task) => task.total)).toHaveLength(1);
+    const rows = widgetSnapshot(summarize([one], now), salt, false, now)!.tasks;
+    expect(rows.filter((row) => row.total)).toEqual([expect.objectContaining({ step: 3, total: 7, title: null })]);
+    expect(rows.filter((row) => !('step' in row))).toHaveLength(2);
   });
 });

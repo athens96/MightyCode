@@ -1,5 +1,5 @@
 import { t } from '@/lib/i18n';
-import { PUSH_BUTTONS, PUSH_KINDS, type PushButtons, type PushKind, type PushMessage } from '@/lib/push/message';
+import { PUSH_BUTTONS, PUSH_KINDS, type PushAsk, type PushButtons, type PushKind, type PushMessage } from '@/lib/push/message';
 
 export const CHANNEL_ATTENTION = 'attention';
 export const CHANNEL_WORK = 'work';
@@ -47,7 +47,15 @@ const BODY: Record<PushKind, string> = {
   budget: 'phone.push.body.budget',
 };
 
-export type PushAction = 'allow' | 'deny' | 'once' | 'always';
+/** MC-569: a question's buttons: a choice by its place, or typed text. */
+export const ASK_ACTIONS = ['option0', 'option1', 'option2', 'answerText'] as const;
+export type AskAction = (typeof ASK_ACTIONS)[number];
+
+export function isAskAction(action: unknown): action is AskAction {
+  return ASK_ACTIONS.includes(action as AskAction);
+}
+
+export type PushAction = 'allow' | 'deny' | 'once' | 'always' | AskAction;
 
 /** What a notification carries for its tap and its buttons (all strings: Android extras). */
 export interface PushNotificationData {
@@ -124,6 +132,18 @@ export function actionsFor(buttons: PushButtons | undefined): Array<{ id: PushAc
   }
 }
 
+/**
+ * MC-569: a question's buttons, at most three as Android shows: up to two choices and 직접 쓰기, three choices, or the first two of
+ * more (the app has the rest).
+ */
+export function askActionsFor(ask: Pick<PushAsk, 'options' | 'count'> | undefined): Array<{ id: AskAction; title: string }> {
+  if (ask === undefined) return [];
+  const write = { id: 'answerText' as const, title: t('phone.push.action.answerText') };
+  const shown = ask.count > 3 ? 2 : ask.count;
+  const options = ask.options.slice(0, shown).map((title, i) => ({ id: ASK_ACTIONS[i]!, title }));
+  return ask.count <= 2 ? [...options, write] : options;
+}
+
 export function notificationFor(message: PushMessage, storageId: string, handle: string): PushNotificationSpec {
   const attention = ATTENTION.includes(message.kind);
   const data: Record<string, string> = { storageId, sessionId: message.sessionId, kind: message.kind };
@@ -132,13 +152,17 @@ export function notificationFor(message: PushMessage, storageId: string, handle:
     data['runId'] = message.permission.runId;
     data['buttons'] = message.permission.buttons;
   }
+  if (message.ask) {
+    data['requestId'] = message.ask.requestId;
+    data['runId'] = message.ask.runId;
+  }
   return {
     id: attention ? `${handle}:${message.id}` : `${handle}:${message.sessionId}:status`,
     title: t(TITLE[message.kind], { title: message.title }),
     body: message.summary !== '' ? message.summary : t(BODY[message.kind]),
     subText: message.workspace !== '' ? `${message.hostName} · ${message.workspace}` : message.hostName,
     channelId: attention ? CHANNEL_ATTENTION : CHANNEL_WORK,
-    actions: message.kind === 'permission' ? actionsFor(message.permission?.buttons) : [],
+    actions: message.kind === 'permission' ? actionsFor(message.permission?.buttons) : askActionsFor(message.ask),
     data,
   };
 }
@@ -179,11 +203,12 @@ export function sessionPath(data: PushNotificationData): string {
   return notificationPath(data);
 }
 
-export type PushOutcome = 'allowed' | 'denied' | 'already' | 'locked' | 'failed';
+export type PushOutcome = 'allowed' | 'denied' | 'answered' | 'already' | 'locked' | 'failed';
 
 const OUTCOME: Record<PushOutcome, string> = {
   allowed: 'phone.push.outcome.allowed',
   denied: 'phone.push.outcome.denied',
+  answered: 'phone.push.outcome.answered',
   already: 'phone.push.outcome.already',
   locked: 'phone.push.outcome.locked',
   failed: 'phone.push.outcome.failed',

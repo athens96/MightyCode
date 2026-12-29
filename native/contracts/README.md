@@ -31,6 +31,13 @@ The summary a push carries for the phone's widget adds `tasks` and `waiting`
 work or waiting for the user, a bot that works or needs you, a running or
 paused loop, each pane once (a loop before its bot, a bot before its pane).
 [The cases](fixtures/widget-counts-v1.json) give the same counts on both sides.
+Its `rows` name up to eight of those tasks (MC-567) as `[kind, id, waiting]`,
+or `[kind, id, waiting, step, total]` when the task's pane has a plan (MC-570).
+
+A phone's glance also carries `steps` (MC-570): `[pane id, step, total]` for the
+panes with a plan in the workspaces it may see, at most 256, `step` counted from
+1. It is absent without any, and never sent to another computer. A phone drops an
+entry it cannot read and keeps the rest.
 
 The independent account usage windows require explicit sharing for each
 audience (phones and computers). `private` and `unavailable` carry no rows.

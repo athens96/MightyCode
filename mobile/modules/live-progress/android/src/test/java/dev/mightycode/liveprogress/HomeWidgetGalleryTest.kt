@@ -19,7 +19,7 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /**
- * Draws the three widget layouts (MC-475) to PNG files for a design review: idle with limits off, busy with limits
+ * Draws the widget layouts (MC-475, MC-570) to PNG files for a design review: idle with limits off, busy with limits
  * shared, a low limit with an old snapshot, many long tasks, every common size. Runs only when WIDGET_GALLERY names an
  * output folder, e.g.
  * WIDGET_GALLERY=/tmp/gallery ./gradlew :live-progress:testDebugUnitTest --tests '*HomeWidgetGalleryTest*'
@@ -34,9 +34,9 @@ class HomeWidgetGalleryTest {
   private fun data(edit: JSONObject.() -> Unit): HomeSnapshot =
     requireNotNull(HomeSnapshot.decode(JSONObject(widgetFixture()).apply(edit).toString()))
 
-  private fun task(key: String, title: String?, host: String?, waiting: Boolean, kind: String) =
+  private fun task(key: String, title: String?, host: String?, waiting: Boolean, kind: String, step: Int = 0, total: Int = 0) =
     JSONObject().put("key", key).put("title", title ?: JSONObject.NULL).put("host", host ?: JSONObject.NULL)
-      .put("waiting", waiting).put("kind", kind)
+      .put("waiting", waiting).put("kind", kind).apply { if (total > 0) put("step", step).put("total", total) }
 
   private fun limits(fiveHours: Double, weekly: Double, at: Long, resets: Long) = JSONArray()
     .put(JSONObject().put("label", "Claude").put("period", "5h").put("usedPercent", fiveHours).put("measuredAt", at).put("resetsAt", resets))
@@ -57,9 +57,9 @@ class HomeWidgetGalleryTest {
         put(
           "tasks",
           JSONArray()
-            .put(task("Busy_000001", "로그인 화면 다크 모드 색 고치기", "MacBook Pro", true, "session"))
-            .put(task("Busy_000002", "MC-470 릴리즈 노트 네 언어로 쓰기", "MacBook Pro", false, "session"))
-            .put(task("Busy_000003", "테스트가 통과할 때까지 고치기", "MacBook Pro", false, "loop"))
+            .put(task("Busy_000001", "로그인 화면 다크 모드 색 고치기", "MacBook Pro", true, "session", 3, 7))
+            .put(task("Busy_000002", "MC-470 릴리즈 노트 네 언어로 쓰기", "MacBook Pro", false, "session", 5, 8))
+            .put(task("Busy_000003", "테스트가 통과할 때까지 고치기", "MacBook Pro", false, "loop", 4, 6))
             .put(task("Busy_000004", "주간 사용량 리포트", "Windows PC", false, "bot")),
         )
       }, at),
@@ -69,8 +69,8 @@ class HomeWidgetGalleryTest {
         put(
           "tasks",
           JSONArray()
-            .put(task("Low_0000001", "결제 웹훅 재시도 로직 추가", "MacBook Pro", true, "session"))
-            .put(task("Low_0000002", "테스트가 통과할 때까지 고치기", "MacBook Pro", false, "loop")),
+            .put(task("Low_0000001", "결제 웹훅 재시도 로직 추가", "MacBook Pro", true, "session", 2, 4))
+            .put(task("Low_0000002", "테스트가 통과할 때까지 고치기", "MacBook Pro", false, "loop", 9, 14)),
         )
       }, at + 25 * 60_000L),
       Triple("many", data {
@@ -88,7 +88,7 @@ class HomeWidgetGalleryTest {
     )
   }
 
-  private val sizes = listOf(230 to 110, 250 to 124, 320 to 180, 230 to 250, 359 to 298, 320 to 316, 320 to 440)
+  private val sizes = listOf(110 to 110, 160 to 180, 230 to 110, 250 to 124, 320 to 180, 230 to 250, 359 to 298, 320 to 316, 320 to 440)
 
   @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun drawTheGallery() {

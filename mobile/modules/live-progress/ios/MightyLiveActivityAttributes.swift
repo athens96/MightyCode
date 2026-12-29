@@ -16,7 +16,7 @@ public struct MightyLiveActivityAttributes: ActivityAttributes {
 
   /// An answer button of a waiting task.
   public struct Action: Codable, Hashable, Sendable {
-    /// allow, deny, once, always.
+    /// allow, deny, once, always, or a question's choice by its place (option0, option1, option2; MC-569).
     public var id: String
     public var title: String
   }
@@ -82,6 +82,8 @@ public struct MightyLiveActivityAttributes: ActivityAttributes {
     /// MC-287: set only in an update a computer sent through the relay (the other fields are empty then): its board, sealed for
     /// this phone. MightyLiveRemote.resolve opens it and writes the state to draw.
     public var sealed: String?
+    /// MC-569: one board of every task; otherwise the first task's card with the others under it.
+    public var board: Bool? = nil
   }
 
   /// Tasks the activity draws; the rest count in `more`.
@@ -138,7 +140,7 @@ public enum MightyLiveActions {
   }
 }
 
-/// An answer button on the activity (allow, deny, once, always). iOS asks for the unlock first, then runs it in the app,
+/// An answer button on the activity (allow, deny, once, always, a question's choice). iOS asks for the unlock first, then runs it in the app,
 /// waking the app in the background when it is not running.
 @available(iOS 17.0, *)
 public struct MightyLiveAnswerIntent: LiveActivityIntent {

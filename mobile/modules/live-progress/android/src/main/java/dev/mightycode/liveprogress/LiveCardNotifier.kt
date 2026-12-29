@@ -7,10 +7,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.service.notification.StatusBarNotification
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.StyleSpan
@@ -18,7 +20,9 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
 
 /**
  * Builds and posts a live card (MC-285), and posts it again as its buttons change it.
@@ -38,6 +42,10 @@ import androidx.core.content.ContextCompat
  * that card is the Live Update. With two or more, none of them is: one digest card is ("작업 3개 진행 중 · 확인 필요 1", the
  * lead task's line and bar, the chip "3개" or "확인 1"), and the cards stay below it in their groups. The lead is a card
  * waiting on the user first, else the one already leading, else the one the app updated last.
+ *
+ * MC-569: with the app's 상황판 setting two tasks or more are one board instead (`arrange`): the header counts them, each has a
+ * line, and the buttons answer the one that waits longest. The digest stays above it for the status-bar chip. The board is not in
+ * a group, so Android draws its own view; every task's payload is in its extras. One task alone is its own card either way.
  *
  * The payload the app sent is kept in the card's extras, so a button can draw the card again (the 멈출까요? card, what the
  * answer was) without the app, even after its process ended.
@@ -64,10 +72,23 @@ internal object LiveCardNotifier {
   private const val EXTRA_DIGEST_AT = "dev.mightycode.liveprogress.digestAt"
   private const val EXTRA_DIGEST_LEAD = "dev.mightycode.liveprogress.digestLead"
   private const val DEFAULT_TAG = "mighty-live"
+  /** The board (MC-569): its tag, id and group, and the tasks on it (a JSON object each). */
+  private const val BOARD_TAG = "mighty-live-board"
+  private const val BOARD_ID = "board"
+  private const val BOARD_GROUP = "mightycode:live-board"
+  private const val EXTRA_BOARD = "dev.mightycode.liveprogress.board"
+  /** Lines the board has room for. */
+  private const val MAX_BOARD_ROWS = 6
+  /** How long a finished task keeps its line. */
+  private const val BOARD_SETTLED_MS = 60 * 60_000L
+  /** With more tasks than this, a running task's card has no expanded view. */
+  private const val MAX_FULL_CARDS = 5
+  private const val CHANNEL_ATTENTION = "attention"
+  private const val CHANNEL_LIVE = "live"
   /** Lines in a summary (what wearables and Android 6 and lower show). */
   private const val MAX_SUMMARY_LINES = 6
   /** Buttons that open the app; every other one goes through `LiveProgressActionReceiver`. */
-  private val OPENERS = setOf("open", "result")
+  private val OPENERS = setOf("open", "result", "next")
   /** Android shows at most three buttons on a notification. */
   private const val MAX_ACTIONS = 3
 
@@ -89,9 +110,36 @@ internal object LiveCardNotifier {
   }
 
   /** A shown card with what its extras keep beside the payload. */
-  private class Shown(val card: LiveCard, val override: CardOverride?, val updatedAt: Long, val promoted: Boolean) {
+  private class Shown(
+    val card: LiveCard,
+    val override: CardOverride?,
+    val updatedAt: Long,
+    val promoted: Boolean,
+    /** It is a line on the board now, not a card of its own. */
+    val boarded: Boolean = false,
+  ) {
     val key: String get() = keyOf(card.tag, card.id)
+    /** It waits for the user: not one just answered, whose run goes on. */
+    val waiting: Boolean
+      get() = card.phase == "waiting" && override?.mode != CardOverride.BUSY &&
+        (override?.mode != CardOverride.OUTCOME || override.keepActions)
+    val settled: Boolean get() = card.phase == "completed" || card.phase == "failed"
+    /** When it goes away by itself, or null: its own timeout, and an answered question whose run said nothing since. */
+    val expiresAt: Long?
+      get() = when {
+        !card.ongoing -> if (boarded && settled) updatedAt + BOARD_SETTLED_MS else null
+        timeoutMs > 0L -> updatedAt + timeoutMs
+        else -> null
+      }
+    val timeoutMs: Long get() = timeoutOf(card, override)
   }
+
+  /** A question's card stays until it is answered; then the run's next update takes it over, or it goes after this long. */
+  private const val ANSWERED_MS = 5 * 60_000L
+
+  private fun timeoutOf(card: LiveCard, override: CardOverride?): Long =
+    if (card.timeoutAfterMs == 0L && card.ongoing && override?.mode == CardOverride.OUTCOME && !override.keepActions) ANSWERED_MS
+    else card.timeoutAfterMs
 
   private fun keyOf(tag: String, id: String) = "$tag\u0000$id"
 
@@ -105,15 +153,15 @@ internal object LiveCardNotifier {
     return try {
       val active = activeCards(context)
       val previous = active.firstOrNull { it.key == keyOf(card.tag, card.id) }
+      // A live update only says the run waits; the card already shows what it asks (MC-569).
+      if (fromApp && previous != null && card.phase == "waiting" && card.target.requestId.isEmpty() &&
+        previous.card.phase == "waiting" && previous.card.target.requestId.isNotEmpty()
+      ) {
+        return true
+      }
       val updatedAt = if (fromApp || previous == null) System.currentTimeMillis() else previous.updatedAt
-      val mine = Shown(card, override, updatedAt, previous?.promoted ?: false)
-      val cards = active.filter { it.key != mine.key } + mine
-      val representative = representative(cards)
-      if (!notifyCard(context, mine, promoted = representative?.key == mine.key, quiet = false)) return false
-      follow(context, cards.filter { it.key != mine.key }, representative)
-      postSummaries(context, cards)
-      postDigest(context, cards)
-      true
+      val mine = Shown(card, override, updatedAt, previous?.promoted ?: false, previous?.boarded ?: false)
+      arrange(context, active.filter { it.key != mine.key } + mine, mine)
     } catch (_: SecurityException) {
       false
     } catch (_: Throwable) {
@@ -126,10 +174,7 @@ internal object LiveCardNotifier {
     return try {
       NotificationManagerCompat.from(context).cancel(tag, stableNotificationId(id))
       // The system may still list the card for a moment: leave it out by its key.
-      val cards = activeCards(context).filter { it.key != keyOf(tag, id) }
-      follow(context, cards, representative(cards))
-      postSummaries(context, cards)
-      postDigest(context, cards)
+      arrange(context, activeCards(context).filter { it.key != keyOf(tag, id) }, null)
       true
     } catch (_: Throwable) {
       false
@@ -139,13 +184,64 @@ internal object LiveCardNotifier {
   /** A card the user swiped away: its group may be down to one card (the system tells the app nothing else). */
   fun dismissed(context: Context, id: String, tag: String) {
     try {
-      val cards = activeCards(context).filter { it.key != keyOf(tag, id) }
-      follow(context, cards, representative(cards))
-      postSummaries(context, cards)
-      postDigest(context, cards)
+      // The whole board: the system may still list it for a moment.
+      val cards = if (tag == BOARD_TAG) emptyList() else activeCards(context).filter { it.key != keyOf(tag, id) }
+      arrange(context, cards, null)
     } catch (_: Throwable) {
     }
   }
+
+  /** Drops the board's lines whose time is up. */
+  fun prune(context: Context) {
+    try {
+      arrange(context, activeCards(context), null)
+    } catch (_: Throwable) {
+    }
+  }
+
+  /** MC-569: draws the shown tasks as one board or a card each, without a sound. */
+  fun setLayout(context: Context, layout: String): Boolean = try {
+    val cards = activeCards(context).map {
+      Shown(it.card.withLayout(layout), it.override, it.updatedAt, it.promoted, it.boarded)
+    }
+    if (cards.isNotEmpty()) arrange(context, cards, null)
+    true
+  } catch (_: Throwable) {
+    false
+  }
+
+  /** The shown cards still asking about a request (no answer sent or known). */
+  fun asking(context: Context): List<LiveCard> =
+    activeCards(context).filter { it.waiting && it.card.target.requestId.isNotEmpty() }.map { it.card }
+
+  /**
+   * Draws `cards`: a card each (the lone running one as a Live Update, the groups with their summaries), or with the app's
+   * 상황판 setting one board. `sent` is the card that changed; everything else is posted without a sound. False when the system
+   * refused `sent`.
+   */
+  private fun arrange(context: Context, cards: List<Shown>, sent: Shown?): Boolean {
+    val compat = NotificationManagerCompat.from(context)
+    val boardId = stableNotificationId(BOARD_ID)
+    val boarded = cards.size >= 2 && cards.maxByOrNull { it.updatedAt }?.card?.layout == LiveCard.BOARD
+    if (boarded) {
+      if (!postBoard(context, cards, sent)) return false
+      for (card in cards) if (!card.boarded) compat.cancel(card.card.tag, stableNotificationId(card.card.id))
+      postSummaries(context, emptyList())
+      LiveProgressActionReceiver.schedulePrune(context, cards.mapNotNull { onBoard(it).expiresAt }.minOrNull())
+    } else {
+      val representative = representative(cards)
+      val short = cards.size > MAX_FULL_CARDS
+      if (sent != null && !notifyCard(context, sent, promoted = representative?.key == sent.key, quiet = false, short = short)) return false
+      follow(context, cards.filter { it.key != sent?.key }, representative, short)
+      compat.cancel(BOARD_TAG, boardId)
+      LiveProgressActionReceiver.schedulePrune(context, null)
+      postSummaries(context, cards)
+    }
+    postDigest(context, cards, boarded)
+    return true
+  }
+
+  private fun onBoard(shown: Shown) = Shown(shown.card, shown.override, shown.updatedAt, promoted = false, boarded = true)
 
   /** Takes every card and summary of this module away. */
   fun cancelAll(context: Context): Boolean {
@@ -153,8 +249,11 @@ internal object LiveCardNotifier {
     return try {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
       for (active in manager.activeNotifications) {
-        if (active.tag == DEFAULT_TAG || active.tag == SUMMARY_TAG || active.tag == DIGEST_TAG) manager.cancel(active.tag, active.id)
+        if (active.tag == DEFAULT_TAG || active.tag == SUMMARY_TAG || active.tag == DIGEST_TAG || active.tag == BOARD_TAG) {
+          manager.cancel(active.tag, active.id)
+        }
       }
+      LiveProgressActionReceiver.schedulePrune(context, null)
       true
     } catch (_: Throwable) {
       false
@@ -172,23 +271,44 @@ internal object LiveCardNotifier {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return emptyList()
     return try {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return emptyList()
-      manager.activeNotifications.mapNotNull { active ->
-        if (active.packageName != context.packageName || active.tag == SUMMARY_TAG || active.tag == DIGEST_TAG) {
-          return@mapNotNull null
+      val now = System.currentTimeMillis()
+      val shown = manager.activeNotifications.flatMap { active ->
+        if (active.packageName == context.packageName && active.tag == BOARD_TAG) {
+          return@flatMap boardCards(active.notification.extras).filter { card -> card.expiresAt?.let { it > now } ?: true }
         }
-        val extras = active.notification.extras
-        val card = LiveCard.fromJson(extras.getString(EXTRA_PAYLOAD)) ?: return@mapNotNull null
-        if (active.tag != card.tag || active.id != stableNotificationId(card.id)) return@mapNotNull null
-        Shown(
-          card,
-          CardOverride.fromJson(extras.getString(EXTRA_OVERRIDE)),
-          extras.getLong(EXTRA_UPDATED_AT, active.postTime),
-          extras.getBoolean(EXTRA_PROMOTED, false),
-        )
+        listOfNotNull(ownCard(context, active))
       }
+      // While cards move on or off the board the system may list one twice for a moment.
+      shown.groupBy { it.key }.values.map { same -> same.maxByOrNull { it.updatedAt * 2 + if (it.boarded) 1 else 0 }!! }
     } catch (_: Throwable) {
       emptyList()
     }
+  }
+
+  private fun boardCards(extras: Bundle): List<Shown> =
+    extras.getStringArray(EXTRA_BOARD).orEmpty().mapNotNull { raw ->
+      try {
+        val o = JSONObject(raw)
+        val card = LiveCard.fromJson(o.optString("card")) ?: return@mapNotNull null
+        Shown(card, CardOverride.fromJson(o.optString("override")), o.optLong("at"), promoted = false, boarded = true)
+      } catch (_: Throwable) {
+        null
+      }
+    }
+
+  private fun ownCard(context: Context, active: StatusBarNotification): Shown? {
+    if (active.packageName != context.packageName || active.tag == SUMMARY_TAG || active.tag == DIGEST_TAG) {
+      return null
+    }
+    val extras = active.notification.extras
+    val card = LiveCard.fromJson(extras.getString(EXTRA_PAYLOAD)) ?: return null
+    if (active.tag != card.tag || active.id != stableNotificationId(card.id)) return null
+    return Shown(
+      card,
+      CardOverride.fromJson(extras.getString(EXTRA_OVERRIDE)),
+      extras.getLong(EXTRA_UPDATED_AT, active.postTime),
+      extras.getBoolean(EXTRA_PROMOTED, false),
+    )
   }
 
   /** The cards that would be a Live Update (running or waiting); none before Android 16. */
@@ -211,17 +331,17 @@ internal object LiveCardNotifier {
    */
   private fun lead(candidates: List<Shown>, keep: (Shown) -> Boolean): Shown? {
     if (candidates.isEmpty()) return null
-    fun rank(s: Shown) = if (s.card.phase == "waiting") 0 else 1
+    fun rank(s: Shown) = if (s.waiting) 0 else 1
     val top = candidates.minOf(::rank)
     val first = candidates.filter { rank(it) == top }
     return first.firstOrNull(keep) ?: first.maxByOrNull { it.updatedAt }
   }
 
-  /** Posts again, quietly, each card whose kind (Live Update or not) the representative changed. */
-  private fun follow(context: Context, others: List<Shown>, representative: Shown?) {
+  /** Posts again, quietly, each card that was on the board or whose kind (Live Update or not) the representative changed. */
+  private fun follow(context: Context, others: List<Shown>, representative: Shown?, short: Boolean) {
     for (other in others) {
       val promoted = representative?.key == other.key
-      if (other.promoted != promoted) notifyCard(context, other, promoted, quiet = true)
+      if (other.promoted != promoted || other.boarded) notifyCard(context, other, promoted, quiet = true, short = short)
     }
   }
 
@@ -237,10 +357,10 @@ internal object LiveCardNotifier {
     return true
   }
 
-  private fun notifyCard(context: Context, shown: Shown, promoted: Boolean, quiet: Boolean): Boolean {
+  private fun notifyCard(context: Context, shown: Shown, promoted: Boolean, quiet: Boolean, short: Boolean): Boolean {
     val card = shown.card
     return NotificationManagerCompat.from(context).postIfAllowed(context, card.tag, stableNotificationId(card.id)) {
-      build(context, card, shown.override, promoted, shown.updatedAt, quiet)
+      build(context, shown, promoted, quiet, short)
     }
   }
 
@@ -282,7 +402,7 @@ internal object LiveCardNotifier {
   private fun summaryFor(members: List<Shown>): Summary {
     val sorted = members.sortedBy { it.card.sortKey }
     val texts = members.maxByOrNull { it.updatedAt }?.card?.texts ?: sorted.first().card.texts
-    val waiting = members.count { it.card.phase == "waiting" }
+    val waiting = members.count { it.waiting }
     val title = buildString {
       append(texts.groupTasks.ifBlank { "{count}" }.replace("{count}", members.size.toString()))
       if (waiting > 0 && texts.groupAttention.isNotBlank()) {
@@ -291,7 +411,7 @@ internal object LiveCardNotifier {
     }
     val lines = sorted.map { it.card.title.ifBlank { it.card.stepTitle } to stateLine(it.card, noteFor(it.card, it.override)) }
     // With only running cards that time out, the summary times out with the last of them.
-    val timeoutMs = if (members.all { it.card.ongoing && it.card.timeoutAfterMs > 0L }) members.maxOf { it.card.timeoutAfterMs } else 0L
+    val timeoutMs = if (members.all { it.card.ongoing && it.timeoutMs > 0L }) members.maxOf { it.timeoutMs } else 0L
     return Summary(title, lines, timeoutMs)
   }
 
@@ -353,7 +473,7 @@ internal object LiveCardNotifier {
     val chosen = lead(live) { it.key == previousLead } ?: return null
     val texts = chosen.card.texts
     val count = live.size.toString()
-    val waiting = live.count { it.card.phase == "waiting" }
+    val waiting = live.count { it.waiting }
     val title = buildString {
       append(texts.digestTitle.ifBlank { texts.groupTasks }.ifBlank { "{count}" }.replace("{count}", count))
       if (waiting > 0 && texts.groupAttention.isNotBlank()) {
@@ -371,21 +491,21 @@ internal object LiveCardNotifier {
     // The computer and workspace when every task shares them; otherwise each card below says its own.
     val subText = live.map { it.card.subText }.distinct().singleOrNull().orEmpty()
     // With only cards that time out, the digest times out with the last of them.
-    val timeoutMs = if (live.all { it.card.timeoutAfterMs > 0L }) live.maxOf { it.card.timeoutAfterMs } else 0L
+    val timeoutMs = if (live.all { it.timeoutMs > 0L }) live.maxOf { it.timeoutMs } else 0L
     return Digest(title, content, chip, subText, timeoutMs, chosen)
   }
 
   /**
-   * Posts the digest Live Update while two cards or more run or wait, and takes it away otherwise. It is posted again only when
+   * Posts the digest Live Update while two cards or more run or wait (one on the board), and takes it away otherwise. It is posted again only when
    * what it says changed or half its timeout went by.
    */
-  private fun postDigest(context: Context, cards: List<Shown>) {
+  private fun postDigest(context: Context, cards: List<Shown>, boarded: Boolean) {
     val compat = NotificationManagerCompat.from(context)
     val digestId = stableNotificationId(DIGEST_ID)
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
     val shown = manager.activeNotifications.firstOrNull { it.tag == DIGEST_TAG && it.id == digestId }?.notification?.extras
     val live = liveCandidates(cards)
-    val digest = if (live.size >= 2) digestFor(live, shown?.getString(EXTRA_DIGEST_LEAD)) else null
+    val digest = if (live.size >= if (boarded) 1 else 2) digestFor(live, shown?.getString(EXTRA_DIGEST_LEAD)) else null
     if (digest == null) {
       if (shown != null) compat.cancel(DIGEST_TAG, digestId)
       return
@@ -444,7 +564,9 @@ internal object LiveCardNotifier {
     if (steps == 0) return card.segments
     val base = 100 / steps
     val extra = 100 % steps
-    return List(steps) { i -> TrackSegment(base + if (i < extra) 1 else 0, card.accentColor) }
+    return List(steps) { i ->
+      TrackSegment(base + if (i < extra) 1 else 0, if (card.bar[i] == 'f') Color.parseColor(ProgressTrackRenderer.COLOR_ERR) else card.accentColor)
+    }
   }
 
   /** Where the progress ends on that track: the done steps and half the current one, else the app's marker. */
@@ -453,7 +575,8 @@ internal object LiveCardNotifier {
   /** The state after the task's name in a collapsed group: the note (the question), the result, else "3/7 · step". */
   private fun stateLine(card: LiveCard, note: Pair<String, Boolean>?): String {
     note?.let { return it.first }
-    if (card.phase == "completed" || card.phase == "failed") card.resultLine.takeIf(String::isNotBlank)?.let { return it }
+    // How it ended ("9분 만에 끝났어요 · 파일 4개 바뀜", "4/6에서 멈췄어요"); the result itself is in the expanded card.
+    if (card.phase == "completed" || card.phase == "failed") return card.stepTitle
     val step = card.stepTitle
     val count = card.ringText
     return if (count.contains('/') && !step.startsWith(count)) "$count · $step" else step
@@ -485,24 +608,138 @@ internal object LiveCardNotifier {
     return post(context, card, CardOverride(CardOverride.OUTCOME, text = text, keepActions = keepActions))
   }
 
-  private fun build(
-    context: Context,
-    card: LiveCard,
-    override: CardOverride?,
-    promoted: Boolean,
-    updatedAt: Long,
-    quiet: Boolean,
-  ): Notification {
-    val smallIcon = resolveSmallIcon(context)
-    val contentIntent = activityIntent(context, card.deepLink, "tap:${card.id}")
-    val actions = actionsFor(card, override).take(MAX_ACTIONS).mapNotNull { action ->
+  /** The buttons as posted: the openers open the app, the others go through the receiver. */
+  private fun buttonsOf(context: Context, card: LiveCard, override: CardOverride?): List<CardButton> =
+    actionsFor(card, override).take(MAX_ACTIONS).mapNotNull { action ->
       val intent = if (action.id in OPENERS) {
         activityIntent(context, card.deepLink, "act:${card.id}:${action.id}")
       } else {
         LiveProgressActionReceiver.pendingIntent(context, card, action.id)
       }
-      intent?.let { action.title to it }
+      intent?.let { CardButton(action.title, it, reply = action.id == LiveCard.ANSWER_TEXT) }
     }
+
+  private fun NotificationCompat.Builder.addButtons(buttons: List<CardButton>) {
+    for (button in buttons) {
+      val action = NotificationCompat.Action.Builder(0, button.title, button.intent)
+      if (button.reply) {
+        action.addRemoteInput(RemoteInput.Builder(LiveProgressActionReceiver.EXTRA_TEXT).setLabel(button.title).build())
+      }
+      addAction(action.build())
+    }
+  }
+
+  /**
+   * Posts the board (MC-569): in the shade "답 필요 1 · 진행 2 · 완료 1", the question of the task that waits longest, and a line per
+   * task; folded, that question, or the running task that leads. Its sound is the changed card's, never another one's.
+   */
+  private fun postBoard(context: Context, cards: List<Shown>, sent: Shown?): Boolean {
+    val live = cards.filter { it.card.ongoing }
+    val asking = cards.filter { it.waiting }.minByOrNull { it.updatedAt }
+    val lead = asking ?: live.maxByOrNull { it.updatedAt } ?: cards.maxByOrNull { it.updatedAt } ?: return false
+    val texts = (sent ?: lead).card.texts
+    fun words(template: String, count: Int) =
+      if (count > 0 && template.isNotBlank()) template.replace("{count}", count.toString()) else null
+    val waiting = cards.count { it.waiting }
+    val done = cards.count { it.card.phase == "completed" }
+    val failed = cards.count { it.card.phase == "failed" }
+    val header = listOfNotNull(
+      words(texts.boardWaiting, waiting), words(texts.boardRunning, cards.size - waiting - done - failed),
+      words(texts.boardDone, done), words(texts.boardFailed, failed),
+    ).joinToString(" · ").ifBlank { cards.size.toString() }
+    val rest = words(texts.boardMore, cards.size - 1).orEmpty()
+    val note = noteFor(lead.card, lead.override)
+    val loud = sent != null && !sent.card.onlyAlertOnce && sent.override == null
+    val channel = if (loud) sent!!.card.channelId else if (asking != null) CHANNEL_ATTENTION else CHANNEL_LIVE
+
+    val collapsed = RemoteViews(context.packageName, R.layout.mighty_live_progress_collapsed)
+    // A lone settled lead (nothing runs any more) reads as its result.
+    fillHeader(context, collapsed, lead.card, expanded = false, small = listOf(stateLine(lead.card, note), rest).filter { it.isNotBlank() }.joinToString(" · "))
+
+    val expanded = RemoteViews(context.packageName, R.layout.mighty_live_board)
+    expanded.setTextViewText(R.id.mighty_live_board_title, header)
+    val question = if (asking != null) note?.first.orEmpty() else ""
+    expanded.setTextViewText(R.id.mighty_live_board_question, question)
+    expanded.setViewVisibility(R.id.mighty_live_board_question, if (question.isBlank()) View.GONE else View.VISIBLE)
+    expanded.removeAllViews(R.id.mighty_live_board_rows)
+    val rows = listOf(lead) + cards.filter { it.key != lead.key }
+      .sortedWith(compareBy<Shown>({ if (it.waiting) 0 else if (it.settled) 2 else 1 }, { it.card.sortKey }))
+    val shown = if (rows.size > MAX_BOARD_ROWS) rows.take(MAX_BOARD_ROWS - 1) else rows
+    for (row in shown) expanded.addView(R.id.mighty_live_board_rows, boardRow(context, row))
+    val more = words(texts.boardMore, rows.size - shown.size).orEmpty()
+    expanded.setTextViewText(R.id.mighty_live_board_more, more)
+    expanded.setViewVisibility(R.id.mighty_live_board_more, if (more.isBlank()) View.GONE else View.VISIBLE)
+
+    val builder = NotificationCompat.Builder(context, channel)
+      .setSmallIcon(resolveSmallIcon(context))
+      .setContentTitle(header)
+      .setContentText("${lead.card.title} · ${stateLine(lead.card, note)}")
+      .setColor(lead.card.accentColor)
+      .setOngoing(live.isNotEmpty())
+      .setOnlyAlertOnce(!loud)
+      .setAutoCancel(false)
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+      .setGroup(BOARD_GROUP)
+      .setSortKey("0")
+      .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+      .setCustomContentView(collapsed)
+      .setCustomBigContentView(expanded)
+      .setCustomHeadsUpContentView(collapsed)
+      .setDeleteIntent(LiveProgressActionReceiver.dismissIntent(context, LiveCard(mapOf("id" to BOARD_ID, "tag" to BOARD_TAG))))
+      .addExtras(
+        Bundle().apply {
+          putStringArray(
+            EXTRA_BOARD,
+            cards.map { shownCard ->
+              JSONObject().put("card", shownCard.card.toJson()).put("override", shownCard.override?.toJson() ?: "")
+                .put("at", shownCard.updatedAt).toString()
+            }.toTypedArray(),
+          )
+        },
+      )
+    // The board is new to the shade when the second task comes: without this it would sound for a live update.
+    if (!loud) builder.setSilent(true)
+    activityIntent(context, lead.card.deepLink, "tap:$BOARD_ID")?.let(builder::setContentIntent)
+    builder.addButtons(buttonsOf(context, lead.card, lead.override))
+    return NotificationManagerCompat.from(context).postIfAllowed(context, BOARD_TAG, stableNotificationId(BOARD_ID)) { builder.build() }
+  }
+
+  /** One task's line: its mark, name and "3/7", "✓" or what it waits for; a tap opens it. */
+  private fun boardRow(context: Context, shown: Shown): RemoteViews {
+    val card = shown.card
+    val row = RemoteViews(context.packageName, R.layout.mighty_live_board_row)
+    val state = when {
+      card.phase == "completed" -> "done"
+      card.phase == "failed" -> "failed"
+      else -> "current"
+    }
+    row.setImageViewBitmap(R.id.mighty_live_board_row_icon, ProgressTrackRenderer.renderRowIcon(context, state, card.accentColor))
+    val name = card.title.ifBlank { ringedTitle(card) }
+    row.setTextViewText(R.id.mighty_live_board_row_title, if (shown.waiting) bold(name) else name)
+    val count = card.ringText.takeIf { it.contains('/') || !shown.settled }.orEmpty()
+    row.setTextViewText(R.id.mighty_live_board_row_count, count)
+    row.setTextColor(R.id.mighty_live_board_row_count, ProgressTrackRenderer.accentText(context, card.accentColor, card.phase))
+    activityIntent(context, card.deepLink, "row:${card.id}")?.let { row.setOnClickPendingIntent(R.id.mighty_live_board_row, it) }
+    return row
+  }
+
+  private fun build(
+    context: Context,
+    shown: Shown,
+    promoted: Boolean,
+    quiet: Boolean,
+    short: Boolean,
+  ): Notification {
+    val card = shown.card
+    val override = shown.override
+    val updatedAt = shown.updatedAt
+    val timeoutMs = shown.timeoutMs
+    // Off the board it is new to the shade: a quiet one must not sound.
+    val silent = quiet && shown.boarded
+    val smallIcon = resolveSmallIcon(context)
+    val contentIntent = activityIntent(context, card.deepLink, "tap:${card.id}")
+    val actions = buttonsOf(context, card, override)
     val extras = Bundle().apply {
       putString(EXTRA_PAYLOAD, card.toJson())
       if (override != null) putString(EXTRA_OVERRIDE, override.toJson())
@@ -529,7 +766,8 @@ internal object LiveCardNotifier {
           segments = segmentsOf(card),
           startedAtMs = card.startedAtMs,
           ongoing = card.ongoing,
-          timeoutAfterMs = card.timeoutAfterMs,
+          timeoutAfterMs = timeoutMs,
+          silent = silent,
           onlyAlertOnce = onlyAlertOnce,
           autoCancel = card.autoCancel,
           requestPromotedOngoing = card.requestPromotedOngoing,
@@ -544,9 +782,8 @@ internal object LiveCardNotifier {
 
     val collapsed = RemoteViews(context.packageName, R.layout.mighty_live_progress_collapsed)
     val expanded = RemoteViews(context.packageName, R.layout.mighty_live_progress_expanded)
-    // MC-312: the task first, its state under it (the note, the result, else the step; the ring shows the count).
-    val settledResult = card.resultLine.takeIf { card.phase == "completed" || card.phase == "failed" }.orEmpty()
-    fillHeader(context, collapsed, card, expanded = false, small = note?.first ?: settledResult.ifBlank { ringedTitle(card) })
+    // MC-312: the task first, its state under it (the note, how it ended, else the step; the ring shows the count).
+    fillHeader(context, collapsed, card, expanded = false, small = note?.first ?: ringedTitle(card))
     fillHeader(context, expanded, card, expanded = true, small = ringedTitle(card))
     fillExpanded(context, expanded, card, note)
 
@@ -567,13 +804,15 @@ internal object LiveCardNotifier {
       .setSortKey(card.sortKey)
       .setStyle(NotificationCompat.DecoratedCustomViewStyle())
       .setCustomContentView(collapsed)
-      .setCustomBigContentView(expanded)
       .setCustomHeadsUpContentView(collapsed)
       .addExtras(extras)
+    // MC-569: with many tasks a running one is a line only; one that waits or ended still opens up.
+    if (!short || shown.waiting || shown.settled) builder.setCustomBigContentView(expanded)
+    if (silent) builder.setSilent(true)
     if (contentIntent != null) builder.setContentIntent(contentIntent)
     builder.setDeleteIntent(LiveProgressActionReceiver.dismissIntent(context, card))
-    for ((title, intent) in actions) builder.addAction(0, title, intent)
-    if (card.ongoing && card.timeoutAfterMs > 0L) builder.setTimeoutAfter(card.timeoutAfterMs)
+    builder.addButtons(actions)
+    if (card.ongoing && timeoutMs > 0L) builder.setTimeoutAfter(timeoutMs)
     if (card.startedAtMs > 0L) {
       builder.setWhen(card.startedAtMs)
       builder.setShowWhen(true)

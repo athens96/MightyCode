@@ -80,7 +80,7 @@ function utf8Length(value: string): number {
  * and no control characters but \t \n \r. Empty passes; whether an answer is there at all
  * is `isValid`'s question.
  */
-function customTextIsValid(text: string): boolean {
+export function customTextIsValid(text: string): boolean {
   return utf8Length(text) <= CUSTOM_TEXT_LIMIT && !FORBIDDEN_CONTROL.test(text);
 }
 

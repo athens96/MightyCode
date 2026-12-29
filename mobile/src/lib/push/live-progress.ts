@@ -12,9 +12,13 @@ import type {
 import { antigravityActions } from '@/lib/antigravity-permission';
 import { t } from '@/lib/i18n';
 import type { NativeLiveProgressPayload } from '@/lib/push/live-progress-native';
+import type { LiveCardLayout } from '@/lib/push/live-progress-settings';
 import {
   LIVE_TIMEOUT_DEFAULT_MS,
+  MAX_ASK_OPTIONS,
+  requestOf,
   type LivePushMessage,
+  type PushAsk,
   type PushButtons,
   type PushChanges,
   type PushMessage,
@@ -23,12 +27,16 @@ import {
 } from '@/lib/push/message';
 import {
   actionsFor as permissionActions,
+  askActionsFor,
   BOT_APPROVAL_PUSH,
   BOT_REPORT_PUSH,
+  CHANNEL_ATTENTION,
   CHANNEL_LIVE,
   CHANNEL_WORK,
   DISK_CLEANUP_PUSH,
   notificationPath,
+  WEB_APPROVAL_PUSH,
+  type AskAction,
 } from '@/lib/push/notification';
 import {
   focusStepIndex,
@@ -43,7 +51,7 @@ import {
 export { CHANNEL_LIVE };
 export const LIVE_NOTIFICATION_TAG = 'mighty-live';
 /** Maximum simultaneous live progress cards in the Android shade so multi-agent runs stay tidy. */
-export const MAX_LIVE_NOTIFICATIONS = 3;
+export const MAX_LIVE_NOTIFICATIONS = 8;
 
 const COLOR_RUN = '#2A5FEE';
 const COLOR_WAIT = '#FFA81F';
@@ -96,7 +104,7 @@ export interface LiveProgressMilestone {
 export type LiveProgressStep = ProgressStep;
 
 /** MC-285: what a live card's buttons do (`stopConfirm`/`stopCancel` only on the "멈출까요?" card a 멈추기 tap shows). */
-export type LiveActionId = 'stop' | 'stopConfirm' | 'stopCancel' | 'allow' | 'deny' | 'once' | 'always' | 'retry' | 'open' | 'result';
+export type LiveActionId = 'stop' | 'stopConfirm' | 'stopCancel' | 'allow' | 'deny' | 'once' | 'always' | 'retry' | 'open' | 'result' | 'next' | AskAction;
 
 export interface LiveAction {
   id: LiveActionId;
@@ -113,9 +121,18 @@ export interface LiveStepRow {
 export interface LiveActionTarget {
   storageId: string;
   sessionId: string;
+  /** The request the card asks about, also when it is answered in the app only (the card then has no answer buttons). */
   requestId?: string;
   runId?: string;
   buttons?: PushButtons;
+}
+
+/** A pending request on a card: what it is, and how its buttons answer it (none: in the app). */
+interface CardRequest {
+  requestId: string;
+  runId: string;
+  buttons?: PushButtons;
+  ask?: Pick<PushAsk, 'options' | 'count'>;
 }
 
 /** The short list: one done step before the current one, the current one and the next two. */
@@ -593,13 +610,25 @@ export function pushButtonsFor(permission: MobilePermission): PushButtons {
   return permission.canAllow ? 'claude' : 'none';
 }
 
+/** A pending question's choices, as the host names them on a push (`PushRequest::from_tool_request`). */
+function askFrom(permission: MobilePermission): CardRequest['ask'] {
+  const questions = permission.questionnaire?.questions ?? [];
+  const question = questions[0];
+  if (question === undefined || questions.length !== 1 || question.multiSelect) return undefined;
+  const options = question.options
+    .slice(0, MAX_ASK_OPTIONS)
+    .map((option) => compactOneLine(redactNotificationText(option.label), 40));
+  return options.includes('') ? undefined : { options, count: question.options.length };
+}
+
 /** Whether the session id is a pane the phone can stop or send to (not a bot, budget or low-disk push, not a loop's card key). */
-function isPane(sessionId: string): boolean {
+export function isPane(sessionId: string): boolean {
   return (
     sessionId !== '' &&
     sessionId !== BOT_APPROVAL_PUSH &&
     sessionId !== BOT_REPORT_PUSH &&
     sessionId !== DISK_CLEANUP_PUSH &&
+    sessionId !== WEB_APPROVAL_PUSH &&
     sessionId !== 'budget' &&
     !sessionId.startsWith('loop:')
   );
@@ -613,17 +642,20 @@ function openAction(): LiveAction {
 function liveActions(
   phase: PushProgressPhase,
   canAct: boolean,
-  permission: { requestId: string; runId: string; buttons: PushButtons } | undefined,
+  request: CardRequest | undefined,
 ): LiveAction[] {
   switch (phase) {
     case 'completed':
-      return [{ id: 'result', title: t('phone.push.action.result') }];
+      return [
+        { id: 'result', title: t('phone.push.action.result') },
+        ...(canAct ? [{ id: 'next' as const, title: t('phone.push.action.next') }] : []),
+      ];
     case 'failed':
       return canAct ? [{ id: 'retry', title: t('phone.push.action.retry') }, openAction()] : [openAction()];
     case 'stopped':
       return [openAction()];
     case 'waiting':
-      return [...(canAct && permission ? permissionActions(permission.buttons) : []), openAction()];
+      return [...(canAct && request ? [...permissionActions(request.buttons), ...askActionsFor(request.ask)] : []), openAction()];
     default:
       return canAct ? [{ id: 'stop', title: t('phone.push.action.stop') }, openAction()] : [openAction()];
   }
@@ -661,10 +693,30 @@ interface BuildCoreInput {
   stepLabels?: ReadonlyArray<string | undefined>;
   /** Whether the buttons may stop, retry or answer on this pane (false for loops, bots and budget pushes). */
   canAct?: boolean;
-  permission?: { requestId: string; runId: string; buttons: PushButtons };
+  request?: CardRequest;
   question?: string;
   resultLine?: string;
   changes?: PushChanges;
+  /** Completed: when the run ended (ms), for how long it took. */
+  finishedAtMs?: number;
+}
+
+/** "9분 만에 끝났어요 · 파일 4개 바뀜" ("완료 · 파일 4개 바뀜" with no time), or undefined when neither is known. */
+function doneLine(startedAtMs: number | undefined, finishedAtMs: number | undefined, changes: PushChanges | undefined): string | undefined {
+  const parts: string[] = [];
+  if (startedAtMs !== undefined && finishedAtMs !== undefined && finishedAtMs > startedAtMs) {
+    const minutes = Math.round((finishedAtMs - startedAtMs) / 60_000);
+    parts.push(
+      minutes < 1
+        ? t('phone.push.result.doneSoon')
+        : minutes < 60
+          ? t('phone.push.result.doneMinutes', { minutes: String(minutes) })
+          : t('phone.push.result.doneHours', { hours: String(Math.floor(minutes / 60)), minutes: String(minutes % 60) }),
+    );
+  }
+  if (changes && parts.length === 0) parts.push(t('phone.push.phase.completed'));
+  if (changes) parts.push(t('phone.push.result.files', { count: String(changes.count) }));
+  return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
 function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
@@ -691,14 +743,14 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
   let stepTitle = focusName ?? badgeLabel;
   if (input.phase === 'completed' || input.phase === 'stopped') stepTitle = badgeLabel;
   else if (input.phase === 'failed' && focusName) stepTitle = `${badgeLabel} · ${focusName}`;
+  if (input.phase === 'completed') stepTitle = doneLine(input.startedAtMs, input.finishedAtMs, input.changes) ?? stepTitle;
   const list = buildStepRows(plan, labels, input.phase);
-  const permission =
-    input.phase === 'waiting' && input.permission && input.permission.buttons !== 'none' ? input.permission : undefined;
+  const request = input.phase === 'waiting' ? input.request : undefined;
   const target: LiveActionTarget = { storageId: input.storageId, sessionId: input.sessionId };
-  if (permission) {
-    target.requestId = permission.requestId;
-    target.runId = permission.runId;
-    target.buttons = permission.buttons;
+  if (request) {
+    target.requestId = request.requestId;
+    target.runId = request.runId;
+    if (request.buttons && request.buttons !== 'none') target.buttons = request.buttons;
   }
   const done = plan.filter((s) => s.state === 'done').length;
   const current = plan.some((s) => s.state === 'current') ? 0.5 : 0;
@@ -713,6 +765,10 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
       ringText = `${input.phase === 'completed' ? counted.total : counted.step}/${counted.total}`;
     }
     // Android 16's Live Update card has no ring: its title carries the count, as the app's progress panel does.
+    if (input.phase === 'failed') {
+      const stopped = t('phone.push.result.stoppedAt', { step: ringText });
+      stepTitle = focusName ? `${stopped} · ${focusName}` : stopped;
+    }
     if (active && titleCarriesStepCount()) stepTitle = `${ringText} · ${stepTitle}`;
   }
   const bar =
@@ -748,7 +804,8 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
     trackPercent: track.trackPercent,
     indeterminate: input.indeterminate ?? false,
     ongoing: active,
-    timeoutAfterMs: active ? (input.timeoutMs ?? LIVE_TIMEOUT_DEFAULT_MS) : 0,
+    // A card that asks something stays until it is answered.
+    timeoutAfterMs: active && !request ? (input.timeoutMs ?? LIVE_TIMEOUT_DEFAULT_MS) : 0,
     onlyAlertOnce: input.onlyAlertOnce,
     autoCancel: !active,
     requestPromotedOngoing: active,
@@ -757,7 +814,7 @@ function assembleSpec(input: BuildCoreInput): LiveProgressSpec {
     stepTitle,
     stepRows: list.rows,
     stepRowsMore: list.more,
-    actions: liveActions(input.phase, input.canAct ?? isPane(input.sessionId), permission),
+    actions: liveActions(input.phase, input.canAct ?? isPane(input.sessionId), request),
     ringText,
     ringPercent,
     bar,
@@ -841,7 +898,8 @@ export function buildSettledProgressSpec(
     phase === 'completed'
       ? 100
       : message.progress?.percent ?? previous?.percent ?? defaultPercentForPhase(phase);
-  const channelId = isWaiting ? CHANNEL_LIVE : CHANNEL_WORK;
+  const channelId = isWaiting ? CHANNEL_ATTENTION : CHANNEL_WORK;
+  const about = isWaiting ? (message.permission ?? message.ask ?? requestOf(message)) : undefined;
   const fallbackBody =
     message.kind === 'completed'
       ? t('phone.push.body.completed')
@@ -876,10 +934,19 @@ export function buildSettledProgressSpec(
         ? message.progress
         : previous && { ...previous, label: message.progress?.label ?? previous.label },
     ),
-    permission: message.permission,
+    ...(about && {
+      request: {
+        requestId: about.requestId,
+        runId: about.runId,
+        ...(message.permission && { buttons: message.permission.buttons }),
+        ...(message.ask && { ask: message.ask }),
+      },
+    }),
     question: isWaiting ? message.summary : undefined,
     resultLine: message.summary,
     changes: message.changes,
+    // Only a start the host told: the push's own time would read as no time at all.
+    ...((message.progress?.startedAtMs ?? previous?.startedAtMs) && { finishedAtMs: Date.parse(message.at) || undefined }),
     startedAtMs: message.progress?.startedAtMs ?? previous?.startedAtMs ?? (Date.parse(message.at) || undefined),
     indeterminate: false,
     deepLinkPath: notificationPath({ storageId, sessionId: message.sessionId, kind: message.kind }),
@@ -890,7 +957,8 @@ export function buildSettledProgressSpec(
       phase,
       percent: String(clampPercent(fallbackPercent)),
     },
-    onlyAlertOnce: isWaiting,
+    // MC-569: the card itself tells of the question or the result, with a sound; there is no second notification.
+    onlyAlertOnce: false,
   });
 }
 
@@ -1052,11 +1120,12 @@ export function buildLiveProgressFromSession(
     question = contentLine;
   }
   // The first pending request the phone can answer from the card, as a push would offer it.
-  let permission: BuildCoreInput['permission'];
+  let request: CardRequest | undefined;
   const pending = isWaiting ? detail?.permissions?.[0] : undefined;
   if (pending) {
-    const buttons = pushButtonsFor(pending);
-    if (buttons !== 'none') permission = { requestId: pending.id, runId: pending.runId, buttons };
+    request = { requestId: pending.id, runId: pending.runId, buttons: pushButtonsFor(pending) };
+    const ask = askFrom(pending);
+    if (ask) request.ask = ask;
   }
   if (!startedAtMs && detail?.elapsedSeconds !== undefined && Number.isFinite(detail.elapsedSeconds) && detail.elapsedSeconds > 0) {
     startedAtMs = Math.max(1, Date.now() - Math.round(detail.elapsedSeconds * 1000));
@@ -1096,7 +1165,7 @@ export function buildLiveProgressFromSession(
     },
     onlyAlertOnce: true,
     stepLabels,
-    permission,
+    request,
     question,
   });
 }
@@ -1181,8 +1250,9 @@ export function buildLiveProgressFromLoop(
   });
 }
 
-export function toNativeLiveProgressPayload(spec: LiveProgressSpec): NativeLiveProgressPayload {
+export function toNativeLiveProgressPayload(spec: LiveProgressSpec, layout: LiveCardLayout = 'cards'): NativeLiveProgressPayload {
   return {
+    layout,
     id: spec.id,
     tag: spec.tag,
     channelId: spec.channelId,
@@ -1245,6 +1315,11 @@ export function toNativeLiveProgressPayload(spec: LiveProgressSpec): NativeLiveP
       digestTitle: t('phone.push.digest.title', { count: '{count}' }),
       digestChip: t('phone.push.digest.chip', { count: '{count}' }),
       digestChipAttention: t('phone.push.digest.chipAttention', { count: '{count}' }),
+      boardWaiting: t('phone.push.board.waiting', { count: '{count}' }),
+      boardRunning: t('phone.push.board.running', { count: '{count}' }),
+      boardDone: t('phone.push.board.done', { count: '{count}' }),
+      boardFailed: t('phone.push.board.failed', { count: '{count}' }),
+      boardMore: t('phone.push.board.more', { count: '{count}' }),
     },
   };
 }
@@ -1269,7 +1344,7 @@ export function liveProgressSignature(spec: LiveProgressSpec): string {
     spec.stepTitle,
     spec.stepRows.map((row) => `${row.state}:${row.label}`),
     spec.stepRowsMore,
-    spec.actions.map((action) => action.id),
+    spec.actions.map((action) => `${action.id}:${action.title}`),
     spec.question ?? null,
     spec.target.requestId ?? null,
   ]);

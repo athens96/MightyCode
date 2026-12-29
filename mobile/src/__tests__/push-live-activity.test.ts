@@ -436,6 +436,7 @@ describe('the Live Activity\'s answer buttons (MC-307)', () => {
         isDeviceLocked: () => false,
         respond,
         stillPending: async () => true,
+        answer: async () => 'answered' as const,
         stop: async () => undefined,
         submit: async () => undefined,
       },
@@ -491,6 +492,35 @@ describe('the Live Activity\'s answer buttons (MC-307)', () => {
     expect(task.actions).toBeUndefined();
   });
 
+  it('sends a question\'s choice from the island, and counts the tasks on a board (MC-569)', async () => {
+    const { activity, actions, runtime, live, native } = load();
+    const spec = {
+      ...waitingSpec(live),
+      question: '어느 색으로 할까요?',
+      actions: [{ id: 'option0', title: '파랑' }, { id: 'option1', title: '빨강' }, { id: 'open', title: '열기' }],
+      target: { storageId: 'pair-b', sessionId: 'pane-1', requestId: 'req-1', runId: 'run-1' },
+    } as LiveProgressSpec;
+    await activity.showLiveActivity(spec);
+    await activity.showLiveActivity(progressPush(live, { step: 1, total: 3 }, 'B', 'pane-2'));
+    expect(lastState(native!).tasks[0]!.actions?.map((a) => a.id)).toEqual(['option0', 'option1']);
+    expect((lastState(native!) as { board?: boolean }).board).toBeUndefined();
+    await runtime.chooseLiveCardLayout('board');
+    expect(lastState(native!)).toMatchObject({ board: true, summary: '답 필요 1 · 진행 1' });
+
+    const answer = jest.fn(async () => 'answered' as const);
+    await actions.runLiveActivityAction(
+      { cardId: spec.id, action: 'option1', storageId: 'pair-b', sessionId: 'pane-1', requestId: 'req-1', runId: 'run-1' },
+      { isDeviceLocked: () => false, respond: jest.fn(), stillPending: async () => true, answer, stop: jest.fn(), submit: jest.fn() },
+    );
+    expect(answer).toHaveBeenCalledWith('pair-b', { sessionId: 'pane-1', requestId: 'req-1', runId: 'run-1' }, { option: 1 });
+    const task = lastState(native!).tasks.find((each) => each.id === spec.id)!;
+    expect(task.note).toBe(t('phone.push.outcome.answered'));
+    expect(task.actions).toBeUndefined();
+    // The host's word that it is answered does not write over what this phone sent.
+    await activity.noteLiveActivityTask(spec.id, t('phone.push.outcome.resolved'), 'resolved', 'req-1');
+    expect(lastState(native!).tasks.find((each) => each.id === spec.id)!.note).toBe(t('phone.push.outcome.answered'));
+  });
+
   it('leaves a task alone that already moved past the answered request', async () => {
     const { activity, live, native } = load();
     await activity.showLiveActivity(progressPush(live, { step: 3, total: 4 }));
@@ -503,7 +533,7 @@ describe('the Live Activity\'s answer buttons (MC-307)', () => {
   it('ignores anything but an answer', async () => {
     const { actions } = load();
     const respond = jest.fn(async () => undefined);
-    const deps = { isDeviceLocked: () => false, respond, stillPending: async () => true, stop: jest.fn(), submit: jest.fn() };
+    const deps = { isDeviceLocked: () => false, respond, stillPending: async () => true, answer: async () => 'answered' as const, stop: jest.fn(), submit: jest.fn() };
     await actions.runLiveActivityAction({ cardId: 'live:pair-b:pane-1', action: 'stopConfirm', storageId: 'pair-b', sessionId: 'pane-1' }, deps);
     expect(respond).not.toHaveBeenCalled();
     expect(deps.stop).not.toHaveBeenCalled();
@@ -556,7 +586,7 @@ describe('the iPhone runtime', () => {
     const shown = notifee().displayNotification.mock.calls[0]![0];
     expect(shown.ios).toEqual({ categoryId: 'permission-claude' });
     const categories = notifee().setNotificationCategories.mock.calls[0]![0] as Array<{ id: string; actions: Array<Record<string, unknown>> }>;
-    expect(categories.map((category) => category.id)).toEqual(['permission-claude', 'permission-antigravity', 'permission-antigravityOnce']);
+    expect(categories.map((category) => category.id)).toEqual(['permission-claude', 'permission-antigravity', 'permission-antigravityOnce', 'question-text']);
     expect(categories[0]!.actions).toEqual([
       { id: 'allow', title: t('permission.allow'), authenticationRequired: true, destructive: false, foreground: false },
       { id: 'deny', title: t('permission.deny'), authenticationRequired: true, destructive: true, foreground: false },

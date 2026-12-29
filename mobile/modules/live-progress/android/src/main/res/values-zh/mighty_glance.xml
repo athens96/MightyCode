@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="mighty_glance_name">Mighty Code 概览</string>
-    <string name="mighty_glance_description">查看剩余限额和任务，并直接回复等待你的任务。</string>
+    <string name="mighty_glance_description">查看每项任务的步骤和剩余限额，并直接回复等待你的任务。</string>
     <string name="mighty_glance_setup">请在应用中连接电脑</string>
     <string name="mighty_glance_offline">没有已连接的电脑</string>
     <string name="mighty_glance_connected">已连接</string>

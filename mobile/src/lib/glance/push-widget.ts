@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import type { GlanceUsage } from '@/api/types';
 import { setSecretItem, type SecretStore } from '@/lib/host-secrets';
-import { combinedTokens, hostQuotas, parseGlanceUsage, type GlanceHost, type GlanceSummary } from './model';
+import { combinedTokens, hostQuotas, parseGlanceUsage, planSteps, type GlanceHost, type GlanceSummary } from './model';
 import { updateWidget, WIDGET_TASKS, widgetSnapshot, widgetTask, type WidgetSnapshot } from './widget';
 
 /**
@@ -46,6 +46,9 @@ export interface PushRow {
   kind: WidgetRow['kind'];
   id: string;
   waiting: boolean;
+  /** MC-570: where its plan stands, when it has one. */
+  step?: number;
+  total?: number;
 }
 
 const KINDS: Record<string, PushRow['kind']> = { s: 'session', b: 'bot', l: 'loop' };
@@ -56,19 +59,20 @@ function parsePushRows(raw: unknown, tasks: number, waiting: number): PushRow[] 
   const rows: PushRow[] = [];
   for (const entry of raw) {
     if (!Array.isArray(entry)) return;
-    const [kind, id, waits] = entry as unknown[];
+    const [kind, id, waits, step, total] = entry as unknown[];
     if (typeof kind !== 'string' || !Object.hasOwn(KINDS, kind) || typeof id !== 'string' || !id || id.length > 128 ||
       (waits !== 0 && waits !== 1)) return;
-    rows.push({ kind: KINDS[kind]!, id, waiting: waits === 1 });
+    rows.push({ kind: KINDS[kind]!, id, waiting: waits === 1, ...planSteps(step, total) });
   }
   return rows.filter((row) => row.waiting).length <= waiting ? rows : undefined;
 }
 
 function isRow(row: unknown): row is WidgetRow {
   if (!row || typeof row !== 'object') return false;
-  const { key, kind, title, host, waiting } = row as Partial<WidgetRow>;
+  const { key, kind, title, host, waiting, step, total } = row as Partial<WidgetRow>;
   return typeof key === 'string' && (kind === 'session' || kind === 'bot' || kind === 'loop') &&
-    (title === null || typeof title === 'string') && (host === null || typeof host === 'string') && typeof waiting === 'boolean';
+    (title === null || typeof title === 'string') && (host === null || typeof host === 'string') && typeof waiting === 'boolean' &&
+    ((step === undefined && total === undefined) || !!planSteps(step, total));
 }
 
 function count(value: unknown, max: number): number | undefined {
@@ -179,8 +183,10 @@ export function appReadings(summary: GlanceSummary, names?: RowNames): Record<st
     if (!host.state || !host.usage) continue;
     // In the summary's order, which is the order the widget draws.
     const tasks = summary.tasks.filter((task) => task.hostId === host.id);
+    // The rows carry their own steps; the glance's list would only fill the keychain.
+    const { steps: _steps, ...usage } = host.usage;
     found[host.id] = {
-      pairedAt: host.pairedAt, at: host.checkedAt, usage: host.usage,
+      pairedAt: host.pairedAt, at: host.checkedAt, usage,
       tasks: tasks.length, waiting: tasks.filter((task) => task.waiting).length,
       ...(names?.salt && {
         rows: tasks.slice(0, READING_ROWS).map((task) => widgetTask(names.salt, task, names.showNames)), rowsAt: host.checkedAt,
@@ -227,7 +233,7 @@ function pushedRows(
   const place = new Map(known.map((row, index) => [row.key, index]));
   const rows = parsed.rows.map((task): WidgetRow => {
     const row = widgetTask(salt, {
-      kind: task.kind, id: task.id, waiting: task.waiting, title: task.id, at: 0,
+      kind: task.kind, id: task.id, waiting: task.waiting, title: task.id, at: 0, step: task.step, total: task.total,
       hostId: host.id, hostName: host.name, pairedAt: host.pairedAt,
     }, showNames);
     const before = showNames ? known[place.get(row.key) ?? -1] : undefined;

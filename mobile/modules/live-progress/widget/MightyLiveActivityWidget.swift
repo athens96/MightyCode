@@ -4,7 +4,8 @@ import WidgetKit
 
 // The widget extension that draws the phone's Live Activity (MC-286, MC-307). On the lock screen one task is a task card
 // (design B: a ring with n/m, the current step, the task and computer, the elapsed time, a bar of the plan's steps) with
-// its step list; several tasks are a dashboard with a row each (H2), the waiting one with its answer buttons. The
+// its step list; several tasks are the first one's card with a line for each of the others, or one board of them all
+// (MC-569, the app's setting), the waiting one with its answer buttons. The
 // Dynamic Island shows the first task, and its step list when long-pressed (H7). plugins/with-ios-live-activity.js
 // builds it as the MightyLiveActivity target; the state comes from MightyLiveActivityAttributes.swift (one file,
 // compiled into the app module and here). MC-287: an update a computer sent through the relay while the app is closed carries
@@ -327,10 +328,12 @@ private struct AnswerButtons: View {
 /// One task on the lock screen: the card, with the step list while it runs, or the answer buttons while it waits.
 private struct TaskCard: View {
   let look: LiveLook
+  /// Other tasks follow under it: no step list, and less room.
+  var short = false
 
   var body: some View {
-    let rows = look.settled || look.waiting ? [] : (look.task.rows ?? [])
-    VStack(alignment: .leading, spacing: rows.isEmpty ? 10 : 6) {
+    let rows = short || look.settled || look.waiting ? [] : (look.task.rows ?? [])
+    VStack(alignment: .leading, spacing: short ? 7 : rows.isEmpty ? 10 : 6) {
       HStack(alignment: .center, spacing: 12) {
         ProgressRing(look: look, size: rows.isEmpty ? 44 : 40)
         VStack(alignment: .leading, spacing: 2) {
@@ -359,7 +362,7 @@ private struct TaskCard: View {
         StepList(look: look, rows: rows)
       }
       HStack(alignment: .center, spacing: 10) {
-        StepBar(look: look)
+        StepBar(look: look).frame(minWidth: 40)
         if look.answers.isEmpty {
           OpenButton(look: look)
         } else {
@@ -368,101 +371,102 @@ private struct TaskCard: View {
       }
     }
     .padding(.horizontal, 14)
-    .padding(.vertical, rows.isEmpty ? 12 : 10)
+    .padding(.vertical, short ? 8 : rows.isEmpty ? 12 : 10)
   }
 }
 
-/// A small round mark for a dashboard row: ! waiting, ✓ done, ✕ failed, else the phase's glyph.
+/// A small round mark for a task's line: ! waiting, ✓ done, ✕ failed, else the phase's glyph.
 private struct Badge: View {
   let look: LiveLook
+  var size: CGFloat = 22
 
   var body: some View {
     ZStack {
       Circle().fill(look.accent)
       Image(systemName: look.waiting ? "exclamationmark" : look.glyph)
-        .font(.system(size: 10, weight: .bold))
+        .font(.system(size: size * 0.45, weight: .bold))
         .foregroundColor(look.waiting ? Palette.waitInk : .white)
     }
-    .frame(width: 22, height: 22)
+    .frame(width: size, height: size)
   }
 }
 
-/// One row of the dashboard (H2): the task with n/m and a small bar, the question with its buttons, or the result.
-private struct DashboardRow: View {
+/// One line of the tasks under the first one: its mark, name and n/m (MC-569).
+private struct ShortRow: View {
   let look: LiveLook
 
   var body: some View {
-    HStack(alignment: .center, spacing: 8) {
-      Link(destination: look.url ?? URL(string: "mightycode://")!) {
-        HStack(alignment: .center, spacing: 10) {
-          Badge(look: look)
-          VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-              Text(look.task.title.isEmpty ? look.headline : look.task.title)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
-              Spacer(minLength: 4)
-              if look.answers.isEmpty {
-                Text(look.statusWord ?? look.count ?? "")
-                  .font(.system(size: 12, weight: .bold))
-                  .monospacedDigit()
-                  .foregroundColor(look.statusWord == nil ? Palette.runText : look.statusColor)
-                  .lineLimit(1)
-              }
-            }
-            if let line = secondLine {
-              Text(line)
-                .font(.system(size: 12))
-                .foregroundColor(look.waiting || look.task.note != nil ? Palette.wait : Palette.muted)
-                .lineLimit(1)
-            } else {
-              StepBar(look: look, height: 4)
-            }
-          }
-        }
+    Link(destination: look.url ?? URL(string: "mightycode://")!) {
+      HStack(spacing: 8) {
+        Badge(look: look, size: 16)
+        Text(look.task.title.isEmpty ? look.headline : look.task.title)
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundColor(.white.opacity(0.9))
+          .lineLimit(1)
+        Spacer(minLength: 4)
+        Text(look.statusWord ?? look.count ?? "")
+          .font(.system(size: 11.5, weight: .bold))
+          .monospacedDigit()
+          .foregroundColor(look.statusWord == nil ? Palette.runText : look.statusColor)
+          .lineLimit(1)
       }
-      if !look.answers.isEmpty {
-        AnswerButtons(look: look, compact: true)
-      }
+      .frame(height: 17)
     }
-  }
-
-  /// The question or a button's note, the result of an ended run; nil draws the bar.
-  private var secondLine: String? {
-    if let note = look.task.note, !note.isEmpty { return note }
-    if look.waiting { return look.detail ?? look.headline }
-    if look.settled { return look.task.resultLine ?? look.headline }
-    return nil
   }
 }
 
-/// Several tasks on the lock screen (H2): 작업 N개 · 확인 필요 M, a row each, and how many more there are.
-private struct Dashboard: View {
+/// MC-569: a card for the first task (the one that waits, else the one in front) with the others as a line each under it.
+private struct FrontCard: View {
   let state: MightyLiveActivityAttributes.ContentState
   let stale: Bool
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      HStack(spacing: 6) {
-        Text(state.summary)
-          .font(.system(size: 12.5, weight: .bold))
-          .foregroundColor(Palette.muted)
-          .lineLimit(1)
-        Spacer(minLength: 4)
-        if !state.moreLine.isEmpty {
-          Text(state.moreLine)
-            .font(.system(size: 12))
-            .foregroundColor(Palette.muted)
-            .lineLimit(1)
+    VStack(alignment: .leading, spacing: 0) {
+      if let task = state.tasks.first {
+        TaskCard(look: LiveLook(task: task, stale: stale), short: true)
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        ForEach(Array(state.tasks.dropFirst().enumerated()), id: \.offset) { _, task in
+          ShortRow(look: LiveLook(task: task, stale: stale))
+        }
+        if !state.moreLine.isEmpty && state.tasks.count < 3 {
+          Text(state.moreLine).font(.system(size: 11)).foregroundColor(Palette.muted).lineLimit(1)
         }
       }
-      ForEach(Array(state.tasks.enumerated()), id: \.offset) { _, task in
-        DashboardRow(look: LiveLook(task: task, stale: stale))
+      .padding(.horizontal, 14)
+      .padding(.bottom, 8)
+    }
+  }
+}
+
+/// MC-569: every task on one board: 답 필요 N · 진행 M, a line each, and the waiting one's question with its buttons under it.
+private struct Board: View {
+  let state: MightyLiveActivityAttributes.ContentState
+  let stale: Bool
+
+  var body: some View {
+    let looks = state.tasks.map { LiveLook(task: $0, stale: stale) }
+    let asking = looks.first.flatMap { $0.answers.isEmpty ? nil : $0 }
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(spacing: 6) {
+        Text(state.summary).font(.system(size: 12.5, weight: .bold)).foregroundColor(.white).lineLimit(1)
+        Spacer(minLength: 4)
+        if !state.moreLine.isEmpty {
+          Text(state.moreLine).font(.system(size: 11.5)).foregroundColor(Palette.muted).lineLimit(1)
+        }
+      }
+      ForEach(Array(looks.enumerated()), id: \.offset) { index, look in
+        ShortRow(look: look)
+        if index == 0, look.waiting || look.task.note != nil, let detail = look.detail {
+          Text(detail).font(.system(size: 12)).foregroundColor(Palette.wait).lineLimit(1).padding(.leading, 24)
+        }
+      }
+      if let asking {
+        AnswerButtons(look: asking).padding(.top, 2)
       }
     }
     .padding(.horizontal, 14)
-    .padding(.vertical, 10)
+    .padding(.vertical, 9)
   }
 }
 
@@ -474,7 +478,11 @@ private struct LockScreen: View {
     if state.tasks.count <= 1 && state.more == 0, let task = state.tasks.first {
       TaskCard(look: LiveLook(task: task, stale: stale))
     } else {
-      Dashboard(state: state, stale: stale)
+      if state.board == true {
+        Board(state: state, stale: stale)
+      } else {
+        FrontCard(state: state, stale: stale)
+      }
     }
   }
 }

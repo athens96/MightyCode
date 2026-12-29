@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="mighty_glance_name">Mighty Code at a glance</string>
-    <string name="mighty_glance_description">See what is left of your limits and your tasks, and reply to the ones waiting for you.</string>
+    <string name="mighty_glance_description">See every task with its steps and what is left of your limits, and reply to the ones waiting for you.</string>
     <string name="mighty_glance_setup">Connect a computer in Mighty Code</string>
     <string name="mighty_glance_offline">No computer is connected</string>
     <string name="mighty_glance_connected">connected</string>

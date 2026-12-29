@@ -490,7 +490,7 @@ describe('liveProgressSettings & LiveProgressSync coordinator', () => {
     await settings.ready;
     expect(settings.get().enabled).toBe(true);
     await settings.setEnabled(false);
-    expect(JSON.parse(store.items.get(LIVE_PROGRESS_SETTINGS_KEY)!)).toEqual({ enabled: false });
+    expect(JSON.parse(store.items.get(LIVE_PROGRESS_SETTINGS_KEY)!)).toEqual({ enabled: false, layout: 'cards' });
 
     const brokenStore: SecretStore = {
       ...store,
@@ -501,7 +501,7 @@ describe('liveProgressSettings & LiveProgressSync coordinator', () => {
     const safe = createLiveProgressSettings(brokenStore);
     await safe.ready;
     await safe.setEnabled(true);
-    expect(JSON.parse(store.items.get(LIVE_PROGRESS_SETTINGS_KEY)!)).toEqual({ enabled: false });
+    expect(JSON.parse(store.items.get(LIVE_PROGRESS_SETTINGS_KEY)!)).toEqual({ enabled: false, layout: 'cards' });
   });
 
   it('reconciles running/waiting sessions, deduplicates unchanged updates, respects viewing & mute, and caps cards', async () => {
@@ -642,6 +642,69 @@ describe('runtime end-to-end live progress flow', () => {
     return { runtime, settings, notifeeMock, nativeMock };
   }
 
+  const question = (requestId: string, nonce: number, extra: Record<string, unknown> = {}) =>
+    sealMessage(
+      {
+        v: 1, id: `request:run-1:${requestId}`, kind: 'question', hostId: 'host-1', hostName: 'Mac Studio', workspace: 'mightycode',
+        title: 'Claude 1', summary: '어느 색으로 할까요?', sessionId: 'pane-1',
+        ask: { requestId, runId: 'run-1', options: ['파랑', '빨강'], count: 2 }, at: '2026-12-02T03:01:00Z', ...extra,
+      },
+      nonce,
+    );
+  const resolved = (requestId: string, nonce: number) =>
+    sealMessage(
+      {
+        v: 1, id: `resolved:request:run-1:${requestId}`, kind: 'resolved', hostId: 'host-1', hostName: '', workspace: '', title: '', summary: '',
+        sessionId: 'pane-1', at: '2026-12-02T03:02:00Z',
+      },
+      nonce,
+    );
+  const push = (envelope: string) => ({ data: { v: '1', h: seal.handle, p: envelope } });
+
+  it('asks a question on the task\'s card, and says so on it once it is answered elsewhere (MC-569)', async () => {
+    const { runtime, notifeeMock, nativeMock } = loadRuntime(true);
+    const asking: Array<Record<string, string>> = [];
+    const showOutcome = jest.fn(() => true);
+    Object.assign(nativeMock!.mod, { askingCards: () => asking, showOutcome });
+    await runtime.showPush(push(question('q1', 0x61)));
+    const card = nativeMock!.shown[0]!;
+    expect(card.layout).toBe('cards');
+    expect(card.question).toBe('어느 색으로 할까요?');
+    expect(card.actions.map((a) => a.title)).toEqual(['파랑', '빨강', '직접 쓰기', '열기']);
+    expect(card.target).toMatchObject({ requestId: 'q1', runId: 'run-1' });
+    expect(notifeeMock.displayNotification).not.toHaveBeenCalled();
+
+    // Another request of the same pane stays answerable too: a notification of its own, with the same buttons.
+    asking.push({ id: card.id, tag: card.tag, storageId: 'pair-a', sessionId: 'pane-1', requestId: 'q1', runId: 'run-1' });
+    await runtime.showPush(push(question('q2', 0x62)));
+    expect(nativeMock!.shown).toHaveLength(1);
+    expect(notifeeMock.displayNotification).toHaveBeenCalledTimes(1);
+    const actions = notifeeMock.displayNotification.mock.calls[0][0].android.actions as Array<{ title: string; input?: boolean }>;
+    expect(actions.map((a) => [a.title, a.input === true])).toEqual([['파랑', false], ['빨강', false], ['직접 쓰기', true]]);
+
+    await runtime.showPush(push(resolved('q1', 0x63)));
+    expect(showOutcome).toHaveBeenCalledWith(card.id, card.tag, '답했어요 · 이어서 진행해요', false, 'q1');
+  });
+
+  it('never asks a question that was answered before its push came', async () => {
+    const { runtime, notifeeMock, nativeMock } = loadRuntime(true);
+    await runtime.showPush(push(resolved('q1', 0x64)));
+    await runtime.showPush(push(question('q1', 0x65)));
+    expect(nativeMock!.shown).toHaveLength(0);
+    expect(notifeeMock.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('draws the shown cards the chosen way, and the next ones too (MC-569)', async () => {
+    const { runtime, settings, nativeMock } = loadRuntime(true);
+    const setCardLayout = jest.fn(() => true);
+    Object.assign(nativeMock!.mod, { setCardLayout });
+    await runtime.chooseLiveCardLayout('board');
+    expect(setCardLayout).toHaveBeenCalledWith('board');
+    expect(settings.liveProgressSettings.get()).toEqual({ enabled: true, layout: 'board' });
+    await runtime.showPush(push(question('q1', 0x66)));
+    expect(nativeMock!.shown[0]!.layout).toBe('board');
+  });
+
   it('renders native Uber progress -> pauses amber on permission -> morphs to 100% green on completion', async () => {
     const { runtime, notifeeMock, nativeMock } = loadRuntime(true);
 
@@ -668,7 +731,7 @@ describe('runtime end-to-end live progress flow', () => {
     expect(nativeMock!.shown[0]!.requestPromotedOngoing).toBe(true);
     expect(notifeeMock.displayNotification).not.toHaveBeenCalled();
 
-    // 2. Permission request arrives -> pauses live card in amber AND shows interactive attention notification
+    // 2. Permission request arrives -> the task's own card asks it, with no second notification (MC-569)
     const permEnv = sealMessage(
       {
         v: 1,
@@ -691,8 +754,9 @@ describe('runtime end-to-end live progress flow', () => {
     expect(nativeMock!.shown[1]!.phase).toBe('waiting');
     expect(nativeMock!.shown[1]!.accentColor).toBe('#FFA81F');
     expect(nativeMock!.shown[1]!.percent).toBe(45);
-    expect(notifeeMock.displayNotification).toHaveBeenCalledTimes(1);
-    expect(notifeeMock.displayNotification.mock.calls[0][0].android.channelId).toBe('attention');
+    expect(nativeMock!.shown[1]!.channelId).toBe('attention');
+    expect(nativeMock!.shown[1]!.onlyAlertOnce).toBe(false);
+    expect(notifeeMock.displayNotification).not.toHaveBeenCalled();
 
     // 3. Task completes -> morphs the exact same live slot to 100% emerald green settled card!
     const doneEnv = sealMessage(

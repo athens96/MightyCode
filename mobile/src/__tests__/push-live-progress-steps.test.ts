@@ -496,11 +496,12 @@ describe('the Android module', () => {
   it('posts one digest Live Update while two cards or more run or wait, and promotes a card only when it is alone (MC-312)', () => {
     const notifier = read('LiveCardNotifier.kt');
     expect(notifier).toContain('if (candidates.size != 1) return null');
-    expect(notifier).toContain('val digest = if (live.size >= 2) digestFor(live, shown?.getString(EXTRA_DIGEST_LEAD)) else null');
+    expect(notifier).toContain('digestFor(live, shown?.getString(EXTRA_DIGEST_LEAD))');
     // The digest is never in a card's group, and cancelAll and the card scan know its tag.
     expect(notifier).toContain('groupId = DIGEST_GROUP');
     expect(notifier).toContain('active.tag == DIGEST_TAG');
-    expect(notifier.match(/postDigest\(context, cards\)/g)?.length).toBe(3);
+    // Every change of the cards goes through `arrange`, which posts it.
+    expect(notifier.match(/postDigest\(context, cards, boarded\)/g)?.length).toBe(1);
     // Its chip counts the tasks, or the ones waiting on the user.
     expect(notifier).toContain('texts.digestChipAttention');
     expect(notifier).toContain('texts.digestChip.ifBlank');

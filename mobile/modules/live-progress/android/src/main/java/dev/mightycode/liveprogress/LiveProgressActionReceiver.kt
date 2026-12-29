@@ -1,6 +1,8 @@
 package dev.mightycode.liveprogress
 
+import android.app.AlarmManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -20,6 +22,8 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
     const val EXTRA_CARD = "cardId"
     const val EXTRA_TAG = "tag"
     const val EXTRA_ACTION = "action"
+    /** What was typed after 직접 쓰기 (the `RemoteInput`'s key, and the JS task's). */
+    const val EXTRA_TEXT = "text"
     /** How long the 멈출까요? card waits for the second tap. */
     private const val CONFIRM_MS = 15_000L
     /** Longer than the task's own limit (`LiveProgressActionService`), so a slow answer still lands first. */
@@ -38,9 +42,15 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
         putExtra("runId", target.runId)
         putExtra("buttons", target.buttons)
       }
-      val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-      return PendingIntent.getBroadcast(context, LiveCardNotifier.stableNotificationId("act:${card.id}:$action"), intent, flags)
+      // The system writes the typed text into the intent, so that one is mutable (it is explicit and stays in this app).
+      val mutability = when {
+        action == LiveCard.ANSWER_TEXT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> PendingIntent.FLAG_IMMUTABLE
+        else -> 0
+      }
+      return PendingIntent.getBroadcast(
+        context, LiveCardNotifier.stableNotificationId("act:${card.id}:$action"), intent, PendingIntent.FLAG_UPDATE_CURRENT or mutability,
+      )
     }
 
     /** Sent when the user swipes the card away (MC-306): its group's summary may have to go. */
@@ -56,7 +66,25 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
       return PendingIntent.getBroadcast(context, LiveCardNotifier.stableNotificationId("dismiss:${card.id}"), intent, flags)
     }
 
+    /**
+     * MC-569: has the board drop the tasks whose own time runs out (a card each would time out by itself). Inexact, so it needs
+     * no permission; null takes the wake-up away.
+     */
+    internal fun schedulePrune(context: Context, at: Long?) {
+      val alarms = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+      val intent = Intent(context, LiveProgressActionReceiver::class.java).apply {
+        setPackage(context.packageName)
+        putExtra(EXTRA_CARD, PRUNE)
+        putExtra(EXTRA_ACTION, PRUNE)
+      }
+      val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+      val pending = PendingIntent.getBroadcast(context, LiveCardNotifier.stableNotificationId(PRUNE), intent, flags)
+      if (at == null) alarms.cancel(pending) else alarms.set(AlarmManager.RTC, at, pending)
+    }
+
     private const val DISMISSED = "dismissed"
+    private const val PRUNE = "prune"
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -81,8 +109,16 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
         }
         startTask(app, intent, card)
       }
+      PRUNE -> LiveCardNotifier.prune(app)
       DISMISSED -> LiveCardNotifier.dismissed(app, id, tag)
-      "allow", "deny", "once", "always", "retry" -> {
+      LiveCard.ANSWER_TEXT -> {
+        val (card, override) = LiveCardNotifier.shown(app, id, tag) ?: return
+        val typed = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        // Posted again either way: the shade shows the field as sending until the card changes.
+        if (typed.isEmpty()) LiveCardNotifier.post(app, card, override)
+        else startTask(app, Intent(intent).putExtra(EXTRA_TEXT, typed), card)
+      }
+      "allow", "deny", "once", "always", "retry", "option0", "option1", "option2" -> {
         val (card, _) = LiveCardNotifier.shown(app, id, tag) ?: return
         startTask(app, intent, card)
       }

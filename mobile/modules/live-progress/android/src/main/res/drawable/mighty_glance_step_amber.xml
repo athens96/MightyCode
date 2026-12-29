@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-570: how far a task's plan has come. The image level (0..10000) sets how much of the bar it fills. -->
+<clip xmlns:android="http://schemas.android.com/apk/res/android" android:clipOrientation="horizontal" android:gravity="left">
+    <shape>
+        <corners android:radius="2dp" />
+        <solid android:color="@color/mighty_glance_wait" />
+    </shape>
+</clip>

@@ -32,6 +32,23 @@ export function safeLabel(value: string): boolean {
     redactNotificationText(value) === value;
 }
 
+/** MC-570: a plan's place, both whole and in order; anything else is no plan. */
+export function planSteps(step: unknown, total: unknown): { step: number; total: number } | undefined {
+  return typeof step === 'number' && typeof total === 'number' && Number.isSafeInteger(step) && Number.isSafeInteger(total) &&
+    step >= 1 && step <= total && total <= 9_999 ? { step, total } : undefined;
+}
+
+/** The glance's `steps`; an entry the phone cannot read costs that task its bar and nothing else. */
+function parseSteps(raw: unknown): NonNullable<GlanceUsage['steps']> {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 256).flatMap((entry): [string, number, number][] => {
+    if (!Array.isArray(entry)) return [];
+    const [id, step, total] = entry as unknown[];
+    const plan = planSteps(step, total);
+    return plan && typeof id === 'string' && id && id.length <= 128 ? [[id, plan.step, plan.total]] : [];
+  });
+}
+
 /** Only the fields explicitly listed here reach the UI. A malformed count is unknown, never a made-up zero. */
 export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -47,6 +64,8 @@ export function parseGlanceUsage(raw: unknown, now = Date.now()): GlanceUsage | 
   if (weekCostUsd !== undefined && (!Array.isArray(weekCostUsd) || weekCostUsd.length !== 7 || !weekCostUsd.every(usd))) return;
   const clean: GlanceUsage = { version, day, timeZone, measuredAt, todayUntil, models: [], quotaState, quotas: [] };
   if (weekCostUsd) clean.weekCostUsd = [...weekCostUsd];
+  const steps = parseSteps((raw as Partial<GlanceUsage>).steps);
+  if (steps.length) clean.steps = steps;
   const seen = new Set<string>();
   for (const row of models) {
     if (!row || !PROVIDERS.has(row.provider) || !Number.isSafeInteger(row.tokens) || row.tokens < 0 ||
@@ -111,6 +130,9 @@ export interface GlanceTask {
   /** MC-458: what the task does (its request title or loop title), shown only after opting in and through `label()`. */
   doing?: string;
   waiting: boolean;
+  /** MC-570: the plan's step in progress and how many there are, when the task's pane has a plan. */
+  step?: number;
+  total?: number;
   at: number;
 }
 
@@ -148,6 +170,7 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
     .filter((s) => workspaces.has(s.workspaceId) && canShow(s))
     .map((s) => [s.id, s]));
   const rows = new Map<string, GlanceTask>();
+  const plans = new Map((host.usage?.steps ?? []).map(([id, step, total]) => [id, { step, total }]));
   for (const session of panes.values()) {
     const waiting = attentionOf(session) > 0;
     if (!waiting && session.status !== 'running') continue;
@@ -182,7 +205,8 @@ export function hostTasks(host: GlanceHost): GlanceTask[] {
       at: pane?.at || time(loop.activeAt) || time(loop.startedAt),
     });
   }
-  return [...rows.values()];
+  // The rows are keyed by their pane, which is what a plan belongs to.
+  return [...rows].map(([pane, row]) => ({ ...row, ...plans.get(pane) }));
 }
 
 /** A widget can outlive its pairing. Bind the link to its installation and pairing, and recheck the target in-app. */

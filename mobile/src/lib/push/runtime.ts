@@ -21,10 +21,11 @@ import type { MobileState } from '@/api/types';
 import { toBase64 } from '@/api/relay/crypto';
 import { hasCapability, parseCapabilities } from '@/lib/capabilities';
 import { setSecretItem } from '@/lib/host-secrets';
-import { answerFromNotification } from '@/lib/push/actions';
+import { answerFromNotification, answerQuestion, askChoice } from '@/lib/push/actions';
+import { t } from '@/lib/i18n';
 import { isDeviceLocked } from '@/lib/push/device-lock';
 import { loadedHosts, withHostClient } from '@/lib/push/host-lease';
-import { ensureIosCategories, iosCategoryFor } from '@/lib/push/ios-categories';
+import { ensureIosCategories, IOS_QUESTION_CATEGORY, iosCategoryFor } from '@/lib/push/ios-categories';
 import {
   endAllLiveActivities,
   endLiveActivity,
@@ -32,6 +33,7 @@ import {
   listenForLiveActivityToken,
   liveActivityRemoteTexts,
   noteLiveActivityTask,
+  redrawLiveActivity,
   setLiveActivityRemote,
   showLiveActivity,
   type LiveActivityRemoteKey,
@@ -39,6 +41,7 @@ import {
 import {
   buildLiveProgressSpec,
   buildSettledProgressSpec,
+  isPane,
   LIVE_NOTIFICATION_TAG,
   liveSlotId,
   toNativeLiveProgressPayload,
@@ -50,16 +53,19 @@ import {
   cancelNativeLiveProgress,
   ensureLiveProgressChannel,
   isLiveProgressNativeSupported,
+  nativeAskingCards,
+  setNativeCardLayout,
   showNativeLiveOutcome,
   showNativeLiveProgress,
 } from '@/lib/push/live-progress-native';
-import { liveProgressSettings } from '@/lib/push/live-progress-settings';
+import { liveProgressSettings, type LiveCardLayout } from '@/lib/push/live-progress-settings';
 import {
   parseAnyPushMessage,
   PUSH_LIVE_ACTIVITY_KIND,
   PUSH_PROGRESS_KIND,
   PUSH_RESOLVED_KIND,
   REQUEST_PREFIX,
+  requestOf,
   type PushMessage,
   type RegisterKind,
 } from '@/lib/push/message';
@@ -70,12 +76,15 @@ import {
   CHANNEL_WORK,
   channelDescription,
   channelName,
+  isAskAction,
   notificationData,
   notificationFor,
   notificationPath,
   notificationVisualMeta,
   outcomeUpdate,
   type PushAction,
+  type PushNotificationData,
+  type PushOutcome,
   type PushNotificationSpec,
 } from '@/lib/push/notification';
 import { findHostByHandle, globalPushFetch, readPushHandle, syncHostPush } from '@/lib/push/registry';
@@ -178,7 +187,12 @@ export function plainBody(text: string): string {
 function toNotification(spec: PushNotificationSpec, message?: Pick<PushMessage, 'kind' | 'sessionId' | 'at'>): Notification {
   const storageId = spec.data['storageId'];
   // iOS shows a permission alert's buttons from its category (lib/push/ios-categories.ts).
-  const categoryId = Platform.OS === 'ios' && spec.actions.length > 0 ? iosCategoryFor(spec.data['buttons']) : undefined;
+  const categoryId =
+    Platform.OS !== 'ios' || spec.actions.length === 0
+      ? undefined
+      : spec.data['kind'] === 'question'
+        ? spec.actions.some((action) => action.id === 'answerText') ? IOS_QUESTION_CATEGORY : undefined
+        : iosCategoryFor(spec.data['buttons']);
   const visual =
     message && storageId
       ? notificationVisualMeta(message.kind, storageId, message.sessionId, message.at)
@@ -206,7 +220,11 @@ function toNotification(spec: PushNotificationSpec, message?: Pick<PushMessage, 
         : {}),
       autoCancel: true,
       pressAction: { id: 'default', launchActivity: 'default' },
-      actions: spec.actions.map((action) => ({ title: action.title, pressAction: { id: action.id } })),
+      actions: spec.actions.map((action) => ({
+        title: action.title,
+        pressAction: { id: action.id },
+        ...(action.id === 'answerText' ? { input: true } : {}),
+      })),
     },
   };
 }
@@ -272,8 +290,7 @@ export async function displayLiveProgress(spec: LiveProgressSpec): Promise<void>
   if (Platform.OS !== 'android') return;
   await ensureChannels();
   if (Platform.OS === 'android' && isLiveProgressNativeSupported()) {
-    const shown = showNativeLiveProgress(toNativeLiveProgressPayload(spec));
-    if (shown) return;
+    if (showNativeLiveProgress(toNativeLiveProgressPayload(spec, liveProgressSettings.get().layout))) return;
   }
   await notifee.displayNotification(liveProgressToNotification(spec));
 }
@@ -300,6 +317,17 @@ export function clearAllLiveProgress(): void {
   if (Platform.OS === 'ios') void endAllLiveActivities();
   if (Platform.OS === 'android' && isLiveProgressNativeSupported()) {
     cancelAllNativeLiveProgress();
+  }
+}
+
+/** MC-569: keeps how several tasks are drawn, and draws the ones shown now that way. */
+export async function chooseLiveCardLayout(layout: LiveCardLayout): Promise<void> {
+  await liveProgressSettings.setLayout(layout);
+  if (Platform.OS === 'android' && isLiveProgressNativeSupported()) setNativeCardLayout(layout);
+  if (iosLiveActivities()) {
+    await redrawLiveActivity();
+    // The widget writes the boards that come while the app is closed the same way.
+    await shareLiveActivityKeys(await loadedHosts()).catch(() => undefined);
   }
 }
 
@@ -380,6 +408,20 @@ async function clearRequestNotification(id: string): Promise<void> {
   await cancelNotifeeSafe(id);
 }
 
+/**
+ * MC-569: a card still asking about an answered request says so and drops its buttons; the run's next update draws it running
+ * again. A card this phone answered already says what it sent.
+ */
+async function settleAskingCard(storageId: string, sessionId: string, requestId: string): Promise<void> {
+  const slot = liveSlotId(storageId, sessionId);
+  const note = t('phone.push.outcome.resolved');
+  if (Platform.OS === 'ios') {
+    await noteLiveActivityTask(slot, note, 'resolved', requestId);
+  } else if (nativeAskingCards().some((card) => card.id === slot && card.requestId === requestId)) {
+    showNativeLiveOutcome(slot, LIVE_NOTIFICATION_TAG, note, false, requestId);
+  }
+}
+
 /** How long the check of one pane's requests may take, the tunnel included. */
 const CHECK_TIMEOUT_MS = 10_000;
 
@@ -392,17 +434,26 @@ const CHECK_TIMEOUT_MS = 10_000;
 export async function clearAnsweredNotifications(storageId: string, state: Pick<MobileState, 'sessions'>): Promise<void> {
   const listed = (notifee as unknown as { getDisplayedNotifications?: typeof notifee.getDisplayedNotifications })
     .getDisplayedNotifications;
-  if (typeof listed !== 'function') return;
-  const shown = new Map<string, string[]>();
-  for (const { id: displayedId, notification } of await listed.call(notifee)) {
+  /** By pane: what ends each one's id (`:request:<runId>:<requestId>`), and how it is taken down. */
+  const shown = new Map<string, Array<{ id: string; clear: () => Promise<void> }>>();
+  const add = (sessionId: string, id: string, clear: () => Promise<void>): void => {
+    shown.set(sessionId, [...(shown.get(sessionId) ?? []), { id, clear }]);
+  };
+  for (const card of nativeAskingCards()) {
+    if (card.storageId !== storageId) continue;
+    add(card.sessionId, `:${REQUEST_PREFIX}${card.runId}:${card.requestId}`, () =>
+      settleAskingCard(storageId, card.sessionId, card.requestId),
+    );
+  }
+  for (const { id: displayedId, notification } of typeof listed === 'function' ? await listed.call(notifee) : []) {
     const id = notification.id ?? displayedId;
     const data = notificationData(notification.data);
     if (id === undefined || data === null || data.storageId !== storageId || !id.includes(`:${REQUEST_PREFIX}`)) continue;
-    shown.set(data.sessionId, [...(shown.get(data.sessionId) ?? []), id]);
+    add(data.sessionId, id, () => clearRequestNotification(id));
   }
-  for (const [sessionId, ids] of shown) {
+  for (const [sessionId, asking] of shown) {
     const session = state.sessions.find((entry) => entry.id === sessionId);
-    if (session !== undefined && session.pendingPermissions + session.pendingQuestions >= ids.length) continue;
+    if (session !== undefined && session.pendingPermissions + session.pendingQuestions >= asking.length) continue;
     let waiting: string[];
     try {
       waiting = await withHostClient(
@@ -418,7 +469,7 @@ export async function clearAnsweredNotifications(storageId: string, state: Pick<
       if (!(error instanceof ApiError) || error.status !== 404) continue;
       waiting = [];
     }
-    for (const id of ids) if (!waiting.some((request) => id.endsWith(request))) await clearRequestNotification(id);
+    for (const { id, clear } of asking) if (!waiting.some((request) => id.endsWith(request))) await clear();
   }
 }
 
@@ -471,6 +522,8 @@ export async function showPush(
     // MC-566: taken down whatever is muted or switched off meanwhile.
     if (message.kind === PUSH_RESOLVED_KIND) {
       await clearRequestNotification(`${handle}:${message.requestPushId}`);
+      const request = requestOf({ id: message.requestPushId });
+      if (request) await settleAskingCard(storageId, message.sessionId, request.requestId);
       return;
     }
     const notificationId = `${handle}:${message.id}`;
@@ -521,7 +574,7 @@ export async function showPush(
       activeLiveSessions.delete(sessionKey);
       if (Platform.OS === 'android' && isLiveProgressNativeSupported() && liveEnabled) {
         const settled = buildSettledProgressSpec(message, storageId, previousLive);
-        if (showNativeLiveProgress(toNativeLiveProgressPayload(settled))) {
+        if (showNativeLiveProgress(toNativeLiveProgressPayload(settled, liveProgressSettings.get().layout))) {
           // The host's time of the result, as the run start the live sync compares it with is the host's too.
           const settledAt = Date.parse(message.at);
           boundedSet(settledLiveCards, liveSlotId(storageId, message.sessionId), Number.isFinite(settledAt) ? settledAt : Date.now());
@@ -538,6 +591,15 @@ export async function showPush(
       } else if (Platform.OS === 'android' || previousLive !== undefined) {
         await cancelLiveProgress(liveSlotId(storageId, message.sessionId), LIVE_NOTIFICATION_TAG);
       }
+    } else if (liveEnabled && (await askOnCard(message, storageId, previousLive))) {
+      // MC-569: the task's own card asks, with a sound, so there is no second notification.
+      settledLiveCards.delete(liveSlotId(storageId, message.sessionId));
+      const request = requestOf(message);
+      // Answered while it was being drawn.
+      if (request && resolvedNotifications.has(notificationId)) {
+        await settleAskingCard(storageId, message.sessionId, request.requestId);
+      }
+      return;
     } else if (
       (message.kind === 'permission' || message.kind === 'question' || message.kind === 'plan') &&
       previousLive !== undefined &&
@@ -563,6 +625,21 @@ export async function showPush(
   } catch {
     // A push that cannot be shown is dropped.
   }
+}
+
+/**
+ * MC-569: Android's card of the task turns into the question. False when it cannot: no card module, a push about no pane, or a
+ * card that already asks about another request of the same pane (both must stay answerable).
+ */
+async function askOnCard(message: PushMessage, storageId: string, previous: LiveSessionMemory | undefined): Promise<boolean> {
+  if (Platform.OS !== 'android' || !isLiveProgressNativeSupported() || !isPane(message.sessionId)) return false;
+  if (message.kind !== 'permission' && message.kind !== 'question' && message.kind !== 'plan') return false;
+  const request = message.permission ?? message.ask ?? requestOf(message);
+  if (!request) return false;
+  const slot = liveSlotId(storageId, message.sessionId);
+  if (nativeAskingCards().some((card) => card.id === slot && card.requestId !== request.requestId)) return false;
+  const spec = buildSettledProgressSpec(message, storageId, previous);
+  return showNativeLiveProgress(toNativeLiveProgressPayload(spec, liveProgressSettings.get().layout));
 }
 
 let opener: ((path: string) => void) | null = null;
@@ -631,7 +708,8 @@ export async function handleNotificationEvent({ type, detail }: Event, open?: (p
     return;
   }
   if (type !== EventType.ACTION_PRESS) return;
-  const outcome = await answerFromNotification(
+  const action = detail.pressAction?.id as PushAction;
+  const outcome = isAskAction(action) ? await answerAsk(data, action, detail.input) : await answerFromNotification(
     {
       // iOS runs these buttons only once the phone is unlocked (`authenticationRequired`), and in the background, where
       // the app-state check (device-lock.ts) would always read "locked".
@@ -656,7 +734,7 @@ export async function handleNotificationEvent({ type, detail }: Event, open?: (p
         ),
     },
     data,
-    detail.pressAction?.id as PushAction,
+    action,
   );
   const update = outcomeUpdate(outcome);
   // MC-285: the live card asking about the same request shows the answer too, without its buttons.
@@ -692,6 +770,24 @@ export async function handleNotificationEvent({ type, detail }: Event, open?: (p
     });
   } catch {
     // The answer stands; only its note on the notification is missing.
+  }
+}
+
+/** MC-569: a question's button on the notification, for a phone without the live cards. */
+async function answerAsk(data: PushNotificationData, action: PushAction, input: string | undefined): Promise<PushOutcome> {
+  const { storageId, sessionId, requestId, runId } = data;
+  const choice = isAskAction(action) ? askChoice(action, input) : null;
+  if (requestId === undefined || choice === null) return 'failed';
+  if (Platform.OS !== 'ios' && isDeviceLocked()) return 'locked';
+  try {
+    const request = { sessionId, requestId, ...(runId !== undefined && { runId }) };
+    return await withHostClient(
+      storageId,
+      (client, signal) => answerQuestion(client, request, choice, signal),
+      RESPOND_TIMEOUT_MS,
+    );
+  } catch {
+    return 'failed';
   }
 }
 
@@ -800,7 +896,7 @@ export async function shareLiveActivityKeys(state: Awaited<ReturnType<typeof loa
     if (!token || !clientId || record === null) continue;
     keys.push({ storageId: host.id, handle: record.handle, key: toBase64(pushKey(token, clientId)) });
   }
-  return setLiveActivityRemote(keys, liveActivityRemoteTexts((buttons) => actionsFor(buttons as never)));
+  return setLiveActivityRemote(keys, liveActivityRemoteTexts((buttons) => actionsFor(buttons as never)), liveProgressSettings.get().layout);
 }
 
 /**

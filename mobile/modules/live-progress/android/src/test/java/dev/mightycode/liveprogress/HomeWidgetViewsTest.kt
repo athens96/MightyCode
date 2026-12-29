@@ -8,10 +8,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.Context
 import android.text.format.DateFormat
+import android.util.SizeF
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.RemoteViews
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,6 +27,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowAppWidgetManager
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
 import java.util.Calendar
 import java.util.Date
 import kotlin.math.roundToInt
@@ -34,7 +41,8 @@ class HomeWidgetViewsTest {
   private val app: Application get() = RuntimeEnvironment.getApplication()
   private val snapshot = requireNotNull(HomeSnapshot.decode(widgetFixture()))
   private val now = snapshot.updatedAt
-  private val styles = HomeWidgetViews.STYLES
+  /** The three layouts of MC-475. The progress list (MC-570) and the 2-cell widget have their own tests below. */
+  private val styles = HomeWidgetViews.STYLES - HomeWidgetViews.PROGRESS
 
   private fun data(edit: JSONObject.() -> Unit) = requireNotNull(HomeSnapshot.decode(JSONObject(widgetFixture()).apply(edit).toString()))
 
@@ -460,38 +468,191 @@ class HomeWidgetViewsTest {
   @Test fun launcherReapplicationDropsStaleAndRevokedInformation() {
     val view = render(HomeWidgetViews.LIMITS, 316)
     assertTrue(view.rows().childCount > 0)
-    HomeWidgetViews(app, busy, now + 3_600_000).render(316, 1f, 320).reapply(app, view)
+    HomeWidgetViews(app, busy, now + 3_600_000, HomeWidgetViews.LIMITS).render(316, 1f, 320).reapply(app, view)
     assertEquals(0, view.rows().childCount)
     // MC-432: an hour later the limits stay; only the task list gives way.
     assertEquals(2, view.findViewById<ViewGroup>(R.id.glance_limits).childCount)
-    HomeWidgetViews(app, idle, now).render(316, 1f, 320).reapply(app, view)
+    HomeWidgetViews(app, idle, now, HomeWidgetViews.LIMITS).render(316, 1f, 320).reapply(app, view)
     assertEquals(0, view.findViewById<ViewGroup>(R.id.glance_limits).childCount)
-    HomeWidgetViews(app, null, now).render(316, 1f, 320).reapply(app, view)
+    HomeWidgetViews(app, null, now, HomeWidgetViews.LIMITS).render(316, 1f, 320).reapply(app, view)
     assertEquals(View.GONE, view.findViewById<View>(R.id.glance_body).visibility)
     assertEquals(View.GONE, view.findViewById<View>(R.id.glance_connected).visibility)
     assertEquals(0, view.rows().childCount)
     assertEquals(View.VISIBLE, view.findViewById<View>(R.id.glance_empty).visibility)
   }
 
-  @Test fun theLayoutIsLimitsUntilTheUserPicksAnother() {
+  // ---- MC-570: the progress list ----
+
+  private val listed = busy.copy(active = 3, tasks = busy.tasks.take(3))
+  private fun View.row(index: Int) = rows().getChildAt(index)
+
+  @Test @Config(qualifiers = "ko-rKR-mdpi")
+  fun everyTaskShowsHowFarItsPlanHasCome() {
+    val view = render(HomeWidgetViews.PROGRESS, 316, data = listed)
+    assertEquals(3, view.rows().childCount)
+    val waiting = view.row(0)
+    assertEquals("대화 · 답을 기다려요", waiting.text(R.id.glance_sub))
+    assertTrue(waiting.shown(R.id.glance_answer))
+    assertFalse(waiting.shown(R.id.glance_count))
+    // Step 3 of 7: two steps full and half of the third.
+    val bar = waiting.findViewById<ImageView>(R.id.glance_bar)
+    assertEquals(3571, bar.drawable.level)
+    assertTrue(waiting.shown(R.id.glance_bar_gaps))
+    // A task without a plan has no bar and says it runs.
+    assertFalse(view.row(1).shown(R.id.glance_bar_box))
+    assertEquals("실행 중", view.row(1).text(R.id.glance_count))
+    assertEquals("Mac", view.row(1).text(R.id.glance_sub))
+    assertEquals("4/6", view.row(2).text(R.id.glance_count))
+    assertTrue(view.row(2).findViewById<View>(R.id.glance_task).contentDescription.endsWith("4/6"))
+    assertEquals("5시간 60% 남음 · 주간 21% 남음", view.text(R.id.glance_limits_note))
+    assertFalse(view.shown(R.id.glance_more))
+    // Every step count up to ten is cut into its steps; a longer plan is one bar.
+    for (total in 1..12) {
+      val one = listed.copy(tasks = listOf(listed.tasks[2].copy(steps = HomeSnapshot.Steps(1, total))))
+      assertEquals("$total", total in 2..10, render(HomeWidgetViews.PROGRESS, 316, data = one).row(0).shown(R.id.glance_bar_gaps))
+    }
+  }
+
+  @Test @Config(qualifiers = "ko-rKR-mdpi")
+  fun aShortProgressListKeepsItsTasksAndGivesUpTheRest() {
+    val short = render(HomeWidgetViews.PROGRESS, 128, data = listed)
+    assertEquals(2, short.rows().childCount)
+    assertFalse(short.shown(R.id.glance_limit_area))
+    assertFalse(short.row(0).shown(R.id.glance_sub))
+    // A task that is not on the list is counted in the header.
+    assertEquals("작업 3", short.text(R.id.glance_brand))
+    val tall = render(HomeWidgetViews.PROGRESS, 440, data = busy)
+    assertEquals(5, tall.rows().childCount)
+    assertEquals("Mighty Code", tall.text(R.id.glance_brand))
+    val some = render(HomeWidgetViews.PROGRESS, 250, data = busy)
+    assertTrue(some.rows().childCount in 3..4)
+    assertEquals("+${5 - some.rows().childCount}개 더", some.text(R.id.glance_more))
+  }
+
+  @Test @Config(qualifiers = "ko-rKR-mdpi")
+  fun theProgressListSaysWhatToDoWithoutTasksOrLimits() {
+    val view = render(HomeWidgetViews.PROGRESS, 288, data = idle)
+    assertEquals("진행 중인 작업이 없어요", view.text(R.id.glance_idle_title))
+    assertTrue(view.shown(R.id.glance_new))
+    assertEquals("남은 한도가 꺼져 있어요", view.text(R.id.glance_limits_note))
+    assertEquals("켜는 법 ›", view.text(R.id.glance_off_button))
+    assertEquals("남은 한도 · 미제공", render(HomeWidgetViews.PROGRESS, 288, data = unavailable).text(R.id.glance_limits_note))
+    assertEquals("연결된 컴퓨터가 없어요", render(HomeWidgetViews.PROGRESS, 288, data = offline).text(R.id.glance_empty))
+    val old = render(HomeWidgetViews.PROGRESS, 288, at = now + 61 * 60_000L)
+    assertEquals(app.getString(R.string.mighty_glance_refresh), old.text(R.id.glance_stale_line))
+    assertEquals(0, old.rows().childCount)
+    val counted = render(HomeWidgetViews.PROGRESS, 288, data = data { put("tasks", JSONArray()) })
+    assertEquals("작업 5개 진행 중 · 앱에서 보기", counted.text(R.id.glance_stale_line))
+  }
+
+  @Test @Config(qualifiers = "ko-rKR-mdpi")
+  fun twoCellsShowTheTasksInEveryLayout() {
+    for (style in HomeWidgetViews.STYLES) {
+      val view = render(style, 180, 160, data = listed)
+      assertEquals(style, 3, view.rows().childCount)
+      assertEquals("!", view.row(0).text(R.id.glance_count))
+      assertFalse(view.row(0).shown(R.id.glance_answer))
+      assertEquals("4/6", view.row(2).text(R.id.glance_count))
+      clickOpens(view.row(0), R.id.glance_task, "mightycode://glance?task=AB_123456789&answer=1", style)
+      clickOpens(view.row(1), R.id.glance_task, "mightycode://glance?task=X0DEcf2323-c", style)
+    }
+    val two = listed.copy(active = 2, tasks = listed.tasks.drop(1))
+    assertEquals("5시간 60% 남음", render(HomeWidgetViews.PROGRESS, 180, 160, data = two).text(R.id.glance_foot))
+    // More tasks than rows, and an old snapshot, which a tap refreshes.
+    assertEquals("+${5 - render(HomeWidgetViews.PROGRESS, 180, 160).rows().childCount}개 더", render(HomeWidgetViews.PROGRESS, 180, 160).text(R.id.glance_foot))
+    val old = render(HomeWidgetViews.PROGRESS, 180, 160, at = now + 25 * 60_000L, data = two)
+    assertEquals("↻ 25분 전", old.text(R.id.glance_foot))
+    assertTrue(old.findViewById<View>(R.id.glance_foot).performClick())
+    assertEquals(MightyHomeWidget.REFRESH, shadowOf(app).broadcastIntents.last().action)
+    val none = render(HomeWidgetViews.PROGRESS, 180, 160, data = idle)
+    assertEquals("진행 중인 작업이 없어요", none.text(R.id.glance_idle_title))
+    clickOpens(none, R.id.glance_new, "mightycode://glance?view=new", "idle")
+    assertEquals("연결된 컴퓨터가 없어요", render(HomeWidgetViews.PROGRESS, 180, 160, data = offline).text(R.id.glance_empty))
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun theNewRequestButtonIsOneWholeLineInTwoCells() {
+    for (locale in listOf("en", "ko-rKR", "ja-rJP", "zh-rCN")) for (scale in listOf(1f, 1.3f, 2f)) {
+      RuntimeEnvironment.setQualifiers("$locale-xxhdpi")
+      RuntimeEnvironment.setFontScale(scale)
+      for ((width, height) in listOf(110 to 110, 160 to 180)) {
+        val button = render(HomeWidgetViews.PROGRESS, height, width, data = idle).findViewById<TextView>(R.id.glance_new)
+        val case = "$locale ${scale}x ${width}x$height '${button.text}'"
+        if (button.visibility != View.VISIBLE) continue
+        assertEquals(case, 1, button.lineCount)
+        assertTrue(case, button.layout.getLineWidth(0) <= button.width - button.paddingLeft - button.paddingRight)
+        assertEquals(case, button.text.length, button.layout.getLineEnd(0))
+      }
+    }
+  }
+
+  @Test fun everyAreaOfTheProgressListOpensItsOwnPlace() {
+    val glance = "mightycode://glance"
+    val view = render(HomeWidgetViews.PROGRESS, 316)
+    clickOpens(view, android.R.id.background, glance, "list")
+    clickOpens(view, R.id.glance_limit_area, "$glance?view=limits", "list")
+    clickOpens(view.row(0), R.id.glance_task, "$glance?task=AB_123456789", "list")
+    clickOpens(view.row(0), R.id.glance_answer, "$glance?task=AB_123456789&answer=1", "list")
+    val off = render(HomeWidgetViews.PROGRESS, 316, data = idle)
+    clickOpens(off, R.id.glance_limit_area, "$glance?view=limits-help", "idle")
+    clickOpens(off, R.id.glance_off_button, "$glance?view=limits-help", "idle")
+    clickOpens(off, R.id.glance_new, "$glance?view=new", "idle")
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun theProgressListAndTwoCellsFitEverySizeAndTextScale() {
+    val states = listOf("busy" to busy, "listed" to listed, "idle" to idle, "low" to low, "unavailable" to unavailable, "offline" to offline)
+    for (locale in listOf("en", "ko-rKR")) for (density in listOf("mdpi", "xxhdpi")) {
+      RuntimeEnvironment.setQualifiers("$locale-$density")
+      for (scale in listOf(1f, 1.15f, 1.3f, 2f)) {
+        RuntimeEnvironment.setFontScale(scale)
+        for ((name, data) in states) for ((width, height) in HomeWidgetViews.SIZES + (320 to 440) + (160 to 220)) for (old in if (name == "busy" || name == "low") listOf(false, true) else listOf(false)) {
+          val case = "$name $locale $density ${scale}x ${width}x$height old=$old"
+          val view = render(HomeWidgetViews.PROGRESS, height, width, at = if (old) now + 25 * 60_000L else now, data = data)
+          assertFitsVertically(view, case)
+          if (name == "listed" && scale < 1.35f) assertTrue(case, view.rows().childCount >= if (height < 128 || scale > 1.2f && height < 160) 1 else 2)
+        }
+      }
+    }
+  }
+
+  // The launcher takes 16 sizes at most, and one that fits every place the widget may be resized to.
+  @Test fun theLauncherGetsNoMoreSizesThanAndroidTakes() {
+    assertTrue(HomeWidgetViews.SIZES.size <= 16)
+    assertEquals(HomeWidgetViews.SIZES.size, HomeWidgetViews.SIZES.distinct().size)
+    assertTrue(HomeWidgetViews.SIZES.contains(110 to 100))
+  }
+
+  /** The widget as a launcher draws it at 320x316 dp. Without a size Android picks the smallest one, the 2-cell widget. */
+  private fun ShadowAppWidgetManager.wide(id: Int): View {
+    val info = (ReflectionHelpers.getField<Map<Int, Any>>(this, "widgetInfos")).getValue(id)
+    val views = ReflectionHelpers.getField<RemoteViews>(info, "lastRemoteViews")
+    val sized = ReflectionHelpers.callInstanceMethod<RemoteViews>(
+      views, "getRemoteViewsToApply", ClassParameter.from(Context::class.java, app), ClassParameter.from(SizeF::class.java, SizeF(320f, 316f)),
+    )
+    return sized.apply(app, FrameLayout(app))
+  }
+
+  @Test fun theLayoutIsTheProgressListUntilTheUserPicksAnother() {
     val widgets = shadowOf(AppWidgetManager.getInstance(app))
     val id = widgets.createWidgets(MightyHomeWidget::class.java, R.layout.mighty_glance, 1).single()
-    assertEquals("limits", MightyHomeWidget.layout(app))
+    assertEquals("progress", MightyHomeWidget.layout(app))
     val current = JSONObject(widgetFixture()).put("updatedAt", System.currentTimeMillis()).toString()
     assertTrue(MightyHomeWidget.setSnapshot(app, current))
-    assertNotNull(widgets.getViewFor(id).findViewById<View>(R.id.glance_limits))
+    assertNull(widgets.wide(id).findViewById<View>(R.id.glance_limits))
+    assertEquals("4/6", widgets.wide(id).rows().getChildAt(2).text(R.id.glance_count))
     assertFalse(MightyHomeWidget.setLayout(app, "grid"))
-    assertEquals("limits", MightyHomeWidget.layout(app))
+    assertEquals("progress", MightyHomeWidget.layout(app))
     assertTrue(MightyHomeWidget.setLayout(app, "rings"))
     assertEquals("rings", MightyHomeWidget.layout(app))
-    assertNotNull(widgets.getViewFor(id).findViewById<View>(R.id.glance_rings))
+    assertNotNull(widgets.wide(id).findViewById<View>(R.id.glance_rings))
     assertTrue(MightyHomeWidget.setLayout(app, "tasks"))
-    val tasks = widgets.getViewFor(id)
+    val tasks = widgets.wide(id)
     assertNull(tasks.findViewById<View>(R.id.glance_rings))
     assertEquals("Tasks 5", tasks.findViewById<TextView>(R.id.glance_count_line).text.toString())
     // A value from somewhere else falls back to the default.
     app.getSharedPreferences("mighty-glance", 0).edit().putString("layout", "bogus").commit()
-    assertEquals("limits", MightyHomeWidget.layout(app))
+    assertEquals("progress", MightyHomeWidget.layout(app))
   }
 
   @Test fun theRefreshButtonSaysUpdatingUntilTheSnapshotOrTheTaskEnds() {
@@ -500,7 +661,7 @@ class HomeWidgetViewsTest {
     val updated = System.currentTimeMillis()
     val current = JSONObject(widgetFixture()).put("updatedAt", updated).toString()
     assertTrue(MightyHomeWidget.setSnapshot(app, current))
-    fun pill() = widgets.getViewFor(id).findViewById<TextView>(R.id.glance_refresh_text).text.toString()
+    fun pill() = widgets.wide(id).findViewById<TextView>(R.id.glance_refresh_text).text.toString()
     val clock = DateFormat.getTimeFormat(app).format(Date(updated))
     assertEquals(clock, pill())
 
@@ -549,8 +710,9 @@ class HomeWidgetViewsTest {
     val widgets = shadowOf(AppWidgetManager.getInstance(app))
     val id = widgets.createWidgets(MightyHomeWidget::class.java, R.layout.mighty_glance, 1).single()
     val current = JSONObject(widgetFixture()).put("updatedAt", System.currentTimeMillis()).toString()
+    assertTrue(MightyHomeWidget.setLayout(app, "tasks"))
     assertTrue(MightyHomeWidget.setSnapshot(app, current))
-    assertEquals("Tasks 5", widgets.getViewFor(id).findViewById<TextView>(R.id.glance_count_line).text.toString())
+    assertEquals("Tasks 5", widgets.wide(id).findViewById<TextView>(R.id.glance_count_line).text.toString())
     assertEquals(0, manager.activeNotifications.size)
     shadowOf(app).grantPermissions(permission)
     assertTrue(LiveCardNotifier.post(app, card))
@@ -562,10 +724,11 @@ class HomeWidgetViewsTest {
   @Test fun theProviderUpdatesEveryWidgetAndClearsItsPrivateCache() {
     val manager = shadowOf(AppWidgetManager.getInstance(app))
     val ids = manager.createWidgets(MightyHomeWidget::class.java, R.layout.mighty_glance, 2)
+    assertTrue(MightyHomeWidget.setLayout(app, "tasks"))
     val current = JSONObject(widgetFixture()).put("updatedAt", System.currentTimeMillis()).toString()
     assertTrue(MightyHomeWidget.setSnapshot(app, current))
     for (id in ids) {
-      assertEquals("Tasks 5", manager.getViewFor(id).findViewById<TextView>(R.id.glance_count_line).text.toString())
+      assertEquals("Tasks 5", manager.wide(id).findViewById<TextView>(R.id.glance_count_line).text.toString())
     }
     val cache = app.noBackupFilesDir.resolve("mighty-glance-v1.json")
     assertFalse(cache.readText().contains("not-for-the-widget"))
@@ -575,7 +738,7 @@ class HomeWidgetViewsTest {
     assertTrue(MightyHomeWidget.setSnapshot(app, null))
     assertFalse(cache.exists())
     for (id in ids) {
-      assertEquals(View.GONE, manager.getViewFor(id).findViewById<View>(R.id.glance_body).visibility)
+      assertEquals(View.GONE, manager.wide(id).findViewById<View>(R.id.glance_body).visibility)
     }
   }
 }

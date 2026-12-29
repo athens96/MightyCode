@@ -3,10 +3,13 @@ package dev.mightycode.liveprogress
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.format.DateFormat
+import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.util.TypedValue
@@ -21,13 +24,16 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
- * MC-475. Three layouts the user picks from, all led by what is left of the account limits and by the tasks; cost, models,
+ * MC-475. The layouts the user picks from, all led by what is left of the account limits and by the tasks; cost, models,
  * tokens and the week chart are no longer on the widget.
  *
- * - [LIMITS] (G, the default): the two limits as big remaining percentages with a bar, then the tasks, waiting ones first
+ * - [PROGRESS] (MC-570, the default): every task with its plan's step bar and n/m, the limits on one line above them.
+ * - [LIMITS] (G): the two limits as big remaining percentages with a bar, then the tasks, waiting ones first
  *   with a Reply button.
  * - [RINGS] (H): the limits as rings of what is left in a column on the left, up to three tasks on the right.
  * - [TASKS] (I): two slim limit boxes on top, up to four tasks below.
+ *
+ * Two cells wide ([COMPACT]) there is one layout for all of them: up to three tasks with their step bars, no header.
  *
  * Every header has a refresh pill with the last update time (or its age once old, MC-432) that asks the app to refresh
  * the widget in the background. Each area opens its own place in the app.
@@ -40,7 +46,7 @@ internal class HomeWidgetViews(
   private val context: Context,
   private val snapshot: HomeSnapshot?,
   private val now: Long,
-  private val style: String = LIMITS,
+  private val style: String = PROGRESS,
   private val refreshing: Boolean = false,
 ) {
   private val locale = context.resources.configuration.locales[0]
@@ -57,11 +63,27 @@ internal class HomeWidgetViews(
   private val red = context.getColor(R.color.mighty_glance_red)
 
   companion object {
+    const val PROGRESS = "progress"
     const val LIMITS = "limits"
     const val RINGS = "rings"
     const val TASKS = "tasks"
-    val STYLES = listOf(LIMITS, RINGS, TASKS)
+    val STYLES = listOf(PROGRESS, LIMITS, RINGS, TASKS)
     const val WIDE = 290
+    /** Narrower than this is a 2-cell widget (MC-570). */
+    const val COMPACT = 200
+
+    /** The sizes the launcher picks from, width to height in dp: Android takes 16 at most. The widest keeps the most heights. */
+    val SIZES: List<Pair<Int, Int>> =
+      listOf(100, 140, 180).map { 110 to it } +
+        listOf(100, 128, 160, 200, 250, 316).map { COMPACT to it } +
+        listOf(100, 128, 160, 200, 250, 288, 316).map { WIDE to it }
+
+    /** The gaps that cut a step bar into its steps. A longer plan is one unbroken bar. */
+    private val GAPS = intArrayOf(
+      R.drawable.mighty_glance_steps_2, R.drawable.mighty_glance_steps_3, R.drawable.mighty_glance_steps_4,
+      R.drawable.mighty_glance_steps_5, R.drawable.mighty_glance_steps_6, R.drawable.mighty_glance_steps_7,
+      R.drawable.mighty_glance_steps_8, R.drawable.mighty_glance_steps_9, R.drawable.mighty_glance_steps_10,
+    )
 
     const val GLANCE = "mightycode://glance"
     const val LIMITS_VIEW = "$GLANCE?view=limits"
@@ -151,7 +173,7 @@ internal class HomeWidgetViews(
    * The room a size leaves, in dp at the given font scale. Text heights are estimated generously (CJK fallback fonts make
    * a line about 1.45 times the text size), so what is shown always fits; rows go first, then secondary captions.
    */
-  private class Fit(width: Int, val height: Int, scale: Float) {
+  private class Fit(val width: Int, val height: Int, scale: Float) {
     val grow = scale.coerceAtLeast(1f)
     val large = scale >= 1.35f
     val wide = width >= WIDE
@@ -197,7 +219,9 @@ internal class HomeWidgetViews(
   }
 
   fun render(height: Int, scale: Float, width: Int = 230): RemoteViews {
+    if (width < COMPACT) return compact(Fit(width, height, scale))
     val layout = when (style) {
+      PROGRESS -> R.layout.mighty_glance_progress
       RINGS -> R.layout.mighty_glance_rings
       TASKS -> R.layout.mighty_glance_tasks
       else -> R.layout.mighty_glance
@@ -216,6 +240,7 @@ internal class HomeWidgetViews(
           removeAllViews(R.id.glance_rings)
           removeAllViews(R.id.glance_rings_row)
         }
+        PROGRESS -> Unit
         else -> removeAllViews(R.id.glance_limits)
       }
       val headerHeight = header(data, fit)
@@ -230,6 +255,7 @@ internal class HomeWidgetViews(
       }
       val body = height - fit.padTop - fit.padBottom - headerHeight - 3f
       when (style) {
+        PROGRESS -> progress(data, fit, Budget(body))
         RINGS -> rings(data, fit, Budget(body))
         TASKS -> tasks(data, fit, Budget(body))
         else -> limits(data, fit, Budget(body))
@@ -362,7 +388,7 @@ internal class HomeWidgetViews(
   private fun bold(value: String): CharSequence =
     SpannableString(value).apply { setSpan(StyleSpan(Typeface.BOLD), 0, value.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
 
-  // ---- Tasks, shared by the three layouts ----
+  // ---- Tasks, shared by the layouts ----
 
   private fun ordered(data: HomeSnapshot) = data.tasks.sortedByDescending { it.waiting }
 
@@ -381,21 +407,29 @@ internal class HomeWidgetViews(
     link(R.id.glance_list_head, GLANCE, spoken.joinToString(". "))
   }
 
-  /** Adds up to [count] task rows, waiting ones first. In [RINGS] a waiting row says "Reply ›" under its title instead of a button. */
-  private fun RemoteViews.taskRows(data: HomeSnapshot, count: Int, fit: Fit) {
+  private fun kindName(kind: String?) = when (kind) {
+    "bot" -> R.string.mighty_glance_kind_bot
+    "loop" -> R.string.mighty_glance_kind_loop
+    "session" -> R.string.mighty_glance_kind_session
+    else -> null
+  }
+
+  /** MC-430: a hidden title reads "Chat 1", "Bot 1" or "Loop 1", numbered within its kind, instead of "Task 1". */
+  private fun titles(rows: List<HomeSnapshot.TaskRow>): List<String> {
     val seen = mutableMapOf<String?, Int>()
-    for (item in ordered(data).take(count)) {
-      val row = RemoteViews(context.packageName, R.layout.mighty_glance_task)
-      // MC-430: a hidden title reads "Chat 1", "Bot 1" or "Loop 1", numbered within its kind, instead of "Task 1".
+    return rows.map { item ->
       val number = (seen[item.kind] ?: 0) + 1
       seen[item.kind] = number
-      val kind = when (item.kind) {
-        "bot" -> R.string.mighty_glance_kind_bot
-        "loop" -> R.string.mighty_glance_kind_loop
-        "session" -> R.string.mighty_glance_kind_session
-        else -> null
-      }
-      val title = item.title ?: "${text(kind ?: R.string.mighty_glance_task)} $number"
+      item.title ?: "${text(kindName(item.kind) ?: R.string.mighty_glance_task)} $number"
+    }
+  }
+
+  /** Adds up to [count] task rows, waiting ones first. In [RINGS] a waiting row says "Reply ›" under its title instead of a button. */
+  private fun RemoteViews.taskRows(data: HomeSnapshot, count: Int, fit: Fit) {
+    val items = ordered(data).take(count)
+    for ((item, title) in items.zip(titles(items))) {
+      val row = RemoteViews(context.packageName, R.layout.mighty_glance_task)
+      val kind = kindName(item.kind)
       row.setImageViewResource(R.id.glance_task_dot, when {
         item.waiting -> R.drawable.mighty_glance_dot_amber
         item.kind == "loop" -> R.drawable.mighty_glance_dot_purple
@@ -424,6 +458,15 @@ internal class HomeWidgetViews(
     }
   }
 
+  /** What stands in for the rows: an old list, or tasks known only by their number. */
+  private fun RemoteViews.listLine(data: HomeSnapshot, recent: Boolean) {
+    // MC-432: an hour-old list could show finished work as running; the counts stay and this line asks for fresh ones.
+    val line = if (recent) context.getString(R.string.mighty_glance_unlisted, data.active.toString()) else text(R.string.mighty_glance_refresh)
+    setTextViewText(R.id.glance_stale_line, line)
+    if (recent) link(R.id.glance_stale_line, GLANCE, line) else refreshOn(R.id.glance_stale_line, line)
+    show(R.id.glance_stale_line, true)
+  }
+
   /**
    * The list the task area shows: rows while they are recent, otherwise a line that refreshes the widget. Tasks
    * known only by their number (MC-567) say so and open the app, since the widget is up to date. Returns the rows
@@ -433,13 +476,7 @@ internal class HomeWidgetViews(
     val recent = data.showTasks(now)
     show(R.id.glance_stale_line, false)
     if (!recent || data.tasks.isEmpty()) {
-      // MC-432: an hour-old list could show finished work as running; the counts stay and this line asks for fresh ones.
-      val line = if (recent) context.getString(R.string.mighty_glance_unlisted, data.active.toString()) else text(R.string.mighty_glance_refresh)
-      if (budget.take(maxOf(24f, fit.line(12f)))) {
-        setTextViewText(R.id.glance_stale_line, line)
-        if (recent) link(R.id.glance_stale_line, GLANCE, line) else refreshOn(R.id.glance_stale_line, line)
-        show(R.id.glance_stale_line, true)
-      }
+      if (budget.take(maxOf(24f, fit.line(12f)))) listLine(data, recent)
       return 0 to false
     }
     val limit = minOf(if (fit.large) 2 else max, data.tasks.size)
@@ -505,6 +542,221 @@ internal class HomeWidgetViews(
     val spoken = listOfNotNull(title, hostsLine, offLine.takeIf { data.connected < data.totalHosts })
     link(R.id.glance_idle, GLANCE, spoken.joinToString(". "))
     show(R.id.glance_idle_title, true)
+  }
+
+  // ---- MC-570: progress ----
+
+  /** The heights of a step row in dp, with the space above it: [slim] has no line for the computer. */
+  private fun stepRow(fit: Fit, slim: Boolean, titleSp: Float): Float =
+    maxOf(fit.line(titleSp) + 10f + if (slim) 0f else fit.line(11f) + 1f, if (style == PROGRESS) fit.smallButton else 0f) + stepGap(fit)
+
+  private fun stepGap(fit: Fit) = if (fit.tier <= 1) 4f else 8f
+
+  /** Adds up to [max] tasks with their step bars, waiting ones first. [small] is the 2-cell widget's row: no button, "!" instead. */
+  private fun RemoteViews.stepRows(data: HomeSnapshot, max: Int, fit: Fit, slim: Boolean, small: Boolean) {
+    val items = ordered(data).take(max)
+    for ((item, title) in items.zip(titles(items))) {
+      val row = RemoteViews(context.packageName, R.layout.mighty_glance_step)
+      row.top(R.id.glance_task, stepGap(fit))
+      row.setTextViewText(R.id.glance_title, title)
+      if (small) row.size(R.id.glance_title, 13f)
+      val waiting = text(R.string.mighty_glance_waiting_reply)
+      val place = item.host ?: kindName(item.kind)?.let(::text)
+      val sub = if (item.waiting) SpannableString(listOfNotNull(place, waiting).joinToString(" · ")).apply {
+        setSpan(ForegroundColorSpan(amber), length - waiting.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      } else place.orEmpty()
+      row.setTextViewText(R.id.glance_sub, sub)
+      row.show(R.id.glance_sub, !slim && sub.isNotEmpty())
+      val steps = item.steps
+      row.show(R.id.glance_bar_box, steps != null)
+      if (steps != null) {
+        row.setImageViewResource(R.id.glance_bar, if (item.waiting) R.drawable.mighty_glance_step_amber else R.drawable.mighty_glance_step_blue)
+        // The steps behind it are full and the one in progress is half full, as on the notification.
+        row.setInt(R.id.glance_bar, "setImageLevel", ((steps.step - 0.5f) / steps.total * 10_000).roundToInt())
+        val gaps = GAPS.getOrNull(steps.total - 2)
+        row.show(R.id.glance_bar_gaps, gaps != null)
+        if (gaps != null) row.setImageViewResource(R.id.glance_bar_gaps, gaps)
+      }
+      val button = item.waiting && !small
+      val count = steps?.let { "${it.step}/${it.total}" }
+      row.setTextViewText(R.id.glance_count, when {
+        item.waiting -> "!"
+        else -> count ?: if (small) "" else text(R.string.mighty_glance_running)
+      })
+      row.setTextColor(R.id.glance_count, if (item.waiting) amber else secondary)
+      row.show(R.id.glance_count, !button)
+      row.show(R.id.glance_answer, button)
+      if (fit.large) row.size(R.id.glance_answer, 10f)
+      val answer = text(R.string.mighty_glance_answer)
+      if (button) row.link(R.id.glance_answer, answerLink(item.key), "$answer. $title")
+      val status = text(if (item.waiting) R.string.mighty_glance_waiting else R.string.mighty_glance_running)
+      row.link(
+        R.id.glance_task, if (small && item.waiting) answerLink(item.key) else taskLink(item.key),
+        listOfNotNull(title, item.host, status, count).joinToString(". "),
+      )
+      addView(R.id.glance_rows, row)
+    }
+  }
+
+  /** "5h 38% left", its percentage in the limit's color. */
+  private fun limitPart(limit: Limit): CharSequence {
+    if (limit.reset) return "${limit.name} ${limit.caption}"
+    val whole = context.getString(R.string.mighty_glance_left, "${limit.name} ${limit.percent}")
+    val at = whole.lastIndexOf(limit.percent)
+    return SpannableString(whole).apply {
+      if (at < 0) return@apply
+      setSpan(StyleSpan(Typeface.BOLD), at, at + limit.percent.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      val color = if (limit.color == blue) primary else limit.color
+      setSpan(ForegroundColorSpan(color), at, at + limit.percent.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+  }
+
+  private fun RemoteViews.progress(data: HomeSnapshot, fit: Fit, budget: Budget) {
+    val limits = limitsOf(data)
+    val state = limitState(data)
+    val recent = data.showTasks(now)
+    val idle = recent && data.active == 0
+    val listed = recent && data.tasks.isNotEmpty()
+    val lineHeight = fit.line(12f) + fit.gap(8f)
+    // The rows come first. The limits' line and then the computers' names give way until three tasks (or all there are) fit.
+    val shown = if (fit.large) minOf(2, data.tasks.size) else data.tasks.size
+    val want = minOf(3, shown)
+    fun rows(line: Boolean, slim: Boolean) =
+      floor((budget.left - if (line) lineHeight else 0f) / stepRow(fit, slim, 14f)).toInt().coerceIn(0, shown)
+    val choices = listOf(true to false, true to true, false to true)
+    val (line, slim) = when {
+      listed -> choices.firstOrNull { rows(it.first, it.second) >= want } ?: choices.maxBy { rows(it.first, it.second) }
+      idle -> (budget.left - lineHeight >= fit.line(15f) + fit.button + 8f) to true
+      else -> (budget.left - lineHeight >= maxOf(24f, fit.line(12f))) to true
+    }
+    val count = if (listed) rows(line, slim) else 0
+    val hidden = if (listed) data.active - count else 0
+
+    show(R.id.glance_limit_area, line)
+    if (line) {
+      budget.force(lineHeight)
+      top(R.id.glance_limit_area, fit.gap(8f))
+      if (limits.isNotEmpty()) {
+        val parts = SpannableStringBuilder()
+        limits.forEachIndexed { i, limit ->
+          if (i > 0) parts.append(" · ")
+          parts.append(limitPart(limit))
+        }
+        setTextViewText(R.id.glance_limits_note, parts)
+        link(R.id.glance_limit_area, LIMITS_VIEW, limits.joinToString(". ") { it.spoken })
+      } else if (state == null) {
+        setTextViewText(R.id.glance_limits_note, text(R.string.mighty_glance_off_title))
+        link(R.id.glance_limit_area, LIMITS_HELP, offSpoken())
+      } else {
+        val note = "${text(R.string.mighty_glance_limits)} · $state"
+        setTextViewText(R.id.glance_limits_note, note)
+        link(R.id.glance_limit_area, LIMITS_VIEW, note)
+      }
+      show(R.id.glance_off_button, limits.isEmpty() && state == null && hidden == 0)
+      setTextViewText(R.id.glance_off_button, "${text(R.string.mighty_glance_how)} ›")
+      link(R.id.glance_off_button, LIMITS_HELP, text(R.string.mighty_glance_how))
+      val more = context.getString(R.string.mighty_glance_more, hidden.toString())
+      show(R.id.glance_more, hidden > 0)
+      setTextViewText(R.id.glance_more, more)
+      link(R.id.glance_more, GLANCE, "${text(R.string.mighty_glance_list)}. $more")
+    } else if (hidden > 0) {
+      // No line to say it on: the header counts the tasks instead of naming the app.
+      setTextViewText(R.id.glance_brand, context.getString(R.string.mighty_glance_tasks, data.active.toString()))
+    }
+
+    show(R.id.glance_idle, false)
+    show(R.id.glance_stale_line, false)
+    show(R.id.glance_rows, listed)
+    when {
+      listed -> stepRows(data, count, fit, slim, small = false)
+      idle -> idle(data, fit, budget, buttonInline = false)
+      budget.take(maxOf(24f, fit.line(12f))) -> listLine(data, recent)
+    }
+  }
+
+  /**
+   * MC-570: the 2-cell widget, the same whatever the layout: the tasks, and one line under them that says how old they are
+   * (a tap refreshes), how many more there are, or what is left of the first limit.
+   */
+  private fun compact(fit: Fit): RemoteViews = RemoteViews(context.packageName, R.layout.mighty_glance_small).apply {
+    val data = snapshot
+    setViewPadding(android.R.id.background, dp(14f), dp(fit.padTop), dp(14f), dp(fit.padBottom))
+    setOnClickPendingIntent(android.R.id.background, open(GLANCE))
+    removeAllViews(R.id.glance_rows)
+    val available = data != null && data.connected > 0
+    show(R.id.glance_empty, !available)
+    show(R.id.glance_body, available)
+    if (data == null || !available) {
+      val message = text(if (data != null && data.totalHosts > 0) R.string.mighty_glance_offline else R.string.mighty_glance_setup)
+      setTextViewText(R.id.glance_empty, message)
+      link(R.id.glance_empty, GLANCE, message)
+      return@apply
+    }
+    val budget = Budget(fit.height - fit.padTop - fit.padBottom - 3f)
+    val recent = data.showTasks(now)
+    val idle = recent && data.active == 0
+    val listed = recent && data.tasks.isNotEmpty()
+    val footHeight = fit.line(12f) + 4f
+    val old = data.stale(now)
+    show(R.id.glance_idle, idle)
+    show(R.id.glance_stale_line, !idle && !listed)
+    show(R.id.glance_rows, listed)
+    // An old widget always says so.
+    var foot = (old || refreshing) && budget.take(footHeight)
+    var hidden = 0
+    if (idle) {
+      setTextViewText(R.id.glance_idle_title, text(R.string.mighty_glance_idle))
+      budget.force(2 * fit.line(14f))
+      show(R.id.glance_new, budget.take(fit.button + 8f))
+      newButton(fit.width - 28f, if (fit.large) 11f else 13f)
+      link(R.id.glance_new, NEW_REQUEST, text(R.string.mighty_glance_new).removePrefix("＋").trim())
+      link(R.id.glance_idle, GLANCE, text(R.string.mighty_glance_idle))
+    } else if (listed) {
+      val height = stepRow(fit, slim = true, titleSp = 13f)
+      var rows = budget.count(height, minOf(3, data.tasks.size))
+      if (!foot && data.active > rows && rows > 1 && budget.left < footHeight) {
+        rows -= 1
+        budget.left += height
+      }
+      hidden = data.active - rows
+      stepRows(data, rows, fit, slim = true, small = true)
+    } else {
+      listLine(data, recent)
+      budget.force(3 * fit.line(12f))
+    }
+    foot = foot || budget.take(footHeight)
+    val limit = limitsOf(data).firstOrNull()
+    val line: CharSequence = when {
+      refreshing -> text(R.string.mighty_glance_refreshing)
+      old -> "↻ ${ago(data.updatedAt)}"
+      hidden > 0 -> context.getString(R.string.mighty_glance_more, hidden.toString())
+      limit != null -> limitPart(limit)
+      else -> ""
+    }
+    show(R.id.glance_foot, foot && line.isNotEmpty())
+    setTextViewText(R.id.glance_foot, line)
+    setTextColor(R.id.glance_foot, if (old && !refreshing) amber else if (hidden > 0 && !refreshing) blue else secondary)
+    when {
+      old || refreshing -> refreshOn(R.id.glance_foot, "${text(R.string.mighty_glance_refresh_action)}. $line")
+      hidden > 0 -> link(R.id.glance_foot, GLANCE, "${text(R.string.mighty_glance_list)}. $line")
+      else -> link(R.id.glance_foot, LIMITS_VIEW, limit?.spoken.orEmpty())
+    }
+  }
+
+  /** "＋ New request" on one line of `room` dp: without its mark, and then in smaller text, where it does not fit. */
+  private fun RemoteViews.newButton(room: Float, sp: Float) {
+    val label = text(R.string.mighty_glance_new)
+    val paint = Paint().apply { typeface = Typeface.DEFAULT_BOLD }
+    val most = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, context.resources.displayMetrics)
+    fun widest(value: String): Float {
+      paint.textSize = 100f
+      return (dp(room) - 2 * dp(8f)) * 95f / paint.measureText(value)
+    }
+    val shown = if (widest(label) >= most) label else label.removePrefix("＋").trim()
+    setTextViewText(R.id.glance_new, shown)
+    setInt(R.id.glance_new, "setMaxLines", 1)
+    setViewPadding(R.id.glance_new, dp(8f), 0, dp(8f), 0)
+    setTextViewTextSize(R.id.glance_new, TypedValue.COMPLEX_UNIT_PX, minOf(most, widest(shown)))
   }
 
   // ---- G: limits ----

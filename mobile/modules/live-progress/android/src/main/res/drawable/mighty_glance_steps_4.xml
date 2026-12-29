@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-570: the gaps between 4 steps, in the widget's own color, stretched over a step bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="240dp"
+    android:height="4dp"
+    android:viewportWidth="240"
+    android:viewportHeight="4">
+    <path android:fillColor="@color/mighty_glance_surface" android:pathData="M58.5,0h3v4h-3zM118.5,0h3v4h-3zM178.5,0h3v4h-3z" />
+</vector>

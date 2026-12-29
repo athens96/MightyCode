@@ -275,3 +275,35 @@ describe('MC-567: a push keeps the task list with the app closed', () => {
     expect(store.items.has('mightycode.widget.rows.v1')).toBe(false);
   });
 });
+
+describe('MC-570: the steps of a push follow on the widget', () => {
+  const steps = (rows: unknown) => parsePushWidget(pushed({ rows }), now)?.rows;
+
+  it('reads a row with or without its place in the plan', () => {
+    expect(steps([['s', 'a', 1, 4, 6], ['l', 'b', 0]])).toEqual([
+      { kind: 'session', id: 'a', waiting: true, step: 4, total: 6 },
+      { kind: 'loop', id: 'b', waiting: false },
+    ]);
+    // A place that makes no sense costs the row its bar, not the row.
+    expect(steps([['s', 'a', 1, 7, 6]])).toEqual([{ kind: 'session', id: 'a', waiting: true }]);
+  });
+
+  it('keeps them with the reading and moves the bar with the next push', async () => {
+    const readings = createWidgetReadings(memory());
+    const written: WidgetSnapshot[] = [];
+    const write = async (snapshot: WidgetSnapshot) => { written.push(snapshot); };
+    const push = (step: number) => pushed({ tasks: 1, waiting: 0, rows: [['s', 'a', 0, step, 6]] });
+    await followPushWidget([paired('one')], 'one', push(4), now, true, hidden, readings, write);
+    await followPushWidget([paired('one')], 'one', push(5), now, true, hidden, readings, write);
+    expect(written.map((snapshot) => snapshot.tasks[0])).toEqual([
+      expect.objectContaining({ step: 4, total: 6 }), expect.objectContaining({ step: 5, total: 6 }),
+    ]);
+  });
+
+  it('keeps the open app\'s steps on the rows only, not a second time in the keychain', () => {
+    const one = { ...host('one'), usage: { ...priced(), steps: [['pane-app', 3, 7]] as [string, number, number][] } };
+    const kept = appReadings(summarize([one], now), hidden).one!;
+    expect(kept.usage).not.toHaveProperty('steps');
+    expect(kept.rows!.filter((row) => row.total)).toEqual([expect.objectContaining({ step: 3, total: 7 })]);
+  });
+});

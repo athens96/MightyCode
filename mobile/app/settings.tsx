@@ -11,9 +11,9 @@ import { t } from '@/lib/i18n';
 import { showToast } from '@/store/toast';
 import { isLiveActivitySupported } from '@/lib/push/live-activity';
 import { supportsPromotedLiveUpdates } from '@/lib/push/live-progress-native';
-import { liveProgressSettings } from '@/lib/push/live-progress-settings';
+import { LIVE_CARD_LAYOUTS, liveProgressSettings, type LiveCardLayout } from '@/lib/push/live-progress-settings';
 import { PUSH_KINDS, type PushKind } from '@/lib/push/message';
-import { clearAllLiveProgress } from '@/lib/push/runtime';
+import { chooseLiveCardLayout, clearAllLiveProgress } from '@/lib/push/runtime';
 import { pushSettings } from '@/lib/push/settings';
 import { stopMobileReadAloud } from '@/lib/read-aloud';
 import { tabSettings } from '@/lib/tab-settings';
@@ -22,9 +22,16 @@ import { layout, spacing, useStyles, type Palette } from '@/theme';
 
 /** MC-475: the home widget's layouts, in the order the picker lists them. */
 const LAYOUT_LABEL: Record<WidgetLayout, string> = {
+  progress: 'glanceMobile.layoutProgress',
   limits: 'glanceMobile.layoutLimits',
   rings: 'glanceMobile.layoutRings',
   tasks: 'glanceMobile.layoutTasks',
+};
+
+/** MC-569: a notification for each task, or one board for all of them. */
+const LIVE_LAYOUT_LABEL: Record<LiveCardLayout, string> = {
+  cards: 'phone.settings.liveLayoutCards',
+  board: 'phone.settings.liveLayoutBoard',
 };
 
 const KIND_LABEL: Record<PushKind, string> = {
@@ -66,6 +73,7 @@ export default function SettingsScreen() {
   const showNames = useSyncExternalStore(glanceSettings.subscribe, glanceSettings.get);
   const layoutChoice = useSyncExternalStore(widgetLayout.subscribe, widgetLayout.get);
   const [layoutPicker, setLayoutPicker] = useState(false);
+  const [cardPicker, setCardPicker] = useState(false);
   const tabs = useSyncExternalStore(tabSettings.subscribe, tabSettings.get);
   const voice = useSyncExternalStore(mobileVoiceSettings.subscribe, mobileVoiceSettings.get);
   const [allowed, setAllowed] = useState(true);
@@ -140,6 +148,13 @@ export default function SettingsScreen() {
             onChange={setLiveProgress}
           />
         ) : null}
+        {liveProgress.enabled && (Platform.OS === 'android' || (Platform.OS === 'ios' && liveActivities)) ? (
+          <SettingRow
+            label={t('phone.settings.liveLayout')}
+            value={t(LIVE_LAYOUT_LABEL[liveProgress.layout])}
+            onPress={() => setCardPicker(true)}
+          />
+        ) : null}
         {PUSH_KINDS.map((kind) => (
           <SettingSwitch
             key={kind}
@@ -149,6 +164,19 @@ export default function SettingsScreen() {
           />
         ))}
       </SettingsSection>
+      <PickerSheet
+        visible={cardPicker}
+        title={t('phone.settings.liveLayout')}
+        note={t('phone.settings.liveLayoutHint')}
+        options={LIVE_CARD_LAYOUTS.map((id) => ({ id, label: t(LIVE_LAYOUT_LABEL[id]) }))}
+        selectedId={liveProgress.layout}
+        busy={false}
+        locked={false}
+        onSelect={(id) => {
+          void chooseLiveCardLayout(id as LiveCardLayout).catch(() => showToast(t('glanceMobile.saveError'), 'error'));
+        }}
+        onClose={() => setCardPicker(false)}
+      />
       <SettingsSection title={t('glanceMobile.widget')} footnote={t('glanceMobile.widgetHint')}>
         <SettingRow label={t('glanceMobile.title')} onPress={() => router.push('/glance')} />
         {widgetLayout.supported ? (

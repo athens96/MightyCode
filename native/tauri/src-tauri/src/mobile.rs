@@ -565,7 +565,7 @@ fn project(service: &mighty_run::service::RunService, sign_in_lost: &dyn Fn(&str
     )
 }
 
-fn project_progress(service: &mighty_run::service::RunService) -> Vec<LiveProgressSnapshot> {
+pub(crate) fn project_progress(service: &mighty_run::service::RunService) -> Vec<LiveProgressSnapshot> {
     let snapshot = service.snapshot();
     let sessions: Vec<&mighty_core::model::RunSession> = snapshot.sessions().iter().map(|s| s.as_ref()).collect();
     let mut workspaces = snapshot.workspaces.clone().unwrap_or_default();

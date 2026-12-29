@@ -2,14 +2,14 @@ import { Platform } from 'react-native';
 import notifee from 'react-native-notify-kit';
 
 import { t } from '@/lib/i18n';
-import { answerFromNotification, type PermissionBody } from '@/lib/push/actions';
+import { answerFromNotification, answerQuestion, askChoice, type AskChoice, type PermissionBody } from '@/lib/push/actions';
 import { isDeviceLocked } from '@/lib/push/device-lock';
 import { withHostClient } from '@/lib/push/host-lease';
 import { listenForLiveActivityActions, noteLiveActivityTask } from '@/lib/push/live-activity';
 import type { LiveActionId } from '@/lib/push/live-progress';
 import { showNativeLiveOutcome } from '@/lib/push/live-progress-native';
 import { PUSH_BUTTONS, type PushButtons } from '@/lib/push/message';
-import { notificationData, outcomeUpdate, type PushAction, type PushOutcome } from '@/lib/push/notification';
+import { ASK_ACTIONS, isAskAction, notificationData, outcomeUpdate, type PushAction, type PushOutcome } from '@/lib/push/notification';
 
 /**
  * MC-285: the headless task a live card's button runs (registered in index.js). The native receiver handles 멈추기 and 취소 on
@@ -31,6 +31,8 @@ export interface LiveActionEvent {
   requestId?: string;
   runId?: string;
   buttons?: PushButtons;
+  /** What was typed after 직접 쓰기. */
+  text?: string;
 }
 
 export type LiveOutcome = PushOutcome | 'stopped' | 'retrySent' | 'sendFailed';
@@ -39,12 +41,13 @@ export interface LiveActionDeps {
   isDeviceLocked(): boolean;
   respond(storageId: string, sessionId: string, body: PermissionBody): Promise<void>;
   stillPending(storageId: string, sessionId: string, requestId: string, runId?: string): Promise<boolean>;
+  answer(storageId: string, request: { sessionId: string; requestId: string; runId?: string }, choice: AskChoice): Promise<PushOutcome>;
   stop(storageId: string, sessionId: string): Promise<void>;
   submit(storageId: string, sessionId: string, text: string): Promise<void>;
 }
 
-const ANSWERS: readonly string[] = ['allow', 'deny', 'once', 'always'];
-const ACTIONS: readonly string[] = [...ANSWERS, 'stop', 'stopConfirm', 'stopCancel', 'retry', 'open', 'result'];
+const ANSWERS: readonly string[] = ['allow', 'deny', 'once', 'always', ...ASK_ACTIONS];
+const ACTIONS: readonly string[] = [...ANSWERS, 'stop', 'stopConfirm', 'stopCancel', 'retry', 'open', 'result', 'next'];
 
 function text(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined;
@@ -71,6 +74,8 @@ export function parseLiveActionEvent(data: unknown): LiveActionEvent | null {
   const buttons = d['buttons'];
   if (requestId) event.requestId = requestId;
   if (runId) event.runId = runId;
+  const typed = text(d['text']);
+  if (typed) event.text = typed;
   if (PUSH_BUTTONS.includes(buttons as PushButtons)) event.buttons = buttons as PushButtons;
   return event;
 }
@@ -80,6 +85,17 @@ export function parseLiveActionEvent(data: unknown): LiveActionEvent | null {
  * while the phone is locked, as with the permission notification's buttons.
  */
 export async function performLiveAction(deps: LiveActionDeps, event: LiveActionEvent): Promise<LiveOutcome | null> {
+  if (isAskAction(event.action)) {
+    const choice = askChoice(event.action, event.text);
+    if (event.requestId === undefined || choice === null) return 'failed';
+    if (deps.isDeviceLocked()) return 'locked';
+    try {
+      const { requestId, runId, sessionId } = event;
+      return await deps.answer(event.storageId, { sessionId, requestId, ...(runId !== undefined && { runId }) }, choice);
+    } catch {
+      return 'failed';
+    }
+  }
   if (ANSWERS.includes(event.action)) {
     return answerFromNotification(
       {
@@ -145,6 +161,8 @@ const hostDeps: LiveActionDeps = {
         ),
       ACTION_TIMEOUT_MS,
     ),
+  answer: (storageId, request, choice) =>
+    withHostClient(storageId, (client, signal) => answerQuestion(client, request, choice, signal), ACTION_TIMEOUT_MS),
   stop: (storageId, sessionId) =>
     withHostClient(
       storageId,

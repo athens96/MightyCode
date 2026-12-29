@@ -90,6 +90,19 @@ export interface PushChanges {
   files: string[];
 }
 
+/**
+ * MC-569: what a notification needs to answer a question in place. A host adds it only when one question waits that takes one
+ * choice or typed text; several questions, or one that takes several choices, are answered in the app.
+ */
+export interface PushAsk {
+  requestId: string;
+  runId: string;
+  /** The first choices' labels, at most `MAX_ASK_OPTIONS`, shortened by the host: only to show. A choice is sent by its place. */
+  options: string[];
+  /** How many choices the question has. */
+  count: number;
+}
+
 /** The plaintext a host seals (native/macos/Sources/MightyCore/Remote/MobilePush.swift MobilePushMessage). */
 export interface PushMessage {
   v: 1;
@@ -102,6 +115,8 @@ export interface PushMessage {
   summary: string;
   sessionId: string;
   permission?: { requestId: string; runId: string; buttons: PushButtons };
+  /** On a question only (MC-569); absent from older hosts. */
+  ask?: PushAsk;
   progress?: PushProgress;
   /** On a completed or failed result only (MC-284); absent from older hosts. */
   changes?: PushChanges;
@@ -163,6 +178,10 @@ const MAX_STEP_LABEL = 40;
 export const MAX_CHANGED_FILES = 3;
 const MAX_CHANGED_FILE = 60;
 const MAX_CHANGED_COUNT = 9_999;
+/** The most choices a question's push names, and the longest name. */
+export const MAX_ASK_OPTIONS = 3;
+const MAX_ASK_LABEL = 40;
+const MAX_ASK_COUNT = 1_000;
 
 function text(value: unknown, limit: number): value is string {
   return typeof value === 'string' && [...value].length <= limit;
@@ -247,6 +266,26 @@ export function parsePushChanges(value: unknown): PushChanges | undefined {
   return { count, files: files as string[] };
 }
 
+/** A question's choices, or undefined for anything malformed (the question itself still shows). */
+export function parsePushAsk(value: unknown): PushAsk | undefined {
+  const a = record(value);
+  if (!a || !text(a['requestId'], 128) || !text(a['runId'], 128) || a['requestId'] === '') return undefined;
+  const options = a['options'];
+  const count = finiteInt(a['count'], 0, MAX_ASK_COUNT);
+  if (count === null || !Array.isArray(options) || options.length !== Math.min(count, MAX_ASK_OPTIONS)) return undefined;
+  if (!options.every((option) => text(option, MAX_ASK_LABEL) && option.trim() !== '')) return undefined;
+  return { requestId: a['requestId'], runId: a['runId'], options: options as string[], count };
+}
+
+/** The request a permission, question or plan push is about, from its id (`request:<runId>:<requestId>`). */
+export function requestOf(message: Pick<PushMessage, 'id'>): { requestId: string; runId: string } | undefined {
+  if (!message.id.startsWith(REQUEST_PREFIX)) return undefined;
+  const rest = message.id.slice(REQUEST_PREFIX.length);
+  const cut = rest.indexOf(':');
+  if (cut < 0 || cut === rest.length - 1) return undefined;
+  return { runId: rest.slice(0, cut), requestId: rest.slice(cut + 1) };
+}
+
 function parseCommonFields(m: Record<string, unknown>): Omit<PushMessage, 'kind' | 'permission' | 'progress'> | null {
   if (m['v'] !== 1) return null;
   for (const [key, limit] of Object.entries(LIMITS)) if (!text(m[key], limit)) return null;
@@ -310,6 +349,10 @@ export function parseAnyPushMessage(bytes: Uint8Array): AnyPushMessage | null {
     const p = record(m['permission']);
     if (!p || !text(p['requestId'], 128) || !text(p['runId'], 128) || !PUSH_BUTTONS.includes(p['buttons'] as PushButtons)) return null;
     message.permission = { requestId: p['requestId'], runId: p['runId'], buttons: p['buttons'] as PushButtons };
+  }
+  if (message.kind === 'question') {
+    const ask = parsePushAsk(m['ask']);
+    if (ask !== undefined) message.ask = ask;
   }
   if ('progress' in m && m['progress'] !== undefined) {
     const progress = parsePushProgress(m['progress']);

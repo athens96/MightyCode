@@ -1,11 +1,12 @@
 import { requireOptionalNativeModule } from 'expo';
 
 /**
- * MC-475: the home widget's three layouts. `limits` (remaining limits above, tasks below) is the default, `rings` keeps two
- * rings beside the task list and `tasks` puts the list first under two slim limit chips. Only the Android widget draws them.
+ * MC-475: the home widget's layouts. `progress` (MC-570, the default) gives every task its step bar under one line of limits,
+ * `limits` puts the remaining limits above the tasks, `rings` keeps two rings beside the task list and `tasks` puts the list
+ * under two slim limit chips. Only the Android widget draws them all; the iPhone one is always `progress`.
  */
-export type WidgetLayout = 'limits' | 'rings' | 'tasks';
-export const WIDGET_LAYOUTS: readonly WidgetLayout[] = ['limits', 'rings', 'tasks'];
+export type WidgetLayout = 'progress' | 'limits' | 'rings' | 'tasks';
+export const WIDGET_LAYOUTS: readonly WidgetLayout[] = ['progress', 'limits', 'rings', 'tasks'];
 
 export interface WidgetLayoutBridge {
   setHomeWidgetLayout?(layout: string): Promise<boolean>;
@@ -19,7 +20,7 @@ function isLayout(value: unknown): value is WidgetLayout {
 /** The widget keeps the choice itself (it redraws without the app), so the native side is the only store. */
 export function createWidgetLayout(bridge: WidgetLayoutBridge | null) {
   const supported = !!bridge?.setHomeWidgetLayout && !!bridge.getHomeWidgetLayout;
-  let current: WidgetLayout = 'limits';
+  let current: WidgetLayout = 'progress';
   if (supported) {
     try {
       const saved = bridge.getHomeWidgetLayout?.();

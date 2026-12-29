@@ -2,7 +2,7 @@
 //! Only completed usage deltas are added. Account limits come from the existing in-memory snapshots.
 //! Neither a phone poll nor opening the pet can start a provider probe or read a credential.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, TimeZone};
@@ -18,6 +18,7 @@ use crate::host::Host;
 
 const MAX_MODELS: usize = 128;
 const MAX_QUOTAS: usize = 48;
+const MAX_STEPS: usize = 256;
 const MAX_TOKENS: i64 = 9_007_199_254_740_991;
 /// MC-431: the most a day's or a model's cost may read on the wire (a bad peer never paints a nonsense figure).
 const MAX_USD: f64 = 1_000_000_000.0;
@@ -302,8 +303,38 @@ pub(crate) fn shared(host: &Host, snapshot: &AppSnapshot, workspaces: &[String],
     let ids = scope(snapshot, Some(workspaces));
     let allowed = !ids.is_empty()
         && snapshot.mobile_remote.as_ref().is_some_and(|s| if computers { s.computer_share_limits } else { s.phone_share_limits });
-    let usage = read(host, &ids, allowed);
-    serde_json::to_value(usage).ok()
+    let mut value = serde_json::to_value(read(host, &ids, allowed)).ok()?;
+    if !computers {
+        let steps = steps_of(snapshot, &ids, &pane_steps(host));
+        if !steps.is_empty() {
+            value.as_object_mut()?.insert("steps".into(), steps.into());
+        }
+    }
+    Some(value)
+}
+
+/// MC-570: where each pane stands in its plan: the step in progress (1-based) and how many there are.
+fn pane_steps(host: &Host) -> HashMap<String, (u32, u32)> {
+    let Some(runs) = host.runs() else { return HashMap::new() };
+    crate::mobile::project_progress(&runs.service)
+        .into_iter()
+        .filter_map(|pane| {
+            let progress = pane.progress?;
+            Some((pane.session_id, (progress.step?, progress.total?)))
+        })
+        .collect()
+}
+
+/// The phone glance's `steps`: `[pane id, step, total]` for the panes with a plan in the workspaces `ids`, at most [`MAX_STEPS`]. The
+/// phone's widget draws its step bars from them while the app is open and on a refresh; a push carries its own ([`push_row`]).
+fn steps_of(snapshot: &AppSnapshot, ids: &HashSet<&str>, steps: &HashMap<String, (u32, u32)>) -> Vec<serde_json::Value> {
+    snapshot
+        .sessions()
+        .iter()
+        .filter(|pane| ids.contains(pane.workspace_id()))
+        .filter_map(|pane| steps.get(pane.id()).map(|(step, total)| serde_json::json!([pane.id(), step, total])))
+        .take(MAX_STEPS)
+        .collect()
 }
 
 /// MC-433: the most models and limits a push's widget summary carries, and the fewer it falls back to when the message leaves less
@@ -367,6 +398,9 @@ pub(crate) fn push_widget(host: &Host) -> Vec<String> {
             .collect();
         widget_rows(&ids, &panes, &bots, &loops)
     });
+    // MC-570: where each task stands in its plan, so the closed app's widget moves its step bars too.
+    let steps = pane_steps(host);
+    let rows: Vec<WidgetRow> = rows.into_iter().map(|row| WidgetRow { steps: steps.get(&row.pane).copied(), ..row }).collect();
     push_encodings(usage, &rows)
 }
 
@@ -426,6 +460,10 @@ pub(crate) struct WidgetRow {
     kind: char,
     id: String,
     waiting: bool,
+    /// The pane it runs in: a loop's differs from its id, and is empty when unknown.
+    pane: String,
+    /// MC-570: the plan's step in progress (1-based) and its count, when the pane has a plan.
+    steps: Option<(u32, u32)>,
 }
 
 /// What a widget row stands for: a pane, or a loop whose pane is unknown (the phone's `'loop|' + id`).
@@ -441,7 +479,7 @@ enum Row<'a> {
 /// Each pane counts once, as its loop, else its bot, else itself, and waits when what it counts as, or the pane, waits. The waiting
 /// ones come first.
 pub(crate) fn widget_rows(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[CountedBot], loops: &[CountedLoop]) -> Vec<WidgetRow> {
-    let row = |kind, id: &str, waiting| WidgetRow { kind, id: id.into(), waiting };
+    let row = |kind, id: &str, pane: &str, waiting| WidgetRow { kind, id: id.into(), waiting, pane: pane.into(), steps: None };
     let mut rows: BTreeMap<Row, WidgetRow> = BTreeMap::new();
     for pane in panes {
         // An agent's own terminal is not one the phone opens.
@@ -450,7 +488,7 @@ pub(crate) fn widget_rows(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[Co
         }
         let waiting = pane.pending_questions + pane.pending_permissions > 0;
         if waiting || pane.status == "running" {
-            rows.insert(Row::Pane(pane.id), row('s', pane.id, waiting));
+            rows.insert(Row::Pane(pane.id), row('s', pane.id, pane.id, waiting));
         }
     }
     for bot in bots {
@@ -460,7 +498,7 @@ pub(crate) fn widget_rows(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[Co
         let pane = rows.get(&Row::Pane(bot.id)).map(|r| r.waiting);
         let waiting = bot.state == "needsYou" || pane == Some(true);
         if waiting || bot.state == "working" || pane.is_some() {
-            rows.insert(Row::Pane(bot.id), row('b', bot.id, waiting));
+            rows.insert(Row::Pane(bot.id), row('b', bot.id, bot.id, waiting));
         }
     }
     for task in loops {
@@ -468,11 +506,24 @@ pub(crate) fn widget_rows(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[Co
             continue;
         }
         let waiting = task.state == "paused" || rows.get(&Row::Pane(task.pane_id)).is_some_and(|r| r.waiting);
-        rows.insert(if task.pane_id.is_empty() { Row::Loop(task.id) } else { Row::Pane(task.pane_id) }, row('l', task.id, waiting));
+        rows.insert(
+            if task.pane_id.is_empty() { Row::Loop(task.id) } else { Row::Pane(task.pane_id) },
+            row('l', task.id, task.pane_id, waiting),
+        );
     }
     let mut rows: Vec<WidgetRow> = rows.into_values().collect();
     rows.sort_by_key(|r| !r.waiting);
     rows
+}
+
+/// `[kind, id, waiting]`, and `step, total` after them when the task has a plan. A phone from before MC-570 reads the first three.
+fn push_row(row: &WidgetRow) -> serde_json::Value {
+    let kind = row.kind.to_string();
+    let waiting = u8::from(row.waiting);
+    match row.steps {
+        Some((step, total)) => serde_json::json!([kind, row.id, waiting, step, total]),
+        None => serde_json::json!([kind, row.id, waiting]),
+    }
 }
 
 fn push_encodings(usage: GlanceUsage, rows: &[WidgetRow]) -> Vec<String> {
@@ -504,8 +555,7 @@ fn push_encodings(usage: GlanceUsage, rows: &[WidgetRow]) -> Vec<String> {
         object.insert("tasks".into(), rows.len().into());
         object.insert("waiting".into(), waiting.into());
         if r > 0 {
-            let named: Vec<_> =
-                rows.iter().take(r).map(|row| serde_json::json!([row.kind.to_string(), row.id, u8::from(row.waiting)])).collect();
+            let named: Vec<_> = rows.iter().take(r).map(push_row).collect();
             object.insert("rows".into(), named.into());
         }
         serde_json::to_string(&value).ok()
@@ -591,7 +641,7 @@ pub(crate) fn remote(_host: &Host) -> Vec<(String, Option<GlanceUsage>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mighty_core::model::{RemoteWorkspaceReference, Workspace};
+    use mighty_core::model::{RemoteWorkspaceReference, RunSession, Workspace};
     use serde_json::json;
 
     fn record(workspace: &str, provider: &str, model: &str, tokens: i64) -> UsageRecord {
@@ -654,7 +704,10 @@ mod tests {
             ],
             week_cost_usd: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 36.0],
         };
-        let row = |kind, n: u32, waiting| WidgetRow { kind, id: format!("6e08c782-9a5e-4eef-82de-{n:012}"), waiting };
+        let row = |kind, n: u32, waiting| {
+            let id = format!("6e08c782-9a5e-4eef-82de-{n:012}");
+            WidgetRow { kind, pane: id.clone(), id, waiting, steps: (kind != 'b').then_some((n + 1, 12)) }
+        };
         let mut rows = vec![row('l', 0, true), row('b', 1, false)];
         rows.extend((2..10).map(|n| row('s', n, false)));
         let encodings = push_encodings(usage.clone(), &rows);
@@ -665,7 +718,7 @@ mod tests {
         assert!(sizes[2] < sizes[1] && sizes[1] < 1_000 && sizes[1] < sizes[0] && sizes[0] < 1_700, "{sizes:?}");
         assert_eq!((full["tasks"].as_u64(), full["waiting"].as_u64()), (Some(10), Some(1)));
         // MC-567: the tasks by kind and id, eight, five or none; the counts are always whole.
-        assert_eq!(full["rows"][0], serde_json::json!(["l", "6e08c782-9a5e-4eef-82de-000000000000", 1]));
+        assert_eq!(full["rows"][0], serde_json::json!(["l", "6e08c782-9a5e-4eef-82de-000000000000", 1, 1, 12]));
         assert_eq!(full["rows"][1], serde_json::json!(["b", "6e08c782-9a5e-4eef-82de-000000000001", 0]));
         assert_eq!((full["rows"].as_array().unwrap().len(), small["rows"].as_array().unwrap().len()), (8, 5));
         let bare: serde_json::Value = serde_json::from_str(&encodings[2]).unwrap();
@@ -690,6 +743,21 @@ mod tests {
     fn counts(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[CountedBot], loops: &[CountedLoop]) -> (u32, u32) {
         let rows = widget_rows(ids, panes, bots, loops);
         (rows.len() as u32, rows.iter().filter(|r| r.waiting).count() as u32)
+    }
+
+    // MC-570: the phone's glance names a plan's place for the panes it may see, and nothing for the others.
+    #[test]
+    fn the_phone_glance_carries_the_steps_of_the_panes_it_may_see() {
+        let mut snapshot = AppSnapshot::default();
+        for (id, workspace) in [("one", "open"), ("two", "open"), ("three", "closed")] {
+            snapshot.sessions_mut().push(std::sync::Arc::new(RunSession {
+                id: Some(id.into()),
+                workspace_id: Some(workspace.into()),
+                ..RunSession::default()
+            }));
+        }
+        let steps = HashMap::from([("one".to_string(), (3, 7)), ("three".to_string(), (1, 2))]);
+        assert_eq!(steps_of(&snapshot, &HashSet::from(["open"]), &steps), [json!(["one", 3, 7])]);
     }
 
     #[derive(Deserialize)]

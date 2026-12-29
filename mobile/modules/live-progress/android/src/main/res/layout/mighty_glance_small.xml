@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-570: the 2-cell widget: the tasks with their step bars and one line under them. No header. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:paddingStart="14dp"
+    android:paddingEnd="14dp"
+    android:paddingTop="12dp"
+    android:paddingBottom="12dp"
+    android:background="@drawable/mighty_glance_surface"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/glance_empty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:textColor="@color/mighty_glance_secondary"
+        android:textSize="13sp"
+        android:maxLines="4"
+        android:ellipsize="end"
+        android:text="@string/mighty_glance_setup" />
+
+    <LinearLayout
+        android:id="@+id/glance_body"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/glance_rows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+        <!-- MC-432: an hour after the last update the list gives way to this line, which refreshes the widget. -->
+        <TextView
+            android:id="@+id/glance_stale_line"
+            android:importantForAccessibility="yes"
+            style="@style/MightyGlanceLink"
+            android:layout_width="match_parent"
+            android:maxLines="3"
+            android:ellipsize="end"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/glance_idle"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1000"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:visibility="gone">
+            <TextView
+                android:id="@+id/glance_idle_title"
+                style="@style/MightyGlanceLabel"
+                android:textSize="13sp"
+                android:gravity="center"
+                android:maxLines="2"
+                android:text="@string/mighty_glance_idle" />
+            <TextView
+                android:id="@+id/glance_new"
+                android:importantForAccessibility="yes"
+                style="@style/MightyGlanceButton"
+                android:layout_marginTop="8dp"
+                android:text="@string/mighty_glance_new" />
+        </LinearLayout>
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+        <TextView
+            android:id="@+id/glance_foot"
+            android:importantForAccessibility="yes"
+            style="@style/MightyGlanceCaption"
+            android:visibility="gone" />
+    </LinearLayout>
+</LinearLayout>

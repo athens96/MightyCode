@@ -1,6 +1,6 @@
 import notifee, { type IOSNotificationCategory } from 'react-native-notify-kit';
 
-import { language } from '@/lib/i18n';
+import { language, t } from '@/lib/i18n';
 import { PUSH_BUTTONS, type PushButtons } from '@/lib/push/message';
 import { actionsFor } from '@/lib/push/notification';
 
@@ -16,8 +16,17 @@ export function iosCategoryFor(buttons: string | undefined): string | undefined 
   return WITH_BUTTONS.includes(buttons as PushButtons) ? `permission-${buttons}` : undefined;
 }
 
+/** MC-569: a question that takes typed text: 직접 쓰기 with a text field (its choices are on the Live Activity). */
+export const IOS_QUESTION_CATEGORY = 'question-text';
+
 export function iosCategories(): IOSNotificationCategory[] {
-  return WITH_BUTTONS.map((buttons) => ({
+  const question: IOSNotificationCategory = {
+    id: IOS_QUESTION_CATEGORY,
+    actions: [
+      { id: 'answerText', title: t('phone.push.action.answerText'), input: true, authenticationRequired: true, foreground: false },
+    ],
+  };
+  const permissions = WITH_BUTTONS.map((buttons) => ({
     id: `permission-${buttons}`,
     actions: actionsFor(buttons).map((action) => ({
       id: action.id,
@@ -27,6 +36,7 @@ export function iosCategories(): IOSNotificationCategory[] {
       foreground: false,
     })),
   }));
+  return [...permissions, question];
 }
 
 let registeredFor: string | null = null;

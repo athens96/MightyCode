@@ -73,9 +73,9 @@ describe('the widget refresh button (MC-475)', () => {
 describe('the widget layout setting (MC-475)', () => {
   it('reads the saved layout and falls back to the default for anything else', () => {
     expect(createWidgetLayout({ getHomeWidgetLayout: () => 'rings', setHomeWidgetLayout: async () => true }).get()).toBe('rings');
-    expect(createWidgetLayout({ getHomeWidgetLayout: () => 'cost', setHomeWidgetLayout: async () => true }).get()).toBe('limits');
+    expect(createWidgetLayout({ getHomeWidgetLayout: () => 'cost', setHomeWidgetLayout: async () => true }).get()).toBe('progress');
     expect(createWidgetLayout({ getHomeWidgetLayout: () => { throw new Error('x'); }, setHomeWidgetLayout: async () => true }).get())
-      .toBe('limits');
+      .toBe('progress');
   });
 
   it('saves a choice on the widget and tells the screen, and keeps the old one when the widget refuses', async () => {

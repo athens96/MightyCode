@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MC-570: one task with its plan's step bar, and "3/7" or a Reply button at its end. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/glance_task"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical">
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+        <TextView
+            android:id="@+id/glance_title"
+            style="@style/MightyGlanceLabel"
+            android:textSize="14sp" />
+        <TextView
+            android:id="@+id/glance_sub"
+            style="@style/MightyGlanceCaption"
+            android:layout_marginTop="1dp"
+            android:textSize="11sp" />
+        <FrameLayout
+            android:id="@+id/glance_bar_box"
+            android:layout_width="match_parent"
+            android:layout_height="5dp"
+            android:layout_marginTop="5dp">
+            <ImageView
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:scaleType="fitXY"
+                android:src="@drawable/mighty_glance_bar_track"
+                android:importantForAccessibility="no" />
+            <ImageView
+                android:id="@+id/glance_bar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:scaleType="fitXY"
+                android:importantForAccessibility="no" />
+            <ImageView
+                android:id="@+id/glance_bar_gaps"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:scaleType="fitXY"
+                android:importantForAccessibility="no" />
+        </FrameLayout>
+    </LinearLayout>
+    <TextView
+        android:id="@+id/glance_count"
+        style="@style/MightyGlanceLabel"
+        android:layout_marginStart="10dp"
+        android:textColor="@color/mighty_glance_secondary"
+        android:textSize="12sp"
+        android:ellipsize="none" />
+    <TextView
+        android:id="@+id/glance_answer"
+        android:importantForAccessibility="yes"
+        style="@style/MightyGlanceSmallButton"
+        android:layout_marginStart="10dp"
+        android:background="@drawable/mighty_glance_button_wait"
+        android:textColor="@color/mighty_glance_on_wait"
+        android:text="@string/mighty_glance_answer"
+        android:visibility="gone" />
+</LinearLayout>

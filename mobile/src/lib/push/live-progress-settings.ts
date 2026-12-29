@@ -8,18 +8,27 @@ export const LIVE_PROGRESS_SETTINGS_KEY = 'mightyclaude.push.liveProgress.v1';
 export interface LiveProgressSettings {
   /** Whether active work shows an Uber/KakaoMap-style live progress notification on Android. */
   enabled: boolean;
+  /** MC-569: how several tasks are drawn: a card for each one, or one board that lists them all. */
+  layout: LiveCardLayout;
 }
+
+export type LiveCardLayout = 'cards' | 'board';
+export const LIVE_CARD_LAYOUTS: readonly LiveCardLayout[] = ['cards', 'board'];
 
 export const DEFAULT_LIVE_PROGRESS_SETTINGS: LiveProgressSettings = {
   enabled: true,
+  layout: 'cards',
 };
 
 export function parseLiveProgressSettings(text: string | null): LiveProgressSettings {
   if (text === null) return DEFAULT_LIVE_PROGRESS_SETTINGS;
   try {
-    const value = JSON.parse(text) as { enabled?: unknown } | null;
+    const value = JSON.parse(text) as { enabled?: unknown; layout?: unknown } | null;
     if (value === null || typeof value !== 'object') return DEFAULT_LIVE_PROGRESS_SETTINGS;
-    return { enabled: typeof value.enabled === 'boolean' ? value.enabled : true };
+    return {
+      enabled: typeof value.enabled === 'boolean' ? value.enabled : true,
+      layout: value.layout === 'board' ? 'board' : 'cards',
+    };
   } catch {
     return DEFAULT_LIVE_PROGRESS_SETTINGS;
   }
@@ -52,7 +61,7 @@ export function createLiveProgressSettings(store: SecretStore) {
   };
 
   const ready = read().then((loaded) => {
-    if (loaded === null || loaded.enabled === current.enabled) return;
+    if (loaded === null || (loaded.enabled === current.enabled && loaded.layout === current.layout)) return;
     current = loaded;
     tell();
   });
@@ -87,7 +96,8 @@ export function createLiveProgressSettings(store: SecretStore) {
       };
     },
     update,
-    setEnabled: (enabled: boolean): Promise<void> => update(() => ({ enabled })),
+    setEnabled: (enabled: boolean): Promise<void> => update((now) => ({ ...now, enabled })),
+    setLayout: (layout: LiveCardLayout): Promise<void> => update((now) => ({ ...now, layout })),
   };
 }
 

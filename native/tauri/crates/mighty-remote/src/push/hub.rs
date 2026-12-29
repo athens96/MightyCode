@@ -588,6 +588,7 @@ impl PushHub {
             summary: clip(summary, 200),
             session_id: clip(session_id, 128),
             permission,
+            ask: None,
             changes: None,
             at: at_text(now),
         };

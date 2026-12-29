@@ -45,7 +45,9 @@
       "title": null,
       "host": null,
       "waiting": true,
-      "kind": "session"
+      "kind": "session",
+      "step": 3,
+      "total": 7
     },
     {
       "key": "X0DEcf2323-c",
@@ -60,7 +62,9 @@
       "title": "Sync",
       "host": "PC",
       "waiting": false,
-      "kind": "loop"
+      "kind": "loop",
+      "step": 4,
+      "total": 6
     },
     {
       "key": "Fz9_qrsTUV",

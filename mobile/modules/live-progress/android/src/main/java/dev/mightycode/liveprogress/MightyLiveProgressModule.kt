@@ -32,7 +32,7 @@ class MightyLiveProgressModule : Module() {
     }
 
     Function("getHomeWidgetLayout") {
-      val context = appContext.reactContext ?: return@Function HomeWidgetViews.LIMITS
+      val context = appContext.reactContext ?: return@Function HomeWidgetViews.PROGRESS
       MightyHomeWidget.layout(context)
     }
 
@@ -84,6 +84,23 @@ class MightyLiveProgressModule : Module() {
     Function("showOutcome") { id: String, tag: String, text: String, keepActions: Boolean, requestId: String? ->
       val context = appContext.reactContext ?: return@Function false
       LiveCardNotifier.showOutcome(context, id, tag.ifBlank { DEFAULT_TAG }, text, keepActions, requestId)
+    }
+
+    // MC-569: the cards whose question or permission is still open, so the app can settle one answered elsewhere.
+    Function("askingCards") {
+      val context = appContext.reactContext ?: return@Function emptyList<Map<String, String>>()
+      LiveCardNotifier.asking(context).map { card ->
+        val target = card.target
+        mapOf(
+          "id" to card.id, "tag" to card.tag, "storageId" to target.storageId, "sessionId" to target.sessionId,
+          "requestId" to target.requestId, "runId" to target.runId,
+        )
+      }
+    }
+
+    Function("setCardLayout") { layout: String ->
+      val context = appContext.reactContext ?: return@Function false
+      LiveCardNotifier.setLayout(context, layout)
     }
 
     Function("cancel") { id: String, tag: String? ->

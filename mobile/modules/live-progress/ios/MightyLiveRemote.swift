@@ -41,12 +41,18 @@ public enum MightyLiveRemote {
     var attention: String
     var more: String
     var rowsMore: String
+    /// The board's header (MC-569); an older app's words have none.
+    var boardWaiting: String?
+    var boardRunning: String?
+    var boardDone: String?
+    var boardFailed: String?
     var buttons: [String: [Attributes.Action]]
   }
 
   struct Config: Codable {
     var keys: [Key]
     var texts: Texts
+    var board: Bool?
   }
 
   // MARK: What a computer sends (`task_json` in live_activity.rs)
@@ -60,6 +66,8 @@ public enum MightyLiveRemote {
     var requestId: String
     var runId: String
     var buttons: String
+    /// `choices` only: the names of the question's first choices (MC-569).
+    var opts: [String]?
   }
 
   struct RemoteTask: Codable {
@@ -217,6 +225,25 @@ public enum MightyLiveRemote {
     template.replacingOccurrences(of: "{count}", with: String(count))
   }
 
+  /// A request's buttons: the app's for a permission, or the question's own first choices.
+  static func answers(_ request: RemoteRequest, texts: Texts) -> [Attributes.Action] {
+    guard request.buttons == "choices" else { return texts.buttons[request.buttons] ?? [] }
+    return (request.opts ?? []).prefix(3).enumerated().map { Attributes.Action(id: "option\($0.offset)", title: $0.element) }
+  }
+
+  /// The board's header: "답 필요 1 · 진행 2 · 완료 1". Tasks a computer only counted (`more`) read as running.
+  static func boardSummary(_ all: [LiveTask], total: Int, texts: Texts) -> String {
+    let waiting = all.filter { tier($0) == 0 }.count
+    let failed = all.filter { $0.phase == "failed" }.count
+    let done = all.filter { $0.phase == "completed" }.count
+    return [
+      (texts.boardWaiting, waiting), (texts.boardRunning, total - waiting - failed - done), (texts.boardDone, done),
+      (texts.boardFailed, failed),
+    ]
+    .compactMap { words, count in count > 0 ? words.map { counted($0, count) } : nil }
+    .joined(separator: " · ")
+  }
+
   /// One task of a computer's board as the widget draws it (the app's `liveActivityTaskFor`).
   static func task(_ remote: RemoteTask, storageId: String, texts: Texts) -> LiveTask {
     let word = texts.phases[remote.phase] ?? remote.phase
@@ -229,7 +256,7 @@ public enum MightyLiveRemote {
     let waiting = remote.phase == "waiting"
     var actions: [Attributes.Action]?
     var target: Attributes.Target?
-    if waiting, let request = remote.req, let buttons = texts.buttons[request.buttons], !buttons.isEmpty {
+    if waiting, let request = remote.req, case let buttons = answers(request, texts: texts), !buttons.isEmpty {
       actions = buttons
       target = Attributes.Target(
         storageId: storageId, sessionId: remote.s, requestId: request.requestId, runId: request.runId, buttons: request.buttons)
@@ -326,13 +353,15 @@ public enum MightyLiveRemote {
     let total = all.count + more
     let left = total - shown.count
     let attention = all.filter { tier($0) == 0 }.count
-    let summary = [counted(config.texts.tasks, total)] + (attention > 0 ? [counted(config.texts.attention, attention)] : [])
+    let asBoard = config.board == true && config.texts.boardWaiting != nil
+    let summary = asBoard ? [boardSummary(all, total: total, texts: config.texts)] : [counted(config.texts.tasks, total)] + (attention > 0 ? [counted(config.texts.attention, attention)] : [])
     return Attributes.ContentState(
       tasks: Array(shown),
       summary: summary.joined(separator: " · "),
       more: left,
       moreLine: left > 0 ? counted(config.texts.more, left) : "",
-      sealed: nil
+      sealed: nil,
+      board: asBoard
     )
   }
 }

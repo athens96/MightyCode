@@ -104,7 +104,9 @@ it('keeps the Android home widget internal and separate from notification action
     const provider = await XML.readXMLAsync({ path: path.join(android, 'res', folder, 'mighty_glance_provider.xml') });
     expect(provider).toMatchObject({ 'appwidget-provider': { $: {
       'android:widgetCategory': 'home_screen', 'android:resizeMode': 'horizontal|vertical', 'android:updatePeriodMillis': '0',
-      'android:initialLayout': '@layout/mighty_glance',
+      'android:initialLayout': '@layout/mighty_glance_progress',
+      // MC-570: down to 2x2.
+      'android:minResizeWidth': '110dp', 'android:minResizeHeight': '100dp',
     } } });
   }
 });

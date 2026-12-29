@@ -30,7 +30,16 @@ internal data class HomeSnapshot(
 ) {
   data class Model(val label: String, val tokens: Long, val cost: Double? = null)
   /** MC-430: `kind` (session, bot or loop) names a row whose title is hidden; it says nothing about the task itself. */
-  data class TaskRow(val key: String, val title: String?, val host: String?, val waiting: Boolean, val kind: String? = null)
+  data class TaskRow(
+    val key: String,
+    val title: String?,
+    val host: String?,
+    val waiting: Boolean,
+    val kind: String? = null,
+    val steps: Steps? = null,
+  )
+  /** MC-570: where a task's plan stands: the step in progress (1-based) of how many. Null when it has no plan. */
+  data class Steps(val step: Int, val total: Int)
   data class Quota(
     val label: String,
     val period: String,
@@ -98,11 +107,13 @@ internal data class HomeSnapshot(
     }))
     .put("tasks", JSONArray(tasks.map {
       JSONObject().put("key", it.key).put("title", it.title).put("host", it.host).put("waiting", it.waiting).put("kind", it.kind)
+        .put("step", it.steps?.step).put("total", it.steps?.total)
     })).put("timeZone", timeZone).toString()
 
   companion object {
     const val MAX_BYTES = 16_384
     const val MAX_TASKS = 5
+    private const val MAX_STEPS = 9_999L
     private val KINDS = setOf("session", "bot", "loop")
     const val STALE_AFTER = 15 * 60_000L
     const val HIDE_AFTER = 60 * 60_000L
@@ -220,7 +231,11 @@ internal data class HomeSnapshot(
           val key = get("key") as String
           require(taskKey.matches(key))
           val kind = if (has("kind") && !isNull("kind")) (get("kind") as String).also { require(it in KINDS) } else null
-          TaskRow(key, label("title"), label("host"), get("waiting") as Boolean, kind)
+          val steps = if (has("step") || has("total")) {
+            val of = number("total", MAX_STEPS).toInt()
+            Steps(number("step", MAX_STEPS).toInt().also { require(it in 1..of) }, of)
+          } else null
+          TaskRow(key, label("title"), label("host"), get("waiting") as Boolean, kind, steps)
         }
         require(connected > 0 || (models.isEmpty() && quotas.isEmpty() && tasks.isEmpty() && tokens == null && cost == null))
         val zone = if (has("timeZone") && !isNull("timeZone")) (get("timeZone") as String).also { require(zoneName.matches(it)) } else null

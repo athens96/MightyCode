@@ -14,9 +14,9 @@ use mighty_remote::push::hub::{PushHub, PushSeams};
 use mighty_remote::push::live_activity::{
     LIVE_ACTIVITY, LIVE_ACTIVITY_INTERVAL_MS, LIVE_ACTIVITY_RESULT_MS, LiveActivityBoard, PRIORITY_HIGH, PRIORITY_LOW,
 };
-use mighty_remote::push::message::{self, PushMessage, PushPermission};
+use mighty_remote::push::message::{self, PushAsk, PushChoices, PushMessage, PushPermission};
 use mighty_remote::push::progress::{
-    LiveProgress, LiveProgressMessage, LiveProgressSnapshot, PHASE_STOPPED, PHASE_VERIFYING, PHASE_WORKING, PROGRESS,
+    LiveProgress, LiveProgressMessage, LiveProgressSnapshot, PHASE_STOPPED, PHASE_VERIFYING, PHASE_WAITING, PHASE_WORKING, PROGRESS,
     PROGRESS_CARD_TIMEOUT_MS, StepLabels,
 };
 use mighty_remote::push::seal::{self, MAXIMUM_LIVE_PLAINTEXT};
@@ -71,6 +71,7 @@ fn alert(kind: &str, session: &str, summary: &str, permission: Option<PushPermis
         summary: summary.into(),
         session_id: session.into(),
         permission,
+        ask: None,
         changes: None,
         at: "2025-10-09T08:53:20Z".into(),
     }
@@ -432,4 +433,25 @@ async fn the_stopped_update_carries_a_fresh_widget_summary() {
     assert_eq!(last["widget"]["tasks"], 0, "the stopped update should say nothing runs any more");
     hub.dispose();
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// MC-569: a question's choices ride on the iPhone's board as buttons, and stay through the wait's own progress updates.
+#[test]
+fn a_question_offers_its_first_two_choices_on_the_board() {
+    let mut board = LiveActivityBoard::new();
+    board.progress(&progress("a", PHASE_WORKING, None, None, None), NOW);
+    board.take(NOW).unwrap();
+    let ask = PushAsk {
+        request_id: "req-1".into(),
+        run_id: "run-1".into(),
+        choices: PushChoices { options: vec!["기존 색 유지".into(), "새 색 만들기".into(), "셋째".into()], count: 3 },
+    };
+    board.alert(&PushMessage { ask: Some(ask), ..alert(message::QUESTION, "a", "버튼 색을 어떻게 할까요?", None) }, NOW + 2_000);
+    board.progress(&progress("a", PHASE_WAITING, None, None, None), NOW + 2_500);
+    let doc = board_of(&board.take(NOW + 4_000).unwrap().plaintext);
+    assert_eq!(doc["tasks"][0]["req"], json!({"requestId":"req-1","runId":"run-1","buttons":"choices"}));
+    assert_eq!(doc["tasks"][0]["opts"], json!(["기존 색 유지", "새 색 만들기"]));
+    board.progress(&progress("a", PHASE_WORKING, None, None, None), NOW + 20_000);
+    let doc = board_of(&board.take(NOW + 20_000).unwrap().plaintext);
+    assert!(doc["tasks"][0].get("req").is_none() && doc["tasks"][0].get("opts").is_none(), "answered");
 }

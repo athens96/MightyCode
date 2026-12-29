@@ -92,9 +92,9 @@ Windows 电脑也一样，只是需要一条 Windows 防火墙规则，以免连
 收到终端通知、响铃、审批请求或提问时，或设置失败时，会话列表中的窗格标题旁会出现一个橙色圆点。在{{ui:phone.tabs.dashboard}}中，需要回复的窗格会列在{{ui:myWork.title}}中，其他通知则单独显示在下方。点按通知栏即可打开最近收到通知的窗格。[分叉的窗格](delegation.md#fork)会显示指向原窗格的链接，在沙箱中运行的窗格会显示 {{ui:sandbox.badge}} 徽章和沙箱最近拦截的内容。这些标记只在会发送它们的桌面应用（0.6.0 及以上）中显示。
 
 ## 在主屏幕查看任务和用量 {#glance}
-连接电脑后，在手机应用的{{ui:phone.tabs.dashboard}}标签页打开{{ui:glanceMobile.short}}。在 iPhone 或 Android 手机上，还可以从主屏幕的小组件列表中添加中号或大号的 Mighty Code 小组件。
+连接电脑后，在手机应用的{{ui:phone.tabs.dashboard}}标签页打开{{ui:glanceMobile.short}}。在 iPhone 或 Android 手机上，还可以从主屏幕的小组件列表中添加小号、中号或大号的 Mighty Code 小组件。
 
-- 小组件显示剩余限额和任务。在 Android 上，可以在{{ui:phone.settings.title}} → {{ui:glanceMobile.widget}} → {{ui:glanceMobile.layout}}中选择{{ui:glanceMobile.layoutLimits}}、{{ui:glanceMobile.layoutRings}}或{{ui:glanceMobile.layoutTasks}}。
+- 小组件为每项任务显示步骤条和 3/7 这样的数字，等待你回复的任务排在最上面。大号小组件还会在最上面一行显示剩余限额。在 Android 上，可以在{{ui:phone.settings.title}} → {{ui:glanceMobile.widget}} → {{ui:glanceMobile.layout}}中选择{{ui:glanceMobile.layoutProgress}}（默认）、{{ui:glanceMobile.layoutLimits}}、{{ui:glanceMobile.layoutRings}}或{{ui:glanceMobile.layoutTasks}}。
 - 点按小组件的不同位置，会打开应用{{ui:glanceMobile.nowTitle}}页面的不同部分。点按任务会打开该任务的面板，点按{{ui:glanceMobile.answer}}会打开可直接输入回复的面板，点按限额会打开{{ui:glanceMobile.limitsTitle}}。审批和提问可以在面板中直接回复；计划审批等需要对话页面的请求，请用{{ui:glanceMobile.openTask}}打开。应用会在打开任务前重新检查状态和访问权限。
 - {{ui:glanceMobile.nowTitle}}页面从上到下显示电脑、需要回复的任务、{{ui:glanceMobile.limitsTitle}}和进行中的任务，今日用量在最下方的{{ui:glanceMobile.usageMore}}中查看。仅当电脑的日期和时区相同时，应用才会合计今日用量。请在每台电脑的{{ui:settings.remote.phoneTab}}中单独开启账户限额共享。如果在多台电脑上使用同一个账户，各台电脑可能会显示相同的限额。
 - 即使关闭应用，小组件也会随电脑发来的通知更新。没有通知时，Android 小组件大约每 30 分钟自动更新一次；电量不足或手机处于省电状态时可能会更晚。要立即更新，请在 Android 上点按小组件右上角的 ↻，无需打开应用即可重新询问电脑。15 分钟后时间会变为橙色，1 小时后会隐藏任务。在应用中，点按{{ui:glanceMobile.nowTitle}}页面的 ↻ 或向下拉动即可刷新。
@@ -130,10 +130,11 @@ Windows 电脑也一样，只是需要一条 Windows 防火墙规则，以免连
 ## 通知 {#notifications}
 已连接的电脑（Mac 或 Windows）上的运行完成或失败时，以及需要你处理权限请求、问题、待批准的计划或登录过期时，手机会收到通知。目前只有 Android 应用会收到。
 - 第一次打开应用时（Android 13 及以上）会询问一次是否允许通知。要按类型关闭，请在 {{ui:phone.tabs.hosts}} 标签页打开 {{ui:phone.settings.title}}，修改 {{ui:phone.settings.notifications}} 下的开关。如果系统设置里该应用的通知被关闭，{{ui:phone.settings.title}} 会提示。
-- 收到权限请求通知时，可以直接点 {{ui:permission.allow}} 或 {{ui:permission.deny}}。Antigravity 卡片提供 {{ui:permission.allowOnce}}、{{ui:antigravity.permission.allowAlways}} 和 {{ui:antigravity.permission.deny}}。只能允许一次的卡片（例如串联命令或可能删除数据的命令）没有 {{ui:antigravity.permission.allowAlways}}。问题和计划的通知没有按钮，点开后在应用里回答。没有任何可允许操作的 Antigravity 卡片同样不带按钮，点开后在应用里回答。
+- 收到权限请求通知时，可以直接点 {{ui:permission.allow}} 或 {{ui:permission.deny}}。Antigravity 卡片提供 {{ui:permission.allowOnce}}、{{ui:antigravity.permission.allowAlways}} 和 {{ui:antigravity.permission.deny}}。只能允许一次的卡片（例如串联命令或可能删除数据的命令）没有 {{ui:antigravity.permission.allowAlways}}。只需选一个答案的问题，可以直接点通知上的选项按钮回答；选项不超过两个时，还可以用 {{ui:phone.push.action.answerText}} 输入文字。选项有四个或更多时，只有前两个显示为按钮。有多个问题、可多选的问题以及计划的通知，请点开后在应用里回答。没有任何可允许操作的 Antigravity 卡片同样不带按钮，点开后在应用里回答。
 - 按钮只有在手机解锁后才起作用。锁屏时点按，通知会变为“{{ui:phone.push.outcome.locked}}”，按钮仍保留。如果已在电脑上回答，通知会变为 {{ui:phone.push.outcome.already}}；如果答复没能发出，会变为 {{ui:phone.push.outcome.failed}}。最后这种情况请点开通知，在应用里回答。
 - 在电脑、网页或应用里回答权限请求、提问或计划后，手机上对应的通知也会消失。如果手机当时关机或离线，会在重新连接后消失。在 iPhone 上，通知可能会保留到你打开应用为止。
 - 打开 {{ui:phone.settings.liveProgress}} 后，正在运行的任务会以进度卡片显示在通知栏中。圆圈里的数字（例如 3/7）表示进行到第几步，大字是当前步骤，小字是任务名称。下方的进度条按步骤数分段，能看出哪些步骤已完成、哪些还没做。展开卡片后，会列出刚完成的一步、当前步骤和接下来的两步，其余的以“还有 2 步”这样的数字表示。在 有多个任务时，每台电脑的任务归为一组；收起分组时，每个任务显示一行“任务名称 · 3/7 · 步骤”（等待确认的任务排在最上面）。Android 16 及以上版本只有一个任务会显示在状态栏，如 3/7：有等待确认的任务时显示该任务，否则显示原本已在那里的任务，该卡片只显示步骤名称和进度条，不显示列表。
+- 可以在{{ui:phone.settings.title}} → {{ui:phone.settings.liveLayout}}中选择通知的样式。默认的{{ui:phone.settings.liveLayoutCards}}为每项任务显示一张卡片，同一张卡片会从进度变为问题，再变为结果。{{ui:phone.settings.liveLayoutBoard}}会在有两项或更多任务时合为一张，显示等待回复、进行中和已完成的数量，并为每项任务显示一行。按钮用于回复等待最久的任务。
 - 进度卡片上的按钮不用打开应用也能使用。运行中有 {{ui:phone.push.action.stop}} 和 {{ui:phone.push.action.open}}。点按 {{ui:phone.push.action.stop}} 会再问一次“{{ui:phone.push.action.stopPrompt}}”，15 秒内再点一次才会停止。等待允许时，会显示询问的内容以及 {{ui:permission.allow}}、{{ui:permission.deny}}，在这里回答后，权限请求通知上也会写明结果。任务完成后会显示一行结果、改动的文件和 {{ui:phone.push.action.result}}；失败时显示 {{ui:phone.push.action.retry}}。{{ui:phone.push.action.retry}} 会向该窗格发送“{{ui:phone.push.retryPrompt}}”。这些按钮同样只在手机解锁后才起作用。
 - 可以按工作区关闭通知。点按工作区名称旁的铃铛，该工作区的通知就会关闭，铃铛上会出现斜线。再点一次即可重新开启。所有工作区一开始都是开启的，这个设置只对这部手机有效，连接同一台电脑的其他手机照常收到。应用还没见过该工作区，或超过一天没有收到电脑的列表时，通知仍可能送达。
 - 点按通知会打开对应的会话。手机正在显示某个会话时，不会收到关于它的通知。

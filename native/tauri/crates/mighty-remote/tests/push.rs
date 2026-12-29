@@ -62,6 +62,7 @@ fn message_of(value: &Value) -> PushMessage {
         summary: s(value, "summary").into(),
         session_id: s(value, "sessionId").into(),
         permission: value.get("permission").map(permission_of),
+        ask: None,
         changes: None,
         at: s(value, "at").into(),
     }
@@ -108,6 +109,7 @@ fn simple_message(kind: &str, session: &str) -> PushMessage {
         summary: String::new(),
         session_id: session.into(),
         permission: None,
+        ask: None,
         changes: None,
         at: "t".into(),
     }
@@ -207,6 +209,7 @@ fn mobile_push_a_message_is_encoded_as_the_macs_jsonencoder_writes_it() {
         summary: "\u{1F600}\u{7f}\u{2028}가<&".into(),
         session_id: "s".into(),
         permission: Some(PushPermission { request_id: "r".into(), run_id: "u".into(), buttons: message::BUTTONS_CLAUDE.into() }),
+        ask: None,
         changes: None,
         at: "t".into(),
     };
@@ -237,6 +240,55 @@ fn mobile_push_a_message_is_encoded_as_the_macs_jsonencoder_writes_it() {
     let long = PushMessage { summary: "x".repeat(3000), ..plain.clone() };
     assert!(long.encoded_for_push().is_some_and(|data| serde_json::from_slice::<Value>(&data).unwrap()["summary"] == ""));
     assert!(PushMessage { title: "x".repeat(3000), ..plain }.encoded_for_push().is_none());
+}
+
+/// MC-569: a question with one choice to make carries its choices, so the phone's notification can answer it.
+#[test]
+fn a_question_carries_the_choices_a_notification_can_answer() {
+    let request = |questions: Value, can_answer: bool| {
+        let input = json!({ "questions": questions }).to_string();
+        PushRequest::from_tool_request(&ToolPermissionRequest {
+            can_answer_questions: can_answer,
+            ..ToolPermissionRequest::new("r", "u", "t", "AskUserQuestion", &input, "AskUserQuestion")
+        })
+    };
+    let question = |labels: &[&str], multi: bool| {
+        let options: Vec<Value> = labels.iter().map(|l| json!({"label": l, "description": ""})).collect();
+        json!({"header": "h", "question": "어느 쪽?", "multiSelect": multi, "options": options})
+    };
+    let choices = request(json!([question(&["기존 색 유지", "새 색 만들기"], false)]), true).choices.unwrap();
+    assert_eq!((choices.options, choices.count), (vec!["기존 색 유지".to_string(), "새 색 만들기".into()], 2));
+    // The first three, cut to a button's length and without secrets, and how many there are.
+    let long = "가".repeat(60);
+    let choices =
+        request(json!([question(&[&long, "token sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "c", "d"], false)]), true).choices.unwrap();
+    assert_eq!((choices.options.len(), choices.count), (message::MAX_ASK_OPTIONS, 4));
+    assert_eq!(choices.options[0].chars().count(), message::MAX_ASK_LABEL);
+    assert!(!choices.options[1].contains("sk-ant-api03"), "{:?}", choices.options[1]);
+    // No choices to offer is still a question to write an answer to; what needs the app's card is not offered.
+    assert_eq!(request(json!([question(&[], false)]), true).choices.unwrap().count, 0);
+    assert!(request(json!([question(&["a", "b"], true)]), true).choices.is_none(), "several answers");
+    assert!(
+        request(json!([question(&["a"], false), {"header": "g", "question": "언제?", "multiSelect": false, "options": []}]), true)
+            .choices
+            .is_none()
+    );
+    assert!(request(json!([question(&["a", "b"], false)]), false).choices.is_none(), "one the phone cannot answer");
+
+    let mut planner = mighty_remote::push::planner::Planner::new();
+    planner.observe(&[pane("pane-1", "running", &[])], "h", "Mac", "t");
+    let asking = PushPane { requests: vec![request(json!([question(&["a/b", "c"], false)]), true)], ..pane("pane-1", "running", &[]) };
+    let sent = planner.observe(&[asking], "h", "Mac", "t");
+    let data = sent[0].encoded_for_push().unwrap();
+    assert!(
+        String::from_utf8(data.clone()).unwrap().contains(r#""ask":{"requestId":"r","runId":"u","options":["a\/b","c"],"count":2},"at""#)
+    );
+    let value: Value = serde_json::from_slice(&data).unwrap();
+    assert!(value.get("permission").is_none(), "a phone from before MC-569 refuses a question with a permission");
+    // Too long: the choices go before the question's words.
+    let long = PushMessage { title: "x".repeat(1_890), ..sent[0].clone() };
+    let value: Value = serde_json::from_slice(&long.encoded_for_push().unwrap()).unwrap();
+    assert_eq!((value.get("ask"), value["summary"].as_str()), (None, Some("어느 쪽?")));
 }
 
 /// L441 "mobile push: requests take their buttons from the card".

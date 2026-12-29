@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { modelLabel } from '@/lib/model-label';
 import { providerLabel } from '@/theme';
-import { quotaAge, safeLabel, taskKey, type GlanceSummary } from './model';
+import { planSteps, quotaAge, safeLabel, taskKey, type GlanceSummary } from './model';
 
 /** The only data shared with the iOS extension and Android provider. No host credentials or arbitrary deep links. */
 export interface WidgetSnapshot {
@@ -24,7 +24,11 @@ export interface WidgetSnapshot {
   quotas: { label: string; period: string; usedPercent: number; measuredAt: number; resetsAt?: number }[];
   quotaState: 'shared' | 'private' | 'unavailable' | 'expired';
   /** `kind` names a row whose title is hidden ("Chat 1", "Bot 1"); it says nothing about the task itself. */
-  tasks: { key: string; kind: 'session' | 'bot' | 'loop'; title: string | null; host: string | null; waiting: boolean }[];
+  tasks: {
+    key: string; kind: 'session' | 'bot' | 'loop'; title: string | null; host: string | null; waiting: boolean;
+    /** MC-570: the plan's step in progress (1-based) and how many there are; both or neither. */
+    step?: number; total?: number;
+  }[];
 }
 
 /** The most task rows a widget snapshot carries (a tall Android widget shows up to this many). */
@@ -86,6 +90,7 @@ export function widgetTask(salt: string, task: GlanceSummary['tasks'][number], s
     key: taskKey(salt, task), kind: task.kind, waiting: task.waiting,
     title: what ?? name,
     host: what && name ? label(host ? `${name} · ${host}` : name) ?? host : host,
+    ...planSteps(task.step, task.total),
   };
 }
 

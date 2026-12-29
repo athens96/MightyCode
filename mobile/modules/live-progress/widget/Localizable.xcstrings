@@ -13,37 +13,10 @@
     "glance.description" : {
       "extractionState" : "manual",
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "See active work, tasks waiting for you, tokens and account usage." } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "進行中の作業、確認待ち、トークンとアカウント上限の使用率を表示します。" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "진행 중인 작업, 확인이 필요한 작업, 토큰과 계정 한도 사용률을 확인합니다." } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看进行中的任务、待确认任务、令牌用量和账户限额使用率。" } }
-      }
-    },
-    "glance.active_short" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Active" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "活動" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "활동 작업" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "活动" } }
-      }
-    },
-    "glance.today_short" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Today" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "今日" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "오늘" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "今天" } }
-      }
-    },
-    "glance.active" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Active tasks" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実行と確認待ち" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "활동 작업" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "活动任务" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "See every task with its steps and what is left of your limits, and reply to the ones waiting for you." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "作業ごとの段階と上限の残りを確認し、返信を待っている作業にすぐ返信できます。" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "작업마다 단계와 남은 한도를 보고, 답을 기다리는 작업에 바로 답해요." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看每项任务的步骤和剩余限额，并直接回复等待你的任务。" } }
       }
     },
     "glance.running" : {
@@ -62,51 +35,6 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "確認待ち" } },
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "확인 필요" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待确认" } }
-      }
-    },
-    "glance.today" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Today" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "今日の使用量" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "오늘 사용량" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "今日用量" } }
-      }
-    },
-    "glance.models" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Models" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "モデル" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "모델" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "模型" } }
-      }
-    },
-    "glance.tokens" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "tokens" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "トークン" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "토큰" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "令牌" } }
-      }
-    },
-    "glance.used" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Limit used" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "上限使用率" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "한도 사용률" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "限额使用率" } }
-      }
-    },
-    "glance.list" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "All tasks" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "作業一覧" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "활동 목록" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "任务列表" } }
       }
     },
     "glance.task" : {
@@ -157,10 +85,10 @@
     "glance.idle" : {
       "extractionState" : "manual",
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "No active tasks" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "実行中の作業はありません" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "활동 중인 작업이 없어요" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无活动任务" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No tasks running" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "進行中の作業はありません" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "진행 중인 작업이 없어요" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有进行中的任务" } }
       }
     },
     "glance.setup" : {
@@ -190,24 +118,6 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 项任务进行中 · 轻点查看" } }
       }
     },
-    "glance.unavailable" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unavailable" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "確認不可" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "확인 불가" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法确认" } }
-      }
-    },
-    "glance.stale" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Earlier" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "以前の情報" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "이전 정보" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "较早信息" } }
-      }
-    },
     "glance.connected" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -215,15 +125,6 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続" } },
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "연결" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已连接" } }
-      }
-    },
-    "glance.share_hint" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Turn on: Settings › Remote Connection › Phone" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "上限: 設定 › リモート接続 › スマートフォン" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "한도 켜기: 설정 › 원격 연결 › 휴대폰" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "开启限额：设置 › 远程连接 › 手机" } }
       }
     },
     "glance.missing" : {
@@ -242,15 +143,6 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "更新待ち" } },
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "갱신 대기" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "等待更新" } }
-      }
-    },
-    "glance.off" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Off" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "オフ" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "꺼짐" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已关闭" } }
       }
     },
     "glance.hours" : {
@@ -296,15 +188,6 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "測定時刻" } },
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "측정 시각" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "测量时间" } }
-      }
-    },
-    "glance.usedshort" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "used" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "使用" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사용" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已用" } }
       }
     },
     "live.done" : {
@@ -370,33 +253,6 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待办" } }
       }
     },
-    "glance.cost" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Today’s cost" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "今日のコスト" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "오늘 비용" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "今日费用" } }
-      }
-    },
-    "glance.cost_short" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Cost" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "コスト" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "비용" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "费用" } }
-      }
-    },
-    "glance.week_cost" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Last 7 days" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "過去7日間" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "지난 7일" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "过去 7 天" } }
-      }
-    },
     "glance.resets" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -406,42 +262,6 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 重置" } }
       }
     },
-    "glance.limit_alert" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "%1$s %2$s %3$s%% used · resets %4$s" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%1$s %2$s %3$s%% 使用 · %4$sにリセット" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%1$s %2$s %3$s%% 사용 · %4$s 초기화" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%1$s %2$s 已用 %3$s%% · %4$s 重置" } }
-      }
-    },
-    "glance.today_bar" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "today" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "今日" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "오늘" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "今天" } }
-      }
-    },
-    "glance.tasks_tiny" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Tasks" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "作業" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "작업" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "任务" } }
-      }
-    },
-    "glance.waiting_tiny" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ waiting" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "確認 %@" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "확인 %@" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "待确认 %@" } }
-      }
-    },
     "glance.yesterday" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -449,15 +269,6 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "昨日" } },
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "어제" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "昨天" } }
-      }
-    },
-    "glance.cost_on" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Cost · %@" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%@のコスト" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@ 비용" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@费用" } }
       }
     },
     "glance.minutes_ago" : {
@@ -487,13 +298,85 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已重置" } }
       }
     },
-    "glance.as_of" : {
+    "glance.left" : {
       "extractionState" : "manual",
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "As of %@" } },
-        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%@時点" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@ 기준" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "截至%@" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ left" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "%@ 残り" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@ 남음" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 剩余" } }
+      }
+    },
+    "glance.limits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Remaining limits" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "上限の残り" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "남은 한도" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "剩余限额" } }
+      }
+    },
+    "glance.off_title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Remaining limits are off" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "上限の残りはオフです" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "남은 한도가 꺼져 있어요" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "剩余限额已关闭" } }
+      }
+    },
+    "glance.how" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "How to" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "設定方法" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "켜는 법" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "开启方法" } }
+      }
+    },
+    "glance.answer" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Reply" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "返信" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "답하기" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "回复" } }
+      }
+    },
+    "glance.waiting_reply" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Waiting for your reply" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "返信を待っています" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "답을 기다려요" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在等待你的回复" } }
+      }
+    },
+    "glance.new" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "＋ New request" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "＋ 新しい依頼" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "＋ 새 요청" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "＋ 新请求" } }
+      }
+    },
+    "glance.offline" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No computer is connected" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続中のパソコンがありません" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "연결된 컴퓨터가 없어요" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有已连接的电脑" } }
+      }
+    },
+    "glance.tasks_count" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Tasks %@" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "作業 %@" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "작업 %@" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "任务 %@" } }
       }
     }
   },

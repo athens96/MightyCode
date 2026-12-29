@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="mighty_glance_name">Mighty Code 一覧</string>
-    <string name="mighty_glance_description">上限の残りと作業を確認し、返信を待っている作業にすぐ返信できます。</string>
+    <string name="mighty_glance_description">作業ごとの段階と上限の残りを確認し、返信を待っている作業にすぐ返信できます。</string>
     <string name="mighty_glance_setup">アプリでパソコンを接続してください</string>
     <string name="mighty_glance_offline">接続中のパソコンがありません</string>
     <string name="mighty_glance_connected">接続</string>

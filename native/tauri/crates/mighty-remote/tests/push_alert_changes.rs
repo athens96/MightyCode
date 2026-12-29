@@ -204,6 +204,7 @@ fn completed(changes: Option<PushChanges>) -> PushMessage {
         summary: "Done".into(),
         session_id: "pane-1".into(),
         permission: None,
+        ask: None,
         changes,
         at: "t".into(),
     }

@@ -537,6 +537,8 @@ export interface GlanceUsage {
   }[];
   /** MC-431: the last seven days' cost in USD, the oldest first and today last (missing from an older host). */
   weekCostUsd?: number[];
+  /** MC-570: `[pane id, step in progress (1-based), steps]` of the panes with a plan (missing from an older host). */
+  steps?: [string, number, number][];
 }
 
 export interface MobileState {

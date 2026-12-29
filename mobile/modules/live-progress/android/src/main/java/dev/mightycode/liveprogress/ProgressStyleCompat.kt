@@ -31,10 +31,15 @@ internal data class ProgressStylePayload(
   val sortKey: String,
   val contentIntent: PendingIntent?,
   /** The card's buttons (MC-285), at most three. */
-  val actions: List<Pair<String, PendingIntent>> = emptyList(),
+  val actions: List<CardButton> = emptyList(),
   /** Kept with the card, so a button can draw it again. */
   val extras: Bundle = Bundle(),
+  /** Posted anew without a sound (the card moved off the board). */
+  val silent: Boolean = false,
 )
+
+/** A button as it is posted; `reply` asks for typed text first. */
+internal data class CardButton(val title: String, val intent: PendingIntent, val reply: Boolean = false)
 
 /**
  * Android 16 (API 36+) Live Updates (`android.app.Notification.ProgressStyle`) bridge.
@@ -117,9 +122,17 @@ internal object ProgressStyleCompat {
       if (payload.contentIntent != null) {
         builder.setContentIntent(payload.contentIntent)
       }
-      for ((title, intent) in payload.actions) {
-        builder.addAction(Notification.Action.Builder(null as Icon?, title, intent).build())
+      for (button in payload.actions) {
+        val action = Notification.Action.Builder(null as Icon?, button.title, button.intent)
+        if (button.reply) {
+          action.addRemoteInput(
+            android.app.RemoteInput.Builder(LiveProgressActionReceiver.EXTRA_TEXT).setLabel(button.title).build(),
+          )
+        }
+        builder.addAction(action.build())
       }
+      // A group whose summary alone alerts keeps its members quiet; nothing here is that summary.
+      if (payload.silent) builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
       if (payload.ongoing && payload.timeoutAfterMs > 0L) {
         builder.setTimeoutAfter(payload.timeoutAfterMs)
       }

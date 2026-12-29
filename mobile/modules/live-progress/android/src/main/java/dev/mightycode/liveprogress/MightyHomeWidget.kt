@@ -57,9 +57,9 @@ class MightyHomeWidget : AppWidgetProvider() {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** The layout the user picked: `limits` (the default), `rings` or `tasks`. */
+    /** The layout the user picked: `progress` (the default, MC-570), `limits`, `rings` or `tasks`. */
     fun layout(context: Context): String =
-      prefs(context).getString(LAYOUT, null)?.takeIf { it in HomeWidgetViews.STYLES } ?: HomeWidgetViews.LIMITS
+      prefs(context).getString(LAYOUT, null)?.takeIf { it in HomeWidgetViews.STYLES } ?: HomeWidgetViews.PROGRESS
 
     /** Saves the layout and redraws every widget. An unknown name changes nothing. */
     fun setLayout(context: Context, value: String): Boolean {
@@ -171,14 +171,9 @@ class MightyHomeWidget : AppWidgetProvider() {
       for (id in ids) {
         try {
           val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // The launcher can swap layouts even when the application isn't running. Keep the
-            // matrix within Android's maximum of 16 and preserve both widths in each height tier.
-            RemoteViews(buildMap {
-              for (height in listOf(100, 110, 128, 160, 200, 250, 288, 316)) {
-                for (width in listOf(200, HomeWidgetViews.WIDE)) {
-                  put(SizeF(width.toFloat(), height.toFloat()), widget.render(height, scale, width))
-                }
-              }
+            // The launcher can swap layouts even when the application isn't running.
+            RemoteViews(HomeWidgetViews.SIZES.associate { (width, height) ->
+              SizeF(width.toFloat(), height.toFloat()) to widget.render(height, scale, width)
             })
           } else {
             val options = manager.getAppWidgetOptions(id)

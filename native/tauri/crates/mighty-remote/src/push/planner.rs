@@ -11,7 +11,7 @@ use mighty_core::permission::ToolPermissionRequest;
 use mighty_run::antigravity::permissions::PermissionRequest as AntigravityCard;
 
 use crate::push::changes::{RunChanges, run_changes};
-use crate::push::message::{COMPLETED, FAILED, PERMISSION, PushMessage, PushPermission, PushRequest, RESOLVED, SIGNIN};
+use crate::push::message::{COMPLETED, FAILED, PERMISSION, PushAsk, PushMessage, PushPermission, PushRequest, QUESTION, RESOLVED, SIGNIN};
 
 /// `MobilePushPane.PreviewLimit`: the longest preview handed to the planner, in Unicode scalars (it clips again for the message).
 pub const PREVIEW_LIMIT: usize = 400;
@@ -143,6 +143,9 @@ pub struct Planner {
     resolved: Vec<PushMessage>,
 }
 
+/// One push decided by an observation: its kind, id and summary, with the buttons or choices a request offers.
+type Emit = (String, String, String, Option<PushPermission>, Option<PushAsk>);
+
 impl Planner {
     pub fn new() -> Planner {
         Planner::default()
@@ -165,7 +168,7 @@ impl Planner {
             let previous = self.memory.get(&pane.session_id);
             let count = self.counts.entry(pane.session_id.clone()).or_default();
             count.seen = self.observation;
-            let mut emits: Vec<(String, String, String, Option<PushPermission>)> = vec![];
+            let mut emits: Vec<Emit> = vec![];
             if self.baseline {
                 for request in &pane.requests {
                     let id = request_id(request);
@@ -177,7 +180,12 @@ impl Planner {
                         run_id: request.run_id.clone(),
                         buttons: request.buttons.clone(),
                     });
-                    emits.push((request.kind.clone(), id, request.summary.clone(), permission));
+                    let ask = request.choices.clone().filter(|_| request.kind == QUESTION).map(|choices| PushAsk {
+                        request_id: request.id.clone(),
+                        run_id: request.run_id.clone(),
+                        choices,
+                    });
+                    emits.push((request.kind.clone(), id, request.summary.clone(), permission, ask));
                 }
                 if previous.is_some_and(|p| p.status == "running")
                     && pane.requests.is_empty()
@@ -190,15 +198,16 @@ impl Planner {
                         format!("run:{}:{}:{kind}", pane.session_id, count.runs),
                         pane.preview.clone().unwrap_or_default(),
                         None,
+                        None,
                     ));
                 }
                 if pane.sign_in_lost && !previous.is_some_and(|p| p.sign_in_lost) {
                     count.signins += 1;
-                    emits.push((SIGNIN.into(), format!("signin:{}:{}", pane.session_id, count.signins), String::new(), None));
+                    emits.push((SIGNIN.into(), format!("signin:{}:{}", pane.session_id, count.signins), String::new(), None, None));
                 }
             }
-            for (kind, id, summary, permission) in emits {
-                self.emit(&mut messages, pane, &kind, id, &summary, permission, host_id, host_name, at);
+            for (kind, id, summary, permission, ask) in emits {
+                self.emit(&mut messages, pane, &kind, id, &summary, permission, ask, host_id, host_name, at);
             }
             next.insert(
                 pane.session_id.clone(),
@@ -245,6 +254,7 @@ impl Planner {
                     summary: String::new(),
                     session_id: session.clone(),
                     permission: None,
+                    ask: None,
                     changes: None,
                     at: at.into(),
                 });
@@ -262,6 +272,7 @@ impl Planner {
         id: String,
         summary: &str,
         permission: Option<PushPermission>,
+        ask: Option<PushAsk>,
         host_id: &str,
         host_name: &str,
         at: &str,
@@ -286,6 +297,7 @@ impl Planner {
             summary: clip(&one_line(summary), 200),
             session_id: pane.session_id.clone(),
             permission,
+            ask,
             // A pane whose changes are still being read gets them from the hub, which holds the alert for them.
             changes: (kind == COMPLETED || kind == FAILED).then(|| pane.changes.known().cloned()).flatten(),
             at: at.into(),

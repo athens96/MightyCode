@@ -1,6 +1,7 @@
 import { Platform, TurboModuleRegistry } from 'react-native';
 
 import { t } from '@/lib/i18n';
+import { liveProgressSettings, type LiveCardLayout } from '@/lib/push/live-progress-settings';
 import type { LiveActionTarget, LiveProgressSpec } from '@/lib/push/live-progress';
 
 /**
@@ -61,6 +62,8 @@ export interface LiveActivityState {
   /** Tasks left out of `tasks`, and the words for them ("+2개 더"; empty when none). */
   more: number;
   moreLine: string;
+  /** MC-569: one board of every task; otherwise the first task's card with the others under it. */
+  board?: boolean;
 }
 
 /** The one Live Activity's slot. */
@@ -81,7 +84,8 @@ const MAX_TITLE = 60;
 const MAX_LINE = 90;
 const MAX_LABEL = 40;
 
-const ANSWERS: readonly string[] = ['allow', 'deny', 'once', 'always'];
+/** Buttons iOS runs in place; it has no text field there, so 직접 쓰기 stays in the app. */
+const ANSWERS: readonly string[] = ['allow', 'deny', 'once', 'always', 'option0', 'option1', 'option2'];
 
 type StepRowState = 'done' | 'current' | 'pending' | 'failed';
 
@@ -267,6 +271,22 @@ class LiveBoard {
     });
     const more = ordered.length - tasks.length;
     const attention = ordered.filter(({ task }) => tier(task) === 0).length;
+    if (liveProgressSettings.get().layout === 'board') {
+      const failed = ordered.filter(({ task }) => task.phase === 'failed').length;
+      const done = ordered.filter(({ task }) => tier(task) === 2).length - failed;
+      const summary = (
+        [
+          [attention, t('phone.push.board.waiting', { count: String(attention) })],
+          [ordered.length - attention - done - failed, t('phone.push.board.running', { count: String(ordered.length - attention - done - failed) })],
+          [done, t('phone.push.board.done', { count: String(done) })],
+          [failed, t('phone.push.board.failed', { count: String(failed) })],
+        ] as const
+      )
+        .filter(([count]) => count > 0)
+        .map(([, words]) => words)
+        .join(' · ');
+      return { tasks, summary, more, moreLine: more > 0 ? t('phone.push.group.more', { count: String(more) }) : '', board: true };
+    }
     const summary = [
       t('phone.push.group.tasks', { count: String(ordered.length) }),
       ...(attention > 0 ? [t('phone.push.group.attention', { count: String(attention) })] : []),
@@ -437,6 +457,20 @@ export async function showLiveActivity(spec: LiveProgressSpec): Promise<boolean>
   });
 }
 
+/** Draws the shown tasks again (the layout changed). */
+export async function redrawLiveActivity(): Promise<void> {
+  const mod = nativeModule();
+  if (!mod) return;
+  await serial(async () => {
+    try {
+      board.seed(readState(mod));
+      if (board.size > 0) await draw(mod);
+    } catch {
+      // The next update draws it.
+    }
+  });
+}
+
 /** Takes one task off the Live Activity (it ends with the last one). */
 export async function endLiveActivity(id: string): Promise<void> {
   const mod = nativeModule();
@@ -473,12 +507,12 @@ export async function endAllLiveActivities(): Promise<void> {
  * MC-307: what a button on the activity did, in place of the waiting task's question. `busy` shows the note while the
  * answer is on its way (the buttons hide); `keep` puts it under the question and leaves the buttons (pressing again can
  * help); `done` replaces the question and drops the buttons. With `requestId`, only a task asking about that request
- * changes.
+ * changes. `resolved` is `done` for an answer given elsewhere: a task that already says what this phone sent keeps saying it.
  */
 export async function noteLiveActivityTask(
   id: string,
   note: string,
-  mode: 'busy' | 'keep' | 'done',
+  mode: 'busy' | 'keep' | 'done' | 'resolved',
   requestId?: string,
 ): Promise<void> {
   const mod = nativeModule();
@@ -488,6 +522,7 @@ export async function noteLiveActivityTask(
       board.seed(readState(mod));
       // Only the task still asking about this request: a newer update may already have moved it on.
       if (requestId !== undefined && board.task(id)?.target?.requestId !== requestId) return;
+      if (mode === 'resolved' && board.task(id)?.note !== undefined) return;
       const changed = board.patch(id, (task) => {
         const { note: _note, actions, target, ...rest } = task;
         if (mode === 'busy') return { ...task, note };
@@ -570,6 +605,11 @@ export interface LiveActivityRemoteTexts {
   attention: string;
   more: string;
   rowsMore: string;
+  /** The board's header (MC-569). */
+  boardWaiting: string;
+  boardRunning: string;
+  boardDone: string;
+  boardFailed: string;
   /** The answer buttons for each kind of permission (`claude`, `antigravity`, `antigravityOnce`). */
   buttons: Record<string, Array<{ id: string; title: string }>>;
 }
@@ -588,6 +628,10 @@ export function liveActivityRemoteTexts(
     attention: t('phone.push.group.attention', count),
     more: t('phone.push.group.more', count),
     rowsMore: t('phone.push.progress.more', count),
+    boardWaiting: t('phone.push.board.waiting', count),
+    boardRunning: t('phone.push.board.running', count),
+    boardDone: t('phone.push.board.done', count),
+    boardFailed: t('phone.push.board.failed', count),
     buttons: Object.fromEntries(['claude', 'antigravity', 'antigravityOnce'].map((kind) => [kind, actionsFor(kind)])),
   };
 }
@@ -596,11 +640,15 @@ export function liveActivityRemoteTexts(
  * Hands the widget the pairings' keys and its words, kept where the widget can read them (a keychain group the two share).
  * False when the module cannot keep them (an older build, or a build without the shared keychain group).
  */
-export function setLiveActivityRemote(keys: LiveActivityRemoteKey[], texts: LiveActivityRemoteTexts): boolean {
+export function setLiveActivityRemote(
+  keys: LiveActivityRemoteKey[],
+  texts: LiveActivityRemoteTexts,
+  layout: LiveCardLayout = 'cards',
+): boolean {
   const mod = nativeModule();
   if (!mod || typeof mod.setRemoteConfig !== 'function') return false;
   try {
-    return mod.setRemoteConfig(JSON.stringify({ keys, texts })) === true;
+    return mod.setRemoteConfig(JSON.stringify({ keys, texts, board: layout === 'board' })) === true;
   } catch {
     return false;
   }

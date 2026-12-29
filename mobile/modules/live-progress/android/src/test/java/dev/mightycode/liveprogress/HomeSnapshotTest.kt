@@ -25,10 +25,19 @@ class HomeSnapshotTest {
     assertEquals(listOf("session", "bot", "loop", "session", "loop"), snapshot.tasks.map { it.kind })
     assertTrue(snapshot.tasks.first().waiting)
     assertNull(snapshot.tasks.first().title)
+    assertEquals(listOf(HomeSnapshot.Steps(3, 7), null, HomeSnapshot.Steps(4, 6), null, null), snapshot.tasks.map { it.steps })
     val stored = snapshot.encode()
     assertFalse(stored.contains("unshared-extra"))
     assertFalse(stored.contains("not-for-the-widget"))
     assertEquals(snapshot, HomeSnapshot.decode(stored))
+  }
+
+  // MC-570: a plan's place is whole and in order, or the snapshot is not one of ours.
+  @Test fun rejectsStepsThatMakeNoSense() {
+    for (bad in listOf(""""step":3""", """"total":3""", """"step":0,"total":3""", """"step":4,"total":3""", """"step":1,"total":10000""", """"step":"1","total":3""")) {
+      val task = JSONArray("""[{"key":"AB_123456789","waiting":false,$bad}]""")
+      assertNull(bad, HomeSnapshot.decode(JSONObject(input).put("tasks", task).toString()))
+    }
   }
 
   @Test fun measurementResetStaleAndDayBoundariesAreIndependent() {

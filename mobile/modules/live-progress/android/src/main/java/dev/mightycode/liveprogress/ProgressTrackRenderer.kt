@@ -141,7 +141,7 @@ internal object ProgressTrackRenderer {
   private const val MIN_SEGMENT_DP = 5f
 
   /**
-   * The thin bar under the header: one segment per plan step (`bar`: d done, c current, p pending) with thin gaps. Done steps
+   * The thin bar under the header: one segment per plan step (`bar`: d done, c current, p pending, f failed) with thin gaps. Done steps
    * are the accent mixed toward the card, the current one the accent with a lighter middle, pending ones the rail grey; a
    * completed run is green all along. With no steps (or too many to tell apart) it is one plain bar filled to `percent`.
    */
@@ -174,6 +174,7 @@ internal object ProgressTrackRenderer {
       val rect = RectF(left, 0f, left + segmentWidth, heightPx.toFloat())
       paint.shader = null
       when {
+        bar[i] == 'f' -> paint.color = Color.parseColor(COLOR_ERR)
         completed || bar[i] == 'd' -> paint.color = doneColor
         bar[i] == 'c' -> {
           // The current step: the accent with a lighter middle, a still picture of the mockup's moving shine.

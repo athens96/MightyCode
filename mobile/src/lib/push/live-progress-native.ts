@@ -1,6 +1,8 @@
 import { Platform, TurboModuleRegistry } from 'react-native';
 
 export interface NativeLiveProgressPayload {
+  /** MC-569: a card for each task, or one board that lists them all. */
+  layout: 'cards' | 'board';
   id: string;
   tag: string;
   channelId: string;
@@ -67,7 +69,23 @@ export interface NativeLiveProgressPayload {
     digestTitle: string;
     digestChip: string;
     digestChipAttention: string;
+    /** The board's header and its last line (MC-569): "답 필요 {count}", "외 {count}개". */
+    boardWaiting: string;
+    boardRunning: string;
+    boardDone: string;
+    boardFailed: string;
+    boardMore: string;
   };
+}
+
+/** A shown card that asks about a request (MC-569). */
+export interface NativeAskingCard {
+  id: string;
+  tag: string;
+  storageId: string;
+  sessionId: string;
+  requestId: string;
+  runId: string;
 }
 
 export interface MightyLiveProgressNativeModule {
@@ -80,6 +98,10 @@ export interface MightyLiveProgressNativeModule {
    * still asking about that request changes. False when no such card is shown.
    */
   showOutcome?(id: string, tag: string, text: string, keepActions: boolean, requestId: string | null): boolean;
+  /** MC-569: the shown cards whose request is not known to be answered. */
+  askingCards?(): NativeAskingCard[];
+  /** MC-569: draws the shown cards again, quietly, one each or as one board. */
+  setCardLayout?(layout: string): boolean;
   cancel(id: string, tag?: string | null): boolean;
   cancelAll(): boolean;
 }
@@ -165,6 +187,27 @@ export function showNativeLiveOutcome(
   if (!mod || typeof mod.showOutcome !== 'function') return false;
   try {
     return mod.showOutcome(id, tag, text, keepActions, requestId ?? null) === true;
+  } catch {
+    return false;
+  }
+}
+
+export function nativeAskingCards(): NativeAskingCard[] {
+  const mod = nativeModule();
+  if (!mod || typeof mod.askingCards !== 'function') return [];
+  try {
+    const cards = mod.askingCards();
+    return Array.isArray(cards) ? cards : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setNativeCardLayout(layout: 'cards' | 'board'): boolean {
+  const mod = nativeModule();
+  if (!mod || typeof mod.setCardLayout !== 'function') return false;
+  try {
+    return mod.setCardLayout(layout) === true;
   } catch {
     return false;
   }

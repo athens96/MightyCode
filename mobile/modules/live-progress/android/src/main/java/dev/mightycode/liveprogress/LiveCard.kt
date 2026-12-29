@@ -31,6 +31,12 @@ internal data class CardTexts(
   val digestTitle: String = "",
   val digestChip: String = "",
   val digestChipAttention: String = "",
+  /** The board (MC-569): "답 필요 {count}", "진행 {count}", "완료 {count}", "실패 {count}", "외 {count}개". */
+  val boardWaiting: String = "",
+  val boardRunning: String = "",
+  val boardDone: String = "",
+  val boardFailed: String = "",
+  val boardMore: String = "",
 )
 
 /**
@@ -77,7 +83,10 @@ internal class LiveCard(val raw: Map<String, Any?>) {
     private const val DEFAULT_CHANNEL = "live"
     private const val DEFAULT_ACCENT = "#2A5FEE"
     private val ROW_STATES = setOf("done", "current", "pending", "failed")
-    private val ACTION_IDS = setOf("stop", "stopConfirm", "stopCancel", "allow", "deny", "once", "always", "retry", "open", "result")
+    /** Typed text answers this button (`RemoteInput`). */
+    const val ANSWER_TEXT = "answerText"
+    const val BOARD = "board"
+    private val ACTION_IDS = setOf("stop", "stopConfirm", "stopCancel", "allow", "deny", "once", "always", "retry", "open", "result", "next", "option0", "option1", "option2", "answerText")
     private const val MAX_ROWS = 4
     private const val MAX_BAR = 24
     private const val MAX_FILES = 3
@@ -110,6 +119,10 @@ internal class LiveCard(val raw: Map<String, Any?>) {
   private fun map(key: String): Map<*, *> = raw[key] as? Map<*, *> ?: emptyMap<String, Any?>()
   private fun list(key: String): List<*> = raw[key] as? List<*> ?: emptyList<Any?>()
 
+  /** MC-569: `board` puts every task on one card; anything else is a card each. */
+  val layout: String get() = str("layout")
+  fun withLayout(layout: String): LiveCard = LiveCard(raw + ("layout" to layout))
+
   val id: String get() = str("id")
   val tag: String get() = str("tag").ifBlank { DEFAULT_TAG }
   val channelId: String get() = str("channelId").ifBlank { DEFAULT_CHANNEL }
@@ -137,7 +150,7 @@ internal class LiveCard(val raw: Map<String, Any?>) {
   val stepTitle: String get() = str("stepTitle").ifBlank { statusLine.ifBlank { title } }
   val ringText: String get() = str("ringText").ifBlank { str("progressText") }
   val ringPercent: Int get() = int("ringPercent", 0, 100, percent)
-  val bar: String get() = str("bar").takeIf { s -> s.length <= MAX_BAR && s.all { it == 'd' || it == 'c' || it == 'p' } } ?: ""
+  val bar: String get() = str("bar").takeIf { s -> s.length <= MAX_BAR && s.all { it in "dcpf" } } ?: ""
   val moreText: String get() = str("moreText")
   val resultLine: String get() = str("resultLine")
   val question: String get() = str("question")
@@ -173,6 +186,7 @@ internal class LiveCard(val raw: Map<String, Any?>) {
       return CardTexts(
         s("stopPrompt"), s("stopConfirm"), s("stopCancel"), s("sending"), s("failed"), s("groupTasks"), s("groupAttention"),
         s("digestTitle"), s("digestChip"), s("digestChipAttention"),
+        s("boardWaiting"), s("boardRunning"), s("boardDone"), s("boardFailed"), s("boardMore"),
       )
     }
 

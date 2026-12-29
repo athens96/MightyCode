@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::push::message::{self, BUTTONS_NONE, PushMessage, PushPermission};
+use crate::push::message::{self, BUTTONS_NONE, PushChoices, PushMessage, PushPermission};
 use crate::push::planner::{clip, one_line};
 use crate::push::progress::{LiveProgressMessage, PHASE_STOPPED, PHASE_WAITING, PROGRESS_CARD_TIMEOUT_MS};
 use crate::push::seal::MAXIMUM_LIVE_PLAINTEXT;
@@ -40,6 +40,13 @@ const MAX_STEP_NAME: usize = 48;
 
 pub const PHASE_COMPLETED: &str = "completed";
 pub const PHASE_FAILED: &str = "failed";
+
+/// MC-569: `req.buttons` of a question answered by its choices, which ride along as `opts`. An app that does not know it shows
+/// no buttons.
+pub const BUTTONS_CHOICES: &str = "choices";
+/// The choices the activity has room for beside its open button.
+const MAX_CHOICES: usize = 2;
+const MAX_CHOICE: usize = 24;
 
 /// APNs priorities: 10 is budgeted by iOS, so only a change the user should see at once takes it.
 pub const PRIORITY_HIGH: u8 = 10;
@@ -89,6 +96,8 @@ struct Task {
     started_at_ms: i64,
     result: Option<String>,
     request: Option<PushPermission>,
+    /// The choices of a question whose `request` has [`BUTTONS_CHOICES`].
+    choices: Option<PushChoices>,
 }
 
 struct Entry {
@@ -193,7 +202,7 @@ impl LiveActivityBoard {
         // A question the run still waits on keeps its text and its buttons: the progress update of the same wait carries neither.
         let asked = prior
             .filter(|task| message.progress.phase == PHASE_WAITING && task.phase == PHASE_WAITING && task.request.is_some())
-            .map(|task| (task.line.clone(), task.request.clone()));
+            .map(|task| (task.line.clone(), task.request.clone(), task.choices.clone()));
         let progress = &message.progress;
         let (step, total) = match (progress.step, progress.total) {
             (Some(step), Some(total)) if total > 0 && step > 0 => (step.min(total), total),
@@ -219,10 +228,11 @@ impl LiveActivityBoard {
             labels[at].get_or_insert_with(|| label.to_string());
         }
         let mut line = if message.summary.is_empty() { progress.label.clone().unwrap_or_default() } else { message.summary.clone() };
-        let mut request = None;
-        if let Some((asked_line, asked_request)) = asked {
+        let (mut request, mut choices) = (None, None);
+        if let Some((asked_line, asked_request, asked_choices)) = asked {
             line = asked_line;
             request = asked_request;
+            choices = asked_choices;
         }
         let task = Task {
             session_id: message.session_id.clone(),
@@ -238,6 +248,7 @@ impl LiveActivityBoard {
             started_at_ms: progress.started_at_ms.unwrap_or(0),
             result: None,
             request,
+            choices,
         };
         self.put(task, now_ms);
     }
@@ -261,6 +272,7 @@ impl LiveActivityBoard {
                 started_at_ms: 0,
                 result: None,
                 request: None,
+                choices: None,
             });
             task.phase = phase.to_string();
             if !message.title.is_empty() {
@@ -276,12 +288,22 @@ impl LiveActivityBoard {
                 }
                 task.result = Some(message.summary.clone()).filter(|s| !s.is_empty()).or_else(|| Some(task.line.clone()));
                 task.request = None;
+                task.choices = None;
                 self.put(task, now_ms);
             }
             message::PERMISSION | message::QUESTION | message::PLAN if prior.is_some() => {
                 let mut task = base(PHASE_WAITING);
                 task.line = message.summary.clone();
                 task.request = message.permission.clone().filter(|p| p.buttons != BUTTONS_NONE && !p.request_id.is_empty());
+                task.choices = None;
+                if let Some(ask) = message.ask.as_ref().filter(|ask| !ask.choices.options.is_empty()) {
+                    task.request = Some(PushPermission {
+                        request_id: ask.request_id.clone(),
+                        run_id: ask.run_id.clone(),
+                        buttons: BUTTONS_CHOICES.into(),
+                    });
+                    task.choices = Some(ask.choices.clone());
+                }
                 self.put(task, now_ms);
             }
             message::SIGNIN => self.remove(&message.session_id),
@@ -508,6 +530,10 @@ fn task_json(task: &Task, first: bool) -> Value {
     }
     if waiting && let Some(request) = &task.request {
         object.insert("req".into(), json!({"requestId": request.request_id, "runId": request.run_id, "buttons": request.buttons}));
+        if let Some(choices) = &task.choices {
+            let labels: Vec<String> = choices.options.iter().take(MAX_CHOICES).map(|label| cut(label, MAX_CHOICE)).collect();
+            object.insert("opts".into(), json!(labels));
+        }
     }
     out
 }

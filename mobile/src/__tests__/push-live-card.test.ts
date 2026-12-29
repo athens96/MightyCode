@@ -19,6 +19,11 @@ jest.mock('react-native', () => ({
   Platform: { OS: 'android', Version: 36 },
   AppState: { currentState: 'active', addEventListener: jest.fn(() => ({ remove: jest.fn() })) },
 }));
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: jest.fn(async () => null),
+  setItemAsync: jest.fn(async () => undefined),
+  deleteItemAsync: jest.fn(async () => undefined),
+}));
 jest.mock('@/lib/push/device-lock', () => ({ isDeviceLocked: jest.fn(() => false) }));
 jest.mock('@/lib/push/host-lease', () => ({ loadedHosts: jest.fn(), withHostClient: jest.fn() }));
 jest.mock('@/lib/push/live-progress-native', () => ({
@@ -254,6 +259,12 @@ describe('the running card (B + A)', () => {
       digestTitle: '작업 {count}개 진행 중',
       digestChip: '{count}개',
       digestChipAttention: '확인 {count}',
+      // MC-569: the board's.
+      boardWaiting: '답 필요 {count}',
+      boardRunning: '진행 {count}',
+      boardDone: '완료 {count}',
+      boardFailed: '실패 {count}',
+      boardMore: '외 {count}개',
     });
     // The payload carries ids, never a pairing's secrets.
     expect(JSON.stringify(payload)).not.toMatch(/token|pairingKey|secret/i);
@@ -286,14 +297,14 @@ describe('the settled and waiting cards (D)', () => {
       'host-a',
       previous,
     );
-    expect(spec.stepTitle).toBe(t('phone.push.phase.completed'));
+    expect(spec.stepTitle).toBe('완료 · 파일 5개 바뀜');
     expect(spec.resultLine).toBe('색 변수를 라이트/다크로 나누고 로그인 테스트 3개를 추가했습니다.');
     expect(spec.changedFiles).toEqual(['theme.css', 'Login.tsx', 'login.spec.ts']);
     expect(spec.changedMore).toBe(2);
     expect(spec.ringText).toBe('7/7');
     expect(spec.ringPercent).toBe(100);
     expect(spec.bar).toBe('ddddddd');
-    expect(spec.actions).toEqual([{ id: 'result', title: '결과 보기' }]);
+    expect(spec.actions).toEqual([{ id: 'result', title: '결과 보기' }, { id: 'next', title: '이어서 요청' }]);
   });
 
   it('names the failed step, marks it in the list and offers 다시 시도 and 열기', () => {
@@ -302,7 +313,7 @@ describe('the settled and waiting cards (D)', () => {
       'host-a',
       previous,
     );
-    expect(spec.stepTitle).toBe(`${t('phone.push.phase.failed')} · 테스트 실행`);
+    expect(spec.stepTitle).toBe('5/7에서 멈췄어요 · 테스트 실행');
     expect(spec.stepRows).toEqual([
       { label: '테스트 추가', state: 'done' },
       { label: '테스트 실행', state: 'failed' },
@@ -316,7 +327,7 @@ describe('the settled and waiting cards (D)', () => {
 
   it('keeps the last update\'s step names for a result that brings none', () => {
     const spec = buildSettledProgressSpec(alert('failed'), 'host-a', previous);
-    expect(spec.stepTitle).toBe(`${t('phone.push.phase.failed')} · 스타일 고치기`);
+    expect(spec.stepTitle).toBe('3/7에서 멈췄어요 · 스타일 고치기');
     expect(spec.stepRows.find((r) => r.state === 'failed')?.label).toBe('스타일 고치기');
   });
 
@@ -345,7 +356,8 @@ describe('the settled and waiting cards (D)', () => {
       previous,
     );
     expect(none.actions.map((a) => a.id)).toEqual(['open']);
-    expect(none.target.requestId).toBeUndefined();
+    // Which request it asks about, so the card goes when that one is answered; no buttons (MC-569).
+    expect(none.target).toEqual({ storageId: 'host-a', sessionId: 'pane-1', requestId: 'req-3', runId: 'run-3' });
 
     const question = buildSettledProgressSpec(alert('question', { summary: '어느 쪽으로 할까요?' }), 'host-a', previous);
     expect(question.actions.map((a) => a.id)).toEqual(['open']);
@@ -447,6 +459,7 @@ describe('the buttons\' headless task', () => {
       isDeviceLocked: jest.fn(() => false),
       respond: jest.fn(async () => undefined),
       stillPending: jest.fn(async () => false),
+      answer: jest.fn(async () => 'answered' as const),
       stop: jest.fn(async () => undefined),
       submit: jest.fn(async () => undefined),
       ...overrides,

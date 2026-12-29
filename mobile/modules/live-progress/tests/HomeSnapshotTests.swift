@@ -17,10 +17,13 @@ struct HomeSnapshotTests {
     precondition(snapshot.tokens == 128_000 && snapshot.models.count == 2 && snapshot.modelCount == 3)
     precondition(snapshot.connected == 2 && snapshot.active == 5 && snapshot.needsAttention == 1)
     precondition(snapshot.tasks.count == 5 && snapshot.tasks[1].kind == "bot" && snapshot.tasks[0].title == nil && snapshot.tasks[0].waiting)
+    // MC-570: a task's place in its plan, on the rows that have one.
+    precondition(snapshot.tasks[0].step == 3 && snapshot.tasks[0].total == 7 && snapshot.tasks[1].steps == nil)
+    precondition(snapshot.tasks[2].step == 4 && snapshot.tasks[2].total == 6)
     let written = try JSONEncoder().encode(snapshot)
     let encoded = String(decoding: written, as: UTF8.self)
     precondition(!encoded.contains("unshared-extra") && !encoded.contains("not-for-the-widget"))
-    precondition(Snapshot.decode(written)?.tokens == snapshot.tokens)
+    precondition(Snapshot.decode(written)?.tokens == snapshot.tokens && Snapshot.decode(written)?.tasks[0].total == 7)
     // MC-431: cost first, per model, and the last seven days.
     precondition(snapshot.cost == 25.68 && snapshot.week?.count == 7 && snapshot.week?.last == 25.68)
     precondition(snapshot.models[0].cost == 23.5 && Snapshot.decode(written)?.week == snapshot.week)
@@ -54,7 +57,8 @@ struct HomeSnapshotTests {
       ["quotas": [["label": "App", "period": "7d", "usedPercent": 101, "measuredAt": now]]],
       ["tasks": [["key": "../../private", "waiting": false]]],
       ["tasks": [["key": "opaque-key", "title": "/private/file", "waiting": true]]],
-    ]
+    ] + [["step": 1], ["total": 2], ["step": 0, "total": 2], ["step": 3, "total": 2], ["step": 1, "total": 10_000], ["step": "1", "total": 2]]
+      .map { ["tasks": [$0.merging(["key": "opaque-key", "waiting": false]) { old, _ in old }]] }
     for item in invalid { precondition(decode(item) == nil) }
     precondition(Snapshot.decode(Data(repeating: 32, count: 16_385)) == nil)
     var empty: [String: Any] = [
