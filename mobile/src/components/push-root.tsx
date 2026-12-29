@@ -8,6 +8,7 @@ import { createLiveProgressSync, LIVE_SYNC_REFRESH_MS } from '@/lib/push/live-sy
 import {
   cancelLiveProgress,
   clearAllLiveProgress,
+  isAskingCard,
   clearAnsweredNotifications,
   currentViewingSession,
   displayLiveProgress,
@@ -153,7 +154,7 @@ export function PushRoot() {
             clearAllLiveProgress();
           }
           if (coordinator.activeIds().length > 0) {
-            await coordinator.clearAll();
+            await coordinator.clearAll(isAskingCard);
           }
           return;
         }
@@ -169,7 +170,7 @@ export function PushRoot() {
             clearAllLiveProgress();
           }
           if (coordinator.activeIds().length > 0) {
-            await coordinator.clearAll();
+            await coordinator.clearAll(isAskingCard);
           }
           return;
         }

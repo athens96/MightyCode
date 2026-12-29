@@ -243,17 +243,20 @@ internal object LiveCardNotifier {
 
   private fun onBoard(shown: Shown) = Shown(shown.card, shown.override, shown.updatedAt, promoted = false, boarded = true)
 
-  /** Takes every card and summary of this module away. */
+  /** Takes every card and summary of this module away, but for a card that asks: it is its question's only notification (MC-571). */
   fun cancelAll(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
     return try {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+      val asking = activeCards(context).filter { it.waiting && it.card.target.requestId.isNotEmpty() }
+      val kept = asking.filter { !it.boarded }.map { stableNotificationId(it.card.id) }.toSet()
       for (active in manager.activeNotifications) {
-        if (active.tag == DEFAULT_TAG || active.tag == SUMMARY_TAG || active.tag == DIGEST_TAG || active.tag == BOARD_TAG) {
+        if (active.tag == SUMMARY_TAG || active.tag == DIGEST_TAG || (active.tag == DEFAULT_TAG && active.id !in kept)) {
           manager.cancel(active.tag, active.id)
         }
       }
-      LiveProgressActionReceiver.schedulePrune(context, null)
+      // Draws what is left again, and takes the board away or down to it.
+      arrange(context, asking, null)
       true
     } catch (_: Throwable) {
       false

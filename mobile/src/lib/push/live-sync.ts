@@ -200,16 +200,18 @@ export function createLiveProgressSync(
     return { shown: shownCount, cancelled: cancelledCount };
   }
 
-  async function clearAll(): Promise<number> {
+  /** Takes the shown cards away, but for those `keep` names: they are only not this sync's any more. */
+  async function clearAll(keep?: (id: string) => boolean): Promise<number> {
     const ids = [...shown.keys()];
     let cancelledCount = 0;
     for (const id of ids) {
       try {
-        await transport.cancel(id, LIVE_NOTIFICATION_TAG);
+        const kept = keep?.(id) === true;
+        if (!kept) await transport.cancel(id, LIVE_NOTIFICATION_TAG);
         shown.delete(id);
         shownAt.delete(id);
         highWater.delete(id);
-        cancelledCount += 1;
+        if (!kept) cancelledCount += 1;
       } catch {
         // Keep failed IDs in `shown` so a subsequent clear/reconcile retries them.
       }

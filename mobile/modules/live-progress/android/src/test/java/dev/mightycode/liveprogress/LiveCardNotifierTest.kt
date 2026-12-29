@@ -119,6 +119,25 @@ class LiveCardNotifierTest {
   }
 
   @Test
+  fun `taking every card away leaves the ones that ask`() {
+    for (layout in listOf("cards", "board")) {
+      val drawn = mapOf("layout" to layout)
+      post(payload("a", extra = drawn))
+      post(question("b", drawn))
+      post(payload("c", extra = drawn))
+      assertTrue(LiveCardNotifier.cancelAll(app))
+      assertEquals(layout, listOf("live:mac:b"), LiveCardNotifier.asking(app).map { it.id })
+      val left = tagged("mighty-live").single().notification
+      assertEquals(layout, listOf("Blue", "Red", "Write"), left.actions.map { it.title.toString() })
+      assertTrue(layout, manager.activeNotifications.size == 1)
+
+      LiveCardNotifier.showOutcome(app, "live:mac:b", "mighty-live", "Answered", false, "q1")
+      assertTrue(LiveCardNotifier.cancelAll(app))
+      assertTrue(layout, manager.activeNotifications.isEmpty())
+    }
+  }
+
+  @Test
   fun `two tasks are two cards, or one board that asks for the one that waits`() {
     post(payload("a"))
     post(payload("b"))

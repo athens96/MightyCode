@@ -311,7 +311,10 @@ export async function dismissSessionLiveProgress(storageId: string, sessionId: s
   await cancelLiveProgress(liveSlotId(storageId, sessionId), LIVE_NOTIFICATION_TAG);
 }
 
-/** Cancels every active native live progress card (e.g. when the user switches the feature off). */
+/**
+ * Cancels every active native live progress card (e.g. when the user switches the feature off). Android's module keeps the cards
+ * that ask: they are their question's only notification (MC-571).
+ */
 export function clearAllLiveProgress(): void {
   activeLiveSessions.clear();
   if (Platform.OS === 'ios') void endAllLiveActivities();
@@ -412,6 +415,20 @@ async function clearRequestNotification(id: string): Promise<void> {
  * MC-569: a card still asking about an answered request says so and drops its buttons; the run's next update draws it running
  * again. A card this phone answered already says what it sent.
  */
+/** MC-571: whether this card asks about a request (Android), so nothing but its answer or its run's later news may take it. */
+export function isAskingCard(slot: string, exceptRequestId?: string): boolean {
+  return nativeAskingCards().some((card) => card.id === slot && card.requestId !== exceptRequestId);
+}
+
+/** By card: the computer's time of the question it asks. */
+const askedAt = new Map<string, number>();
+
+/** MC-571: pushes may come out of order, so a card that asks ignores what its computer said before the question. */
+function cameBeforeQuestion(slot: string, at: string): boolean {
+  const asked = askedAt.get(slot);
+  return asked !== undefined && Date.parse(at) <= asked && isAskingCard(slot);
+}
+
 async function settleAskingCard(storageId: string, sessionId: string, requestId: string): Promise<void> {
   const slot = liveSlotId(storageId, sessionId);
   const note = t('phone.push.outcome.resolved');
@@ -542,6 +559,7 @@ export async function showPush(
       // In the foreground the live sync draws this host's cards from its own state: one writer per card.
       if (liveSyncHosts.has(storageId)) return;
       const slot = liveSlotId(storageId, message.sessionId);
+      if (cameBeforeQuestion(slot, message.at)) return;
       if (message.progress.phase === 'stopped') {
         if (settledLiveCards.has(slot)) return;
         await dismissSessionLiveProgress(storageId, message.sessionId);
@@ -570,7 +588,8 @@ export async function showPush(
     const previousLive = activeLiveSessions.get(sessionKey);
     const liveEnabled = liveProgressSettings.get().enabled;
 
-    if (message.kind === 'completed' || message.kind === 'failed') {
+    const slot = liveSlotId(storageId, message.sessionId);
+    if ((message.kind === 'completed' || message.kind === 'failed') && !cameBeforeQuestion(slot, message.at)) {
       activeLiveSessions.delete(sessionKey);
       if (Platform.OS === 'android' && isLiveProgressNativeSupported() && liveEnabled) {
         const settled = buildSettledProgressSpec(message, storageId, previousLive);
@@ -604,7 +623,8 @@ export async function showPush(
       (message.kind === 'permission' || message.kind === 'question' || message.kind === 'plan') &&
       previousLive !== undefined &&
       (Platform.OS === 'android' || iosLiveActivities()) &&
-      liveEnabled
+      liveEnabled &&
+      !isAskingCard(slot)
     ) {
       // Pause the live progress route in amber while the interactive attention alert is waiting.
       // Best-effort: a failure updating the live slot must never drop the critical attention alert.
@@ -637,9 +657,12 @@ async function askOnCard(message: PushMessage, storageId: string, previous: Live
   const request = message.permission ?? message.ask ?? requestOf(message);
   if (!request) return false;
   const slot = liveSlotId(storageId, message.sessionId);
-  if (nativeAskingCards().some((card) => card.id === slot && card.requestId !== request.requestId)) return false;
+  if (isAskingCard(slot, request.requestId)) return false;
   const spec = buildSettledProgressSpec(message, storageId, previous);
-  return showNativeLiveProgress(toNativeLiveProgressPayload(spec, liveProgressSettings.get().layout));
+  if (!showNativeLiveProgress(toNativeLiveProgressPayload(spec, liveProgressSettings.get().layout))) return false;
+  const at = Date.parse(message.at);
+  if (Number.isFinite(at)) boundedSet(askedAt, slot, at);
+  return true;
 }
 
 let opener: ((path: string) => void) | null = null;
