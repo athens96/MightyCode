@@ -12,6 +12,9 @@
 //!   calls its tool every `everyMinutes` (mcp_client.rs), compares the items with the last look's (`mcp_watch`) and delivers what
 //!   changed, a few a look. A look that fails waits longer (as GitHub's, to an hour) and says why on the trigger's row and, once
 //!   per change of reason, in the event inbox ([`problem_of`]).
+//! - MC-103: with 앱이 꺼져 있어도 예약·트리거 실행 on, a closed app is started for these looks too (`wake`): each watch keeps when it
+//!   looks next ([`closed_look`]), a server the OS started looks at what is due only and stays while a look runs ([`Looking`]).
+//!   The webhook listener needs the app running all along; it is not woken.
 //! - MC-99: an event that passed a trigger's `where` goes to its policy (policy.rs): it starts, waits for the person's approval or
 //!   for a run to end, or is skipped, each noted in the inbox. An MCP look checks the server's own word on the tool first: one it
 //!   marks as changing things is not called without `allowWrite`.
@@ -27,6 +30,7 @@ use mighty_core::automation::mapping::{self, WebhookMap, WebhookPreset};
 use mighty_core::automation::mcp_watch::{self, McpItem};
 use mighty_core::automation::outside;
 use mighty_core::automation::spec::{GitHubEvent, TriggerSource};
+use mighty_core::automation::wake as wake_rules;
 use mighty_core::automation::watch::{Backoff, Observed, PollOutcome, TriggerEvent};
 
 use super::{Item, Job, lock, store, webhook};
@@ -39,6 +43,8 @@ pub const MAX_FIRES_A_LOOK: usize = 3;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// The wait before a watch's first look (the app's start is busy enough).
 const FIRST_LOOK: Duration = Duration::from_secs(20);
+/// MC-103: how long a look keeps a server the OS started (one that hangs does not keep it for good).
+const LOOK_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// MC-144: how many of a webhook's calls were refused, and the last one's reason and time.
 #[derive(Clone, Copy)]
@@ -64,6 +70,8 @@ struct Watches {
     refused: Mutex<HashMap<String, RefusedCalls>>,
     /// MC-98: trigger key → why its source could not be read at its last look.
     problems: Mutex<HashMap<String, String>>,
+    /// MC-103: the looks under way (or about to be), and when each began.
+    looking: Mutex<HashMap<u64, std::time::Instant>>,
 }
 
 fn watches() -> &'static Watches {
@@ -71,23 +79,56 @@ fn watches() -> &'static Watches {
     WATCHES.get_or_init(Watches::default)
 }
 
+/// MC-103: a look under way (or due at once): a server the OS started waits for it.
+pub(crate) struct Looking(u64);
+
+impl Looking {
+    pub(crate) fn begin() -> Looking {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        lock(&watches().looking).insert(id, std::time::Instant::now());
+        Looking(id)
+    }
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        lock(&watches().looking).remove(&self.0);
+    }
+}
+
+/// Whether a look is under way (none longer than [`LOOK_LIMIT`]).
+pub(crate) fn looking() -> bool {
+    lock(&watches().looking).values().any(|began| began.elapsed() < LOOK_LIMIT)
+}
+
+/// Whether `job` is a trigger the app looks at now and then (or a folder it watches) and may.
+fn watched(host: &Host, job: &Job) -> bool {
+    job.runnable()
+        && match &job.item {
+            // MC-178: local folder & web watchers stop immediately when their bot sleeps or is deleted.
+            Item::Trigger(t) if matches!(t.on, TriggerSource::Folder { .. } | TriggerSource::Web { .. }) => {
+                super::folder::bot_watch_active(host, job)
+            }
+            Item::Trigger(t) => t.on.polled(),
+            Item::Schedule(_) => false,
+        }
+}
+
+/// MC-103: when a closed app is to look at its triggers next: None without one, or while 모두 멈춤 holds.
+pub(crate) fn closed_look(host: &Host, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if super::paused() {
+        return None;
+    }
+    let jobs = super::jobs();
+    let due: Vec<&Job> = jobs.iter().filter(|j| watched(host, j) && super::policy::over(j).is_none()).collect();
+    super::with_state(|state| wake_rules::trigger_wake(due.iter().map(|j| state.looks.get(&j.key).and_then(|look| look.next)), now))
+}
+
 /// The tasks follow the runnable triggers; the listener follows its switch.
 pub async fn sync(host: &Arc<Host>) {
     let jobs = super::jobs();
-    let polled: Vec<&Job> = jobs
-        .iter()
-        .filter(|j| {
-            j.runnable()
-                && matches!(&j.item, Item::Trigger(t) if t.on.polled())
-                && match &j.item {
-                    // MC-178: local folder & web watchers stop immediately when their bot sleeps or is deleted.
-                    Item::Trigger(t) if matches!(t.on, TriggerSource::Folder { .. } | TriggerSource::Web { .. }) => {
-                        super::folder::bot_watch_active(host, j)
-                    }
-                    _ => true,
-                }
-        })
-        .collect();
+    let polled: Vec<&Job> = jobs.iter().filter(|j| watched(host, j)).collect();
     {
         let desired: Vec<(&str, String)> = polled.iter().map(|j| (j.key.as_str(), watch_shape(j))).collect();
         let mut tasks = lock(&watches().tasks);
@@ -96,7 +137,12 @@ pub async fn sync(host: &Arc<Host>) {
             if tasks.contains_key(&job.key) {
                 continue;
             }
-            let task = tauri::async_runtime::spawn(watch(Arc::downgrade(host), job.clone()));
+            // MC-103: a server the OS started keeps each watch's pace: it looks at what is due, and waits for that look.
+            let kept = super::with_state(|state| state.looks.get(&job.key).cloned()).filter(|_| crate::server::started_for_schedules());
+            let first = wake_rules::first_look(kept.as_ref().and_then(|look| look.next), Utc::now(), FIRST_LOOK);
+            let looking = (first <= FIRST_LOOK).then(Looking::begin);
+            let backoff = kept.map(|look| look.backoff).unwrap_or_default();
+            let task = tauri::async_runtime::spawn(watch(Arc::downgrade(host), job.clone(), first, backoff, looking));
             tasks.insert(job.key.clone(), (watch_shape(job), task));
         }
     }
@@ -172,15 +218,14 @@ fn paused_pace(on: &TriggerSource) -> Duration {
     Duration::from_secs(u64::from(minutes.max(1)) * 60)
 }
 
-async fn watch(weak: Weak<Host>, job: Job) {
+async fn watch(weak: Weak<Host>, job: Job, first: Duration, mut backoff: Backoff, mut looking: Option<Looking>) {
     let Item::Trigger(trigger) = &job.item else { return };
     // MC-178: OS-event folder watching starts immediately and stays idle with zero polling timers.
     if let TriggerSource::Folder { path, patterns, debounce_secs, recursive } = &trigger.on {
-        super::folder::watch(weak, job.clone(), path.clone(), patterns.clone(), *debounce_secs, *recursive).await;
+        super::folder::watch(weak, job.clone(), path.clone(), patterns.clone(), *debounce_secs, *recursive, looking).await;
         return;
     }
-    tokio::time::sleep(FIRST_LOOK).await;
-    let mut backoff = Backoff::default();
+    tokio::time::sleep(first).await;
     let mut paused_looks = PausedLooks::default();
     loop {
         let Some(host) = weak.upgrade() else { return };
@@ -190,12 +235,14 @@ async fn watch(weak: Weak<Host>, job: Job) {
         // MC-140: over, it looks at nothing until it is armed again.
         if super::policy::over(&job).is_some() {
             drop(host);
+            looking = None;
             tokio::time::sleep(OVER_LOOK).await;
             continue;
         }
         if !super::paused() {
             paused_looks.lifted();
         }
+        let under_way = looking.take().unwrap_or_else(Looking::begin);
         let wait = match &trigger.on {
             // MC-144: 모두 멈춤 runs no check and calls no tool; GitHub and Linear are looked at on, so what came meanwhile is known
             // (and noted as skipped) instead of starting all at once afterwards.
@@ -235,6 +282,13 @@ async fn watch(weak: Weak<Host>, job: Job) {
                 return;
             }
         };
+        // MC-103: its pace outlives the app: the next wake is for the earliest of these.
+        if !super::paused() {
+            let next = chrono::Duration::from_std(wait).ok().map(|wait| Utc::now() + wait);
+            super::with_state(|state| state.looks.insert(job.key.clone(), wake_rules::Look { next, backoff }));
+            super::save_state(&host);
+        }
+        drop(under_way);
         drop(host);
         tokio::time::sleep(wait).await;
     }
@@ -266,6 +320,9 @@ pub(crate) fn deliver(host: &Arc<Host>, jobs: &[Job], event: TriggerEvent, held:
         }
         before(job, &event);
         super::policy::admit(host, job, event.clone(), inbox.clone());
+    }
+    if passed > 0 {
+        super::wake::found_something();
     }
     passed
 }

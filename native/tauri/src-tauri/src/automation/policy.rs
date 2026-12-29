@@ -355,7 +355,10 @@ fn start(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
     super::save_state(host);
     *lock(&STARTING).entry(job.key.clone()).or_default() += 1;
     let (host, job) = (host.clone(), job.clone());
+    // MC-103: a server the OS started stays until the run has its pane and its prompt.
+    let firing = super::wake::Firing::begin();
     tauri::async_runtime::spawn(async move {
+        let _firing = firing;
         let subject = event.subject.clone();
         let reason = event.title.clone();
         let told = event.clone();

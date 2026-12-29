@@ -7,8 +7,8 @@
 //! - **The scheduler** ([`scheduler`]): one task that sleeps until the next fire (`mighty_core::automation::plan`), woken early by a
 //!   change or the computer's resume, never a polling loop. At the start it finds the fires a closed app missed and applies each
 //!   schedule's `catchUp` (default `once`: the most recent missed fire runs once). While the app is closed nothing fires (the
-//!   background daemon, MC-3, keeps runs going but cannot start one), unless 앱이 꺼져 있어도 예약 실행 is on ([`wake`], MC-39): then
-//!   the OS starts the app without a window at the next fire, and it quits once idle; otherwise a missed fire runs (or is skipped)
+//!   background daemon, MC-3, keeps runs going but cannot start one), unless 앱이 꺼져 있어도 예약·트리거 실행 is on ([`wake`], MC-39): then
+//!   the OS starts the app without a window at the next fire (MC-103: or the triggers' next look), and it quits once idle; otherwise a missed fire runs (or is skipped)
 //!   at the next start.
 //! - **Triggers** ([`triggers`]): GitHub (`gh api` with ETags) and Linear (the MC-31 tracker) looked at every 5 minutes at most, only
 //!   for workspaces that have one, backing off while idle or offline; standing orders (a shell check every few minutes that wakes the
@@ -250,6 +250,10 @@ pub fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
 
 /// The app quits: the watches and the listener stop (the files are already saved).
 pub fn shutdown(host: &Host) {
+    // MC-103: what the watched folders hold, for the next start to compare.
+    if automation().started.load(Ordering::SeqCst) {
+        folder::keep_baselines(host);
+    }
     triggers::stop_all();
     lock(&automation().resume).take();
     // MC-39: the OS wake-up left right for the next fire (only when on, or when one is still registered).

@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::outside;
@@ -470,10 +471,43 @@ impl HeldEvidence {
     }
 }
 
+/// MC-103: what a watched folder held when the app quit (each file's content hash, by its path under the folder), so the next start
+/// tells what arrived while the app was closed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderBaseline {
+    pub root: PathBuf,
+    #[serde(default)]
+    pub recursive: bool,
+    pub files: BTreeMap<String, String>,
+}
+
+impl FolderBaseline {
+    /// The files of `now` (path under the folder to content hash) that came or changed since: neither a file moved or copied inside
+    /// the folder nor a touched one.
+    pub fn arrived<'a>(&self, now: &'a BTreeMap<String, String>) -> Vec<(&'a str, FolderEventKind)> {
+        let held: std::collections::HashSet<&str> = self.files.values().map(String::as_str).collect();
+        now.iter()
+            .filter(|(_, hash)| !held.contains(hash.as_str()))
+            .map(|(path, _)| (path.as_str(), if self.files.contains_key(path) { FolderEventKind::Changed } else { FolderEventKind::Added }))
+            .collect()
+    }
+}
+
 impl LoopGuard {
+    /// The files known under `root` and their hashes (paths with `/`).
+    pub fn known_under(&self, root: &Path) -> BTreeMap<String, String> {
+        let under = self.known.iter().filter_map(|(path, hash)| Some((path.strip_prefix(root).ok()?, hash)));
+        under.map(|(path, hash)| (path.to_string_lossy().replace('\\', "/"), hash.clone())).collect()
+    }
+
     /// Seeds the initial folder baseline without firing events.
     pub fn seed(&mut self, path: PathBuf, hash: String) {
         self.known.insert(path, hash);
+    }
+
+    /// MC-103: takes `path` out of the baseline: it fires as a new file.
+    pub fn unseed(&mut self, path: &Path) {
+        self.known.remove(path);
     }
 
     /// Marks `path` as explicitly written by the bot/app until `expires_ms`.

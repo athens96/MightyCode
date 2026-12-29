@@ -1,5 +1,5 @@
-//! MC-39: schedules that fire while the app is closed (앱이 꺼져 있어도 예약 실행, off by default; the pure rules are
-//! `mighty_core::automation::wake`).
+//! MC-39: schedules that fire, and (MC-103) triggers that are looked at, while the app is closed (앱이 꺼져 있어도 예약·트리거 실행, off
+//! by default; the pure rules are `mighty_core::automation::wake`).
 //!
 //! - **One OS wake-up** for the earliest next fire across all schedules, kept in step by the scheduler ([`sync_later`] after each
 //!   pass: at the start, after a change of the jobs or the setting, after a fire) and at the quit ([`at_quit`]); removed when the
@@ -17,8 +17,10 @@
 //!   always), and [`watch_idle`] quits it once nothing has run for five minutes (no run, card, queued input, terminal at work, fire
 //!   under way, shown window or phone request), the next wake registered first. It stays when it is also the login server
 //!   (로그인할 때 창 없이 시작); its quit keeps the daemon's work as `mighty server stop` does (앱을 닫아도 작업 계속).
-//! - Triggers are not woken: the GitHub/Linear watches, standing orders and the webhook listener run only while an app process runs
-//!   (also while a server the OS started for a schedule runs).
+//! - MC-103: the wake is for the triggers' next look too (GitHub, Linear, standing orders, MCP tools, web pages, folders; at the soonest
+//!   15 minutes after the quit). While the app runs it looks for itself: only a wake two hours ahead is kept, moved on before it
+//!   comes, for an app that ends without its quit. A start that found nothing ends after a quiet minute. The webhook listener is not
+//!   woken: it can only take calls while an app process runs.
 //! - `<data>/automation/wake.json` keeps what is registered, the last failure and the last start by the OS (Settings shows them).
 
 use std::io;
@@ -332,6 +334,8 @@ struct Wake {
     syncing: Mutex<()>,
     /// Fires the scheduler started that have not finished.
     firing: AtomicUsize,
+    /// MC-103: a trigger's look brought something in this process.
+    found: AtomicBool,
     /// The scheduler's first pass (the catch-up) is done.
     first_pass: AtomicBool,
     /// This process stays under launchd (its hand-over failed): it registers nothing (a bootout would end it).
@@ -438,8 +442,11 @@ pub fn sync(host: &Host, next_fire: Option<DateTime<Utc>>, urgency: Urgency) {
     }
     let _one = lock(&wake().syncing);
     let Some(item) = item(host) else { return };
-    let wanted = rules::wanted(enabled(), true, next_fire, item.command());
     let mut current = record(host);
+    let now = Utc::now();
+    let triggers = enabled().then(|| super::triggers::closed_look(host, now)).flatten();
+    let at = rules::wake_at(next_fire, triggers, current.registration.as_ref().map(|r| r.at), now, urgency == Urgency::Quit);
+    let wanted = rules::wanted(enabled(), true, at, item.command());
     let looked = wake().looked.swap(true, Ordering::SeqCst);
     let trust = looked && urgency != Urgency::Again;
     // The setting off and nothing registered (most people): no OS call after the first look.
@@ -450,7 +457,7 @@ pub fn sync(host: &Host, next_fire: Option<DateTime<Utc>>, urgency: Urgency) {
     let installed = if trust { current.registration.is_some() } else { store.installed() };
     let mut last_try = *lock(&wake().last_try);
     let before = current.clone();
-    let step = sync_with(store.as_ref(), &mut current, wanted, installed, Utc::now(), &mut last_try, urgency);
+    let step = sync_with(store.as_ref(), &mut current, wanted, installed, now, &mut last_try, urgency);
     *lock(&wake().last_try) = last_try;
     let failure = current.error.as_deref().filter(|_| current.error != before.error).map(|e| format!(" (failed: {e})")).unwrap_or_default();
     match &step {
@@ -527,6 +534,11 @@ impl Drop for Firing {
     }
 }
 
+/// MC-103: a trigger's look brought something its policy decides on: the server stays the usual five minutes.
+pub(crate) fn found_something() {
+    wake().found.store(true, Ordering::SeqCst);
+}
+
 /// The scheduler finished its first pass (the catch-up's fires have started).
 pub fn first_pass_done() {
     wake().first_pass.store(true, Ordering::SeqCst);
@@ -554,6 +566,8 @@ pub struct Activity {
     pub phone: bool,
     /// Fires under way, or the scheduler's first pass not done yet.
     pub firing: bool,
+    /// MC-103: a trigger's look under way.
+    pub looking: bool,
 }
 
 /// Whether anything keeps the server running. Workspace sharing alone does not (it is a setting, not work), nor the person's input
@@ -562,7 +576,13 @@ pub fn busy(activity: &Activity, now: DateTime<Utc>) -> bool {
     use mighty_updates::app_update::auto::{IdleBlocker, idle_blockers};
     let facts = IdleFacts { sharing_workspaces: false, last_user_input: None, ..activity.facts.clone() };
     let work = idle_blockers(&facts, now).into_iter().any(|blocker| blocker != IdleBlocker::UserActive);
-    work || activity.window_shown || activity.phone || activity.firing
+    work || activity.window_shown || activity.phone || activity.firing || activity.looking
+}
+
+/// MC-103: how long a quiet server stays: five minutes once it did anything (a run, a skip, an event, the person's use of it), one
+/// when its looks found nothing.
+fn quiet_limit(lively: bool) -> Duration {
+    if lively { rules::IDLE_EXIT } else { rules::QUIET_EXIT }
 }
 
 fn activity(host: &Arc<Host>) -> Activity {
@@ -571,6 +591,7 @@ fn activity(host: &Arc<Host>) -> Activity {
         window_shown: crate::server::window_shown(host),
         phone: crate::phone::requests_recent(PHONE_RECENT),
         firing: wake().firing.load(Ordering::SeqCst) > 0 || !wake().first_pass.load(Ordering::SeqCst),
+        looking: super::triggers::looking(),
     }
 }
 
@@ -588,6 +609,7 @@ pub fn watch_idle(host: &Arc<Host>) {
     let weak = Arc::downgrade(host);
     tauri::async_runtime::spawn(async move {
         let mut clock = IdleClock::default();
+        let mut lively = false;
         loop {
             tokio::time::sleep(IDLE_LOOK).await;
             let Some(host) = weak.upgrade() else { return };
@@ -608,11 +630,15 @@ pub fn watch_idle(host: &Arc<Host>) {
                 return;
             }
             let now = Utc::now();
-            if !clock.tick(Instant::now(), busy(&activity(&host), now)) {
+            let seen = activity(&host);
+            let (fired, skipped) = counted_since(started);
+            lively |= fired + skipped > 0
+                || wake().found.load(Ordering::SeqCst)
+                || busy(&Activity { firing: false, looking: false, ..seen.clone() }, now);
+            if !clock.tick(Instant::now(), busy(&seen, now), quiet_limit(lively)) {
                 continue;
             }
-            host.log.line("automation: nothing has run for five minutes; the server started for schedules quits");
-            let (fired, skipped) = counted_since(started);
+            host.log.line("automation: nothing runs any more; the server started for schedules quits");
             change_record(&host, |record| {
                 if let Some(last) = record.last_wake.as_mut() {
                     *last = LastWake { started, ended: Some(Utc::now()), fired, skipped, outcome: WakeOutcome::Idle };
@@ -670,7 +696,9 @@ pub fn state_words(host: &Host) -> String {
     match (&current.registration, enabled()) {
         (Some(registration), _) => l.get_with("automation.wake.registered", &[("at", &shown_time(registration.at))]),
         (None, false) => l.get("automation.wake.off"),
-        (None, true) if super::next_wake().is_none() => l.get("automation.wake.noSchedules"),
+        (None, true) if super::next_wake().is_none() && super::triggers::closed_look(host, Utc::now()).is_none() => {
+            l.get("automation.wake.noSchedules")
+        }
         (None, true) => l.get("automation.wake.notRegistered"),
     }
 }
@@ -953,6 +981,7 @@ mod tests {
             ("the window", Activity { window_shown: true, ..Activity::default() }),
             ("a phone", Activity { phone: true, ..Activity::default() }),
             ("a fire", Activity { firing: true, ..Activity::default() }),
+            ("a trigger's look", Activity { looking: true, ..Activity::default() }),
         ] {
             assert!(busy(&activity, now), "{what}");
         }
@@ -965,10 +994,11 @@ mod tests {
         // With the fake clock: a run, then five quiet minutes.
         let start = Instant::now();
         let mut clock = IdleClock::default();
-        assert!(!clock.tick(start, busy(&Activity { firing: true, ..Activity::default() }, now)));
-        assert!(!clock.tick(start + Duration::from_secs(60), busy(&quiet, now)));
-        assert!(!clock.tick(start + Duration::from_secs(359), busy(&quiet, now)));
-        assert!(clock.tick(start + Duration::from_secs(360), busy(&quiet, now)));
+        assert!(!clock.tick(start, busy(&Activity { firing: true, ..Activity::default() }, now), quiet_limit(true)));
+        assert!(!clock.tick(start + Duration::from_secs(60), busy(&quiet, now), quiet_limit(true)));
+        assert!(!clock.tick(start + Duration::from_secs(359), busy(&quiet, now), quiet_limit(true)));
+        assert!(clock.tick(start + Duration::from_secs(360), busy(&quiet, now), quiet_limit(true)));
+        assert_eq!((quiet_limit(true), quiet_limit(false)), (Duration::from_secs(300), Duration::from_secs(60)));
     }
 
     #[test]

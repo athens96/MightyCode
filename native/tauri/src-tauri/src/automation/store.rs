@@ -96,7 +96,8 @@ pub struct Settings {
     pub workspaces: BTreeMap<String, WorkspaceJobs>,
     #[serde(default)]
     pub listener: Listener,
-    /// MC-39: 앱이 꺼져 있어도 예약 실행 (off until turned on): the OS starts the app without a window at the next fire.
+    /// MC-39: 앱이 꺼져 있어도 예약·트리거 실행 (off until turned on): the OS starts the app without a window at the next fire, or
+    /// (MC-103) when a trigger is to be looked at.
     #[serde(default, rename = "wakeWhenClosed")]
     pub wake_when_closed: bool,
     /// MC-144: 모두 멈춤: nothing starts on its own (schedules, triggers, bots asking bots) until it is turned off.
@@ -123,6 +124,9 @@ pub struct State {
     pub standing: HashMap<String, StandingState>,
     #[serde(default)]
     pub linear: HashMap<String, IssueStates>,
+    /// MC-103: when each polled trigger is looked at next, and its backoff: when a closed app is woken for it.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub looks: HashMap<String, mighty_core::automation::wake::Look>,
     /// MC-98: each MCP trigger's items as last seen.
     #[serde(default)]
     pub mcp: HashMap<String, McpSnapshot>,
@@ -194,6 +198,7 @@ impl State {
         self.linear.retain(|k, _| listed(k));
         self.mcp.retain(|k, _| listed(k));
         self.web.retain(|k, _| listed(k));
+        self.looks.retain(|k, _| listed(k));
         self.policy.retain(|k, _| listed(k));
     }
 }

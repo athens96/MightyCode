@@ -12,6 +12,11 @@
 //!   follows the system's locale and `/TR` holds at most 261 characters, so the task is described in XML instead.
 //! - [`decide`]: register, remove or leave the registration as it is.
 //! - [`IdleClock`]: when a server started for schedules has been idle long enough to quit.
+//!
+//! MC-103: the same wake-up looks at the triggers that are polled (GitHub, Linear, a standing order, an MCP tool, a web page) and at
+//! the watched folders: [`trigger_wake`] is when a closed app looks next (each look at its own pace, never sooner than
+//! [`TRIGGER_WAKE_LEAST`]), [`wake_at`] what the OS is given. While the app runs it looks for itself, so only a far
+//! [`standby`] wake is kept, for an app that ends without its quit. A server that found nothing quits after [`QUIET_EXIT`].
 
 use std::time::{Duration, Instant};
 
@@ -19,6 +24,7 @@ use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::recurrence::Zone;
+use super::watch::Backoff;
 
 /// The app's switch beside `--server`: started by the OS for a schedule.
 pub const SWITCH: &str = "--for-schedules";
@@ -26,6 +32,16 @@ pub const SWITCH: &str = "--for-schedules";
 pub const LAUNCHD_MARK: &str = "MIGHTY_CODE_SCHEDULE_WAKE";
 /// How long a server started for schedules stays once nothing runs.
 pub const IDLE_EXIT: Duration = Duration::from_secs(5 * 60);
+/// MC-103: how long it stays when nothing came of its start (the triggers' looks found nothing, no schedule was due).
+pub const QUIET_EXIT: Duration = Duration::from_secs(60);
+/// MC-103: the least time from the app's quit to a wake for its triggers: starting the whole app every few minutes costs too much.
+pub const TRIGGER_WAKE_LEAST: chrono::Duration = chrono::Duration::minutes(15);
+/// MC-103: a woken server takes a look due this soon with the ones already due.
+pub const LOOK_TOGETHER: chrono::Duration = chrono::Duration::minutes(3);
+/// MC-103: the wake kept for the triggers while the app runs, and how near it may come before it is moved on (the scheduler passes
+/// at least every 30 minutes, so it is moved before it fires).
+pub const STANDBY: chrono::Duration = chrono::Duration::hours(2);
+pub const STANDBY_KEEP: chrono::Duration = chrono::Duration::minutes(40);
 /// The least time between two registrations of a later wake while the app runs (an every-minute schedule would otherwise register
 /// every minute): an earlier or missing one is always registered at once.
 pub const REREGISTER_EVERY: chrono::Duration = chrono::Duration::minutes(10);
@@ -286,6 +302,51 @@ pub struct WakeRecord {
     pub last_wake: Option<LastWake>,
 }
 
+/// MC-103: a polled trigger's pace, kept between starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Look {
+    /// When its next look is due.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "epoch_ms_option")]
+    pub next: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub backoff: Backoff,
+}
+
+/// How long a server the OS started waits before a watch's first look: `usual` when it is due (or was never taken), else until it is
+/// due, so a wake for one trigger does not look at the others sooner than their pace.
+pub fn first_look(kept: Option<DateTime<Utc>>, now: DateTime<Utc>, usual: Duration) -> Duration {
+    match kept {
+        Some(next) if next - now > LOOK_TOGETHER => (next - now).to_std().unwrap_or(usual),
+        _ => usual,
+    }
+}
+
+/// When a closed app looks at its triggers next: the earliest of `looks` (None: not looked at yet, or a folder), never sooner than
+/// [`TRIGGER_WAKE_LEAST`]. None without a trigger to look at.
+pub fn trigger_wake(looks: impl IntoIterator<Item = Option<DateTime<Utc>>>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let least = now + TRIGGER_WAKE_LEAST;
+    looks.into_iter().map(|next| next.unwrap_or(least).max(least)).min()
+}
+
+/// The far wake kept while the app runs: `current` while it is neither near nor farther than one made now, so it moves rarely.
+pub fn standby(current: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
+    current.filter(|at| *at > now + STANDBY_KEEP && *at <= now + STANDBY).unwrap_or(now + STANDBY)
+}
+
+/// When the OS starts the app: the next fire or the triggers' next look, whichever is first; while the app runs on (`quitting`
+/// false) the triggers' is the [`standby`] one.
+pub fn wake_at(
+    next_fire: Option<DateTime<Utc>>,
+    triggers: Option<DateTime<Utc>>,
+    current: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    quitting: bool,
+) -> Option<DateTime<Utc>> {
+    let triggers = triggers.map(|at| if quitting { at } else { standby(current, now) });
+    next_fire.into_iter().chain(triggers).min()
+}
+
 /// What the OS should start the app for: the earliest next fire, and the command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
@@ -346,7 +407,7 @@ pub fn decide(
     if passed && throttled && !forced { Step::Nothing } else { Step::Register(wanted) }
 }
 
-/// When a server started for schedules quits: once nothing has kept it busy for [`IDLE_EXIT`] (the clock given, so tests drive it).
+/// When a server started for schedules quits: once nothing has kept it busy long enough (the clock given, so tests drive it).
 #[derive(Debug, Clone, Default)]
 pub struct IdleClock {
     quiet_since: Option<Instant>,
@@ -354,14 +415,14 @@ pub struct IdleClock {
 
 impl IdleClock {
     /// One look at `now`: `busy` when something runs or waits (a run, a card, a terminal at work, a fire under way, the window shown,
-    /// a phone's request). True when it is time to quit.
-    pub fn tick(&mut self, now: Instant, busy: bool) -> bool {
+    /// a phone's request); `within` how long it may be quiet ([`IDLE_EXIT`], [`QUIET_EXIT`]). True when it is time to quit.
+    pub fn tick(&mut self, now: Instant, busy: bool, within: Duration) -> bool {
         if busy {
             self.quiet_since = None;
             return false;
         }
         let since = *self.quiet_since.get_or_insert(now);
-        now.saturating_duration_since(since) >= IDLE_EXIT
+        now.saturating_duration_since(since) >= within
     }
 
     /// How long it has been quiet.
@@ -559,19 +620,66 @@ mod tests {
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let mut clock = IdleClock::default();
-        assert!(!clock.tick(at(0), true), "the catch-up's run is under way");
-        assert!(!clock.tick(at(60), false));
+        assert!(!clock.tick(at(0), true, IDLE_EXIT), "the catch-up's run is under way");
+        assert!(!clock.tick(at(60), false, IDLE_EXIT));
         assert_eq!(clock.quiet_for(at(120)), Duration::from_secs(60));
-        assert!(!clock.tick(at(60 + 299), false));
+        assert!(!clock.tick(at(60 + 299), false, IDLE_EXIT));
         // A card waits, a phone asks, the window shows: the quiet starts over.
-        assert!(!clock.tick(at(400), true));
+        assert!(!clock.tick(at(400), true, IDLE_EXIT));
         assert_eq!(clock.quiet_for(at(400)), Duration::ZERO);
-        assert!(!clock.tick(at(401), false));
-        assert!(!clock.tick(at(401 + 299), false));
-        assert!(clock.tick(at(401 + 300), false), "five quiet minutes");
+        assert!(!clock.tick(at(401), false, IDLE_EXIT));
+        assert!(!clock.tick(at(401 + 299), false, IDLE_EXIT));
+        assert!(clock.tick(at(401 + 300), false, IDLE_EXIT), "five quiet minutes");
         assert!(quits_when_idle(true, false));
         assert!(!quits_when_idle(true, true), "the login server stays");
         assert!(!quits_when_idle(false, false), "an app started with its window, or plain --server, never quits by itself");
+    }
+
+    #[test]
+    fn a_closed_app_wakes_for_its_triggers_at_their_pace() {
+        let now = utc(2026, 11, 24, 14, 0);
+        let after = |minutes: i64| now + Span::minutes(minutes);
+        assert_eq!(trigger_wake([], now), None, "no trigger: no wake for one");
+        // A check every 2 minutes, one overdue and one never looked at: 15 minutes at the soonest.
+        assert_eq!(trigger_wake([Some(after(2)), Some(after(60))], now), Some(after(15)));
+        assert_eq!(trigger_wake([Some(after(-30))], now), Some(after(15)));
+        assert_eq!(trigger_wake([None], now), Some(after(15)));
+        assert_eq!(trigger_wake([Some(after(60)), Some(after(30))], now), Some(after(30)), "the earliest look");
+        // The quit: whichever is first. Running on: the far one only, so the OS does not start a second app every 15 minutes.
+        assert_eq!(wake_at(Some(after(10)), Some(after(15)), None, now, true), Some(after(10)));
+        assert_eq!(wake_at(Some(after(90)), Some(after(15)), None, now, true), Some(after(15)));
+        assert_eq!(wake_at(None, Some(after(15)), None, now, false), Some(after(120)));
+        assert_eq!(wake_at(Some(after(90)), Some(after(15)), None, now, false), Some(after(90)));
+        assert_eq!(wake_at(None, None, Some(after(90)), now, false), None);
+        // The far one stays until it comes near (or is farther than one made now, the clock set back).
+        assert_eq!(wake_at(None, Some(after(15)), Some(after(75)), now, false), Some(after(75)));
+        assert_eq!(standby(Some(after(40)), now), after(120));
+        assert_eq!(standby(Some(after(500)), now), after(120));
+    }
+
+    #[test]
+    fn a_woken_server_looks_only_at_what_is_due() {
+        let now = utc(2026, 11, 24, 14, 0);
+        let usual = Duration::from_secs(20);
+        assert_eq!(first_look(None, now, usual), usual, "never looked at");
+        assert_eq!(first_look(Some(now - Span::minutes(5)), now, usual), usual);
+        assert_eq!(first_look(Some(now + Span::minutes(3)), now, usual), usual, "due soon: with the others");
+        assert_eq!(first_look(Some(now + Span::minutes(50)), now, usual), Duration::from_secs(50 * 60), "its own pace is kept");
+        let look = Look { next: Some(now), backoff: Backoff::default() };
+        let text = serde_json::to_string(&look).unwrap();
+        assert_eq!(serde_json::from_str::<Look>(&text).unwrap(), look, "{text}");
+        assert_eq!(serde_json::from_str::<Look>("{}").unwrap(), Look::default());
+    }
+
+    #[test]
+    fn a_wake_that_found_nothing_ends_sooner() {
+        let start = Instant::now();
+        let mut clock = IdleClock::default();
+        assert!(!clock.tick(start, true, QUIET_EXIT), "its looks are under way");
+        assert!(!clock.tick(start + Duration::from_secs(30), false, QUIET_EXIT));
+        assert!(!clock.tick(start + Duration::from_secs(89), false, QUIET_EXIT));
+        assert!(!clock.tick(start + Duration::from_secs(90), false, IDLE_EXIT), "something ran: five minutes");
+        assert!(clock.tick(start + Duration::from_secs(90), false, QUIET_EXIT));
     }
 
     #[test]
