@@ -633,6 +633,12 @@ impl AccountUsageService {
         lock(&self.inner.state).cache.get(provider).cloned()
     }
 
+    /// Whether a read now would answer with the kept value: one just ended, or the server asked for a pause.
+    pub fn holding(&self, provider: &str) -> bool {
+        let state = lock(&self.inner.state);
+        state.cache.contains_key(provider) && state.next_read.get(provider).is_some_and(|deadline| *deadline > (self.inner.clock)())
+    }
+
     /// `ReadAsync`: the provider's usage. A read already under way is joined; the server's back-off holds even a forced read
     /// back while a value is kept; an unforced read takes a value under a minute old. Must run inside a Tokio runtime.
     pub fn read(&self, provider: &str, force: bool) -> impl std::future::Future<Output = AccountUsageSnapshot> + Send + 'static {

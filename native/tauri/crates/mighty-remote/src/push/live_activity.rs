@@ -100,8 +100,19 @@ struct Task {
     choices: Option<PushChoices>,
 }
 
+/// One request a session waits on, as its task shows it.
+struct Ask {
+    /// The id of the alert that told of it (`request:<runId>:<id>`).
+    id: String,
+    line: String,
+    request: Option<PushPermission>,
+    choices: Option<PushChoices>,
+}
+
 struct Entry {
     task: Task,
+    /// MC-571: the requests still waiting, the newest last; the task shows that one.
+    asks: Vec<Ask>,
     order: u64,
     settled_ms: Option<i64>,
 }
@@ -178,7 +189,11 @@ impl LiveActivityBoard {
         let moved = was.is_none_or(|was| tier_of(was) != tier_of(&task.phase));
         self.urgent |= moved && (was.is_none() || task.phase == PHASE_WAITING || settled(&task.phase));
         let settled_ms = settled(&task.phase).then(|| prior.as_ref().and_then(|(_, _, at, _)| *at).unwrap_or(now_ms));
-        self.entries.insert(task.session_id.clone(), Entry { task, order, settled_ms });
+        let asks = match self.entries.remove(&task.session_id) {
+            Some(entry) if settled_ms.is_none() => entry.asks,
+            _ => vec![],
+        };
+        self.entries.insert(task.session_id.clone(), Entry { task, asks, order, settled_ms });
         self.dirty = true;
     }
 
@@ -304,11 +319,35 @@ impl LiveActivityBoard {
                     });
                     task.choices = Some(ask.choices.clone());
                 }
+                let ask =
+                    Ask { id: message.id.clone(), line: task.line.clone(), request: task.request.clone(), choices: task.choices.clone() };
                 self.put(task, now_ms);
+                if let Some(entry) = self.entries.get_mut(&message.session_id) {
+                    entry.asks.retain(|held| held.id != ask.id);
+                    entry.asks.push(ask);
+                }
             }
+            message::RESOLVED => self.answered(message, now_ms),
             message::SIGNIN => self.remove(&message.session_id),
             _ => {}
         }
+    }
+
+    /// MC-571: a request answered anywhere leaves the board; the newest one still waiting takes its place, or none does.
+    fn answered(&mut self, message: &PushMessage, now_ms: i64) {
+        let Some(entry) = self.entries.get_mut(&message.session_id) else { return };
+        let Some(at) = entry.asks.iter().position(|ask| message.id.strip_prefix("resolved:") == Some(ask.id.as_str())) else { return };
+        let shown = at + 1 == entry.asks.len();
+        entry.asks.remove(at);
+        if !shown || entry.task.phase != PHASE_WAITING {
+            return;
+        }
+        let mut task = entry.task.clone();
+        (task.line, task.request, task.choices) = match entry.asks.last() {
+            Some(ask) => (ask.line.clone(), ask.request.clone(), ask.choices.clone()),
+            None => (String::new(), None, None),
+        };
+        self.put(task, now_ms);
     }
 
     /// Drops results shown long enough.
@@ -528,10 +567,15 @@ fn task_json(task: &Task, first: bool) -> Value {
             }
         }
     }
-    if waiting && let Some(request) = &task.request {
+    let labels: Option<Vec<String>> =
+        task.choices.as_ref().map(|choices| choices.options.iter().take(MAX_CHOICES).map(|label| cut(label, MAX_CHOICE)).collect());
+    // Two buttons that read the same would not say which choice each sends: the card opens the app instead.
+    if waiting
+        && let Some(request) = &task.request
+        && labels.as_ref().is_none_or(|labels| message::all_differ(labels))
+    {
         object.insert("req".into(), json!({"requestId": request.request_id, "runId": request.run_id, "buttons": request.buttons}));
-        if let Some(choices) = &task.choices {
-            let labels: Vec<String> = choices.options.iter().take(MAX_CHOICES).map(|label| cut(label, MAX_CHOICE)).collect();
+        if let Some(labels) = labels {
             object.insert("opts".into(), json!(labels));
         }
     }

@@ -240,9 +240,11 @@ impl Planner {
     }
 
     fn note_resolved(&mut self, next: &HashMap<String, Memory>, host_id: &str, host_name: &str, at: &str) {
+        let mut gone = vec![];
         for (session, before) in &self.memory {
             let now = next.get(session);
             for id in before.requests.iter().filter(|id| self.sent_set.contains(*id) && !now.is_some_and(|n| n.requests.contains(*id))) {
+                gone.push(id.clone());
                 self.resolved.push(PushMessage {
                     v: 1,
                     id: format!("{RESOLVED}:{id}"),
@@ -261,6 +263,11 @@ impl Planner {
             }
         }
         self.resolved.sort_by(|a, b| a.id.cmp(&b.id));
+        // MC-571: one that waits again (its answer did not reach the agent) is pushed again: its notification is gone.
+        for id in gone {
+            self.sent_set.remove(&id);
+            self.sent.retain(|sent| *sent != id);
+        }
     }
 
     #[allow(clippy::too_many_arguments, reason = "C#'s Emit, argument for argument")]

@@ -214,3 +214,27 @@ async fn a_waiting_runs_request_stays_through_the_progress_updates_that_follow_i
     assert!(boards.iter().any(|b| b["tasks"][0].get("req").is_some()), "the request reaches the phone at all");
     assert!(last["tasks"][0].get("req").is_some(), "while the run still waits, the board's last update must still carry the request");
 }
+
+/// Two questions of one pane (parallel tool calls): the one answered elsewhere leaves the board, whose buttons then answer the one
+/// that still waits; with none left the board has no buttons.
+#[tokio::test]
+async fn an_answered_request_leaves_the_board_to_the_one_still_waiting() {
+    let rig = rig("answered");
+    rig.pass(pane("idle", vec![]), snapshot("pane-1", "idle", 0, PHASE_WORKING)).await;
+    *rig.clock.lock().unwrap() += 6_000;
+    rig.pass(pane("running", vec![]), snapshot("pane-1", "running", 30, PHASE_WORKING)).await;
+    let ask = |id: &str| PushRequest::new(id, "run-1", message::PERMISSION, &format!("git {id}"), message::BUTTONS_CLAUDE);
+    let mut shown = vec![];
+    for waiting in [vec![ask("a"), ask("b")], vec![ask("a")], vec![]] {
+        *rig.clock.lock().unwrap() += 20_000;
+        rig.pass(pane("running", waiting), snapshot("pane-1", "running", 30, PHASE_WAITING)).await;
+        for _ in 0..2 {
+            rig.later(5_000, snapshot("pane-1", "running", 30, PHASE_WAITING)).await;
+        }
+        let task = rig.boards().last().unwrap()["tasks"][0].clone();
+        shown.push((task["req"]["requestId"].as_str().map(str::to_string), task["line"].as_str().unwrap().to_string()));
+    }
+    rig.hub.dispose();
+    let _ = std::fs::remove_dir_all(&rig.directory);
+    assert_eq!(shown, [(Some("b".into()), "git b".into()), (Some("a".into()), "git a".into()), (None, String::new())]);
+}

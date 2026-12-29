@@ -315,8 +315,14 @@ fn choices(questionnaire: &UserQuestionnaire) -> Option<PushChoices> {
     }
     let options: Vec<String> =
         question.options.iter().take(MAX_ASK_OPTIONS).map(|option| sanitize_preview(&option.label, MAX_ASK_LABEL)).collect();
-    // A label with nothing left to read is no button.
-    options.iter().all(|label| !label.is_empty()).then_some(PushChoices { options, count: question.options.len() })
+    // A label with nothing left to read is no button, and two that read the same would not say which one is sent.
+    (options.iter().all(|label| !label.is_empty()) && all_differ(&options))
+        .then_some(PushChoices { options, count: question.options.len() })
+}
+
+/// Whether no two labels read the same.
+pub(crate) fn all_differ(labels: &[String]) -> bool {
+    labels.iter().enumerate().all(|(index, label)| !labels[..index].contains(label))
 }
 
 /// `MobilePushRequest.PlanLine`: the plan's first line with text, without its Markdown heading marks.

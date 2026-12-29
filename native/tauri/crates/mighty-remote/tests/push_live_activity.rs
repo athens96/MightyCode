@@ -435,6 +435,66 @@ async fn the_stopped_update_carries_a_fresh_widget_summary() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// MC-571: the widget lists every task's steps, so a live update that tells of a new step reads the summary afresh; one that only
+/// moves the percent reuses the last read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_update_of_a_new_step_carries_a_fresh_widget_summary() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let directory = temp("step-widget");
+    let (identity, client, token) = paired(&directory);
+    let transport = Arc::new(Recording::default());
+    let clock = Arc::new(Mutex::new(NOW));
+    let clock_ref = clock.clone();
+    let seams = PushSeams {
+        transport: transport.clone(),
+        retry_delays: vec![],
+        wait: Arc::new(|_| Box::pin(async {})),
+        clock: Arc::new(move || *clock_ref.lock().unwrap()),
+        relay: Arc::new(|| "wss://relay.example.invalid".to_string()),
+        remote_on: Arc::new(|| true),
+    };
+    let hub = PushHub::new(identity.clone(), "Test Mac", seams);
+    assert_eq!(hub.register(&client, &"h".repeat(43), &[PROGRESS.to_string()]), PushRegistrationResult::Saved);
+    let (step, reads) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let (now_at, count) = (step.clone(), reads.clone());
+    hub.set_widget_summary(Some(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        vec![format!("{{\"version\":1,\"step\":{}}}", now_at.load(Ordering::SeqCst))]
+    })));
+    let at = |n: u32, percent: u8| {
+        let mut live = snapshot("pane-1", "running", percent);
+        let progress = live.progress.as_mut().unwrap();
+        (progress.step, progress.total) = (Some(n), Some(4));
+        live
+    };
+    let key = seal::key(&hash(&token), &client).unwrap();
+    let sent = || -> Vec<(u64, u64)> {
+        let pushes = transport.pushes.lock().unwrap();
+        pushes
+            .iter()
+            .map(|r| serde_json::from_slice::<Value>(&seal::open(&r.payload, &key, &r.handle).unwrap()).unwrap())
+            .map(|m| (m["progress"]["step"].as_u64().unwrap(), m["widget"]["step"].as_u64().unwrap()))
+            .collect()
+    };
+    for handle in hub.observe_progress(&[snapshot("pane-1", "idle", 0)]) {
+        handle.await.unwrap();
+    }
+    // Each look within 30 s of the read before it.
+    for (n, percent) in [(1, 10), (2, 30), (3, 55), (3, 72)] {
+        *clock.lock().unwrap() += 12_000;
+        step.store(n, Ordering::SeqCst);
+        for handle in hub.observe_progress(&[at(n, percent)]) {
+            handle.await.unwrap();
+        }
+    }
+    let sent = sent();
+    assert!(sent.iter().any(|(n, _)| *n == 3) && sent.iter().all(|(n, widget)| n == widget), "(card, widget) steps: {sent:?}");
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert_eq!(reads.load(Ordering::SeqCst), 3, "the same step reuses the read");
+    hub.dispose();
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 /// MC-569: a question's choices ride on the iPhone's board as buttons, and stay through the wait's own progress updates.
 #[test]
 fn a_question_offers_its_first_two_choices_on_the_board() {
@@ -454,4 +514,16 @@ fn a_question_offers_its_first_two_choices_on_the_board() {
     board.progress(&progress("a", PHASE_WORKING, None, None, None), NOW + 20_000);
     let doc = board_of(&board.take(NOW + 20_000).unwrap().plaintext);
     assert!(doc["tasks"][0].get("req").is_none() && doc["tasks"][0].get("opts").is_none(), "answered");
+
+    // Two buttons that read the same once cut are no buttons.
+    let same = "가".repeat(30);
+    let ask = PushAsk {
+        request_id: "req-2".into(),
+        run_id: "run-1".into(),
+        choices: PushChoices { options: vec![format!("{same}1"), format!("{same}2")], count: 2 },
+    };
+    board.alert(&PushMessage { ask: Some(ask), ..alert(message::QUESTION, "a", "어느 쪽?", None) }, NOW + 30_000);
+    let doc = board_of(&board.take(NOW + 40_000).unwrap().plaintext);
+    assert_eq!((doc["tasks"][0]["phase"].as_str(), doc["tasks"][0]["line"].as_str()), (Some("waiting"), Some("어느 쪽?")));
+    assert!(doc["tasks"][0].get("req").is_none() && doc["tasks"][0].get("opts").is_none(), "{doc}");
 }

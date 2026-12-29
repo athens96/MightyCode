@@ -144,7 +144,11 @@ pub struct PushHub {
     /// MC-433: the app's widget summary for the phones, and the one live updates last carried (when, what).
     widget: RwLock<Option<WidgetSummary>>,
     widget_read: Mutex<Option<(i64, Arc<Vec<String>>)>>,
+    /// MC-571: the step and the steps code each session's last live update told of; the widget lists them too.
+    told_steps: Mutex<HashMap<String, ToldStep>>,
 }
+
+type ToldStep = (Option<u32>, Option<u32>, Option<String>);
 
 /// Whether a delivery is tried again when the relay cannot take it, and which budget its retries count against.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -235,6 +239,7 @@ impl PushHub {
             rotation: Mutex::new(None),
             widget: RwLock::new(None),
             widget_read: Mutex::new(None),
+            told_steps: Mutex::new(HashMap::new()),
         });
         let weak: Weak<PushHub> = Arc::downgrade(&hub);
         let subscription = identity.on_rotated(move |device| {
@@ -277,6 +282,26 @@ impl PushHub {
         let read = Arc::new(tokio::task::spawn_blocking(move || summary()).await.unwrap_or_default());
         *lock(&self.widget_read) = Some((now, read.clone()));
         read
+    }
+
+    /// Whether these live updates close a run or tell of another step than the last ones did.
+    fn steps_moved(&self, messages: &[LiveProgressMessage]) -> bool {
+        let mut told = lock(&self.told_steps);
+        let mut moved = false;
+        for message in messages {
+            let progress = &message.progress;
+            if progress.phase == progress::PHASE_STOPPED {
+                told.remove(&message.session_id);
+                moved = true;
+                continue;
+            }
+            let step = (progress.step, progress.total, progress.steps.clone());
+            if told.get(&message.session_id) != Some(&step) {
+                told.insert(message.session_id.clone(), step);
+                moved = true;
+            }
+        }
+        moved
     }
 
     /// Replaces the seams (the checks).
@@ -432,13 +457,12 @@ impl PushHub {
         }
         {
             let mut board = lock(&self.live_activity);
-            for message in &messages {
+            for message in resolved.iter().chain(&messages) {
                 board.alert(message, now);
             }
         }
         let live = self.send_live_activity(now, &seams);
         let hub = self.clone();
-        // MC-566: an answered request's `resolved` shows nothing, so the board above does not hear of it.
         let messages: Vec<PushMessage> = messages.into_iter().chain(resolved).collect();
         let mut handles = vec![tokio::spawn(async move { hub.send(messages, now, seams).await })];
         handles.extend(live);
@@ -653,8 +677,9 @@ impl PushHub {
         };
         // A `stopped` closes a run: the summary it carries is read afresh, as an alert's is, or a phone with the app closed
         // keeps counting the run that just ended.
-        let closes = messages.iter().any(|message| message.progress.phase == "stopped");
-        let summary = self.widget_summary(now, !closes).await;
+        // So is one that tells of a new step, or the widget's row stays behind the card's until the next update.
+        let moved = self.steps_moved(&messages);
+        let summary = self.widget_summary(now, !moved).await;
         let mut deliveries = tokio::task::JoinSet::new();
         for message in &messages {
             let Some(plaintext) = message.encoded_for_push() else {

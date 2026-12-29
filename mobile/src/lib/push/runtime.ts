@@ -400,14 +400,31 @@ function rememberLiveSession(
 }
 
 /**
- * Notifications (by id) of requests a host said no longer wait: one whose push comes late, or is being drawn right then, must
- * not appear (or stay) after its answer.
+ * Requests by their notification's id: the computer's time of the push that asked, and of the one that said it no longer waits.
+ * A push that comes late, or is being drawn right then, must not appear (or stay) after its answer; a request that waits again
+ * (MC-571: its answer did not reach the agent) is told in a later push, which must.
  */
-const resolvedNotifications = new Map<string, true>();
+const requestNews = new Map<string, { asked?: number; resolved?: number }>();
+
+const pushTime = (at: string): number => Date.parse(at) || 0;
+
+function isResolved(id: string): boolean {
+  return requestNews.get(id)?.resolved !== undefined;
+}
+
+/** Whether a request's push is news; remembers it when it is. */
+function acceptRequest(id: string, at: number): boolean {
+  const { asked, resolved } = requestNews.get(id) ?? {};
+  // Times are whole seconds: in the answer's own second, only a request already told of can be waiting again.
+  if (resolved !== undefined && (at < resolved || (at === resolved && asked === undefined))) return false;
+  boundedSet(requestNews, id, { asked: at });
+  return true;
+}
 
 /** MC-566: takes the notification of an answered request down, and keeps a late push from bringing it back. */
-async function clearRequestNotification(id: string): Promise<void> {
-  boundedSet(resolvedNotifications, id, true);
+async function clearRequestNotification(id: string, at?: number): Promise<void> {
+  const asked = requestNews.get(id)?.asked;
+  boundedSet(requestNews, id, { asked, resolved: at ?? asked ?? 0 });
   await cancelNotifeeSafe(id);
 }
 
@@ -534,17 +551,21 @@ export async function showPush(
     }
     // Live updates are ordered by `seq` instead of the replay cache, so their stream never pushes alert ids out of it.
     const ordered = message.kind === PUSH_PROGRESS_KIND && message.progress.seq !== undefined;
-    if (!ordered && !seenPushIds.add(`${storageId}:${message.id}`)) return;
+    // A request that waits again has the id it had, and so has its answer: their time tells them from the same push twice.
+    const request = requestOf({ id: message.kind === PUSH_RESOLVED_KIND ? message.requestPushId : message.id });
+    if (!ordered && !seenPushIds.add(`${storageId}:${message.id}${request ? `:${message.at}` : ''}`)) return;
 
     // MC-566: taken down whatever is muted or switched off meanwhile.
     if (message.kind === PUSH_RESOLVED_KIND) {
-      await clearRequestNotification(`${handle}:${message.requestPushId}`);
-      const request = requestOf({ id: message.requestPushId });
+      const answeredId = `${handle}:${message.requestPushId}`;
+      const answeredAt = pushTime(message.at);
+      if ((requestNews.get(answeredId)?.asked ?? 0) > answeredAt) return;
+      await clearRequestNotification(answeredId, answeredAt);
       if (request) await settleAskingCard(storageId, message.sessionId, request.requestId);
       return;
     }
     const notificationId = `${handle}:${message.id}`;
-    if (resolvedNotifications.has(notificationId)) return;
+    if (request && !acceptRequest(notificationId, pushTime(message.at))) return;
 
     // A workspace muted on this phone drops every kind; one the phone cannot place is shown.
     if (!(await workspaceMute.shouldShow(storageId, message))) return;
@@ -613,9 +634,8 @@ export async function showPush(
     } else if (liveEnabled && (await askOnCard(message, storageId, previousLive))) {
       // MC-569: the task's own card asks, with a sound, so there is no second notification.
       settledLiveCards.delete(liveSlotId(storageId, message.sessionId));
-      const request = requestOf(message);
       // Answered while it was being drawn.
-      if (request && resolvedNotifications.has(notificationId)) {
+      if (request && isResolved(notificationId)) {
         await settleAskingCard(storageId, message.sessionId, request.requestId);
       }
       return;
@@ -638,10 +658,10 @@ export async function showPush(
     }
 
     if (Platform.OS === 'ios') await ensureIosCategories().catch(() => undefined);
-    if (resolvedNotifications.has(notificationId)) return;
+    if (isResolved(notificationId)) return;
     await notifee.displayNotification(toNotification(notificationFor(message, storageId, handle), message));
     // Answered while it was being drawn.
-    if (resolvedNotifications.has(notificationId)) await cancelNotifeeSafe(notificationId);
+    if (isResolved(notificationId)) await cancelNotifeeSafe(notificationId);
   } catch {
     // A push that cannot be shown is dropped.
   }
@@ -769,7 +789,7 @@ export async function handleNotificationEvent({ type, detail }: Event, open?: (p
     await noteLiveActivityTask(liveSlotId(data.storageId, data.sessionId), update.body, 'done', data.requestId);
   }
   // MC-566: the host already took this request's notification down: a note would stay up with nothing to remove it.
-  if (outcome !== 'locked' && outcome !== 'failed' && notification.id !== undefined && resolvedNotifications.has(notification.id)) {
+  if (outcome !== 'locked' && outcome !== 'failed' && notification.id !== undefined && isResolved(notification.id)) {
     await cancelNotifeeSafe(notification.id);
     return;
   }

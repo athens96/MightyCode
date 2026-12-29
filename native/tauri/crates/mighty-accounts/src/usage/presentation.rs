@@ -405,6 +405,14 @@ impl AccountUsageStatus {
             .filter(|provider| {
                 let Some(asked) = state.asked.get(provider) else { return true };
                 let since = now - asked.at;
+                // A clock set back must not stop the reads.
+                if since < TimeDelta::zero() {
+                    return true;
+                }
+                // MC-571: asking now would spend this turn, a reset's one above all, on the value from before it.
+                if self.service.holding(provider) {
+                    return false;
+                }
                 let reset_came = state.snapshots.get(provider).is_some_and(|held| {
                     held.windows.iter().filter_map(|w| date(w.resets_at.as_deref())).any(|reset| {
                         let ready = reset + TimeDelta::seconds(RESET_GRACE_SECONDS);
@@ -412,8 +420,7 @@ impl AccountUsageStatus {
                     })
                 });
                 let ran = state.running.get(provider).cloned().unwrap_or_default() != asked.running;
-                // A clock set back must not stop the reads.
-                since < TimeDelta::zero() || since >= interval || reset_came || (ran && since >= TimeDelta::seconds(RUN_SECONDS))
+                since >= interval || reset_came || (ran && since >= TimeDelta::seconds(RUN_SECONDS))
             })
             .collect()
     }

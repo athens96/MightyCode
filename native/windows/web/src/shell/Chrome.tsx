@@ -58,8 +58,9 @@ export const Banners = memo(function Banners({ shell }: { shell?: ShellModel }) 
   );
 });
 
-// 사용자 배치 is what dragging a pane makes, not a choice: picking it would change nothing.
-const layoutPresets = ['grid', 'columns', 'focus', 'tabs'] as const;
+// 사용자 배치 is what dragging a pane makes, not a choice: picking it would change nothing, but for the focus layout, which keeps
+// the arrangement it hides and brings it back.
+const layoutPresets = (mode: string) => ['grid', 'columns', 'focus', 'tabs', ...(mode === 'focus' ? ['custom'] : [])];
 
 /**
  * The workspace header (M/WorkspaceView.swift workspaceHeader): the sidebar toggle, the name over the path and the Git badge,
@@ -72,7 +73,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({ header, counts, l
   const menu = useMenu();
   const rename: MenuItem[] = [{ label: t('menu.renameWorkspace'), action: () => call('renameWorkspace', { id: header.id }) }];
   const copy: MenuItem[] = [{ label: t('pane.copyButton'), action: () => void navigator.clipboard?.writeText(header.path).catch(() => {}) }];
-  const presets: MenuItem[] = layoutPresets.map((preset) => ({
+  const presets: MenuItem[] = layoutPresets(layoutMode).map((preset) => ({
     label: t('layout.mode.' + preset), testId: 'layout-preset-' + preset, icon: preset === layoutMode ? <Icon name="check" size={12} /> : undefined,
     action: () => call('applyLayoutPreset', { preset }),
   }));

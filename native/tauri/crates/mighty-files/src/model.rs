@@ -269,10 +269,10 @@ pub fn file_preview(path: &str, data: &PreviewData, locale: &Locale, formats: &d
         }
         out.insert("banners".into(), json!([]));
     }
-    // A click on a file the app cannot show hands it to its default app (MC-562). An SVG that was refused is not: the browser it opens
-    // in would load the outside content the preview refused.
+    // A click on a file the app cannot show hands it to its default app (MC-562). One a browser opens as a page is not: outside the
+    // preview's sandbox it would load the outside content and run the scripts the preview refuses.
     if (data.kind == PreviewKind::Unsupported || (data.kind == PreviewKind::Image && !out.contains_key("image")))
-        && classify::file_extension(&data.name) != "svg"
+        && !opens_as_page(&classify::file_extension(&data.name))
     {
         out.insert("external".into(), json!(true));
     }
@@ -285,6 +285,11 @@ pub fn file_preview(path: &str, data: &PreviewData, locale: &Locale, formats: &d
 
 fn data_url(media_type: &str, bytes: &[u8]) -> String {
     format!("data:{media_type};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// Whether a browser, the usual default app, runs what a file of this extension holds.
+fn opens_as_page(extension: &str) -> bool {
+    matches!(extension, "svg" | "svgz" | "html" | "htm" | "shtml" | "xhtml" | "xht" | "mht" | "mhtml" | "webarchive")
 }
 
 /// C# `WebImageTypes`: the pictures the page draws as they are, by extension.

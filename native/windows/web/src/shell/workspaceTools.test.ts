@@ -83,4 +83,11 @@ describe('the workspace header', () => {
     await press('layout-preset-columns');
     expect(call).toHaveBeenCalledWith('applyLayoutPreset', { preset: 'columns' });
   });
+
+  it('offers the way back to the arrangement the focus layout keeps', async () => {
+    await show(local, 'focus');
+    await press('layout-select');
+    await press('layout-preset-custom');
+    expect(call).toHaveBeenCalledWith('applyLayoutPreset', { preset: 'custom' });
+  });
 });

@@ -265,6 +265,9 @@ fn a_question_carries_the_choices_a_notification_can_answer() {
     assert_eq!((choices.options.len(), choices.count), (message::MAX_ASK_OPTIONS, 4));
     assert_eq!(choices.options[0].chars().count(), message::MAX_ASK_LABEL);
     assert!(!choices.options[1].contains("sk-ant-api03"), "{:?}", choices.options[1]);
+    // Labels that read the same once cut would not say which one is sent.
+    let twins = [format!("{long}하나"), format!("{long}둘")];
+    assert!(request(json!([question(&[&twins[0], &twins[1]], false)]), true).choices.is_none(), "cut to the same words");
     // No choices to offer is still a question to write an answer to; what needs the app's card is not offered.
     assert_eq!(request(json!([question(&[], false)]), true).choices.unwrap().count, 0);
     assert!(request(json!([question(&["a", "b"], true)]), true).choices.is_none(), "several answers");
@@ -1032,8 +1035,9 @@ async fn mobile_push_nothing_goes_out_while_off_and_switching_on_pushes_nothing_
     assert!(
         hand(&push, &transport, asking(&["r3", "r6"])).await == 1
             && hand(&push, &transport, asking(&["r3"])).await == 0
+            && hand(&push, &transport, asking(&["r3", "r6"])).await == 1
             && hand(&push, &transport, asking(&["r3", "r6"])).await == 0,
-        "an id already sent is never sent again"
+        "r3 came before the baseline, and r6, which had stopped waiting, is told once more (MC-571)"
     );
     push.dispose();
     assert!(
@@ -1434,6 +1438,17 @@ async fn mobile_push_an_answered_request_takes_its_notification_down() {
     source.set(vec![]);
     push.changed();
     assert_eq!(observe(&push, &source, &transport, t, c).await, vec!["resolved:request:run-1:q-2"]);
+
+    // A request that waits again (an answer that did not reach the agent) is told again, and so is its answer.
+    push.viewing(&client, None);
+    for _ in 0..2 {
+        source.set(vec![waiting(vec![question("q-2")])]);
+        push.changed();
+        assert_eq!(observe(&push, &source, &transport, t, c).await, vec!["request:run-1:q-2"]);
+        source.set(vec![waiting(vec![])]);
+        push.changed();
+        assert_eq!(observe(&push, &source, &transport, t, c).await, vec!["resolved:request:run-1:q-2"]);
+    }
 
     // An older phone app does not ask for it, and gets nothing it could not read.
     assert_eq!(push.register(&client, &handle, &[message::QUESTION.into()]), PushRegistrationResult::Saved);

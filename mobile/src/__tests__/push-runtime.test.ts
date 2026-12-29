@@ -529,6 +529,36 @@ describe('a request answered elsewhere (MC-566)', () => {
     expect(cancelled(m)).toEqual([noteId('q-2')]);
   });
 
+  it('shows a question that waits again after its answer did not take (MC-571)', async () => {
+    const { runtime, m } = load();
+    pair(m, 'pair-b', true);
+    const at = (text: string, kind: 'question' | 'resolved') =>
+      push({
+        id: kind === 'question' ? 'request:run-1:q-1' : 'resolved:request:run-1:q-1',
+        kind,
+        at: text,
+        permission: undefined,
+        ...(kind === 'resolved' ? { title: '', summary: '', workspace: '' } : {}),
+      });
+    const asked = at('2026-07-24T00:00:00Z', 'question');
+    const answered = at('2026-07-24T00:00:05Z', 'resolved');
+    const again = at('2026-07-24T00:00:05Z', 'question');
+    await runtime.showPush(asked);
+    await runtime.showPush(answered);
+    await runtime.showPush(asked);
+    expect(m.notifee.displayNotification).toHaveBeenCalledTimes(1);
+    await runtime.showPush(again);
+    expect(m.notifee.displayNotification).toHaveBeenCalledTimes(2);
+
+    // The earlier answer coming twice does not take it down; its own answer does.
+    m.notifee.cancelNotification.mockClear();
+    await runtime.showPush(answered);
+    await runtime.showPush(at('2026-07-24T00:00:04Z', 'resolved'));
+    expect(cancelled(m)).toEqual([]);
+    await runtime.showPush(at('2026-07-24T00:00:09Z', 'resolved'));
+    expect(cancelled(m)).toEqual([noteId('q-1')]);
+  });
+
   it('leaves no answer note behind when the host was faster than the reply', async () => {
     const { runtime, m } = load();
     pair(m, 'pair-b', true);

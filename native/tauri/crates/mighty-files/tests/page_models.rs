@@ -138,7 +138,13 @@ fn only_what_the_app_cannot_show_opens_outside() {
     assert!(film["kind"] == "video" && film["size"] == "6 B" && film["modified"].is_string());
     let svg = page("out.svg");
     assert!(svg["image"].is_null() && svg["reason"].is_string(), "the SVG is refused: {svg}");
-    for name in ["film.mp4", "a.txt", "out.svg", "gone.zip"] {
+    // Nor a page a browser would run, whatever made the preview refuse it (here a NUL byte).
+    let pages = ["page.html", "page.HTM", "page.xhtml", "page.svgz", "page.mhtml", "page.webarchive"];
+    for name in pages {
+        write(root, name, b"<script>1</script>\0");
+        assert!(page(name)["kind"] == "unsupported", "{name}: {}", page(name));
+    }
+    for name in ["film.mp4", "a.txt", "out.svg", "gone.zip"].into_iter().chain(pages) {
         assert!(page(name).get("external").is_none(), "{name}");
     }
 }

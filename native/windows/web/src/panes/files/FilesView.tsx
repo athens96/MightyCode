@@ -305,19 +305,22 @@ export function FilesView({ session }: { session: RunSession }) {
   const [outside, setOutside] = useState<Outside | null>(null);
   const [unplayable, setUnplayable] = useState(false);
   const clicked = useRef(false);
-  const lastOutside = useRef({ path: '', at: 0 });
+  /** The last file handed over: when it was clicked, the load that shows it, and what came of it. */
+  const lastOutside = useRef({ path: '', at: 0, request: 0, outcome: 'asking' as Outside });
   const openOutside = useCallback(async (path: string) => {
-    const mine = request.current;
+    const mine = { path, at: Date.now(), request: request.current, outcome: 'asking' as Outside };
+    lastOutside.current = mine;
     setOutside('asking');
-    const opened = await call<boolean>('filesOpen', { path }).catch(() => false);
-    if (mine === request.current) setOutside(opened ? 'opened' : 'refused');
+    mine.outcome = await call<boolean>('filesOpen', { path }).catch(() => false) ? 'opened' : 'refused';
+    if (mine.request === request.current) setOutside(mine.outcome);
   }, [call]);
   const openClicked = useCallback((path: string) => {
-    // The second click of a double click does not open it twice.
-    const now = Date.now();
-    const again = lastOutside.current.path === path && now - lastOutside.current.at < 1000;
-    lastOutside.current = { path, at: now };
-    if (again) setOutside('opened'); else void openOutside(path);
+    // The second click of a double click does not open it twice; it shows what the first one comes to.
+    const last = lastOutside.current;
+    if (last.path !== path || Date.now() - last.at >= 1000) return void openOutside(path);
+    last.at = Date.now();
+    last.request = request.current;
+    setOutside(last.outcome);
   }, [openOutside]);
 
   const show = useCallback(async (path: string, debounce: boolean, forceReload = false, click = false) => {

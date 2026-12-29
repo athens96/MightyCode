@@ -1559,3 +1559,45 @@ async fn usage_is_read_again_on_time_at_the_reset_and_around_runs() {
     set(after(0));
     assert_eq!(status.due(&idle, false), ["codex"], "a clock set back does not stop the reads");
 }
+
+/// MC-571: a read under way at the reset holds the next one back for a few seconds; the reset's own read waits for that rather than
+/// being spent on the value from before it.
+#[tokio::test]
+async fn the_reset_is_read_after_a_read_that_was_under_way() {
+    let now = Arc::new(Mutex::new(instant()));
+    let (pinned, slow) = (now.clone(), now.clone());
+    let clock: Clock = Arc::new(move || *pinned.lock().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let probe = probe_of(move |provider| {
+        // The first read takes eight seconds.
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            *slow.lock().unwrap() += TimeDelta::seconds(8);
+        }
+        Ok(AccountUsageSnapshot { windows: vec![session_window(80.0)], status: "available".into(), ..AccountUsageSnapshot::new(&provider) })
+    });
+    let status = AccountUsageStatus::new(AccountUsageService::new(probe, clock.clone()), clock);
+    let idle = snapshot(json!({
+        "workspaces": [{"id": "w1", "path": "/fixture"}],
+        "sessions": [{"id": "b", "workspaceId": "w1", "kind": "claude", "provider": "codex", "status": "idle"}],
+    }));
+    let after = |seconds: i64| instant() + TimeDelta::seconds(seconds);
+    let reset = 3 * 3600;
+    *now.lock().unwrap() = after(reset - 3);
+    status.update(&idle);
+    // The app's loop: a look every second, and a read of what is due.
+    let mut reads = vec![];
+    for second in -3..30 {
+        let at = after(reset + second);
+        if *now.lock().unwrap() < at {
+            *now.lock().unwrap() = at;
+        }
+        let due = status.due(&idle, false);
+        if !due.is_empty() {
+            let before = calls.load(Ordering::SeqCst);
+            status.refresh_of(due, true, false).await;
+            reads.extend((calls.load(Ordering::SeqCst) > before).then_some(second));
+        }
+    }
+    assert_eq!(reads, [-3, 10], "once before the reset, and once as soon as the hold ends");
+}
