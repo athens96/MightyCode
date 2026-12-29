@@ -5,6 +5,8 @@ section: getting-started
 ---
 Mighty Code는 Claude Code, Codex CLI, Google의 Antigravity CLI, pi, opencode, Hermes를 한 창에서 나란히 쓰는 데스크톱 앱입니다. 프로젝트 폴더 하나에 여러 실행 창을 열고, 창마다 대화와 설정을 따로 유지합니다.
 
+밖에서는 [웹 브라우저](remote.md#web)나 [휴대폰 앱](phone.md)으로 이 컴퓨터의 워크스페이스, 봇, 루프를 이어서 씁니다.
+
 ## 준비물 {#requirements}
 - macOS 14 이상. Windows는 Windows 10(버전 2004) 이상 또는 Windows 11입니다.
 - 사용할 AI CLI. 앱은 CLI를 직접 실행하므로 설치하고 로그인해야 합니다. 앱을 처음 열 때 나오는 {{ui:setup.title}} 화면에서 설치할 수 있습니다([첫 실행](#first-launch)). 쓰지 않을 CLI는 설치하지 않아도 됩니다.

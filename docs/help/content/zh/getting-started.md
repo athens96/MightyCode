@@ -5,6 +5,8 @@ section: getting-started
 ---
 Mighty Code 是一款桌面应用，可以在一个窗口中并排使用 Claude Code、Codex CLI、Google 的 Antigravity CLI、pi、opencode 和 Hermes。你可以在一个项目文件夹中打开多个窗格，每个窗格各自保留对话和设置。
 
+离开座位时，可以用[网页浏览器](remote.md#web)或[手机应用](phone.md)继续使用这台电脑的工作区、机器人和循环。
+
 ## 准备工作 {#requirements}
 - macOS 14 或更高版本。Windows 需要 Windows 10（版本 2004）或更高版本，或 Windows 11。
 - 要使用的 AI CLI。应用会直接运行 CLI，因此需要安装并登录。可以在首次打开应用时出现的{{ui:setup.title}}界面中安装（[首次启动](#first-launch)）。不打算使用的 CLI 无需安装。

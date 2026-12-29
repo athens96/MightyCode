@@ -18,17 +18,18 @@
 
 ![Three agent panes in Mighty Code: the progress panel and the flow diagram of a running request](docs/images/overview.webp)
 
-Mighty Code runs the agent CLIs installed on your computer (Claude Code, Codex, Antigravity, pi, opencode and Hermes) with your own accounts. It is available for macOS, Windows (beta) and Android, in English, Korean, Chinese and Japanese.
+Mighty Code runs the agent CLIs installed on your computer (Claude Code, Codex, Antigravity, pi, opencode and Hermes) with your own accounts. It is available for macOS and Windows (beta), with a web client and an Android app to use your computer from elsewhere, in English, Korean, Chinese and Japanese.
 
 ## Features
 
 - **Many agents, one window.** Open agent, terminal and file panes for each project folder, as tabs or splits.
+- **On the web.** Open [mightycode.duckdns.org](https://mightycode.duckdns.org/) in a browser and use the workspaces, bots and loops of your own computer. The work runs there, with its files and accounts, and the traffic is end-to-end encrypted. See [Use it from a browser](#3-use-it-from-a-browser).
 - **Work as a diagram.** Each request is drawn as a flow of steps, sub-agents and the final result, next to a progress panel. Switch to the log at any time.
 - **Mighty Orchestration.** An agent can hand parts of a job to child panes, each in its own Git worktree, and merge the results.
 - **Loops.** Set a goal and what counts as done. The app runs the checks itself, sends failures back for repair, asks an independent judge, then reports. Off by default: **Settings › General › Agent panes**.
 - **Bots (beta).** Run an agent on a schedule or a trigger and get a report.
 - **Styles.** Follow a set way of working, such as Ouroboros or Claude's plan mode.
-- **Remote work.** Check progress, answer approvals and send requests from the Android app, a [web browser](https://mightycode.duckdns.org/) or another computer. Phone and web traffic is end-to-end encrypted. Web access is off by default, and new web accounts need an administrator's approval.
+- **Other ways in.** Check progress, answer approvals and send requests from the Android app, or open the workspaces of another Mac or PC. Phone traffic is end-to-end encrypted.
 
 ## Install
 
@@ -58,6 +59,14 @@ On first launch, the **Required tools** screen can install these for you. To ins
 | Hermes (needs Git on macOS) | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` | `irm https://hermes-agent.nousresearch.com/install.ps1 \| iex` |
 
 Sign in to the CLI, add a project folder and send your first request. The [help pages](https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/en/) cover the rest.
+
+### 3. Use it from a browser
+
+1. On your computer, open **Settings › Remote Connection › Web**, turn on web access and choose what to share. It is off by default.
+2. Link the computer to your account there and sign in with Google. A new account works once an administrator approves it.
+3. Open [mightycode.duckdns.org](https://mightycode.duckdns.org/) in any browser and pick the computer. It must be awake with the app running.
+
+The [web guide](https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/en/#remote-web) has the details.
 
 ## Built with
 
