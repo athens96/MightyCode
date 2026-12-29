@@ -1,0 +1,195 @@
+<!doctype html>
+<!-- MC-568: phone notification and home widget mockups, round 3. ?theme=dark starts dark; ?only=notify|widget shows one part. -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mighty Code 폰 알림·위젯 시안 (MC-568)</title>
+<style>
+:root{--page:#e9ecf2;--ink:#0e1320;--sub:#4a5366;--panel:#fff;--pline:#d5dae4;
+ --s:#fff;--edge:rgba(14,19,32,.14);--t:#0e1320;--t2:#4a5366;--m:#6b7485;--line:#dee2ea;--track:#dde1e9;--chip:#eef1f5;
+ --blue:#2459e6;--blueS:#e6edff;--onblue:#fff;--amber:#8a5300;--amberB:#b86e00;--wait:#ffa81f;--waitS:#fff3de;--onwait:#3b2500;
+ --red:#b42318;--redS:#fde8e6;--green:#0b7a45;--greenS:#e3f4ea;--purple:#6b45d6;
+ --shade:#dfe4ee;--ncard:#fbfcff}
+body.dark{--page:#0c0f16;--ink:#f3f7ff;--sub:#a9b4c8;--panel:#151a25;--pline:#2a3345;
+ --s:#182032;--edge:rgba(255,255,255,.2);--t:#f3f7ff;--t2:#b4bfd2;--m:#93a0b6;--line:#364259;--track:#364259;--chip:#2a3447;
+ --blue:#93b5ff;--blueS:#26375c;--onblue:#0e1320;--amber:#ffc156;--amberB:#ffb547;--waitS:#3a2e17;
+ --red:#ff8a80;--redS:#3d2226;--green:#5bd08f;--greenS:#17362a;--purple:#b39bff;
+ --shade:#0f131c;--ncard:#1d2433}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Pretendard,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;background:var(--page);color:var(--ink);-webkit-font-smoothing:antialiased;line-height:1.45}
+main{max-width:1420px;margin:0 auto;padding:28px 28px 60px}
+header.top{display:flex;gap:20px;align-items:flex-start;justify-content:space-between}
+h1{font-size:28px;letter-spacing:-.02em}h1 small{font-size:16px;color:var(--sub);font-weight:600}
+h2{font-size:23px;margin:46px 0 4px;letter-spacing:-.02em}
+.lede{color:var(--sub);font-size:15px;max-width:900px}
+#tg{border:1px solid var(--pline);background:var(--panel);color:var(--ink);border-radius:20px;padding:9px 16px;font:600 14px inherit;font-family:inherit;cursor:pointer;white-space:nowrap}
+.opt{background:var(--panel);border:1px solid var(--pline);border-radius:22px;padding:22px 24px 26px;margin-top:20px}
+.opt h3{font-size:19px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.rec{font-size:12.5px;font-weight:700;background:var(--blueS);color:var(--blue);border-radius:20px;padding:3px 10px}
+.opt>p{color:var(--sub);font-size:14.5px;margin:4px 0 16px;max-width:980px}
+.cols{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start}
+.cap{font-size:13px;font-weight:700;color:var(--sub);margin-bottom:8px}
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:18px;font-size:14px;color:var(--sub);border-top:1px solid var(--pline);padding-top:14px}
+.facts b{display:block;color:var(--ink);font-size:13px;margin-bottom:2px}
+table{border-collapse:collapse;margin-top:16px;background:var(--panel);border:1px solid var(--pline);font-size:14px;width:100%}
+th,td{border:1px solid var(--pline);padding:9px 12px;text-align:left;vertical-align:top}th{font-size:13px;color:var(--sub)}
+.el{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.two{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.num{font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+/* Android shade */
+.shade{width:400px;background:var(--shade);border-radius:28px;padding:12px 10px 16px;border:1px solid var(--pline)}
+.sb{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--t);padding:2px 12px 12px}
+.sb .sp{flex:1}.pchip{display:inline-flex;align-items:center;gap:5px;background:var(--blue);color:var(--onblue);border-radius:12px;padding:2px 9px;font-size:12px}
+.pchip.w{background:var(--wait);color:var(--onwait)}
+.n{background:var(--ncard);border-radius:22px;padding:12px 14px 12px;color:var(--t);margin-bottom:6px;width:100%}
+.nh{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--t2);margin-bottom:5px}
+.nh .ic{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:11px;font-weight:800;flex:none}
+.ic.b{background:#2459e6}.ic.a{background:#ffa81f;color:#3b2500}.ic.g{background:#0b7a45}.ic.r{background:#b42318}
+.nh .tm{margin-left:auto;flex:none}
+.nt{font-size:15px;font-weight:700;letter-spacing:-.01em}.nx{font-size:13.5px;color:var(--t2);margin-top:1px}
+.nx.q{color:var(--t)}
+.seg{display:flex;gap:3px;margin-top:9px}.seg i{height:6px;border-radius:3px;background:var(--track);flex:1}
+.seg i.d{background:var(--blue)}.seg i.c{background:linear-gradient(90deg,var(--blue) 50%,var(--track) 50%)}
+.seg.w i.d{background:var(--wait)}.seg.w i.c{background:linear-gradient(90deg,var(--wait) 50%,var(--track) 50%)}
+.seg.g i{background:var(--green)}.seg.r i.d{background:var(--red)}.seg.r i.c{background:var(--red)}
+.acts{display:flex;gap:7px;margin-top:11px;flex-wrap:wrap}
+.acts span{font-size:13px;font-weight:700;border-radius:17px;padding:7px 13px;background:var(--chip);color:var(--t);white-space:nowrap}
+.acts .p{background:var(--wait);color:var(--onwait)}.acts .b{background:var(--blue);color:var(--onblue)}
+.states{display:grid;grid-template-columns:360px;gap:12px}
+.states .n{margin:0;border:1px solid var(--pline)}
+.states.g2{grid-template-columns:360px 360px}
+.av{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:800;font-size:15px;flex:none}
+.msg{display:flex;gap:11px}.msg .mb{flex:1;min-width:0}
+.bub{background:var(--chip);border-radius:4px 16px 16px 16px;padding:8px 12px;font-size:13.5px;margin-top:5px;color:var(--t)}
+.me{background:var(--blue);color:var(--onblue);border-radius:16px 4px 16px 16px;padding:8px 12px;font-size:13.5px;margin:6px 0 0 auto;width:max-content;max-width:90%}
+.br{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+.br:first-of-type{border-top:0}
+.br .nm{flex:1;min-width:0}.br .nm b{font-size:14px;display:block}.br .nm small{font-size:12px;color:var(--t2);display:block}
+.cnt{font-size:13px;font-weight:800;min-width:42px;text-align:center;border-radius:12px;padding:4px 7px;background:var(--blueS);color:var(--blue)}
+.cnt.w{background:var(--wait);color:var(--onwait)}.cnt.g{background:var(--greenS);color:var(--green)}
+/* iPhone lock screen (always dark wallpaper) */
+.ios{width:340px;border-radius:38px;background:linear-gradient(165deg,#26395f,#3a2f57 60%,#1b2236);padding:20px 12px 18px;color:#fff}
+.ios .clk{text-align:center;font-size:52px;font-weight:600;line-height:1;margin:6px 0 20px;letter-spacing:-.03em}
+.ios .la{background:rgba(18,21,30,.86);border-radius:24px;padding:13px 15px;margin-bottom:8px;--t:#fff;--t2:#c3cad8;--track:#454a55;--blue:#8fb0ff;--onblue:#0e1320;--chip:rgba(255,255,255,.16);--line:rgba(255,255,255,.14);--blueS:rgba(143,176,255,.2);--greenS:rgba(91,208,143,.2);--green:#5bd08f;--red:#ff8a80;color:#fff}
+/* Widget */
+.wall{padding:16px;border-radius:26px;background:repeating-linear-gradient(28deg,rgba(20,60,25,.45) 0 5px,rgba(196,170,120,.45) 5px 11px),linear-gradient(160deg,#6f7f52,#a99a6c 55%,#7d8a5a)}
+.wg{background:var(--s);border:1px solid var(--edge);border-radius:24px;box-shadow:0 2px 10px rgba(0,0,0,.22);color:var(--t);display:flex;flex-direction:column;overflow:hidden;padding:14px 16px}
+.wg.l{width:359px;height:298px}.wg.m{width:359px;height:142px;padding:12px 16px}.wg.sq{width:166px;height:166px;padding:13px}
+.hd{display:flex;align-items:center;gap:7px;height:24px;flex:none}.hd img{width:20px;height:20px;border-radius:6px}
+.hd b{font-size:14px;flex:1}.pill{font-size:12px;font-weight:700;color:var(--t2);display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;height:36px;border-radius:18px;padding:0 16px;font-size:13.5px;font-weight:700;background:var(--blue);color:var(--onblue);white-space:nowrap;flex:none}
+.btn.w8{background:var(--wait);color:var(--onwait)}.btn.sf{background:var(--blueS);color:var(--blue)}.btn.sm{height:30px;padding:0 13px;font-size:12.5px}
+.sp{flex:1}
+.bar{height:6px;border-radius:3px;background:var(--track);overflow:hidden}.bar i{display:block;height:100%;border-radius:3px;background:var(--blue)}
+.lim{display:flex;gap:16px;font-size:12px;color:var(--t2)}.lim>div{flex:1;min-width:0}.lim .r{display:flex;justify-content:space-between;margin-bottom:4px;white-space:nowrap}.lim b{color:var(--t)}
+.lim.off{align-items:center;justify-content:space-between}
+.tag{font-size:12px;font-weight:700;border-radius:11px;padding:3px 9px;display:inline-flex;width:max-content}
+.tag.w{background:var(--waitS);color:var(--amber)}.tag.b{background:var(--blueS);color:var(--blue)}.tag.n{background:var(--chip);color:var(--t2)}
+.trow{display:flex;align-items:center;gap:10px;padding:6px 0}.trow .x{flex:1;min-width:0}.trow b{font-size:13.5px;display:block}.trow small{font-size:12px;color:var(--t2);display:block}
+.trow .seg{margin-top:5px}.trow .seg i{height:4px}
+.trow .c{font-size:13px;font-weight:800;color:var(--blue)}
+.tiles{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:7px}.tile{border-radius:15px;background:var(--chip);padding:9px 10px;min-width:0}
+.tile small{font-size:11.5px;color:var(--t2);display:block;white-space:nowrap}.tile b{font-size:23px;line-height:1.15;letter-spacing:-.03em}
+.tile.w{background:var(--waitS)}.tile.w b,.tile.w small{color:var(--amber)}.tile.b{background:var(--blueS)}.tile.b b,.tile.b small{color:var(--blue)}
+.say{font-weight:750;letter-spacing:-.03em;line-height:1.28}.say em{font-style:normal;color:var(--blue)}.say i{font-style:normal;color:var(--amberB)}
+@media(max-width:800px){main{padding:16px}.facts{grid-template-columns:1fr}.cols{overflow-x:auto}.states.g2{grid-template-columns:360px}}
+</style>
+</head>
+<body>
+<main>
+<header class="top"><div><h1>폰 알림과 홈 위젯 시안 <small>MC-568</small></h1>
+<p class="lede">알림 3안, 위젯 4안입니다. 모든 안이 같은 작업 네 개를 보여 주니 바로 비교할 수 있어요. 이름과 숫자는 예시입니다.</p></div>
+<button id="tg" type="button">어두운 화면</button></header>
+<div id="notify"></div><div id="widget"></div>
+</main>
+<script>
+const q=new URLSearchParams(location.search), $=s=>document.querySelector(s);
+const seg=(done,total,k='')=>`<div class="seg ${k}">${Array.from({length:total},(_,i)=>`<i class="${i<done-1?'d':i===done-1?'c':''}"></i>`).join('')}</div>`;
+const acts=a=>`<div class="acts">${a.map(([t,k=''])=>`<span class="${k}">${t}</span>`).join('')}</div>`;
+const n=(ic,g,sub,tm,title,text,rest='',qq='')=>`<div class="n"><div class="nh"><span class="ic ${ic}">${g}</span><span class="el">Mighty Code · ${sub}</span><span class="tm">${tm}</span></div><div class="nt el">${title}</div><div class="nx ${qq}">${text}</div>${rest}</div>`;
+const T='로그인 화면 다크 모드 고치기', R='릴리즈 노트 네 언어로 쓰기', L='테스트가 통과할 때까지 고치기', D='결제 웹훅 재시도 추가', Q='버튼 색을 어떻게 할까요? 지금 토큰에는 어두운 화면 색이 없어요.';
+const shade=(chip,k,body)=>`<div><div class="cap">안드로이드 · 알림창</div><div class="shade"><div class="sb">2:47<span class="pchip ${k}">${chip}</span><span class="sp"></span>82%</div>${body}</div></div>`;
+const ios=body=>`<div><div class="cap">아이폰 · 잠금 화면</div><div class="ios"><div class="clk">2:47</div>${body}</div></div>`;
+const facts=(a,b,c)=>`<div class="facts"><div><b>좋은 점</b>${a}</div><div><b>아쉬운 점</b>${b}</div><div><b>만들 것</b>${c}</div></div>`;
+const opt=(id,name,rec,desc,cols,f)=>`<section class="opt" id="${id}"><h3>${name}${rec?'<span class="rec">추천</span>':''}</h3><p>${desc}</p><div class="cols">${cols}</div>${f}</section>`;
+
+/* ---------- notifications ---------- */
+const nQ=n('a','?','MacBook Pro','지금',T,Q,seg(3,7,'w')+acts([['기존 색 유지','p'],['새 색 만들기'],['직접 쓰기']]),'q');
+const nRun=n('b','▶','MacBook Pro','6분째',R,'5/8 · 일본어 번역',seg(5,8)+acts([['열기'],['멈추기']]));
+const nDone=n('g','✓','MacBook Pro','방금',D,'9분 만에 끝났어요 · 파일 4개 바뀜<br>실패하면 세 번까지 다시 보내요.',acts([['결과 보기'],['이어서 요청']]));
+const nFail=n('r','!','Windows PC','1분 전',L,'4/6에서 멈췄어요 · 테스트 2개 실패',seg(4,6,'r')+acts([['다시 시도'],['열기']]));
+const row=(c,k,t,s)=>`<div class="br"><span class="cnt num ${k}">${c}</span><div class="nm"><b class="el">${t}</b><small class="el">${s}</small></div></div>`;
+const msg=(bg,a,name,sub,inner)=>`<div class="n"><div class="msg"><span class="av" style="background:${bg}">${a}</span><div class="mb"><div style="display:flex;gap:6px;align-items:baseline"><b class="nt">${name}</b><span class="nx el">${sub}</span></div>${inner}</div></div></div>`;
+const laQ=`<div class="la"><div class="nh"><span class="ic a">?</span>MacBook Pro<span class="tm">답 필요</span></div><div class="nt el">${T}</div><div class="nx">${Q}</div>${seg(3,7,'w')}${acts([['기존 색 유지','p'],['새 색 만들기']])}</div>`;
+$('#notify').innerHTML=`<h2>1. 알림</h2><p class="lede">지금은 질문이 오면 진행 카드와 질문 알림이 함께 떠서 한 작업이 두 장으로 보입니다. 아이폰은 완료 때도 그렇습니다. 권한은 알림에서 바로 허용할 수 있지만, 질문은 앱을 열어야 답할 수 있습니다. 세 안 모두 이 두 가지를 고칩니다.</p>`+
+opt('A','A. 작업당 한 장',1,'작업 하나에 카드 하나만 둡니다. 같은 카드가 진행 → 답 필요 → 완료로 바뀌고, 질문에는 카드 안에서 바로 답합니다. 소리는 답이 필요할 때와 끝났을 때만 납니다.',
+ shade('답 필요','w',nQ+n('b','▶','MacBook Pro','6분째',R,'5/8 · 일본어 번역',seg(5,8))+n('b','▶','Windows PC','21분째',L,'4/6 · 실패한 테스트 고치기',seg(4,6)))+
+ `<div><div class="cap">카드 하나의 상태 변화</div><div class="states">${nRun}${nQ}${nDone}${nFail}</div></div>`+
+ ios(laQ+`<div class="la">${row('5/8','',R,'일본어 번역')}${row('4/6','',L,'실패한 테스트 고치기')}</div>`),
+ facts('알림 수가 작업 수와 같습니다. 색만 봐도 상태를 압니다. 상태 표시줄 칩과 진행 막대도 그대로 씁니다.','작업이 다섯 개를 넘으면 알림창이 길어집니다. 이때는 진행 중 카드를 한 줄로 접습니다.','질문의 선택지를 알림에 담아 보내기, 알림에서 바로 답하기, 질문 알림을 진행 카드에 합치기(소리가 제대로 나는지 폰에서 시험 필요)'))+
+opt('B','B. 대화',0,'에이전트와 봇이 메신저 친구처럼 말을 겁니다. 할 말이 있을 때만 오고, 답장하듯 입력합니다. 진행 상황은 조용한 카드 한 장으로 모읍니다.',
+ shade('3개','',msg('#d1622b','C','Claude','로그인 화면 다크 모드',`<div class="bub">${Q}</div>`+acts([['기존 색 유지','p'],['새 색 만들기'],['답장']]))+msg('#6b45d6','깜','@깜이','결제 웹훅',`<div class="bub">끝났어요. 실패하면 세 번까지 다시 보내요. 파일 4개를 바꿨어요.</div>`+acts([['결과 보기'],['답장']]))+n('b','▶','작업 2개','진행 중','릴리즈 노트 5/8, 테스트 고치기 4/6','일본어 번역 중',seg(5,8)))+
+ `<div><div class="cap">답한 뒤 · 실패</div><div class="states">${msg('#d1622b','C','Claude','로그인 화면 다크 모드',`<div class="bub">${Q}</div><div class="me">새 색 만들기</div><div class="bub">네, 어두운 화면 색을 추가할게요.</div>`)}${msg('#0b7a45','X','Codex','테스트 고치기',`<div class="bub">4/6에서 멈췄어요. 테스트 2개가 계속 실패해요. 다시 해 볼까요?</div>`+acts([['다시 시도'],['답장']]))}</div></div>`+
+ ios(`<div class="la">${msg('#d1622b','C','Claude','로그인 화면',`<div class="nx q">${Q}</div>`).replace('class="n"','')}</div><div class="la">${msg('#6b45d6','깜','@깜이','결제 웹훅','<div class="nx q">끝났어요. 파일 4개를 바꿨어요.</div>').replace('class="n"','')}</div>`),
+ facts('누가 묻는지 바로 보이고, 답장이 익숙합니다. 안드로이드의 대화 칸에 올라가 다른 알림보다 위에 옵니다.','진행 단계가 뒤로 밀립니다. 작업 이름보다 에이전트 이름이 먼저 보입니다.','대화형 알림, 에이전트·봇 얼굴 그림, 질문 선택지 보내기, 답장 보내기'))+
+opt('C','C. 상황판 한 장',0,'작업이 몇 개든 알림은 한 장입니다. 답이 필요한 작업이 맨 위에 오고, 단추는 그 작업에만 작동합니다.',
+ shade('답 1','w',`<div class="n"><div class="nh"><span class="ic a">?</span><span class="el">Mighty Code · 답 필요 1 · 진행 2 · 완료 1</span><span class="tm">지금</span></div><div class="nt el">${T}</div><div class="nx q">${Q}</div>${acts([['기존 색 유지','p'],['새 색 만들기'],['직접 쓰기']])}<div style="height:8px"></div>${row('5/8','',R,'일본어 번역')}${row('4/6','',L,'실패한 테스트 고치기')}${row('✓','g',D,'파일 4개 바뀜')}</div>`)+
+ `<div><div class="cap">답할 것이 없을 때 · 접었을 때</div><div class="states"><div class="n"><div class="nh"><span class="ic b">▶</span>Mighty Code · 진행 3<span class="tm">21분째</span></div>${row('3/7','',T,'색 토큰 바꾸기')}${row('5/8','',R,'일본어 번역')}${row('4/6','',L,'실패한 테스트 고치기')}</div>${n('b','▶','진행 3','21분째','3/7 · '+T,'외 2개 진행 중')}</div></div>`+
+ ios(`<div class="la"><div class="nh"><span class="ic a">?</span>답 필요 1 · 진행 2</div>${row('답','w',T,'버튼 색을 어떻게 할까요?')}${row('5/8','',R,'일본어 번역')}${row('4/6','',L,'실패한 테스트 고치기')}${acts([['기존 색 유지','p'],['새 색 만들기']])}</div>`),
+ facts('알림창이 가장 깔끔합니다. 아이폰의 지금 카드와 모양이 가장 가깝습니다.','안드로이드에서는 이 모양을 잠금 화면 맨 위와 상태 표시줄 칩에 올릴 수 없어, 칩을 살리려면 작은 카드가 한 장 더 필요합니다. 작업마다 따로 지울 수도 없습니다.','안드로이드 알림을 새로 그리기, 질문 선택지 보내기, 알림에서 바로 답하기'))+
+`<table><tr><th>비교</th><th>A. 작업당 한 장</th><th>B. 대화</th><th>C. 상황판</th></tr><tr><td>작업 4개일 때 알림</td><td>4장</td><td>2~3장</td><td>1장 (칩용 1장 추가)</td></tr><tr><td>진행 단계</td><td>막대로 잘 보임</td><td>모아서 한 줄</td><td>숫자로 보임</td></tr><tr><td>상태 표시줄 칩</td><td>됨</td><td>진행 카드만 됨</td><td>따로 필요</td></tr><tr><td>지금 코드에서 바꾸는 양</td><td>셋 중 가장 적음</td><td>가장 많음</td><td>중간</td></tr></table>`;
+
+/* ---------- widgets ---------- */
+const hd=(tm='2:47')=>`<div class="hd"><img src="icon.png" alt=""><b class="el">Mighty Code</b><span class="pill num">↻ ${tm}</span></div>`;
+const lim=(off)=>off?`<div class="lim off"><span>한도 공유가 꺼져 있어요</span><b style="color:var(--blue)">켜는 법</b></div>`:`<div class="lim num"><div><div class="r"><span>5시간 남음</span><b>38%</b></div><div class="bar"><i style="width:38%"></i></div></div><div><div class="r"><span>주간 남음</span><b>62%</b></div><div class="bar"><i style="width:62%"></i></div></div></div>`;
+const W=(c,h)=>`<div class="wg ${c}">${h}</div>`;
+const tr=(t,s,c,sg,b='')=>`<div class="trow"><div class="x"><b class="el">${t}</b>${s?`<small class="el">${s}</small>`:''}${sg||''}</div>${b||`<span class="c num">${c}</span>`}</div>`;
+const set=(a)=>`<div><div class="cap">답이 필요할 때 · 4×3</div><div class="wall">${W('l',a.wait)}</div></div><div><div class="cap">진행 중 · 4×3</div><div class="wall">${W('l',a.run)}</div></div><div><div class="cap">작업 없음, 한도 꺼짐 · 4×3</div><div class="wall">${W('l',a.idle)}</div></div><div><div class="cap">4×2</div><div class="wall">${W('m',a.med)}</div></div><div><div class="cap">2×2 (답 필요 / 진행 중)</div><div class="wall" style="display:flex;gap:14px">${W('sq',a.sq)}${W('sq',a.sq2)}</div></div>`;
+const new_='<span class="btn">＋ 새 요청</span>', ans='<span class="btn w8">답하기</span>', ansS='<span class="btn w8 sm">답하기</span>';
+const tile=(k,l,v)=>`<div class="tile ${k}"><small>${l}</small><b class="num">${v}</b></div>`;
+const w1={
+ wait:hd()+`<div style="height:10px"></div><span class="tag w">답 필요</span><div class="el" style="font-size:18px;font-weight:750;margin-top:7px;letter-spacing:-.02em">${T}</div><div class="two" style="font-size:13.5px;color:var(--t2);margin-top:3px">MacBook Pro · 답을 기다린 지 2분</div><div style="display:flex;gap:10px;align-items:center;margin-top:12px">${ans}<span style="font-size:13px;color:var(--t2)">진행 중 2개 더</span></div><div class="sp"></div>${lim()}`,
+ run:hd()+`<div style="height:10px"></div><span class="tag b">진행 중 · 6분째</span><div class="el" style="font-size:18px;font-weight:750;margin-top:7px;letter-spacing:-.02em">${R}</div><div style="font-size:13.5px;color:var(--t2);margin-top:3px"><b class="num" style="color:var(--blue)">5/8</b> 단계 · MacBook Pro</div>${seg(5,8)}<div style="font-size:13px;color:var(--t2);margin-top:12px">다른 작업 1개도 진행 중</div><div class="sp"></div>${lim()}`,
+ idle:hd()+`<div class="sp"></div><div style="font-size:18px;font-weight:750;letter-spacing:-.02em">지금은 쉬고 있어요</div><div style="font-size:13.5px;color:var(--t2);margin:3px 0 13px">MacBook Pro 대기 중 · Windows PC 꺼짐</div>${new_.replace('btn"','btn" style="width:max-content"')}<div class="sp"></div>${lim(1)}`,
+ med:hd()+`<div class="sp"></div><div style="display:flex;gap:12px;align-items:center"><div style="flex:1;min-width:0"><span class="tag w">답 필요</span><div class="el" style="font-size:16px;font-weight:750;margin-top:4px">${T}</div></div>${ans}</div><div class="sp"></div><div class="lim num"><span>5시간 <b>38%</b></span><span>주간 <b>62%</b> 남음</span></div>`,
+ sq:`<span class="tag w">답 필요</span><div class="two" style="font-size:15px;font-weight:750;margin-top:7px;line-height:1.3">${T}</div><div class="sp"></div>${ans}`,
+ sq2:`<span class="tag b num">5/8 진행 중</span><div class="two" style="font-size:15px;font-weight:750;margin-top:7px;line-height:1.3">${R}</div>${seg(5,8)}<div class="sp"></div><div style="font-size:12px;color:var(--t2)" class="num">5시간 <b style="color:var(--t)">38%</b> 남음</div>`};
+const mini=`<div class="lim num" style="margin:7px 0 5px"><span>5시간 <b>38%</b> 남음</span><span>주간 <b>62%</b> 남음</span></div>`;
+const w2={
+ wait:hd()+mini+tr(T,'MacBook Pro · 답을 기다려요','',seg(3,7,'w'),ansS)+tr(R,'MacBook Pro','5/8',seg(5,8))+tr(L,'Windows PC','4/6',seg(4,6)),
+ run:hd()+mini+tr(R,'MacBook Pro','5/8',seg(5,8))+tr(L,'Windows PC','4/6',seg(4,6))+tr('주간 사용량 리포트','Windows PC · 봇','1/3',seg(1,3)),
+ idle:hd()+`<div class="lim off" style="margin-top:7px"><span>한도 공유가 꺼져 있어요</span><b style="color:var(--blue)">켜는 법</b></div><div class="sp"></div><div style="text-align:center"><div style="font-size:15px;font-weight:700;margin-bottom:11px">진행 중인 작업이 없어요</div>${new_}</div><div class="sp"></div>`,
+ med:hd()+tr(T,'','',seg(3,7,'w'),ansS)+tr(R,'','5/8',seg(5,8)),
+ sq:tr('로그인 다크 모드','','!',seg(3,7,'w'))+tr('릴리즈 노트','','5/8',seg(5,8))+tr('테스트 고치기','','4/6',seg(4,6)),
+ sq2:tr('릴리즈 노트','','5/8',seg(5,8))+tr('테스트 고치기','','4/6',seg(4,6))+`<div class="sp"></div><div style="font-size:12px;color:var(--t2)">5시간 38% 남음</div>`};
+const w3={
+ wait:hd()+`<div class="tiles" style="margin:10px 0 8px">${tile('w','답 필요','1')}${tile('b','진행','2')}${tile('','5시간','38%')}${tile('','주간','62%')}</div>`+tr(T,'답을 기다려요','','',ansS)+tr(R,'일하는 중 · MacBook Pro','','','<span></span>')+tr(L,'일하는 중 · Windows PC','','','<span></span>'),
+ run:hd()+`<div class="tiles" style="margin:10px 0 8px">${tile('','답 필요','0')}${tile('b','진행','3')}${tile('','5시간','38%')}${tile('','주간','62%')}</div>`+tr(R,'일하는 중 · MacBook Pro','','','<span></span>')+tr(L,'일하는 중 · Windows PC','','','<span></span>')+tr('주간 사용량 리포트','일하는 중 · Windows PC','','','<span></span>'),
+ idle:hd()+`<div class="tiles" style="margin:10px 0 8px">${tile('','답 필요','0')}${tile('','진행','0')}${tile('','5시간','–')}${tile('','주간','–')}</div>${lim(1)}<div class="sp"></div><div style="text-align:center">${new_}</div><div class="sp"></div>`,
+ med:hd()+`<div class="tiles" style="margin-top:9px">${tile('w','답 필요','1')}${tile('b','진행','2')}${tile('','5시간','38%')}${tile('','주간','62%')}</div><div class="sp"></div><div class="el" style="font-size:12.5px;font-weight:700">${T}</div>`,
+ sq:`<div class="tiles" style="grid-template-columns:1fr 1fr;height:100%">${tile('w','답 필요','1')}${tile('b','진행','2')}${tile('','5시간','38%')}${tile('','주간','62%')}</div>`,
+ sq2:`<div class="tiles" style="grid-template-columns:1fr 1fr;height:100%">${tile('','답 필요','0')}${tile('b','진행','3')}${tile('','5시간','38%')}${tile('','주간','62%')}</div>`};
+const w4={
+ wait:hd()+`<div class="sp"></div><div class="say" style="font-size:25px"><i>1개가 답을 기다리고</i><br><em>2개는 일하는 중</em>이에요</div><div style="display:flex;align-items:center;gap:12px;margin-top:14px">${ans}<span class="el" style="font-size:13px;color:var(--t2)">${T}</span></div><div class="sp"></div><div class="lim num"><span>5시간 <b>38%</b> 남음</span><span>주간 <b>62%</b> 남음</span></div>`,
+ run:hd()+`<div class="sp"></div><div class="say" style="font-size:25px"><em>3개가 일하는 중</em>이고<br>답할 것은 없어요</div><div class="el" style="font-size:13px;color:var(--t2);margin-top:11px">${R} 외 2개</div><div class="sp"></div><div class="lim num"><span>5시간 <b>38%</b> 남음</span><span>주간 <b>62%</b> 남음</span></div>`,
+ idle:hd()+`<div class="sp"></div><div class="say" style="font-size:25px">모두 끝났어요.<br>다음은 뭘 할까요?</div><div style="margin-top:14px">${new_}</div><div class="sp"></div>${lim(1)}`,
+ med:`<div style="display:flex;gap:12px;align-items:center;flex:1"><div class="say" style="font-size:20px;flex:1"><i>1개가 답을 기다리고</i><br><em>2개는 일하는 중</em></div>${ans}</div><div class="lim num"><span>5시간 <b>38%</b></span><span>주간 <b>62%</b> 남음</span><span class="pill" style="flex:none">↻ 2:47</span></div>`,
+ sq:`<div class="say" style="font-size:19px"><i>1개가<br>답을 기다려요</i></div><div class="sp"></div>${ans}`,
+ sq2:`<div class="say" style="font-size:19px"><em>3개가<br>일하는 중</em></div><div class="sp"></div><div style="font-size:12px;color:var(--t2)">5시간 38% 남음</div>`};
+$('#widget').innerHTML=`<h2>2. 홈 위젯</h2><p class="lede">지금 위젯은 남은 한도가 가장 크고 작업은 아래에 있습니다. 네 안 모두 작업을 앞으로 옮기고, 지금 없는 2×2 크기를 더했습니다.</p>`+
+opt('W1','W1. 지금 할 일 하나',1,'가장 중요한 것 하나만 크게 보여 줍니다. 답할 것이 있으면 그 작업, 없으면 진행 중인 작업, 아무것도 없으면 새 요청입니다. 한도는 맨 아래 얇은 막대로 둡니다.',set(w1),
+ facts('한눈에 무엇을 해야 할지 압니다. 크기가 달라져도 모양이 같습니다. 글이 적어 큰 글씨에서도 안전합니다.','작업이 여러 개면 나머지는 개수로만 보입니다.','위젯 다시 그리기, 단계(5/8)와 기다린 시간을 위젯에 저장하기'))+
+opt('W2','W2. 진행표',0,'작업마다 단계 막대를 붙여 어디까지 왔는지 나란히 봅니다. 한도는 위쪽 한 줄로 줄입니다.',set(w2),
+ facts('여러 작업을 함께 돌릴 때 정보가 가장 많습니다. 알림 A안과 막대 모양이 같습니다.','막대가 늦게 갱신되면 멈춘 것처럼 보일 수 있습니다. 작은 크기는 빽빽합니다.','위젯 다시 그리기, 모든 작업의 단계를 푸시에 담기'))+
+opt('W3','W3. 숫자 타일',0,'답 필요, 진행, 5시간, 주간 네 숫자를 같은 크기의 타일로 둡니다. 답이 필요하면 그 타일만 노란색으로 켜집니다.',set(w3),
+ facts('숫자를 가장 빨리 읽습니다. 2×2에도 네 숫자가 다 들어갑니다. 지금 있는 데이터로 됩니다.','무슨 작업인지는 목록까지 봐야 압니다. 0이 많으면 허전합니다.','위젯 다시 그리기'))+
+opt('W4','W4. 한 문장',0,'상태를 말하듯 한 문장으로 알려 줍니다. 표나 막대가 없습니다.',set(w4),
+ facts('가장 편하게 읽히고 홈 화면에서 덜 복잡합니다. 지금 있는 데이터로 됩니다.','자세한 정보가 가장 적습니다. 영어·일본어·중국어 문장은 길이가 달라 따로 맞춰야 합니다.','위젯 다시 그리기, 언어별 문장'))+
+`<table><tr><th>비교</th><th>W1. 할 일 하나</th><th>W2. 진행표</th><th>W3. 타일</th><th>W4. 한 문장</th></tr><tr><td>보이는 작업 이름</td><td>1개</td><td>3개</td><td>3개</td><td>1개</td></tr><tr><td>진행 단계</td><td>1개</td><td>모두</td><td>없음</td><td>없음</td></tr><tr><td>한도</td><td>막대</td><td>숫자</td><td>큰 숫자</td><td>숫자</td></tr><tr><td>새로 필요한 데이터</td><td>대표 작업의 단계</td><td>모든 작업의 단계</td><td>없음</td><td>없음</td></tr></table>`;
+const theme=d=>{document.body.classList.toggle('dark',d);$('#tg').textContent=d?'밝은 화면':'어두운 화면'};
+theme(q.get('theme')==='dark');$('#tg').onclick=()=>theme(!document.body.classList.contains('dark'));
+if(q.get('only'))($('#notify').id===q.get('only')?$('#widget'):$('#notify')).remove();
+</script>
+</body>
+</html>
