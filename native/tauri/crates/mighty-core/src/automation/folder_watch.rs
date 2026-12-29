@@ -359,6 +359,11 @@ impl DebounceQueue {
         self.entries.is_empty()
     }
 
+    /// The files still waiting, each with when its first and last event came.
+    pub fn waiting(&self) -> impl Iterator<Item = (&Path, u64, u64)> {
+        self.entries.iter().map(|(path, entry)| (path.as_path(), entry.first_event_ms, entry.last_event_ms))
+    }
+
     /// Returns paths whose debounce window (`debounce_ms`) has elapsed at `now_ms`, checking current size via `size_of`.
     /// If a file's size is still growing, its timer is extended instead of releasing prematurely.
     pub fn drain_ready(&mut self, now_ms: u64, debounce_ms: u64, mut size_of: impl FnMut(&Path) -> Option<u64>) -> Vec<ReadyFile> {
@@ -479,15 +484,42 @@ pub struct FolderBaseline {
     #[serde(default)]
     pub recursive: bool,
     pub files: BTreeMap<String, String>,
+    /// The files and folders under it (`""`: itself) whose content was not known then: nothing there is told as arrived.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
+}
+
+/// Whether `path` is one of `places` or lies under one (`""`: everything).
+pub fn is_under(places: &[String], path: &str) -> bool {
+    places
+        .iter()
+        .any(|place| place.is_empty() || path.strip_prefix(place.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
 impl FolderBaseline {
+    /// What stays known of the places `unread` that could not be read at this start: the files `kept` had there, and the places it did
+    /// not know either. The next quit keeps them on, so a folder refused once does not come back as a folder of new files.
+    pub fn carried(kept: Option<&FolderBaseline>, root: &Path, recursive: bool, unread: &[String]) -> FolderBaseline {
+        let mut carried = FolderBaseline { root: root.to_path_buf(), recursive, ..FolderBaseline::default() };
+        let Some(kept) = kept.filter(|kept| kept.root == root && kept.recursive == recursive) else {
+            carried.unread = unread.to_vec();
+            return carried;
+        };
+        carried.files =
+            kept.files.iter().filter(|(path, _)| is_under(unread, path)).map(|(path, hash)| (path.clone(), hash.clone())).collect();
+        carried.unread = kept.unread.iter().filter(|place| is_under(unread, place)).cloned().collect();
+        carried.unread.extend(unread.iter().filter(|place| is_under(&kept.unread, place)).cloned());
+        carried.unread.sort();
+        carried.unread.dedup();
+        carried
+    }
+
     /// The files of `now` (path under the folder to content hash) that came or changed since: neither a file moved or copied inside
-    /// the folder nor a touched one.
+    /// the folder nor a touched one, nor one whose place was not read then.
     pub fn arrived<'a>(&self, now: &'a BTreeMap<String, String>) -> Vec<(&'a str, FolderEventKind)> {
         let held: std::collections::HashSet<&str> = self.files.values().map(String::as_str).collect();
         now.iter()
-            .filter(|(_, hash)| !held.contains(hash.as_str()))
+            .filter(|(path, hash)| !held.contains(hash.as_str()) && !is_under(&self.unread, path))
             .map(|(path, _)| (path.as_str(), if self.files.contains_key(path) { FolderEventKind::Changed } else { FolderEventKind::Added }))
             .collect()
     }
@@ -678,6 +710,34 @@ impl LoopGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-103: a place that could not be read is neither empty nor new: what was known of it goes on to the next list.
+    #[test]
+    fn what_could_not_be_read_is_carried_and_never_told_as_arrived() {
+        let root = Path::new("/watched");
+        let files = |names: &[&str]| names.iter().map(|n| (n.to_string(), format!("#{n}"))).collect::<BTreeMap<_, _>>();
+        let kept = FolderBaseline {
+            root: root.into(),
+            recursive: true,
+            files: files(&["a.md", "sub/b.md", "subway.md"]),
+            unread: vec!["old".into()],
+        };
+        // A folder known before: its files stay known, and only its.
+        let carried = FolderBaseline::carried(Some(&kept), root, true, &["sub".into()]);
+        assert_eq!((carried.files.clone(), carried.unread.clone()), (files(&["sub/b.md"]), vec![]));
+        assert_eq!(carried.arrived(&files(&["sub/b.md", "sub/c.md"])), [("sub/c.md", FolderEventKind::Added)]);
+        // The whole folder: everything stays, what was not known too.
+        let carried = FolderBaseline::carried(Some(&kept), root, true, &[String::new()]);
+        assert_eq!((carried.files.len(), carried.unread), (3, vec!["old".to_string()]));
+        // Never known (no list, or another folder's): nothing there arrives.
+        for before in [None, Some(&FolderBaseline { root: "/other".into(), ..kept.clone() })] {
+            let carried = FolderBaseline::carried(before, root, true, &["sub".into()]);
+            assert_eq!(carried.arrived(&files(&["sub/b.md", "new.md"])), [("new.md", FolderEventKind::Added)]);
+        }
+        // A list from before this was kept reads on.
+        let old: FolderBaseline = serde_json::from_str(r#"{"root":"/watched","files":{"a.md":"1"}}"#).unwrap();
+        assert!(old.unread.is_empty());
+    }
 
     /// MC-178: a file the person drops while the bot works on an earlier one is held, and delivered once the bot is done; what the
     /// bot wrote in the meantime is not, nor a later move or copy of it.

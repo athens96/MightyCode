@@ -974,6 +974,7 @@ fn main() {
                 accounts::shutdown(&host);
                 tauri::async_runtime::block_on(usage::shutdown(&host));
                 // MC-3: kept work let go of first, so closing the terminals and stopping the runs leaves it running in the daemon.
+                automation::before_shutdown(&host);
                 daemon::before_shutdown(&host);
                 // Every terminal closed first (C# CloseTerminalsAsync), the wait bounded.
                 terminal::close_all(app);

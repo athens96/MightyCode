@@ -248,6 +248,18 @@ pub fn start(host: &Arc<Host>, platform: &mighty_platform::Platform) {
     wake::watch_idle(host);
 }
 
+/// The quit, before the running work is let go of (the daemon's keeps running): what its bots go on writing is not the person's.
+pub fn before_shutdown(host: &Host) {
+    if automation().started.load(Ordering::SeqCst) {
+        folder::note_running_bots(host);
+    }
+}
+
+/// Whether the jobs were read since the start.
+pub(crate) fn jobs_read() -> bool {
+    lock(&automation().defs).loaded.is_some()
+}
+
 /// The app quits: the watches and the listener stop (the files are already saved).
 pub fn shutdown(host: &Host) {
     // MC-103: what the watched folders hold, for the next start to compare.
@@ -1797,3 +1809,6 @@ mod first_run_tests {
 
 #[cfg(test)]
 mod host_tests;
+
+#[cfg(test)]
+mod closed_tests;

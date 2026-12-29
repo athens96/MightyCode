@@ -329,6 +329,19 @@ pub fn trigger_wake(looks: impl IntoIterator<Item = Option<DateTime<Utc>>>, now:
     looks.into_iter().map(|next| next.unwrap_or(least).max(least)).min()
 }
 
+/// MC-103: a kept look no farther than the trigger's longest wait from now (`longest`): one saved before its interval was shortened,
+/// or while the clock was ahead, does not put the trigger off.
+pub fn within(next: Option<DateTime<Utc>>, now: DateTime<Utc>, longest: Duration) -> Option<DateTime<Utc>> {
+    let last = chrono::Duration::from_std(longest).ok().map(|longest| now + longest);
+    next.map(|next| last.map_or(next, |last| next.min(last)))
+}
+
+/// When a quit that never read the jobs leaves the wake for: `current` while it is still ahead, else soon, so what it was for is not
+/// left until the person opens the app.
+pub fn unread_jobs(current: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    current.map(|at| if at > now { at } else { now + TRIGGER_WAKE_LEAST })
+}
+
 /// The far wake kept while the app runs: `current` while it is neither near nor farther than one made now, so it moves rarely.
 pub fn standby(current: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
     current.filter(|at| *at > now + STANDBY_KEEP && *at <= now + STANDBY).unwrap_or(now + STANDBY)
@@ -455,6 +468,19 @@ mod tests {
         let slots = vec![Slot { key: "k".into(), recurrence: Recurrence::cron(line).unwrap(), catch_up: CatchUp::Once, enabled: true }];
         let at = next_wake(&slots, &Default::default(), now, &NewYork).unwrap();
         WakeTime::of(at, &NewYork)
+    }
+
+    #[test]
+    fn a_kept_look_is_no_farther_than_the_longest_wait_and_an_early_quit_keeps_the_wake() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let minutes = chrono::Duration::minutes;
+        let five = Duration::from_secs(300);
+        assert_eq!(within(Some(now + minutes(1_440)), now, five), Some(now + minutes(5)));
+        assert_eq!(within(Some(now + minutes(3)), now, five), Some(now + minutes(3)));
+        assert_eq!(within(None, now, five), None);
+        assert_eq!(unread_jobs(Some(now + minutes(40)), now), Some(now + minutes(40)), "still ahead");
+        assert_eq!(unread_jobs(Some(now - minutes(1)), now), Some(now + TRIGGER_WAKE_LEAST), "the wake that started this server");
+        assert_eq!(unread_jobs(None, now), None);
     }
 
     #[test]

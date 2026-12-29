@@ -445,7 +445,13 @@ pub fn sync(host: &Host, next_fire: Option<DateTime<Utc>>, urgency: Urgency) {
     let mut current = record(host);
     let now = Utc::now();
     let triggers = enabled().then(|| super::triggers::closed_look(host, now)).flatten();
-    let at = rules::wake_at(next_fire, triggers, current.registration.as_ref().map(|r| r.at), now, urgency == Urgency::Quit);
+    let registered = current.registration.as_ref().map(|r| r.at);
+    let at = if urgency == Urgency::Quit && !super::jobs_read() {
+        // Quit before the jobs were read: there may well be some.
+        rules::unread_jobs(registered, now)
+    } else {
+        rules::wake_at(next_fire, triggers, registered, now, urgency == Urgency::Quit)
+    };
     let wanted = rules::wanted(enabled(), true, at, item.command());
     let looked = wake().looked.swap(true, Ordering::SeqCst);
     let trust = looked && urgency != Urgency::Again;

@@ -13,8 +13,10 @@
 //!   writes never are. Which are whose is told from the run's tool calls (MC-323, [`folder_watch::HeldEvidence`]): what they name,
 //!   and whether a file appeared while one of them ran.
 //! - MC-103: with 앱이 꺼져 있어도 예약·트리거 실행 on, the app's quit keeps what each folder held ([`keep_baselines`]) and the next
-//!   start compares: files that arrived while the app was closed fire then. Not kept while the bot runs (what it writes after the
-//!   quit is its own) nor after a crash: the start then only learns what is there, as with the setting off.
+//!   start compares: files that arrived while the app was closed fire then. Not kept while the bot runs, on in the daemon too, or
+//!   has just ended (what it writes after the quit is its own) nor after a crash: the start then only learns what is there, as with
+//!   the setting off. A list no watch has compared yet (the folder was away, a quick quit) and what stood in a place that could not
+//!   be read are kept on for the start after.
 //! - Stops cleanly when the bot sleeps, is deleted, is paused, or the app closes (dropping the `notify` watcher).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -28,6 +30,7 @@ use mighty_core::automation::folder_watch::{
     is_within_root, matches_patterns, resolve_folder,
 };
 use mighty_core::model::{AgentActivity, BackgroundWork, PaneBot};
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
@@ -40,6 +43,8 @@ const SELF_WRITE_GRACE_MS: u64 = 4_000;
 const MAX_BOT_RUN_WINDOWS: usize = 64;
 /// Maximum existing files scanned during initial baseline seeding.
 const MAX_SEED_FILES: usize = 4_096;
+/// Maximum places a start names as unread before it takes the whole folder for unread.
+const MAX_UNREAD: usize = 256;
 /// Maximum directory recursion depth when `recursive` is enabled.
 const MAX_SEED_DEPTH: usize = 12;
 /// Bounded channel capacity for raw OS notifications.
@@ -358,6 +363,13 @@ pub(crate) fn bot_watch_active(host: &Host, job: &Job) -> bool {
     watch_goes_on(asleep, crate::bot_once::waits(&job.key))
 }
 
+/// Whether `job`'s bot is there and asleep.
+pub(crate) fn bot_asleep(host: &Host, job: &Job) -> bool {
+    let Some(handle) = job.action().bot() else { return false };
+    let view = host.view();
+    view.snapshot.bot_pane(&handle).is_some_and(|pane| pane.bot.as_ref().is_some_and(PaneBot::is_asleep))
+}
+
 /// Whether a bot's watch goes on: `asleep` is its pane's (None: the pane is gone); `waiting_request` when the watch is a one-time
 /// request still waiting, which goes on without its chat.
 fn watch_goes_on(asleep: Option<bool>, waiting_request: bool) -> bool {
@@ -371,8 +383,31 @@ fn watch_goes_on(asleep: Option<bool>, waiting_request: bool) -> bool {
 struct Open {
     key: String,
     root: PathBuf,
-    recursive: bool,
     guard: Arc<Mutex<LoopGuard>>,
+    /// The files whose events are not settled yet, their times counted from `epoch`.
+    queue: Arc<Mutex<DebounceQueue>>,
+    epoch: Instant,
+    /// What the start could not read, as far as it was known before.
+    carried: FolderBaseline,
+}
+
+impl Open {
+    /// What the folder holds, as the next start is to compare it.
+    fn baseline(&self, bot_key: Option<&str>) -> FolderBaseline {
+        let mut kept = self.carried.clone();
+        kept.files.extend(super::lock(&self.guard).known_under(&self.root));
+        // Written while the bot ran and not settled yet: whose it is was not told, so it is not told as the person's either.
+        let queue = super::lock(&self.queue);
+        let at = |ms: u64| self.epoch + Duration::from_millis(ms);
+        let of_a_run = queue
+            .waiting()
+            .filter(|(_, first, last)| bot_key.is_some_and(|key| bot_was_active_at(key, at(*first)) || bot_was_active_at(key, at(*last))));
+        for (path, ..) in of_a_run {
+            let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            kept.unread.extend(path.strip_prefix(&self.root).ok().map(|rel| rel.to_string_lossy().replace('\\', "/")));
+        }
+        kept
+    }
 }
 
 fn open_folders() -> &'static Mutex<Vec<Open>> {
@@ -393,25 +428,55 @@ fn baselines_path(data_dir: &Path) -> PathBuf {
     super::store::folder(data_dir).join("folders.json")
 }
 
+/// The triggers whose bot was running when the quit began ([`note_running_bots`]).
+static RUNNING_AT_QUIT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether `job`'s bot runs or ended a moment ago, so what appears in its folder may be its own.
+fn bot_is_writing(host: &Host, job: &Job) -> bool {
+    bot_is_running(host, job) || job.action().bot().is_some_and(|handle| bot_is_in_grace_or_active(&PaneBot::key(&handle), Instant::now()))
+}
+
+/// Whether `job`'s bot ran since the app started.
+fn bot_ran(job: &Job) -> bool {
+    job.action().bot().is_some_and(|handle| super::lock(bot_runs()).contains_key(&PaneBot::key(&handle)))
+}
+
+/// The quit began: the bots running now, before their runs are let go of. One the daemon keeps goes on writing after the app is gone.
+pub(crate) fn note_running_bots(host: &Host) {
+    let running = super::jobs().iter().filter(|job| bot_is_writing(host, job)).map(|job| job.key.clone()).collect();
+    *super::lock(&RUNNING_AT_QUIT) = running;
+}
+
 /// The quit: what each watched folder holds, by its trigger's key, while the app is to be woken for its triggers. Before the watches
 /// stop.
 pub(crate) fn keep_baselines(host: &Host) {
     if !host.writes() {
         return;
     }
+    // Held to the end: a watch hands its list over to its open folder under this lock.
+    let open = super::lock(open_folders());
+    let waiting = super::lock(waiting_baselines(host)).clone();
     let mut kept: BTreeMap<String, FolderBaseline> = BTreeMap::new();
     if super::wake::enabled() {
         let jobs = super::jobs();
-        for open in super::lock(open_folders()).iter() {
+        let read = super::jobs_read();
+        let running = super::lock(&RUNNING_AT_QUIT).clone();
+        // Lists nothing was compared with yet: the folder was away, or the quit came first.
+        for (key, baseline) in waiting {
+            let job = jobs.iter().find(|job| job.key == key);
+            if !read || job.is_some_and(|job| job.runnable() && !bot_ran(job) && !running.contains(&key)) {
+                kept.insert(key, baseline);
+            }
+        }
+        for open in open.iter() {
             let Some(job) = jobs.iter().find(|job| job.key == open.key && job.runnable()) else { continue };
-            let guard = super::lock(&open.guard);
             // What a running bot writes from here on could not be told from the person's files.
-            if guard.has_held() || bot_is_running(host, job) {
+            if running.contains(&open.key) || bot_is_writing(host, job) {
                 continue;
             }
-            let files = guard.known_under(&open.root);
-            if files.len() < MAX_SEED_FILES {
-                kept.insert(open.key.clone(), FolderBaseline { root: open.root.clone(), recursive: open.recursive, files });
+            let baseline = open.baseline(job.action().bot().map(|handle| PaneBot::key(&handle)).as_deref());
+            if baseline.files.len() < MAX_SEED_FILES {
+                kept.insert(open.key.clone(), baseline);
             }
         }
     }
@@ -425,24 +490,33 @@ pub(crate) fn keep_baselines(host: &Host) {
     }
 }
 
-/// What the last quit kept for the trigger `key`, once: the file is read and removed at the first watch of this process, so a crash
-/// later never compares with an old one.
-fn take_baseline(host: &Host, key: &str) -> Option<FolderBaseline> {
+/// What the last quit kept, by trigger, until a watch has compared its folder with it. The file is read and removed once, so a crash
+/// later never compares with an old one; the quit writes on what was not compared.
+fn waiting_baselines(host: &Host) -> &'static Mutex<BTreeMap<String, FolderBaseline>> {
     static KEPT: OnceLock<Mutex<BTreeMap<String, FolderBaseline>>> = OnceLock::new();
-    let kept = KEPT.get_or_init(|| {
+    KEPT.get_or_init(|| {
         let path = baselines_path(&host.data_dir);
         let read = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         if host.writes() {
             let _ = std::fs::remove_file(&path);
         }
         Mutex::new(read)
-    });
-    super::lock(kept).remove(key).filter(|_| super::wake::enabled())
+    })
+}
+
+/// The jobs were read: only the lists of the triggers `keys` still wait (one turned off or asleep learns its folder anew).
+pub(crate) fn keep_waiting(host: &Host, keys: &[&str]) {
+    super::lock(waiting_baselines(host)).retain(|key, _| keys.contains(&key.as_str()));
 }
 
 /// The files that came or changed while the app was closed: `guard` (seeded with the folder as it is) forgets them, so they fire
 /// through the usual way.
-fn arrived_while_closed(kept: &FolderBaseline, root: &Path, recursive: bool, guard: &mut LoopGuard) -> Vec<(PathBuf, FolderEventKind)> {
+pub(super) fn arrived_while_closed(
+    kept: &FolderBaseline,
+    root: &Path,
+    recursive: bool,
+    guard: &mut LoopGuard,
+) -> Vec<(PathBuf, FolderEventKind)> {
     if kept.root != root || kept.recursive != recursive {
         return vec![];
     }
@@ -466,21 +540,50 @@ fn arrived_while_closed(kept: &FolderBaseline, root: &Path, recursive: bool, gua
     arrived
 }
 
-/// Seeds `guard` with the current files under `root` so pre-existing files do not trigger on startup.
-fn seed_baseline(root: &Path, recursive: bool, guard: &mut LoopGuard) {
+/// Seeds `guard` with the current files under `root` so pre-existing files do not trigger on startup. The places under it (`""`:
+/// itself) that could not be read: they are not empty, only unknown.
+pub(super) fn seed_baseline(root: &Path, recursive: bool, guard: &mut LoopGuard) -> Vec<String> {
+    let mut unread: Vec<String> = vec![];
+    let mut missed = |path: &Path, error: &std::io::Error| {
+        // Gone meanwhile is not unread.
+        if error.kind() != std::io::ErrorKind::NotFound {
+            let rel = path.strip_prefix(root).map(|rel| rel.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+            // Too many to name: the whole folder.
+            if unread.len() < MAX_UNREAD { unread.push(rel) } else { unread = vec![String::new()] }
+        }
+    };
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut count = 0usize;
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            if count >= MAX_SEED_FILES {
-                return;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                missed(&dir, &error);
+                continue;
             }
+        };
+        for entry in entries {
+            if count >= MAX_SEED_FILES {
+                return unread;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    missed(&dir, &error);
+                    continue;
+                }
+            };
             let path = entry.path();
             if is_ignored_path(&path) {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    missed(&path, &error);
+                    continue;
+                }
+            };
             if meta.file_type().is_symlink() {
                 continue;
             }
@@ -490,16 +593,19 @@ fn seed_baseline(root: &Path, recursive: bool, guard: &mut LoopGuard) {
                 }
                 continue;
             }
-            if meta.is_file()
-                && is_within_root(root, &path)
-                && let Ok((_, hash)) = fingerprint_file(&path)
-            {
-                let canon = std::fs::canonicalize(&path).unwrap_or(path);
-                guard.seed(canon, hash);
-                count += 1;
+            if meta.is_file() && is_within_root(root, &path) {
+                match fingerprint_file(&path) {
+                    Ok((_, hash)) => {
+                        let canon = std::fs::canonicalize(&path).unwrap_or(path);
+                        guard.seed(canon, hash);
+                        count += 1;
+                    }
+                    Err(error) => missed(&path, &error),
+                }
             }
         }
     }
+    unread
 }
 
 /// MC-445: what a folder watch's start comes to in its check log: one that could not watch (no folder, the OS refused) could not
@@ -552,15 +658,17 @@ pub(crate) async fn watch(
 
     // Seed baseline off the async reactor.
     let seed_root = canon_root.clone();
-    let kept = take_baseline(&host, &job.key);
-    let (guard, arrived) = tauri::async_runtime::spawn_blocking(move || {
+    let kept = super::lock(waiting_baselines(&host)).get(&job.key).filter(|_| super::wake::enabled()).cloned();
+    let seeded = tauri::async_runtime::spawn_blocking(move || {
         let mut guard = LoopGuard::default();
-        seed_baseline(&seed_root, recursive, &mut guard);
+        let unread = seed_baseline(&seed_root, recursive, &mut guard);
+        let carried = FolderBaseline::carried(kept.as_ref(), &seed_root, recursive, &unread);
         let arrived = kept.map(|kept| arrived_while_closed(&kept, &seed_root, recursive, &mut guard)).unwrap_or_default();
-        (guard, arrived)
+        (guard, arrived, carried)
     })
-    .await
-    .unwrap_or_default();
+    .await;
+    // The host shuts down: its list waits for the next start.
+    let Ok((guard, arrived, carried)) = seeded else { return };
     let guard = Arc::new(Mutex::new(guard));
 
     let (tx, mut rx) = mpsc::channel::<notify::Result<Event>>(RAW_EVENT_CAPACITY);
@@ -581,7 +689,18 @@ pub(crate) async fn watch(
     }
     watch_state(&host, &job, &source_name, "folder.watch.failed", None);
     host.log.line(&format!("automation: folder trigger '{}' watching {}", job.name(), canon_root.display()));
-    super::lock(open_folders()).push(Open { key: job.key.clone(), root: canon_root.clone(), recursive, guard: guard.clone() });
+    if !carried.files.is_empty() || !carried.unread.is_empty() {
+        host.log.line(&format!("automation: folder trigger '{}': part of the folder could not be read", job.name()));
+    }
+    let epoch = Instant::now();
+    let queue = Arc::new(Mutex::new(DebounceQueue::default()));
+    {
+        let mut open = super::lock(open_folders());
+        let (key, root) = (job.key.clone(), canon_root.clone());
+        open.push(Open { key, root, guard: guard.clone(), queue: queue.clone(), epoch, carried });
+        // Compared: from here on the open folder's own list is the one to keep.
+        super::lock(waiting_baselines(&host)).remove(&job.key);
+    }
     let _opened = Opened(guard.clone());
     if !arrived.is_empty() {
         host.log.line(&format!("automation: folder trigger '{}': {} files came while the app was closed", job.name(), arrived.len()));
@@ -590,23 +709,28 @@ pub(crate) async fn watch(
 
     let debounce_ms = u64::from(debounce_secs.clamp(folder_watch::MIN_DEBOUNCE_SECS, folder_watch::MAX_DEBOUNCE_SECS)) * 1_000;
     let bot_key = job.action().bot().map(|h| PaneBot::key(&h));
-    let epoch = Instant::now();
-    let mut queue = DebounceQueue::default();
     for (path, kind) in arrived {
         let size = std::fs::metadata(&path).ok().map(|m| m.len());
-        queue.record(path, kind, 0, size);
+        super::lock(&queue).record(path, kind, 0, size);
     }
 
     // Keep `_watcher` alive until this task is aborted or returns.
     let _watcher = watcher;
 
     loop {
-        if queue.is_empty() && !super::lock(&guard).has_held() {
+        if super::lock(&queue).is_empty() && !super::lock(&guard).has_held() {
             // Completely idle: park on OS events with zero timers / zero wakeups.
             drop(looking.take());
             let Some(msg) = rx.recv().await else { return };
             looking = Some(super::triggers::Looking::begin());
-            ingest_notify_event(&canon_root, recursive, msg, &mut queue, &mut super::lock(&guard), epoch.elapsed().as_millis() as u64);
+            ingest_notify_event(
+                &canon_root,
+                recursive,
+                msg,
+                &mut super::lock(&queue),
+                &mut super::lock(&guard),
+                epoch.elapsed().as_millis() as u64,
+            );
             continue;
         }
 
@@ -614,13 +738,14 @@ pub(crate) async fn watch(
         tokio::select! {
             maybe = rx.recv() => {
                 let Some(msg) = maybe else { return };
-                ingest_notify_event(&canon_root, recursive, msg, &mut queue, &mut super::lock(&guard), epoch.elapsed().as_millis() as u64);
+                ingest_notify_event(&canon_root, recursive, msg, &mut super::lock(&queue), &mut super::lock(&guard), epoch.elapsed().as_millis() as u64);
             }
             _ = tokio::time::sleep(Duration::from_millis(250)) => {}
         }
 
         let now_ms = epoch.elapsed().as_millis() as u64;
-        let ready = queue.drain_ready(now_ms, debounce_ms, |p| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len()));
+        let ready =
+            super::lock(&queue).drain_ready(now_ms, debounce_ms, |p| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len()));
         if ready.is_empty() && !super::lock(&guard).has_held() {
             continue;
         }
@@ -661,10 +786,16 @@ pub(crate) async fn watch(
                     let facts = bot_key.as_deref().and_then(|key| {
                         let started_at = bot_run_start_at(key, first_at)?;
                         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        let during_tool = tool_ran_between(key, first_at, last_at);
+                        // A folder moved in whole is named by its own name, not its files'.
+                        let folders = path.strip_prefix(&canon_root).ok().and_then(Path::parent).unwrap_or(Path::new(""));
+                        let folder_named = |key: &str, since: Instant| {
+                            folders.components().any(|folder| tool_named(key, since, &folder.as_os_str().to_string_lossy()))
+                        };
                         Some(RunFacts {
                             run_started: now_wall.checked_sub(now_at.saturating_duration_since(started_at))?,
-                            named_by_run: tool_named(key, started_at, &name),
-                            during_tool: tool_ran_between(key, first_at, last_at),
+                            named_by_run: tool_named(key, started_at, &name) || (during_tool && folder_named(key, started_at)),
+                            during_tool,
                         })
                     });
                     (path, file, facts)
@@ -750,6 +881,7 @@ fn ingest_notify_event(
     now_ms: u64,
 ) {
     let Ok(event) = res else { return };
+    let came = matches!(event.kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)));
     let kind = match event.kind {
         EventKind::Create(_) => Some(FolderEventKind::Added),
         EventKind::Modify(_) => Some(FolderEventKind::Changed),
@@ -774,11 +906,46 @@ fn ingest_notify_event(
                 continue;
             }
         }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        // A folder moved in is one event of its own: what is in it came with it.
+        if meta.is_dir() {
+            if recursive && came && path != canon_root {
+                for (file, size) in files_in(&path) {
+                    queue.record(file, kind, now_ms, Some(size));
+                }
+            }
+            continue;
+        }
         let size = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len());
         if size.is_some() {
             queue.record(path, kind, now_ms, size);
         }
     }
+}
+
+/// The files in the folder `dir` and under it, with their sizes, as far as a watch's start would read them.
+fn files_in(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut files = vec![];
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            // A symlink is neither here: its own type, not its target's.
+            let Ok(meta) = entry.metadata() else { continue };
+            if is_ignored_path(&path) {
+                continue;
+            }
+            if meta.is_dir() && depth < MAX_SEED_DEPTH {
+                stack.push((path, depth + 1));
+            } else if meta.is_file() {
+                files.push((path, meta.len()));
+                if files.len() >= MAX_SEED_FILES {
+                    return files;
+                }
+            }
+        }
+    }
+    files
 }
 
 #[cfg(test)]
@@ -797,7 +964,7 @@ mod tests {
         }
         let mut open = LoopGuard::default();
         seed_baseline(&root, false, &mut open);
-        let kept = FolderBaseline { root: root.clone(), recursive: false, files: open.known_under(&root) };
+        let kept = FolderBaseline { root: root.clone(), recursive: false, files: open.known_under(&root), unread: vec![] };
         assert_eq!(kept.files.len(), 3);
         // Closed: one new, one edited, one renamed.
         std::fs::write(root.join("new.pdf"), "new").unwrap();

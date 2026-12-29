@@ -1,0 +1,248 @@
+//! MC-103: what is kept at a quit for the triggers looked at while the app is closed, through the real start, watcher and quit.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use mighty_core::automation::folder_watch::{FolderBaseline, LoopGuard, fingerprint_file};
+use mighty_core::model::{PaneBot, RunSession};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::test_host::{World, host_test, until, write};
+
+fn trigger(name: &str, on: Value, bot: bool) -> TriggerSpec {
+    let mut spec = json!({"name": name, "on": on, "prompt": "look", "policy": {"approve": true}});
+    if bot {
+        spec["mode"] = json!("heartbeat");
+        spec["pane"] = json!("@helper");
+    }
+    serde_json::from_value(spec).unwrap()
+}
+
+fn folder_on(path: &Path, recursive: bool, debounce: u32) -> Value {
+    json!({"type": "folder", "path": path, "recursive": recursive, "debounceSecs": debounce, "debounce_secs": debounce})
+}
+
+/// A workspace, and a folder on a "drive" of its own to watch, holding `old.md`.
+async fn workspace(world: &World) -> (Workspace, PathBuf) {
+    let repo = world.repository("repo").await;
+    let inbox = world.root.join("drive").join("inbox");
+    write(&inbox.join("old.md"), "old");
+    (world.workspace(&repo), inbox)
+}
+
+fn put(world: &World, workspace: &Workspace, trigger: TriggerSpec) {
+    let mut settings = store::Settings { wake_when_closed: true, ..Default::default() };
+    settings.workspaces.insert(workspace.id().into(), store::WorkspaceJobs { schedules: vec![], triggers: vec![trigger] });
+    store::save_settings(&world.host.data_dir, &settings).unwrap();
+}
+
+fn bot(world: &World, workspace: &Workspace, asleep: Option<bool>) {
+    let bot = PaneBot { handle: "helper".into(), auto: Some(false), asleep, ..Default::default() };
+    world.add_pane(RunSession { bot: Some(bot), ..world.pane(workspace, "helper") });
+}
+
+fn key(workspace: &Workspace, name: &str) -> String {
+    Job::key_of(workspace.id(), Origin::App, true, name)
+}
+
+fn kept_path(world: &World) -> PathBuf {
+    store::folder(&world.host.data_dir).join("folders.json")
+}
+
+/// The list an earlier quit kept, holding `names`.
+fn keep_before(world: &World, workspace: &Workspace, inbox: &Path, names: &[&str]) {
+    let files = names.iter().map(|name| (name.to_string(), fingerprint_file(&inbox.join(name)).unwrap().1)).collect();
+    let root = std::fs::canonicalize(inbox).unwrap();
+    let kept = FolderBaseline { root, files, ..Default::default() };
+    write(&kept_path(world), &json!({ key(workspace, "in"): kept }).to_string());
+}
+
+/// What the next start would find arrived, from the list this quit kept. None without a list.
+fn arrives_next(world: &World, inbox: &Path, recursive: bool) -> Option<Vec<String>> {
+    let kept: BTreeMap<String, FolderBaseline> = serde_json::from_slice(&std::fs::read(kept_path(world)).ok()?).unwrap();
+    let root = std::fs::canonicalize(inbox).unwrap();
+    let mut guard = LoopGuard::default();
+    folder::seed_baseline(&root, recursive, &mut guard);
+    let arrived = folder::arrived_while_closed(kept.values().next()?, &root, recursive, &mut guard);
+    Some(arrived.iter().map(|(path, _)| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect())
+}
+
+/// Whether the folder watch runs (its line in the log).
+fn watching(world: &World) -> bool {
+    let logs = std::fs::read_dir(world.root.join("logs")).into_iter().flatten().flatten();
+    logs.filter_map(|log| std::fs::read_to_string(log.path()).ok()).any(|text| text.contains("' watching "))
+}
+
+async fn events(world: &World) -> usize {
+    world.page.call("automationEvents", Value::Null).await.unwrap()["events"].as_array().map_or(0, Vec::len)
+}
+
+host_test!(a_file_that_came_while_closed_starts_the_trigger_once, |world| {
+    let (workspace, inbox) = workspace(&world).await;
+    keep_before(&world, &workspace, &inbox, &["old.md"]);
+    write(&inbox.join("new.md"), "new");
+    put(&world, &workspace, trigger("in", folder_on(&inbox, false, 1), false));
+    start(&world.host, &world.platform);
+    until("watching", || watching(&world)).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(events(&world).await, 1);
+    shutdown(&world.host);
+    assert_eq!(arrives_next(&world, &inbox, false), Some(vec![]), "and is known at the next start");
+});
+
+host_test!(a_folder_that_was_away_keeps_its_list, |world| {
+    let (workspace, inbox) = workspace(&world).await;
+    keep_before(&world, &workspace, &inbox, &["old.md"]);
+    write(&inbox.join("new.md"), "new");
+    put(&world, &workspace, trigger("in", folder_on(&inbox, false, 1), false));
+    let (drive, away) = (world.root.join("drive"), world.root.join("away"));
+    std::fs::rename(&drive, &away).unwrap();
+    start(&world.host, &world.platform);
+    until("the jobs read", jobs_read).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    shutdown(&world.host);
+    std::fs::rename(&away, &drive).unwrap();
+    assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["new.md".to_string()]));
+});
+
+host_test!(a_quit_right_after_the_start_keeps_the_list, |world| {
+    let (workspace, inbox) = workspace(&world).await;
+    keep_before(&world, &workspace, &inbox, &["old.md"]);
+    write(&inbox.join("new.md"), "new");
+    put(&world, &workspace, trigger("in", folder_on(&inbox, false, 1), false));
+    start(&world.host, &world.platform);
+    shutdown(&world.host);
+    assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["new.md".to_string()]));
+});
+
+#[cfg(unix)]
+host_test!(a_folder_refused_once_does_not_come_back_as_new, |world| {
+    use std::os::unix::fs::PermissionsExt;
+    let (workspace, inbox) = workspace(&world).await;
+    keep_before(&world, &workspace, &inbox, &["old.md"]);
+    write(&inbox.join("new.md"), "new");
+    put(&world, &workspace, trigger("in", folder_on(&inbox, false, 1), false));
+    let mode = |mode| std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if std::fs::read_dir(&inbox).is_ok() {
+        mode(0o755);
+        mighty_test_skip::skipped!("this user reads every folder");
+        return;
+    }
+    start(&world.host, &world.platform);
+    until("watching", || watching(&world)).await;
+    shutdown(&world.host);
+    mode(0o755);
+    assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["new.md".to_string()]), "only what came");
+});
+
+host_test!(what_the_bot_wrote_just_before_the_quit_is_not_the_persons, |world| {
+    let (workspace, inbox) = workspace(&world).await;
+    bot(&world, &workspace, None);
+    // Its events settle long after the bot's own time is over.
+    put(&world, &workspace, trigger("in", folder_on(&inbox, false, 30), true));
+    start(&world.host, &world.platform);
+    until("watching", || watching(&world)).await;
+    folder::on_bot_run_started(&world.host, "helper");
+    // Running when the quit begins (in the daemon it goes on): no list.
+    before_shutdown(&world.host);
+    folder::keep_baselines(&world.host);
+    assert_eq!(arrives_next(&world, &inbox, false), None, "running");
+    write(&inbox.join("summary.md"), "the bot's own");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    folder::on_bot_run_finished(&world.host, "helper");
+    before_shutdown(&world.host);
+    folder::keep_baselines(&world.host);
+    assert_eq!(arrives_next(&world, &inbox, false), None, "ended a moment ago");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    write(&inbox.join("mine.md"), "the person's");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    before_shutdown(&world.host);
+    shutdown(&world.host);
+    assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["mine.md".to_string()]));
+});
+
+host_test!(a_folder_the_bot_moved_in_is_known_as_its_own, |world| {
+    let (workspace, inbox) = workspace(&world).await;
+    bot(&world, &workspace, None);
+    put(&world, &workspace, trigger("in", folder_on(&inbox, true, 1), true));
+    start(&world.host, &world.platform);
+    until("watching", || watching(&world)).await;
+    let out = world.root.join("out");
+    write(&out.join("a.md"), "a");
+    write(&out.join("deep").join("b.md"), "b");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    folder::on_bot_run_started(&world.host, "helper");
+    // Files from before the run, moved by a command that names only their folder.
+    let tool = |state: &str| {
+        let call = mighty_core::model::AgentActivity {
+            id: "t1".into(),
+            provider: "claude".into(),
+            kind: "tool".into(),
+            summary: "mv ../out drive/inbox/done".into(),
+            state: state.into(),
+            tool_name: Some("Bash".into()),
+            output: None,
+            duration_ms: None,
+        };
+        folder::on_run_activity("helper", &call);
+    };
+    tool("running");
+    std::fs::rename(&out, inbox.join("done")).unwrap();
+    tool("completed");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    folder::on_bot_run_finished(&world.host, "helper");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(events(&world).await, 0);
+    before_shutdown(&world.host);
+    shutdown(&world.host);
+    assert_eq!(arrives_next(&world, &inbox, true), Some(vec![]));
+});
+
+host_test!(a_sleeping_bots_triggers_do_not_wake_the_computer, |world| {
+    let (workspace, inbox) = workspace(&world).await;
+    bot(&world, &workspace, Some(true));
+    let github = json!({"type": "github", "events": ["pr_opened"], "repo": "o/r"});
+    let standing = json!({"type": "standing", "command": "true", "everyMinutes": 5, "dailyCap": 5});
+    for (on, bot, wakes) in [
+        (folder_on(&inbox, false, 1), true, false),
+        (github.clone(), true, false),
+        (standing.clone(), true, false),
+        (github, false, true),
+        (standing, false, true),
+    ] {
+        put(&world, &workspace, trigger("t", on.clone(), bot));
+        *lock(&automation().settings) = store::load_settings(&world.host.data_dir);
+        reload(&world.host).await;
+        assert!(jobs()[0].runnable());
+        assert_eq!(triggers::closed_look(&world.host, Utc::now()).is_some(), wakes, "{on}");
+    }
+});
+
+host_test!(a_shortened_interval_is_looked_at_at_its_new_pace, |world| {
+    let (workspace, _) = workspace(&world).await;
+    let every = |minutes: u32| json!({"type": "standing", "command": "true", "everyMinutes": minutes, "dailyCap": 5});
+    put(&world, &workspace, trigger("st", every(1_440), false));
+    let next = Some(Utc::now() + chrono::Duration::hours(24));
+    let mut state = store::State::default();
+    state.looks.insert(key(&workspace, "st"), mighty_core::automation::wake::Look { next, ..Default::default() });
+    store::save_state(&world.host.data_dir, &state).unwrap();
+    start(&world.host, &world.platform);
+    until("the jobs read", || !jobs().is_empty()).await;
+    put_trigger(&world.host, workspace.id(), None, trigger("st", every(30), false)).unwrap();
+    let minutes = || {
+        let now = Utc::now();
+        triggers::closed_look(&world.host, now).map(|at| (at - now).num_minutes())
+    };
+    until("the new pace", || minutes().is_some_and(|minutes| minutes <= 30)).await;
+});
+
+host_test!(a_quit_before_the_jobs_are_read_knows_it, |world| {
+    let (workspace, inbox) = workspace(&world).await;
+    put(&world, &workspace, trigger("in", folder_on(&inbox, false, 1), false));
+    start(&world.host, &world.platform);
+    assert!(!jobs_read());
+    until("the jobs read", jobs_read).await;
+    assert!(!jobs().is_empty());
+});

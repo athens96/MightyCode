@@ -121,8 +121,28 @@ pub(crate) fn closed_look(host: &Host, now: DateTime<Utc>) -> Option<DateTime<Ut
         return None;
     }
     let jobs = super::jobs();
-    let due: Vec<&Job> = jobs.iter().filter(|j| watched(host, j) && super::policy::over(j).is_none()).collect();
-    super::with_state(|state| wake_rules::trigger_wake(due.iter().map(|j| state.looks.get(&j.key).and_then(|look| look.next)), now))
+    // A sleeping bot's trigger is looked at while the app is open, but nothing it finds may start the bot: no wake for it.
+    let due = jobs.iter().filter(|j| watched(host, j) && !super::folder::bot_asleep(host, j) && super::policy::over(j).is_none());
+    let due: Vec<&Job> = due.collect();
+    super::with_state(|state| wake_rules::trigger_wake(due.iter().map(|j| kept_look(state, j, now)), now))
+}
+
+/// When `job` was to be looked at next, as its last look left it.
+fn kept_look(state: &store::State, job: &Job, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let Item::Trigger(trigger) = &job.item else { return None };
+    wake_rules::within(state.looks.get(&job.key).and_then(|look| look.next), now, longest_wait(&trigger.on))
+}
+
+/// The longest a trigger waits between looks.
+fn longest_wait(on: &TriggerSource) -> Duration {
+    let every = |minutes: u32| Duration::from_secs(u64::from(minutes) * 60);
+    match on {
+        TriggerSource::Standing { every_minutes, .. } => every(*every_minutes),
+        TriggerSource::Mcp { every_minutes, .. } => every(*every_minutes).max(Backoff::MAX_FAILED),
+        // Its wait grows to a day while it fails.
+        TriggerSource::Web { .. } => every(mighty_core::automation::web_watch::MAX_WEB_MINUTES),
+        _ => Backoff::MAX_FAILED,
+    }
 }
 
 /// The tasks follow the runnable triggers; the listener follows its switch.
@@ -132,6 +152,14 @@ pub async fn sync(host: &Arc<Host>) {
     {
         let desired: Vec<(&str, String)> = polled.iter().map(|j| (j.key.as_str(), watch_shape(j))).collect();
         let mut tasks = lock(&watches().tasks);
+        // MC-103: a trigger that was changed is not held to the pace it had.
+        let changed: Vec<String> = desired
+            .iter()
+            .filter(|(key, shape)| tasks.get(*key).is_some_and(|(before, _)| before != shape))
+            .map(|(key, _)| key.to_string())
+            .collect();
+        super::with_state(|state| state.looks.retain(|key, _| !changed.contains(key)));
+        super::folder::keep_waiting(host, &desired.iter().map(|(key, _)| *key).collect::<Vec<_>>());
         retain_active_tasks(&mut tasks, &desired);
         for job in polled {
             if tasks.contains_key(&job.key) {
@@ -139,7 +167,9 @@ pub async fn sync(host: &Arc<Host>) {
             }
             // MC-103: a server the OS started keeps each watch's pace: it looks at what is due, and waits for that look.
             let kept = super::with_state(|state| state.looks.get(&job.key).cloned()).filter(|_| crate::server::started_for_schedules());
-            let first = wake_rules::first_look(kept.as_ref().and_then(|look| look.next), Utc::now(), FIRST_LOOK);
+            let now = Utc::now();
+            let next = kept.is_some().then(|| super::with_state(|state| kept_look(state, job, now))).flatten();
+            let first = wake_rules::first_look(next, now, FIRST_LOOK);
             let looking = (first <= FIRST_LOOK).then(Looking::begin);
             let backoff = kept.map(|look| look.backoff).unwrap_or_default();
             let task = tauri::async_runtime::spawn(watch(Arc::downgrade(host), job.clone(), first, backoff, looking));
