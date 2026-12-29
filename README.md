@@ -65,6 +65,7 @@ Sign in to the CLI, add a project folder and send your first request. The [help 
 1. On your computer, open **Settings › Remote Connection › Web**, turn on web access and choose what to share. It is off by default.
 2. Link the computer to your account there and sign in with Google. A new account works once an administrator approves it.
 3. Open [mightycode.duckdns.org](https://mightycode.duckdns.org/) in any browser and pick the computer. It must be awake with the app running.
+4. The first time, allow the browser in the app (or on a paired phone) within 60 seconds.
 
 The [web guide](https://pub-b705901d18c940159d40f58683d758ad.r2.dev/mightycode/help/en/#remote-web) has the details.
 
