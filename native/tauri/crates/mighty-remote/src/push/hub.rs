@@ -401,7 +401,7 @@ impl PushHub {
     pub fn push(self: &Arc<Self>, panes: &[PushPane]) -> Vec<JoinHandle<()>> {
         let seams = self.seams();
         let now = (seams.clock)();
-        let messages = {
+        let (messages, resolved) = {
             let mut planning = lock(&self.planning);
             // Off or shut down, nothing goes out whatever the caller hands on.
             if self.stopped() || !(seams.remote_on)() {
@@ -425,9 +425,9 @@ impl PushHub {
                     }
                 }
             }
-            messages
+            (messages, planning.planner.take_resolved())
         };
-        if messages.is_empty() {
+        if messages.is_empty() && resolved.is_empty() {
             return vec![];
         }
         {
@@ -438,6 +438,8 @@ impl PushHub {
         }
         let live = self.send_live_activity(now, &seams);
         let hub = self.clone();
+        // MC-566: an answered request's `resolved` shows nothing, so the board above does not hear of it.
+        let messages: Vec<PushMessage> = messages.into_iter().chain(resolved).collect();
         let mut handles = vec![tokio::spawn(async move { hub.send(messages, now, seams).await })];
         handles.extend(live);
         handles

@@ -15,8 +15,20 @@ export type PushProgressKind = typeof PUSH_PROGRESS_KIND;
  */
 export const PUSH_LIVE_ACTIVITY_KIND = 'liveActivity' as const;
 export type PushLiveActivityKind = typeof PUSH_LIVE_ACTIVITY_KIND;
-/** What `/m1/push/register` may ask for: the alert kinds, `progress` while the live card is on, and `liveActivity`. */
-export type RegisterKind = PushKind | PushProgressKind | PushLiveActivityKind;
+/**
+ * MC-566: a request this phone was told about no longer waits (answered anywhere, withdrawn, or its pane closed): shows nothing,
+ * and takes that request's notification down.
+ */
+export const PUSH_RESOLVED_KIND = 'resolved' as const;
+export type PushResolvedKind = typeof PUSH_RESOLVED_KIND;
+/** A `resolved` push's id is this before the id of the request's own push. */
+const RESOLVED_PREFIX = `${PUSH_RESOLVED_KIND}:`;
+/** What the id of a request's push (a permission, a question, a plan) starts with: `request:<runId>:<requestId>`. */
+export const REQUEST_PREFIX = 'request:';
+/**
+ * What `/m1/push/register` may ask for: the alert kinds, `progress` while the live card is on, `liveActivity`, and `resolved`.
+ */
+export type RegisterKind = PushKind | PushProgressKind | PushLiveActivityKind | PushResolvedKind;
 
 /** The shortest and longest time the host may ask a live card to stay up without hearing from it. */
 export const LIVE_TIMEOUT_MIN_MS = 60_000;
@@ -115,7 +127,25 @@ export interface LivePushMessage {
   at: string;
 }
 
-export type AnyPushMessage = PushMessage | LivePushMessage;
+/** MC-566: which request's notification to take down. */
+export interface ResolvedPushMessage {
+  v: 1;
+  id: string;
+  kind: PushResolvedKind;
+  hostId: string;
+  hostName: string;
+  workspace: string;
+  title: string;
+  summary: string;
+  sessionId: string;
+  /** The id of the push that told of the request. */
+  requestPushId: string;
+  /** MC-433: as on an alert. */
+  widget?: Record<string, unknown>;
+  at: string;
+}
+
+export type AnyPushMessage = PushMessage | LivePushMessage | ResolvedPushMessage;
 
 type TextField = 'id' | 'hostId' | 'hostName' | 'workspace' | 'title' | 'summary' | 'sessionId' | 'at';
 
@@ -235,7 +265,7 @@ function parseCommonFields(m: Record<string, unknown>): Omit<PushMessage, 'kind'
 }
 
 /**
- * Parses either a standard event push (`PushMessage`) or a live progress update (`LivePushMessage`).
+ * Parses a standard event push (`PushMessage`), a live progress update (`LivePushMessage`) or a `ResolvedPushMessage`.
  * Returns null for anything malformed, mistyped, oversized, or carrying an unknown kind.
  */
 export function parseAnyPushMessage(bytes: Uint8Array): AnyPushMessage | null {
@@ -258,6 +288,18 @@ export function parseAnyPushMessage(bytes: Uint8Array): AnyPushMessage | null {
     const widget = record(m['widget']);
     if (widget) live.widget = widget;
     return live;
+  }
+
+  if (m['kind'] === PUSH_RESOLVED_KIND) {
+    if (!common.id.startsWith(RESOLVED_PREFIX + REQUEST_PREFIX)) return null;
+    const resolved: ResolvedPushMessage = {
+      ...common,
+      kind: PUSH_RESOLVED_KIND,
+      requestPushId: common.id.slice(RESOLVED_PREFIX.length),
+    };
+    const widget = record(m['widget']);
+    if (widget) resolved.widget = widget;
+    return resolved;
   }
 
   if (!PUSH_KINDS.includes(m['kind'] as PushKind)) return null;
@@ -289,6 +331,6 @@ export function parseAnyPushMessage(bytes: Uint8Array): AnyPushMessage | null {
  */
 export function parsePushMessage(bytes: Uint8Array): PushMessage | null {
   const parsed = parseAnyPushMessage(bytes);
-  if (parsed === null || parsed.kind === PUSH_PROGRESS_KIND) return null;
+  if (parsed === null || parsed.kind === PUSH_PROGRESS_KIND || parsed.kind === PUSH_RESOLVED_KIND) return null;
   return parsed;
 }

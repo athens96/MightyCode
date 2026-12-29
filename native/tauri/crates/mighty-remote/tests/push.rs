@@ -1341,3 +1341,57 @@ async fn mobile_push_a_finished_run_waits_for_the_files_it_changed() {
     push.dispose();
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// MC-566: a request answered anywhere (or gone with its pane) is told to the phones that show it, and only that one.
+#[tokio::test]
+async fn mobile_push_an_answered_request_takes_its_notification_down() {
+    let directory = temp("resolved");
+    let (identity, client, token) = paired(&directory);
+    let (push, seams) = hub(&identity, vec![]);
+    let transport = seams.transport.clone();
+    let (t, c) = (token.as_str(), client.as_str());
+    let handle = "h".repeat(43);
+    let kinds = [message::QUESTION.to_string(), message::PERMISSION.into(), message::RESOLVED.into()];
+    assert_eq!(push.register(&client, &handle, &kinds), PushRegistrationResult::Saved);
+    let source = Panes::default();
+    let question = |id: &str| PushRequest::new(id, "run-1", message::QUESTION, "Which one?", message::BUTTONS_NONE);
+    let waiting = |requests: Vec<PushRequest>| PushPane { requests, ..pane("pane-1", "running", &[]) };
+
+    // A request already waiting at the baseline was never pushed: its answer is not told either.
+    source.set(vec![waiting(vec![question("old")])]);
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "the baseline");
+    source.set(vec![waiting(vec![question("q-1"), question("q-2")])]);
+    push.changed();
+    assert_eq!(observe(&push, &source, &transport, t, c).await.len(), 2, "two questions, nothing for the old one");
+
+    // One of two answered, with the phone looking at that pane: told all the same, without any of the pane's words.
+    push.viewing(&client, Some("pane-1".into()));
+    source.set(vec![waiting(vec![question("q-2")])]);
+    push.changed();
+    let sent = observed(&push, &source, &transport, t, c).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (sent[0]["id"].as_str(), sent[0]["kind"].as_str(), sent[0]["sessionId"].as_str()),
+        (Some("resolved:request:run-1:q-1"), Some("resolved"), Some("pane-1"))
+    );
+    assert!(sent[0]["title"] == "" && sent[0]["summary"] == "" && sent[0].get("permission").is_none());
+    push.changed();
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "told once");
+
+    // The pane closed with its question open.
+    source.set(vec![]);
+    push.changed();
+    assert_eq!(observe(&push, &source, &transport, t, c).await, vec!["resolved:request:run-1:q-2"]);
+
+    // An older phone app does not ask for it, and gets nothing it could not read.
+    assert_eq!(push.register(&client, &handle, &[message::QUESTION.into()]), PushRegistrationResult::Saved);
+    push.viewing(&client, None);
+    source.set(vec![waiting(vec![question("q-3")])]);
+    push.changed();
+    assert_eq!(observe(&push, &source, &transport, t, c).await, vec!["request:run-1:q-3"]);
+    source.set(vec![waiting(vec![])]);
+    push.changed();
+    assert!(observed(&push, &source, &transport, t, c).await.is_empty());
+    push.dispose();
+    let _ = std::fs::remove_dir_all(&directory);
+}

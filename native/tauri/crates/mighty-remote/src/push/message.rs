@@ -13,7 +13,9 @@ use crate::push::seal::MAXIMUM_PLAINTEXT;
 /// `MobilePushKinds.All`, in the host's order.
 /// `progress` is the Android live card's (`push::progress`): a phone registers it only while its live card is on. `liveActivity`
 /// (MC-287): an iPhone whose Live Activity takes updates through the relay while the app is closed (`push::live_activity`).
-pub const KINDS: [&str; 9] = ["completed", "failed", "permission", "question", "plan", "signin", "budget", "progress", "liveActivity"];
+/// `resolved` (MC-566): a phone that takes a request's notification down once it was answered anywhere.
+pub const KINDS: [&str; 10] =
+    ["completed", "failed", "permission", "question", "plan", "signin", "budget", "progress", "liveActivity", "resolved"];
 /// `permission.buttons`.
 pub const BUTTONS: [&str; 4] = ["claude", "antigravity", "antigravityOnce", "none"];
 
@@ -24,6 +26,9 @@ pub const QUESTION: &str = "question";
 pub const PLAN: &str = "plan";
 pub const SIGNIN: &str = "signin";
 pub const BUDGET: &str = "budget";
+/// MC-566: a pushed request no longer waits: shows nothing, and takes that request's notification down. Its id is
+/// `resolved:` before the request's own push id.
+pub const RESOLVED: &str = "resolved";
 
 pub const BUTTONS_CLAUDE: &str = "claude";
 pub const BUTTONS_ANTIGRAVITY: &str = "antigravity";

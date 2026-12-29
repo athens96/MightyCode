@@ -8,6 +8,7 @@ import { createLiveProgressSync, LIVE_SYNC_REFRESH_MS } from '@/lib/push/live-sy
 import {
   cancelLiveProgress,
   clearAllLiveProgress,
+  clearAnsweredNotifications,
   currentViewingSession,
   displayLiveProgress,
   handleNotificationEvent,
@@ -30,6 +31,8 @@ import { useLoopsStore } from '@/store/loops';
 
 const LIVE_SYNC_DEBOUNCE_MS = 250;
 const LIVE_SYNC_MAX_WAIT_MS = 1_000;
+/** A computer's moved state is held against the request notifications still up at most this often. */
+const ANSWERED_CHECK_MS = 3_000;
 /** A host whose live state moved this recently is drawn by the live sync; an older (stale or lost) one by its pushes. */
 const LIVE_SYNC_FRESH_MS = 60_000;
 
@@ -86,6 +89,35 @@ export function PushRoot() {
       if (state === 'active' && Platform.OS === 'ios') kindsMoved();
       // In the background the pushes draw the cards again.
       if (state !== 'active') setLiveSyncHosts([]);
+    });
+
+    // MC-566: a computer's newest state may say a request was answered whose push never reached this phone.
+    let checkedStates = useLiveStore.getState().states;
+    const movedHosts = new Set<string>();
+    let answeredTimer: ReturnType<typeof setTimeout> | undefined;
+    let checking = false;
+    const checkAnswered = async (): Promise<void> => {
+      answeredTimer = undefined;
+      if (checking || AppState.currentState !== 'active') return;
+      checking = true;
+      const ids = [...movedHosts];
+      movedHosts.clear();
+      for (const id of ids) {
+        const state = useLiveStore.getState().states[id];
+        if (state !== undefined) await clearAnsweredNotifications(id, state).catch(() => undefined);
+      }
+      checking = false;
+      if (movedHosts.size > 0) scheduleAnswered();
+    };
+    const scheduleAnswered = (): void => {
+      if (gone || answeredTimer !== undefined) return;
+      answeredTimer = setTimeout(() => void checkAnswered(), ANSWERED_CHECK_MS);
+    };
+    const stopAnswered = useLiveStore.subscribe(({ states }) => {
+      if (states === checkedStates) return;
+      for (const id of Object.keys(states)) if (states[id] !== checkedStates[id]) movedHosts.add(id);
+      checkedStates = states;
+      if (movedHosts.size > 0) scheduleAnswered();
     });
 
     // Sync Android Uber/KakaoMap live progress cards (an iPhone's Live Activities, MC-286) whenever live host/loop state moves.
@@ -209,6 +241,8 @@ export function PushRoot() {
       stop?.();
       setPushOpener(null);
       stopForeground();
+      stopAnswered();
+      if (answeredTimer !== undefined) clearTimeout(answeredTimer);
       stopSettings();
       stopLiveKinds();
       setLiveSyncHosts([]);

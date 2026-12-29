@@ -11,7 +11,7 @@ use mighty_core::permission::ToolPermissionRequest;
 use mighty_run::antigravity::permissions::PermissionRequest as AntigravityCard;
 
 use crate::push::changes::{RunChanges, run_changes};
-use crate::push::message::{COMPLETED, FAILED, PERMISSION, PushMessage, PushPermission, PushRequest, SIGNIN};
+use crate::push::message::{COMPLETED, FAILED, PERMISSION, PushMessage, PushPermission, PushRequest, RESOLVED, SIGNIN};
 
 /// `MobilePushPane.PreviewLimit`: the longest preview handed to the planner, in Unicode scalars (it clips again for the message).
 pub const PREVIEW_LIMIT: usize = 400;
@@ -139,6 +139,8 @@ pub struct Planner {
     observation: u64,
     sent: VecDeque<String>,
     sent_set: HashSet<String>,
+    /// MC-566: pushed requests that stopped waiting since [`Planner::take_resolved`] was last asked.
+    resolved: Vec<PushMessage>,
 }
 
 impl Planner {
@@ -151,6 +153,7 @@ impl Planner {
     pub fn reset(&mut self) {
         self.baseline = false;
         self.memory.clear();
+        self.resolved.clear();
     }
 
     /// `Observe`: what to push for these panes.
@@ -215,9 +218,39 @@ impl Planner {
                 self.counts.remove(&session);
             }
         }
+        self.note_resolved(&next, host_id, host_name, at);
         self.memory = next;
         self.baseline = true;
         messages
+    }
+
+    /// MC-566: the pushed requests the last observation found answered, withdrawn or gone with their pane, as `resolved` messages
+    /// for the phones that show them. Apart from [`Planner::observe`]'s alerts, as they show nothing.
+    pub fn take_resolved(&mut self) -> Vec<PushMessage> {
+        std::mem::take(&mut self.resolved)
+    }
+
+    fn note_resolved(&mut self, next: &HashMap<String, Memory>, host_id: &str, host_name: &str, at: &str) {
+        for (session, before) in &self.memory {
+            let now = next.get(session);
+            for id in before.requests.iter().filter(|id| self.sent_set.contains(*id) && !now.is_some_and(|n| n.requests.contains(*id))) {
+                self.resolved.push(PushMessage {
+                    v: 1,
+                    id: format!("{RESOLVED}:{id}"),
+                    kind: RESOLVED.into(),
+                    host_id: host_id.into(),
+                    host_name: clip(host_name, 80),
+                    workspace: String::new(),
+                    title: String::new(),
+                    summary: String::new(),
+                    session_id: session.clone(),
+                    permission: None,
+                    changes: None,
+                    at: at.into(),
+                });
+            }
+        }
+        self.resolved.sort_by(|a, b| a.id.cmp(&b.id));
     }
 
     #[allow(clippy::too_many_arguments, reason = "C#'s Emit, argument for argument")]

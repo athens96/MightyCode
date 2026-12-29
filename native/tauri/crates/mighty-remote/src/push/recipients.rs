@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::identity::PushDevice;
-use crate::push::message::{KINDS, PushMessage};
+use crate::push::message::{KINDS, PushMessage, RESOLVED};
 use crate::push::progress::PROGRESS;
 
 /// `MobilePushRecipients.ViewingWindow`.
@@ -19,7 +19,8 @@ pub struct Viewing {
     pub until_ms: i64,
 }
 
-/// `MobilePushRecipients.Targets`: the phones that turned the message's kind on and are not viewing its session now.
+/// `MobilePushRecipients.Targets`: the phones that turned the message's kind on and are not viewing its session now. A `resolved`
+/// (MC-566) goes to a viewing phone too: the notification it takes down came before the phone opened that session.
 pub fn targets<'a>(
     message: &PushMessage,
     devices: &'a [PushDevice],
@@ -29,7 +30,10 @@ pub fn targets<'a>(
     devices
         .iter()
         .filter(|d| d.kinds.contains(&message.kind))
-        .filter(|d| !viewing.get(&d.device_id).is_some_and(|seen| seen.session_id == message.session_id && seen.until_ms > now_ms))
+        .filter(|d| {
+            message.kind == RESOLVED
+                || !viewing.get(&d.device_id).is_some_and(|seen| seen.session_id == message.session_id && seen.until_ms > now_ms)
+        })
         .collect()
 }
 

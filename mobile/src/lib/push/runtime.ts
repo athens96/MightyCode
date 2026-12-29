@@ -16,7 +16,8 @@ import notifee, {
   type Notification,
 } from 'react-native-notify-kit';
 
-import type { MobileClient } from '@/api/client';
+import { ApiError, type MobileClient } from '@/api/client';
+import type { MobileState } from '@/api/types';
 import { toBase64 } from '@/api/relay/crypto';
 import { hasCapability, parseCapabilities } from '@/lib/capabilities';
 import { setSecretItem } from '@/lib/host-secrets';
@@ -57,6 +58,8 @@ import {
   parseAnyPushMessage,
   PUSH_LIVE_ACTIVITY_KIND,
   PUSH_PROGRESS_KIND,
+  PUSH_RESOLVED_KIND,
+  REQUEST_PREFIX,
   type PushMessage,
   type RegisterKind,
 } from '@/lib/push/message';
@@ -365,6 +368,60 @@ function rememberLiveSession(
   activeLiveSessions.set(key, state);
 }
 
+/**
+ * Notifications (by id) of requests a host said no longer wait: one whose push comes late, or is being drawn right then, must
+ * not appear (or stay) after its answer.
+ */
+const resolvedNotifications = new Map<string, true>();
+
+/** MC-566: takes the notification of an answered request down, and keeps a late push from bringing it back. */
+async function clearRequestNotification(id: string): Promise<void> {
+  boundedSet(resolvedNotifications, id, true);
+  await cancelNotifeeSafe(id);
+}
+
+/** How long the check of one pane's requests may take, the tunnel included. */
+const CHECK_TIMEOUT_MS = 10_000;
+
+/**
+ * MC-566: request notifications still up for a computer this phone just heard from, whose `resolved` push never came (the phone
+ * was off, iOS held it back, or the computer's app is older). Only a pane that waits for fewer answers than there are
+ * notifications is asked about, and only what the computer then says is no longer waiting goes: `state` alone may be older than
+ * the notification.
+ */
+export async function clearAnsweredNotifications(storageId: string, state: Pick<MobileState, 'sessions'>): Promise<void> {
+  const listed = (notifee as unknown as { getDisplayedNotifications?: typeof notifee.getDisplayedNotifications })
+    .getDisplayedNotifications;
+  if (typeof listed !== 'function') return;
+  const shown = new Map<string, string[]>();
+  for (const { id: displayedId, notification } of await listed.call(notifee)) {
+    const id = notification.id ?? displayedId;
+    const data = notificationData(notification.data);
+    if (id === undefined || data === null || data.storageId !== storageId || !id.includes(`:${REQUEST_PREFIX}`)) continue;
+    shown.set(data.sessionId, [...(shown.get(data.sessionId) ?? []), id]);
+  }
+  for (const [sessionId, ids] of shown) {
+    const session = state.sessions.find((entry) => entry.id === sessionId);
+    if (session !== undefined && session.pendingPermissions + session.pendingQuestions >= ids.length) continue;
+    let waiting: string[];
+    try {
+      waiting = await withHostClient(
+        storageId,
+        async (client, signal) =>
+          (await client.session(sessionId, { signal })).permissions.map(
+            (permission) => `:${REQUEST_PREFIX}${permission.runId}:${permission.id}`,
+          ),
+        CHECK_TIMEOUT_MS,
+      );
+    } catch (error) {
+      // A pane that is gone waits for nothing; a computer that could not be asked says nothing.
+      if (!(error instanceof ApiError) || error.status !== 404) continue;
+      waiting = [];
+    }
+    for (const id of ids) if (!waiting.some((request) => id.endsWith(request))) await clearRequestNotification(id);
+  }
+}
+
 export interface ShowPushOptions {
   /** Current epoch ms; when supplied, drops pushes older than 24h or >10m in the future. */
   nowMs?: number;
@@ -407,6 +464,14 @@ export async function showPush(
     // Live updates are ordered by `seq` instead of the replay cache, so their stream never pushes alert ids out of it.
     const ordered = message.kind === PUSH_PROGRESS_KIND && message.progress.seq !== undefined;
     if (!ordered && !seenPushIds.add(`${storageId}:${message.id}`)) return;
+
+    // MC-566: taken down whatever is muted or switched off meanwhile.
+    if (message.kind === PUSH_RESOLVED_KIND) {
+      await clearRequestNotification(`${handle}:${message.requestPushId}`);
+      return;
+    }
+    const notificationId = `${handle}:${message.id}`;
+    if (resolvedNotifications.has(notificationId)) return;
 
     // A workspace muted on this phone drops every kind; one the phone cannot place is shown.
     if (!(await workspaceMute.shouldShow(storageId, message))) return;
@@ -488,7 +553,10 @@ export async function showPush(
     }
 
     if (Platform.OS === 'ios') await ensureIosCategories().catch(() => undefined);
+    if (resolvedNotifications.has(notificationId)) return;
     await notifee.displayNotification(toNotification(notificationFor(message, storageId, handle), message));
+    // Answered while it was being drawn.
+    if (resolvedNotifications.has(notificationId)) await cancelNotifeeSafe(notificationId);
   } catch {
     // A push that cannot be shown is dropped.
   }
@@ -595,6 +663,11 @@ export async function handleNotificationEvent({ type, detail }: Event, open?: (p
   // MC-307: the same on the iPhone's Live Activity, whose task drops its buttons.
   if (outcome !== 'locked' && data.requestId !== undefined && Platform.OS === 'ios') {
     await noteLiveActivityTask(liveSlotId(data.storageId, data.sessionId), update.body, 'done', data.requestId);
+  }
+  // MC-566: the host already took this request's notification down: a note would stay up with nothing to remove it.
+  if (outcome !== 'locked' && outcome !== 'failed' && notification.id !== undefined && resolvedNotifications.has(notification.id)) {
+    await cancelNotifeeSafe(notification.id);
+    return;
   }
   // iOS: the note replaces the alert quietly, and keeps the buttons only when they still work.
   const { categoryId, ...iosRest } = notification.ios ?? {};
@@ -733,6 +806,8 @@ export async function shareLiveActivityKeys(state: Awaited<ReturnType<typeof loa
  */
 export function registerKinds(): RegisterKind[] {
   const kinds: RegisterKind[] = enabledKinds(pushSettings.get());
+  // MC-566: a phone that is told of requests is told when they no longer wait.
+  if (kinds.some((kind) => kind === 'permission' || kind === 'question' || kind === 'plan')) kinds.push(PUSH_RESOLVED_KIND);
   if ((Platform.OS === 'android' || iosLiveActivities()) && liveProgressSettings.get().enabled) kinds.push(PUSH_PROGRESS_KIND);
   // MC-287: an activity whose token the relay holds takes the hosts' updates while the app is closed.
   if (Platform.OS === 'ios' && kinds.includes(PUSH_PROGRESS_KIND) && liveActivityToken !== '') kinds.push(PUSH_LIVE_ACTIVITY_KIND);

@@ -13,6 +13,8 @@ jest.mock('react-native-notify-kit', () => ({
   default: {
     createChannel: jest.fn(async () => 'channel'),
     displayNotification: jest.fn(async () => 'shown'),
+    cancelNotification: jest.fn(async () => undefined),
+    getDisplayedNotifications: jest.fn(async () => []),
     requestPermission: jest.fn(async () => ({ authorizationStatus: 1 })),
   },
   AndroidImportance: { DEFAULT: 3, HIGH: 4 },
@@ -130,6 +132,8 @@ function mocks() {
       jest.requireMock('react-native-notify-kit') as {
         default: {
           displayNotification: jest.Mock;
+          cancelNotification: jest.Mock;
+          getDisplayedNotifications: jest.Mock;
           createChannel: jest.Mock;
           requestPermission: jest.Mock;
         };
@@ -153,6 +157,7 @@ function load(os: 'android' | 'ios' = 'android'): { runtime: Runtime; m: ReturnT
   m.store.items.clear();
   for (const fn of [
     m.notifee.displayNotification,
+    m.notifee.cancelNotification,
     m.notifee.createChannel,
     m.notifee.requestPermission,
     ...Object.values(m.messaging),
@@ -483,6 +488,102 @@ describe('handleNotificationEvent', () => {
   });
 });
 
+describe('a request answered elsewhere (MC-566)', () => {
+  const push = (overrides: Record<string, unknown>) => ({ data: { v: '1', h: seal.handle, p: sealFixtureMessage(overrides) } });
+  const question = (id: string) => push({ id: `request:run-1:${id}`, kind: 'question', permission: undefined });
+  const resolved = (id: string) =>
+    push({ id: `resolved:request:run-1:${id}`, kind: 'resolved', permission: undefined, title: '', summary: '', workspace: '' });
+  const noteId = (id: string) => `${seal.handle}:request:run-1:${id}`;
+  const cancelled = (m: ReturnType<typeof mocks>) => m.notifee.cancelNotification.mock.calls.map((call) => call[0]);
+
+  it('takes down that question only, though questions are switched off meanwhile, and shows nothing', async () => {
+    for (const os of ['android', 'ios'] as const) {
+      const { runtime, m } = load(os);
+      pair(m, 'pair-b', true);
+      await runtime.showPush(question('q-1'));
+      await runtime.showPush(question('q-2'));
+      expect(m.notifee.displayNotification.mock.calls.map((call) => call[0].id)).toEqual([noteId('q-1'), noteId('q-2')]);
+      m.notifee.cancelNotification.mockClear();
+      const { pushSettings } = require('@/lib/push/settings') as typeof import('@/lib/push/settings');
+      await pushSettings.update((now) => ({ ...now, kinds: { ...now.kinds, question: false } }));
+      await runtime.showPush(resolved('q-1'));
+      expect(cancelled(m)).toEqual([noteId('q-1')]);
+      expect(m.notifee.displayNotification).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('does not show a question whose push comes after its answer, or was being drawn', async () => {
+    const { runtime, m } = load();
+    pair(m, 'pair-b', true);
+    await runtime.showPush(resolved('q-1'));
+    await runtime.showPush(question('q-1'));
+    expect(m.notifee.displayNotification).not.toHaveBeenCalled();
+
+    m.notifee.cancelNotification.mockClear();
+    m.notifee.displayNotification.mockImplementationOnce(async () => {
+      await runtime.showPush(resolved('q-2'));
+      m.notifee.cancelNotification.mockClear();
+      return 'shown';
+    });
+    await runtime.showPush(question('q-2'));
+    expect(cancelled(m)).toEqual([noteId('q-2')]);
+  });
+
+  it('leaves no answer note behind when the host was faster than the reply', async () => {
+    const { runtime, m } = load();
+    pair(m, 'pair-b', true);
+    m.lease.clients['pair-b'] = {
+      respondPermission: async () => {
+        await runtime.showPush(resolved('q-1'));
+      },
+    };
+    const data = { storageId: 'pair-b', sessionId: 'pane-1', kind: 'permission', requestId: 'q-1', runId: 'run-1', buttons: 'claude' };
+    await runtime.handleNotificationEvent({
+      type: 2,
+      detail: { notification: { id: noteId('q-1'), data }, pressAction: { id: 'allow' } },
+    } as never);
+    expect(m.notifee.displayNotification).not.toHaveBeenCalled();
+    expect(cancelled(m)).toContain(noteId('q-1'));
+  });
+
+  it('asks the computer about notifications left over, and takes down only what no longer waits', async () => {
+    const { runtime, m } = load();
+    const shown = (id: string, data: Record<string, string>) => ({ id, notification: { id, data: { kind: 'question', ...data } } });
+    m.notifee.getDisplayedNotifications.mockResolvedValue([
+      shown(noteId('q-1'), { storageId: 'pair-b', sessionId: 'pane-1' }),
+      shown(noteId('q-2'), { storageId: 'pair-b', sessionId: 'pane-1' }),
+      shown(noteId('q-3'), { storageId: 'pair-b', sessionId: 'pane-full' }),
+      shown(noteId('q-4'), { storageId: 'pair-b', sessionId: 'pane-gone' }),
+      shown(noteId('q-5'), { storageId: 'pair-b', sessionId: 'pane-unreachable' }),
+      shown(noteId('q-6'), { storageId: 'pair-other', sessionId: 'pane-1' }),
+      shown(`${seal.handle}:pane-1:status`, { storageId: 'pair-b', sessionId: 'pane-1', kind: 'completed' }),
+      shown(`${seal.handle}:host:permission:1`, { storageId: 'pair-b', sessionId: 'web-approval', kind: 'permission' }),
+    ]);
+    const { ApiError } = require('@/api/client') as typeof import('@/api/client');
+    const session = jest.fn(async (id: string) => {
+      if (id === 'pane-gone') throw new ApiError(404, 'gone');
+      if (id === 'pane-unreachable') throw new Error('timeout');
+      return { permissions: [{ id: 'q-2', runId: 'run-1' }] };
+    });
+    m.lease.clients['pair-b'] = { session };
+    const pane = (id: string, pendingQuestions: number) => ({ id, pendingQuestions, pendingPermissions: 0 });
+    // The state may be older than the notifications: pane-1's zero does not take q-2 down.
+    const sessions = [pane('pane-1', 0), pane('pane-full', 1), pane('pane-unreachable', 0)] as MobileState['sessions'];
+    await runtime.clearAnsweredNotifications('pair-b', { sessions });
+    m.notifee.getDisplayedNotifications.mockResolvedValue([]);
+    expect(cancelled(m)).toEqual([noteId('q-1'), noteId('q-4')]);
+    expect(session.mock.calls.map((call) => call[0])).toEqual(['pane-1', 'pane-gone', 'pane-unreachable']);
+  });
+
+  it('asks to be told only while it is told of requests', async () => {
+    const { runtime } = load();
+    expect(runtime.registerKinds()).toContain('resolved');
+    const { pushSettings } = require('@/lib/push/settings') as typeof import('@/lib/push/settings');
+    await pushSettings.update((now) => ({ ...now, kinds: { ...now.kinds, permission: false, question: false, plan: false } }));
+    expect(runtime.registerKinds()).not.toContain('resolved');
+  });
+});
+
 describe('syncing with the hosts', () => {
   const pushInfo = { capabilities: ['push'] };
 
@@ -510,7 +611,7 @@ describe('syncing with the hosts', () => {
     expect(registerPush).toHaveBeenCalledWith(
       {
         handle: seal.handle,
-        kinds: ['completed', 'failed', 'permission', 'question', 'plan', 'signin', 'budget', 'progress'],
+        kinds: ['completed', 'failed', 'permission', 'question', 'plan', 'signin', 'budget', 'resolved', 'progress'],
       },
       expect.any(AbortSignal),
     );
