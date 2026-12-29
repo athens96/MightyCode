@@ -10,6 +10,7 @@
     <string name="mighty_glance_refresh_action">更新</string>
     <string name="mighty_glance_refreshing">更新中…</string>
     <string name="mighty_glance_refresh">↻ 更新して現在の作業を表示</string>
+    <string name="mighty_glance_unlisted">作業%1$s件が進行中 · アプリで表示</string>
     <string name="mighty_glance_limits">上限の残り</string>
     <string name="mighty_glance_left">%1$s 残り</string>
     <string name="mighty_glance_hours">5時間</string>

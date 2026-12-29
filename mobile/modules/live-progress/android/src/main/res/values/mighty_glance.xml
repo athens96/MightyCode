@@ -10,6 +10,7 @@
     <string name="mighty_glance_refresh_action">Refresh</string>
     <string name="mighty_glance_refreshing">Updating…</string>
     <string name="mighty_glance_refresh">↻ Refresh to see current tasks</string>
+    <string name="mighty_glance_unlisted">Tasks running: %1$s · Open to view</string>
     <string name="mighty_glance_limits">Remaining limits</string>
     <string name="mighty_glance_left">%1$s left</string>
     <string name="mighty_glance_hours">5h</string>

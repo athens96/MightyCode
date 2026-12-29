@@ -10,6 +10,7 @@
     <string name="mighty_glance_refresh_action">새로 고침</string>
     <string name="mighty_glance_refreshing">갱신 중…</string>
     <string name="mighty_glance_refresh">↻ 새로 고쳐서 지금 작업 보기</string>
+    <string name="mighty_glance_unlisted">작업 %1$s개 진행 중 · 앱에서 보기</string>
     <string name="mighty_glance_limits">남은 한도</string>
     <string name="mighty_glance_left">%1$s 남음</string>
     <string name="mighty_glance_hours">5시간</string>

@@ -1,5 +1,5 @@
 {
-  "about": "MC-487: the widget's task counts. The phone counts the open app's tasks with hostTasks (mobile/src/lib/glance/model.ts); the computer counts the ones a push carries with glance::widget_counts. Both read each case and must give its expect.",
+  "about": "MC-487: the widget's task counts. The phone counts the open app's tasks with hostTasks (mobile/src/lib/glance/model.ts); the computer counts the ones a push carries with glance::widget_rows. Both read each case and must give its expect.",
   "cases": [
     {
       "name": "the 0.8.7 review's case: a chat at work, a bot that needs you and a paused loop",

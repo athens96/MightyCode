@@ -431,7 +431,10 @@ private struct HomeView: View {
     // MC-436: the rows come first, straight under the divider; "+N more" follows the last row.
     return VStack(spacing: 0) {
       if rows.isEmpty {
-        empty(words(available && value.active == 0 ? "idle" : "refresh"), icon: "tray")
+        // MC-567: tasks known only by their number are up to date too; only an old list asks for a refresh.
+        empty(
+          !available ? words("refresh") : value.active == 0 ? words("idle") : String(format: words("unlisted"), String(value.active)),
+          icon: "tray")
       } else {
         let titles = fallbackTitles(rows)
         ForEach(rows.indices, id: \.self) { index in

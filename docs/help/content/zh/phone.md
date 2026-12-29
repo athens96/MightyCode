@@ -97,7 +97,7 @@ Windows 电脑也一样，只是需要一条 Windows 防火墙规则，以免连
 - 小组件显示剩余限额和任务。在 Android 上，可以在{{ui:phone.settings.title}} → {{ui:glanceMobile.widget}} → {{ui:glanceMobile.layout}}中选择{{ui:glanceMobile.layoutLimits}}、{{ui:glanceMobile.layoutRings}}或{{ui:glanceMobile.layoutTasks}}。
 - 点按小组件的不同位置，会打开应用{{ui:glanceMobile.nowTitle}}页面的不同部分。点按任务会打开该任务的面板，点按{{ui:glanceMobile.answer}}会打开可直接输入回复的面板，点按限额会打开{{ui:glanceMobile.limitsTitle}}。审批和提问可以在面板中直接回复；计划审批等需要对话页面的请求，请用{{ui:glanceMobile.openTask}}打开。应用会在打开任务前重新检查状态和访问权限。
 - {{ui:glanceMobile.nowTitle}}页面从上到下显示电脑、需要回复的任务、{{ui:glanceMobile.limitsTitle}}和进行中的任务，今日用量在最下方的{{ui:glanceMobile.usageMore}}中查看。仅当电脑的日期和时区相同时，应用才会合计今日用量。请在每台电脑的{{ui:settings.remote.phoneTab}}中单独开启账户限额共享。如果在多台电脑上使用同一个账户，各台电脑可能会显示相同的限额。
-- 小组件显示上次确认的信息。在 Android 上，点按小组件右上角的 ↻，无需打开应用即可重新询问电脑并更新。15 分钟后时间会变为橙色，1 小时后会隐藏任务。在应用中，点按{{ui:glanceMobile.nowTitle}}页面的 ↻ 或向下拉动即可刷新。
+- 即使关闭应用，小组件也会随电脑发来的通知更新。没有通知时，Android 小组件大约每 30 分钟自动更新一次；电量不足或手机处于省电状态时可能会更晚。要立即更新，请在 Android 上点按小组件右上角的 ↻，无需打开应用即可重新询问电脑。15 分钟后时间会变为橙色，1 小时后会隐藏任务。在应用中，点按{{ui:glanceMobile.nowTitle}}页面的 ↻ 或向下拉动即可刷新。
 
 默认隐藏名称。在手机的{{ui:phone.settings.title}} → {{ui:glanceMobile.widget}}中开启{{ui:glanceMobile.showNames}}后，任务行的标题会显示该任务正在做的事（请求标题或循环标题），自定义任务名称、机器人名称、工作区名称和电脑名称显示在下面一行。看起来像路径、地址或密钥的文字不会显示，改用名称作为标题。
 

@@ -12,9 +12,9 @@ import com.facebook.react.jstasks.HeadlessJsTaskConfig
  */
 class HomeWidgetRefreshService : HeadlessJsTaskService() {
   companion object {
-    private const val TASK_KEY = "MightyHomeWidgetRefresh"
+    const val TASK_KEY = "MightyHomeWidgetRefresh"
     /** Below the widget's 45 s "Updating…" so the pill never outlives a stuck task by much. */
-    private const val TIMEOUT_MS = 40_000L
+    const val TIMEOUT_MS = 40_000L
   }
 
   override fun getTaskConfig(intent: Intent?): HeadlessJsTaskConfig =

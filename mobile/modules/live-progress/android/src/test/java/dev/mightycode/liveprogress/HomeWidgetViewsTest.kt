@@ -2,6 +2,8 @@ package dev.mightycode.liveprogress
 
 import android.Manifest
 import android.app.Application
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
@@ -415,6 +417,44 @@ class HomeWidgetViewsTest {
       }
     }
     assertTrue(clipped.joinToString("\n"), clipped.isEmpty())
+  }
+
+  // MC-567: a push that names no tasks leaves their number. The widget is up to date, so it must not ask for a refresh.
+  @Test @Config(qualifiers = "ko-rKR-mdpi")
+  fun tasksKnownOnlyByTheirNumberDoNotAskForARefresh() {
+    val counted = data { put("tasks", JSONArray()) }
+    for (style in styles) {
+      val view = render(style, 316, data = counted)
+      assertTrue(style, view.shown(R.id.glance_stale_line))
+      assertEquals("작업 5개 진행 중 · 앱에서 보기", view.text(R.id.glance_stale_line))
+      clickOpens(view, R.id.glance_stale_line, "mightycode://glance", style)
+      val old = render(style, 316, at = now + 61 * 60_000L, data = counted)
+      assertEquals(app.getString(R.string.mighty_glance_refresh), old.text(R.id.glance_stale_line))
+    }
+  }
+
+  @Test fun aPlacedWidgetRefreshesItselfNowAndThen() {
+    val jobs = app.getSystemService(JobScheduler::class.java)
+    val current = JSONObject(widgetFixture()).put("updatedAt", now).toString()
+    // Without a widget nothing is scheduled and nothing runs.
+    assertTrue(MightyHomeWidget.setSnapshot(app, current))
+    assertNull(jobs.getPendingJob(HomeWidgetRefreshJob.ID))
+    assertFalse(MightyHomeWidget.wantsRefresh(app, now + 86_400_000L))
+
+    shadowOf(AppWidgetManager.getInstance(app)).createWidgets(MightyHomeWidget::class.java, R.layout.mighty_glance, 1)
+    assertTrue(MightyHomeWidget.setSnapshot(app, current))
+    val job = requireNotNull(jobs.getPendingJob(HomeWidgetRefreshJob.ID))
+    assertTrue(job.isPeriodic)
+    assertEquals(30 * 60_000L, job.intervalMillis)
+    assertTrue(job.isRequireBatteryNotLow)
+    assertEquals(JobInfo.NETWORK_TYPE_ANY, job.networkType)
+    // A push or the open app drew it a moment ago: the job has nothing to do. Later, or after the clock moved back, it does.
+    assertFalse(MightyHomeWidget.wantsRefresh(app, now + 9 * 60_000L))
+    assertTrue(MightyHomeWidget.wantsRefresh(app, now + 10 * 60_000L))
+    assertTrue(MightyHomeWidget.wantsRefresh(app, now - 3_600_000L))
+
+    MightyHomeWidget().onDisabled(app)
+    assertNull(jobs.getPendingJob(HomeWidgetRefreshJob.ID))
   }
 
   @Test fun launcherReapplicationDropsStaleAndRevokedInformation() {

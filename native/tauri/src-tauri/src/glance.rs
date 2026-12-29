@@ -310,10 +310,13 @@ pub(crate) fn shared(host: &Host, snapshot: &AppSnapshot, workspaces: &[String],
 /// room. The phone's widget shows two of each; the rest of a day's models only add to a total the cost already gives.
 const PUSH_MODELS: [usize; 2] = [6, 2];
 const PUSH_QUOTAS: [usize; 2] = [4, 2];
+/// MC-567: how many of the tasks a push names, so the closed app's widget lists them instead of asking for a refresh. The widget
+/// draws five; the smallest encoding names none.
+const PUSH_ROWS: [usize; 3] = [8, 5, 0];
 
 /// MC-433: the summary every alert and live update carries to the phones, so their widget follows with the app closed: what
 /// `GET /m1/glance` gives a phone now (the workspaces it may see, limits only when the user shares them with phones), and how many
-/// tasks there run or wait for the user, counted as the open app counts them ([`widget_counts`]). Its encodings, most complete first;
+/// tasks there run or wait for the user, counted as the open app counts them ([`widget_rows`]). Its encodings, most complete first;
 /// none when the app has no runs.
 pub(crate) fn push_widget(host: &Host) -> Vec<String> {
     let Some(runs) = host.runs().cloned() else { return vec![] };
@@ -350,7 +353,7 @@ pub(crate) fn push_widget(host: &Host) -> Vec<String> {
     let bots: Vec<CountedBot> =
         bots.iter().map(|(bot, state)| CountedBot { id: &bot.id, workspace_id: bot.workspace_id.as_deref(), state }).collect();
     // `GET /m1/loops` sends no loop while the Loops switch is off; another computer's loops are counted by that computer.
-    let (tasks, waiting) = crate::loops::with_list_snapshot(host, |enabled, records| {
+    let rows = crate::loops::with_list_snapshot(host, |enabled, records| {
         let loops: Vec<CountedLoop> = records
             .iter()
             .filter(|_| enabled)
@@ -362,12 +365,12 @@ pub(crate) fn push_widget(host: &Host) -> Vec<String> {
                 completed_at: r.completed_at.as_deref(),
             })
             .collect();
-        widget_counts(&ids, &panes, &bots, &loops)
+        widget_rows(&ids, &panes, &bots, &loops)
     });
-    push_encodings(usage, tasks, waiting)
+    push_encodings(usage, &rows)
 }
 
-/// MC-487: a pane as the phone reads it from `/m1/state`, for [`widget_counts`].
+/// MC-487: a pane as the phone reads it from `/m1/state`, for [`widget_rows`].
 #[derive(Debug)]
 #[cfg_attr(test, derive(Deserialize))]
 #[cfg_attr(test, serde(rename_all = "camelCase"))]
@@ -380,7 +383,7 @@ pub(crate) struct CountedPane<'a> {
     pub pending_permissions: usize,
 }
 
-/// MC-487: a bot as the phone reads it from `GET /m1/bots` (its id is its pane's), for [`widget_counts`].
+/// MC-487: a bot as the phone reads it from `GET /m1/bots` (its id is its pane's), for [`widget_rows`].
 #[derive(Debug)]
 #[cfg_attr(test, derive(Deserialize))]
 #[cfg_attr(test, serde(rename_all = "camelCase"))]
@@ -391,7 +394,7 @@ pub(crate) struct CountedBot<'a> {
     pub state: &'a str,
 }
 
-/// MC-487: one of this computer's loops as the phone reads it from `GET /m1/loops`, for [`widget_counts`].
+/// MC-487: one of this computer's loops as the phone reads it from `GET /m1/loops`, for [`widget_rows`].
 #[derive(Debug)]
 #[cfg_attr(test, derive(Deserialize))]
 #[cfg_attr(test, serde(rename_all = "camelCase"))]
@@ -416,6 +419,15 @@ fn loop_state(state: LoopState) -> &'static str {
     }
 }
 
+/// MC-567: a task a push names: `s`ession, `b`ot or `l`oop, its id, and whether it waits. Ids only, never a title: the phone makes
+/// the widget's link from them and adds the names it read itself, when the user lets the widget show names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WidgetRow {
+    kind: char,
+    id: String,
+    waiting: bool,
+}
+
 /// What a widget row stands for: a pane, or a loop whose pane is unknown (the phone's `'loop|' + id`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Row<'a> {
@@ -426,9 +438,11 @@ enum Row<'a> {
 /// MC-487: how many tasks run or wait for the user in the workspaces `ids`, and how many of them wait: the phone's `hostTasks`
 /// (mobile/src/lib/glance/model.ts), so the widget a push redraws shows what the open app showed. An agent pane counts when it runs
 /// or a request waits on it; a bot when it works or needs you, or its pane counts; a loop while it runs or is paused (paused waits).
-/// Each pane counts once, as its loop, else its bot, else itself, and waits when what it counts as, or the pane, waits.
-pub(crate) fn widget_counts(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[CountedBot], loops: &[CountedLoop]) -> (u32, u32) {
-    let mut rows: BTreeMap<Row, bool> = BTreeMap::new();
+/// Each pane counts once, as its loop, else its bot, else itself, and waits when what it counts as, or the pane, waits. The waiting
+/// ones come first.
+pub(crate) fn widget_rows(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[CountedBot], loops: &[CountedLoop]) -> Vec<WidgetRow> {
+    let row = |kind, id: &str, waiting| WidgetRow { kind, id: id.into(), waiting };
+    let mut rows: BTreeMap<Row, WidgetRow> = BTreeMap::new();
     for pane in panes {
         // An agent's own terminal is not one the phone opens.
         if !ids.contains(pane.workspace_id) || pane.kind != "claude" {
@@ -436,31 +450,32 @@ pub(crate) fn widget_counts(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[
         }
         let waiting = pane.pending_questions + pane.pending_permissions > 0;
         if waiting || pane.status == "running" {
-            rows.insert(Row::Pane(pane.id), waiting);
+            rows.insert(Row::Pane(pane.id), row('s', pane.id, waiting));
         }
     }
     for bot in bots {
         if bot.workspace_id.is_some_and(|id| !ids.contains(id)) {
             continue;
         }
-        let pane = rows.get(&Row::Pane(bot.id)).copied();
+        let pane = rows.get(&Row::Pane(bot.id)).map(|r| r.waiting);
         let waiting = bot.state == "needsYou" || pane == Some(true);
         if waiting || bot.state == "working" || pane.is_some() {
-            rows.insert(Row::Pane(bot.id), waiting);
+            rows.insert(Row::Pane(bot.id), row('b', bot.id, waiting));
         }
     }
     for task in loops {
         if task.completed_at.is_some() || !ids.contains(task.workspace_id) || !matches!(task.state, "running" | "paused") {
             continue;
         }
-        let waiting = task.state == "paused" || rows.get(&Row::Pane(task.pane_id)) == Some(&true);
-        rows.insert(if task.pane_id.is_empty() { Row::Loop(task.id) } else { Row::Pane(task.pane_id) }, waiting);
+        let waiting = task.state == "paused" || rows.get(&Row::Pane(task.pane_id)).is_some_and(|r| r.waiting);
+        rows.insert(if task.pane_id.is_empty() { Row::Loop(task.id) } else { Row::Pane(task.pane_id) }, row('l', task.id, waiting));
     }
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    (count(rows.len()), count(rows.values().filter(|w| **w).count()))
+    let mut rows: Vec<WidgetRow> = rows.into_values().collect();
+    rows.sort_by_key(|r| !r.waiting);
+    rows
 }
 
-fn push_encodings(usage: GlanceUsage, tasks: u32, waiting: u32) -> Vec<String> {
+fn push_encodings(usage: GlanceUsage, rows: &[WidgetRow]) -> Vec<String> {
     let mut models = usage.models.clone();
     models.sort_by(|a, b| b.cost_usd.total_cmp(&a.cost_usd).then(b.tokens.cmp(&a.tokens)));
     // The phone keeps the first limit of the shortest period, then another provider's: send those first.
@@ -470,22 +485,32 @@ fn push_encodings(usage: GlanceUsage, tasks: u32, waiting: u32) -> Vec<String> {
         let row = quotas.remove(other + 1);
         quotas.insert(1.min(quotas.len()), row);
     }
-    PUSH_MODELS
-        .iter()
-        .zip(PUSH_QUOTAS)
-        .filter_map(|(&m, q)| {
-            let trimmed = GlanceUsage {
-                models: models.iter().take(m).cloned().collect(),
-                quotas: quotas.iter().take(q).cloned().collect(),
-                ..usage.clone()
-            };
-            let mut value = serde_json::to_value(trimmed).ok()?;
-            let object = value.as_object_mut()?;
-            object.insert("tasks".into(), tasks.into());
-            object.insert("waiting".into(), waiting.into());
-            serde_json::to_string(&value).ok()
-        })
-        .collect()
+    let waiting = rows.iter().filter(|r| r.waiting).count();
+    // The task rows outlast the rarer models and limits: they are what the widget cannot show without.
+    [
+        (PUSH_MODELS[0], PUSH_QUOTAS[0], PUSH_ROWS[0]),
+        (PUSH_MODELS[1], PUSH_QUOTAS[1], PUSH_ROWS[1]),
+        (PUSH_MODELS[1], PUSH_QUOTAS[1], PUSH_ROWS[2]),
+    ]
+    .into_iter()
+    .filter_map(|(m, q, r)| {
+        let trimmed = GlanceUsage {
+            models: models.iter().take(m).cloned().collect(),
+            quotas: quotas.iter().take(q).cloned().collect(),
+            ..usage.clone()
+        };
+        let mut value = serde_json::to_value(trimmed).ok()?;
+        let object = value.as_object_mut()?;
+        object.insert("tasks".into(), rows.len().into());
+        object.insert("waiting".into(), waiting.into());
+        if r > 0 {
+            let named: Vec<_> =
+                rows.iter().take(r).map(|row| serde_json::json!([row.kind.to_string(), row.id, u8::from(row.waiting)])).collect();
+            object.insert("rows".into(), named.into());
+        }
+        serde_json::to_string(&value).ok()
+    })
+    .collect()
 }
 
 /// Strictly project a peer's optional summary. A bad extension can never prevent ordinary mirror use.
@@ -629,12 +654,22 @@ mod tests {
             ],
             week_cost_usd: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 36.0],
         };
-        let encodings = push_encodings(usage.clone(), 3, 1);
-        assert_eq!(encodings.len(), 2);
+        let row = |kind, n: u32, waiting| WidgetRow { kind, id: format!("6e08c782-9a5e-4eef-82de-{n:012}"), waiting };
+        let mut rows = vec![row('l', 0, true), row('b', 1, false)];
+        rows.extend((2..10).map(|n| row('s', n, false)));
+        let encodings = push_encodings(usage.clone(), &rows);
+        assert_eq!(encodings.len(), 3);
         let full: serde_json::Value = serde_json::from_str(&encodings[0]).unwrap();
         let small: serde_json::Value = serde_json::from_str(&encodings[1]).unwrap();
-        assert!(encodings[1].len() < encodings[0].len() && encodings[0].len() < 1_400, "{}", encodings[0].len());
-        assert_eq!((full["tasks"].as_u64(), full["waiting"].as_u64()), (Some(3), Some(1)));
+        let sizes: Vec<_> = encodings.iter().map(String::len).collect();
+        assert!(sizes[2] < sizes[1] && sizes[1] < 1_000 && sizes[1] < sizes[0] && sizes[0] < 1_700, "{sizes:?}");
+        assert_eq!((full["tasks"].as_u64(), full["waiting"].as_u64()), (Some(10), Some(1)));
+        // MC-567: the tasks by kind and id, eight, five or none; the counts are always whole.
+        assert_eq!(full["rows"][0], serde_json::json!(["l", "6e08c782-9a5e-4eef-82de-000000000000", 1]));
+        assert_eq!(full["rows"][1], serde_json::json!(["b", "6e08c782-9a5e-4eef-82de-000000000001", 0]));
+        assert_eq!((full["rows"].as_array().unwrap().len(), small["rows"].as_array().unwrap().len()), (8, 5));
+        let bare: serde_json::Value = serde_json::from_str(&encodings[2]).unwrap();
+        assert_eq!((bare.get("rows"), bare["tasks"].as_u64()), (None, Some(10)));
         // The costliest models, and the limits the phone keeps: the fullest 5h one, then another provider's.
         let names: Vec<_> = full["models"].as_array().unwrap().iter().map(|m| m["model"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, ["gpt-6.8", "gpt-6.7", "gpt-6.6", "gpt-6.5", "gpt-6.4", "gpt-6.3"]);
@@ -644,12 +679,17 @@ mod tests {
         assert_eq!(limits, [("codex", "5h"), ("gemini", "5h")]);
         // The rest is the glance itself, which the phone and the pet already accept.
         let mut glance = full.clone();
-        glance.as_object_mut().unwrap().retain(|key, _| key != "tasks" && key != "waiting");
+        glance.as_object_mut().unwrap().retain(|key, _| key != "tasks" && key != "waiting" && key != "rows");
         assert!(peer(glance, now.timestamp_millis()).is_some());
         // Limits the user does not share never ride along.
         let private = GlanceUsage { quota_state: "private".into(), quotas: vec![], ..usage };
-        let value: serde_json::Value = serde_json::from_str(&push_encodings(private, 0, 0)[0]).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&push_encodings(private, &[])[0]).unwrap();
         assert_eq!((value["quotaState"].as_str(), value["quotas"].as_array().map(Vec::len)), (Some("private"), Some(0)));
+    }
+
+    fn counts(ids: &HashSet<&str>, panes: &[CountedPane], bots: &[CountedBot], loops: &[CountedLoop]) -> (u32, u32) {
+        let rows = widget_rows(ids, panes, bots, loops);
+        (rows.len() as u32, rows.iter().filter(|r| r.waiting).count() as u32)
     }
 
     #[derive(Deserialize)]
@@ -694,8 +734,7 @@ mod tests {
             let ids: HashSet<&str> = case.workspaces.iter().copied().collect();
             // The phone drops every loop while the switch is off, as the host sends none.
             let loops: &[CountedLoop] = if case.loops.enabled { &case.loops.loops } else { &[] };
-            let counts = widget_counts(&ids, &case.sessions, &case.bots, loops);
-            assert_eq!(counts, (case.expect.tasks, case.expect.waiting), "{}", case.name);
+            assert_eq!(counts(&ids, &case.sessions, &case.bots, loops), (case.expect.tasks, case.expect.waiting), "{}", case.name);
         }
     }
 
@@ -715,17 +754,20 @@ mod tests {
         let looping = |id, pane_id, state| CountedLoop { id, pane_id, workspace_id: "team", state, completed_at: None };
         let panes = [pane("p", "running", 0)];
         // A pane, its bot and its loop: one task, waiting as the paused loop does.
-        assert_eq!(widget_counts(&ids, &panes, &[bot("p", "working")], &[looping("l", "p", "paused")]), (1, 1));
-        assert_eq!(widget_counts(&ids, &panes, &[bot("p", "working")], &[]), (1, 0));
+        assert_eq!(counts(&ids, &panes, &[bot("p", "working")], &[looping("l", "p", "paused")]), (1, 1));
+        assert_eq!(counts(&ids, &panes, &[bot("p", "working")], &[]), (1, 0));
         // The pane's waiting request makes its bot and its running loop wait too.
         let asking = [pane("p", "running", 1)];
-        assert_eq!(widget_counts(&ids, &asking, &[bot("p", "working")], &[looping("l", "p", "running")]), (1, 1));
+        assert_eq!(counts(&ids, &asking, &[bot("p", "working")], &[looping("l", "p", "running")]), (1, 1));
         // A loop with no pane is a row of its own; two such loops are two.
-        assert_eq!(widget_counts(&ids, &[], &[], &[looping("a", "", "running"), looping("b", "", "paused")]), (2, 1));
+        assert_eq!(counts(&ids, &[], &[], &[looping("a", "", "running"), looping("b", "", "paused")]), (2, 1));
+        // MC-567: each row names what it counts as, by that thing's own id, the waiting ones first.
+        let named: Vec<_> = widget_rows(&ids, &[pane("a", "running", 0), pane("p", "running", 0)], &[], &[looping("l", "p", "paused")]);
+        assert_eq!(named.iter().map(|r| (r.kind, r.id.as_str(), r.waiting)).collect::<Vec<_>>(), [('l', "l", true), ('s', "a", false)]);
         // A sleeping or idle bot whose pane is quiet is no task; another workspace's bot neither.
         let quiet = [pane("p", "idle", 0)];
         let elsewhere = CountedBot { id: "q", workspace_id: Some("other"), state: "needsYou" };
-        assert_eq!(widget_counts(&ids, &quiet, &[bot("p", "asleep"), elsewhere], &[]), (0, 0));
+        assert_eq!(counts(&ids, &quiet, &[bot("p", "asleep"), elsewhere], &[]), (0, 0));
     }
 
     // The states the push compares are the words `GET /m1/loops` sends.

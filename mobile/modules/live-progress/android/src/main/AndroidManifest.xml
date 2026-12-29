@@ -31,5 +31,11 @@
         <service
             android:name="dev.mightycode.liveprogress.HomeWidgetRefreshService"
             android:exported="false" />
+
+        <!-- MC-567: the home widget's own refresh now and then. Only the system's job scheduler binds it. -->
+        <service
+            android:name="dev.mightycode.liveprogress.HomeWidgetRefreshJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

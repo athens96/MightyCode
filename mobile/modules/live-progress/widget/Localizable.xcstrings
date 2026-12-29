@@ -181,6 +181,15 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "↻ 轻点查看最新任务" } }
       }
     },
+    "glance.unlisted" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Tasks running: %@ · Tap to view" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "作業%@件が進行中 · タップして表示" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "작업 %@개 진행 중 · 눌러서 보기" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%@ 项任务进行中 · 轻点查看" } }
+      }
+    },
     "glance.unavailable" : {
       "extractionState" : "manual",
       "localizations" : {

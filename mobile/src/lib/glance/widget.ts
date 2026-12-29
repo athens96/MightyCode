@@ -77,7 +77,7 @@ export function widgetShouldWrite(
  * workspace's name) moves to the line under it with the computer. Both only after opting in, each through `label()`;
  * a filtered or missing "what" leaves the name as the title, as before.
  */
-function widgetTask(salt: string, task: GlanceSummary['tasks'][number], showNames: boolean): WidgetSnapshot['tasks'][number] {
+export function widgetTask(salt: string, task: GlanceSummary['tasks'][number], showNames: boolean): WidgetSnapshot['tasks'][number] {
   const name = showNames && task.widgetTitle !== task.id ? label(task.widgetTitle) : null;
   const host = showNames && task.hostName !== task.hostId ? label(task.hostName) : null;
   const doing = showNames && task.doing !== task.id ? label(task.doing) : null;

@@ -10,7 +10,7 @@ import {
 } from '@/lib/glance/push-widget';
 import { hostTasks, summarize } from '@/lib/glance/model';
 import { refreshWidget, type RefreshDeps } from '@/lib/glance/refresh';
-import type { WidgetSnapshot } from '@/lib/glance/widget';
+import { widgetSnapshot, type WidgetSnapshot } from '@/lib/glance/widget';
 import { parseAnyPushMessage } from '@/lib/push/message';
 import { host, now, pane, paired, salt, state, usage } from './glance-fixtures';
 
@@ -35,6 +35,9 @@ const priced = () => ({
   ],
   weekCostUsd: [1, 2, 3, 4, 5, 6, 4.5],
 });
+
+/** No names: what the widget shows until the user opts in. */
+const hidden = { salt, showNames: false };
 
 const pushed = (fields: Record<string, unknown> = {}) => ({ ...priced(), tasks: 3, waiting: 1, ...fields });
 
@@ -83,15 +86,15 @@ describe('MC-433: the widget follows pushes with the app closed', () => {
     const written: WidgetSnapshot[] = [];
     const write = async (snapshot: WidgetSnapshot) => { written.push(snapshot); };
     const hosts = [paired('one'), paired('two')];
-    await followPushWidget(hosts, 'one', pushed(), now, false, readings, write);
+    await followPushWidget(hosts, 'one', pushed(), now, false, hidden, readings, write);
     expect(written).toHaveLength(0);
     expect(Object.keys(await readings.load(['one', 'two'], now))).toEqual(['one']);
-    await followPushWidget(hosts, 'two', pushed({ tasks: 0, waiting: 0 }), now, true, readings, write);
+    await followPushWidget(hosts, 'two', pushed({ tasks: 0, waiting: 0 }), now, true, hidden, readings, write);
     expect(written).toHaveLength(1);
     expect(written[0]).toMatchObject({ connected: 2, active: 3, needsAttention: 1, cost: 9 });
     // An unknown computer or a malformed summary changes nothing.
-    await followPushWidget(hosts, 'gone', pushed(), now, true, readings, write);
-    await followPushWidget(hosts, 'one', { tasks: 1 }, now, true, readings, write);
+    await followPushWidget(hosts, 'gone', pushed(), now, true, hidden, readings, write);
+    await followPushWidget(hosts, 'one', { tasks: 1 }, now, true, hidden, readings, write);
     expect(written).toHaveLength(1);
     await readings.forget('one');
     expect(Object.keys(await readings.load(['one', 'two'], now))).toEqual(['two']);
@@ -120,8 +123,8 @@ describe('pushes after a refresh, and out of order (0.8.7 review)', () => {
     const written: WidgetSnapshot[] = [];
     const write = async (snapshot: WidgetSnapshot) => { written.push(snapshot); };
     const hosts = [paired('one')];
-    await followPushWidget(hosts, 'one', pushed({ measuredAt: now, tasks: 0, waiting: 0 }), now, true, readings, write);
-    await followPushWidget(hosts, 'one', pushed({ measuredAt: now - 120_000, tasks: 1, waiting: 0 }), now + 1_000, true, readings, write);
+    await followPushWidget(hosts, 'one', pushed({ measuredAt: now, tasks: 0, waiting: 0 }), now, true, hidden, readings, write);
+    await followPushWidget(hosts, 'one', pushed({ measuredAt: now - 120_000, tasks: 1, waiting: 0 }), now + 1_000, true, hidden, readings, write);
     expect(written[written.length - 1]!.active).toBe(0);
     expect((await readings.load(['one'], now + 1_000)).one!.tasks).toBe(0);
   });
@@ -146,7 +149,7 @@ describe('pushes after a refresh, and out of order (0.8.7 review)', () => {
     expect(refreshed.tasks.length).toBeGreaterThan(0);
     const counts = { tasks: refreshed.active, waiting: refreshed.needsAttention };
     await followPushWidget(hosts, 'one', pushed({ ...counts, tasks: counts.tasks / 2, waiting: Math.floor(counts.waiting / 2) }),
-      now + 5_000, true, readings, async (s) => { written.push(s); });
+      now + 5_000, true, hidden, readings, async (s) => { written.push(s); });
     const after = written[1]!;
     expect(after.connected).toBe(refreshed.connected);
     expect(after.cost).toBe(refreshed.cost);
@@ -165,7 +168,7 @@ describe('MC-487: a push counts tasks and waits as the open app does', () => {
     loops: unknown;
     expect: { tasks: number; waiting: number };
   }
-  // The computer's `glance::widget_counts` test reads the same cases (native/tauri/src-tauri/src/glance.rs).
+  // The computer's `glance::widget_rows` test reads the same cases (native/tauri/src-tauri/src/glance.rs).
   const { cases } = JSON.parse(readFileSync(
     resolve(__dirname, '../../../native/contracts/fixtures/widget-counts-v1.json'), 'utf8')) as { cases: CountCase[] };
 
@@ -185,5 +188,90 @@ describe('MC-487: a push counts tasks and waits as the open app does', () => {
     expect({ tasks: tasks.length, waiting: tasks.filter((t) => t.waiting).length }).toEqual(c.expect);
     // What the open app keeps as this computer's reading for the widget.
     expect(appReadings(summarize([counted], now))[base.id]).toMatchObject(c.expect);
+  });
+});
+
+describe('MC-567: a push keeps the task list with the app closed', () => {
+  const named = { salt, showNames: true };
+  const rows = [['s', 'pane-approval', 1], ['s', 'pane-app', 0], ['b', 'pane-new', 0]];
+  async function follow(store: ReturnType<typeof memory>, fields: Record<string, unknown>, at: number, names = named, ids = ['one']) {
+    const written: WidgetSnapshot[] = [];
+    await followPushWidget(ids.map((id) => paired(id)), 'one', pushed({ measuredAt: at, ...fields }), at, true, names,
+      createWidgetReadings(store), async (s) => { written.push(s); });
+    return written[0]!;
+  }
+  const open = async (store: ReturnType<typeof memory>, names = named) => {
+    const summary = summarize([{ ...host('one'), usage: priced() }], now);
+    await readingSaver(createWidgetReadings(store))(appReadings(summary, names));
+    return widgetSnapshot(summary, salt, names.showNames, now)!;
+  };
+
+  it('lists the tasks a push names, with the links the open app would write', async () => {
+    const store = memory();
+    const snapshot = await follow(store, { rows }, now, hidden);
+    expect(snapshot).toMatchObject({ active: 3, needsAttention: 1 });
+    const app = widgetSnapshot(summarize([host('one')], now), salt, false, now)!;
+    expect(snapshot.tasks.map((t) => [t.kind, t.waiting, t.title, t.host])).toEqual(
+      [['session', true, null, null], ['session', false, null, null], ['bot', false, null, null]]);
+    expect(app.tasks.map((t) => t.key)).toEqual(expect.arrayContaining(snapshot.tasks.slice(0, 2).map((t) => t.key)));
+  });
+
+  it('takes the names from what the phone read, and only while names are shown', async () => {
+    const store = memory();
+    const app = await open(store);
+    const snapshot = await follow(store, { rows }, now + 1_000);
+    const before = new Map(app.tasks.map((t) => [t.key, t]));
+    expect(snapshot.tasks[0]).toEqual(before.get(snapshot.tasks[0]!.key));
+    expect(snapshot.tasks[0]!.title).toBe('Tests');
+    // A task started since is there without a name.
+    expect(snapshot.tasks[2]).toMatchObject({ kind: 'bot', title: null, host: 'Studio' });
+    const off = await follow(store, { rows }, now + 2_000, hidden);
+    expect(off.tasks.every((t) => t.title === null && t.host === null)).toBe(true);
+    // Forgotten, not only hidden: the names are not kept once a push found them switched off.
+    expect((await createWidgetReadings(store).load(['one'], now)).one!.rows!.every((t) => t.title === null)).toBe(true);
+  });
+
+  it('keeps the rows on the widget in their order, a waiting one first', async () => {
+    const store = memory();
+    const first = await follow(store, { waiting: 0, rows: [['s', 'a', 0], ['s', 'b', 0], ['s', 'c', 0]] }, now);
+    const second = await follow(store, { rows: [['s', 'c', 1], ['s', 'd', 0], ['s', 'b', 0]] }, now + 1_000);
+    expect(second.tasks.slice(0, 2).map((t) => t.key)).toEqual([first.tasks[2]!.key, first.tasks[1]!.key]);
+  });
+
+  it('keeps the last rows for a push that names none, only while its counts match and they are fresh', async () => {
+    const store = memory();
+    const app = await open(store);
+    expect((await follow(store, {}, now + 60_000)).tasks).toEqual(app.tasks);
+    // Each push moves the reading on, not the rows' own age.
+    expect((await follow(store, {}, now + 14 * 60_000)).tasks).toEqual(app.tasks);
+    expect((await follow(store, {}, now + 16 * 60_000)).tasks).toEqual([]);
+    await open(store);
+    expect((await follow(store, { tasks: 2 }, now + 60_000)).tasks).toEqual([]);
+  });
+
+  it('ignores malformed rows and rows that contradict the counts, and still reads the counts', () => {
+    for (const bad of [
+      'x', [['x', 'a', 0]], [['s', '', 0]], [['s', 'a', 2]], [['s', 'a']], [['constructor', 'a', 0]], ['s'],
+      [['s', 'a', 1], ['s', 'b', 1]], [...rows, ['s', 'more', 0]],
+    ]) {
+      const parsed = parsePushWidget(pushed({ rows: bad }), now)!;
+      expect(parsed).toMatchObject({ tasks: 3, waiting: 1 });
+      expect(parsed.rows).toBeUndefined();
+    }
+  });
+
+  it('draws at most five rows of all computers, and drops the old list of names', async () => {
+    const store = memory();
+    await store.setItemAsync('mightycode.widget.rows.v1', 'names');
+    const many = (prefix: string, waits: number) => Array.from({ length: 4 }, (_, i) => ['s', prefix + i, i < waits ? 1 : 0]);
+    const readings = createWidgetReadings(store);
+    let last: WidgetSnapshot | undefined;
+    for (const [id, waits] of [['one', 0], ['two', 2]] as const) {
+      await followPushWidget([paired('one'), paired('two')], id, pushed({ tasks: 4, waiting: waits, rows: many(id, waits) }), now, true,
+        hidden, readings, async (s) => { last = s; });
+    }
+    expect(last).toMatchObject({ active: 8, needsAttention: 2 });
+    expect(last!.tasks.map((t) => t.waiting)).toEqual([true, true, false, false, false]);
+    expect(store.items.has('mightycode.widget.rows.v1')).toBe(false);
   });
 });

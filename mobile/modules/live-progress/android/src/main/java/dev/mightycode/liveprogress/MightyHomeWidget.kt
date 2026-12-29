@@ -17,7 +17,8 @@ import java.io.File
 
 /**
  * The home-screen surface for an already authorized summary. It never contacts a host or answers a request itself; its
- * refresh button (MC-475) starts the app's headless task, which writes a new snapshot through [setSnapshot].
+ * refresh button (MC-475) starts the app's headless task, which writes a new snapshot through [setSnapshot], and
+ * so does [HomeWidgetRefreshJob] now and then (MC-567).
  */
 class MightyHomeWidget : AppWidgetProvider() {
   override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -30,6 +31,7 @@ class MightyHomeWidget : AppWidgetProvider() {
 
   override fun onDisabled(context: Context) {
     schedule(context, null)
+    HomeWidgetRefreshJob.cancel(context)
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -47,6 +49,8 @@ class MightyHomeWidget : AppWidgetProvider() {
     const val REFRESH_REQUEST = 1
     /** How long the pill says "Updating…" at most; the task itself stops after [HomeWidgetRefreshService]'s 40 s. */
     const val REFRESH_MS = 45_000L
+    /** A widget drawn this recently needs no refresh of its own (MC-567). */
+    private const val REFRESH_AFTER_MS = 10 * 60_000L
     private const val PREFS = "mighty-glance"
     private const val LAYOUT = "layout"
     private const val REFRESHING = "refreshingUntil"
@@ -129,21 +133,36 @@ class MightyHomeWidget : AppWidgetProvider() {
     }
 
     @Synchronized
-    private fun redraw(context: Context, manager: AppWidgetManager) {
+    private fun load(context: Context): HomeSnapshot? {
       val file = cache(context)
-      val snapshot = try {
+      return try {
         if (file.baseFile.length() in 1..HomeSnapshot.MAX_BYTES.toLong()) {
           HomeSnapshot.decode(String(file.readFully(), Charsets.UTF_8))
         } else null
       } catch (_: Exception) {
         null
       }
-      update(context, manager, snapshot)
+    }
+
+    @Synchronized
+    private fun redraw(context: Context, manager: AppWidgetManager) {
+      update(context, manager, load(context))
+    }
+
+    private fun widgets(context: Context, manager: AppWidgetManager) =
+      manager.getAppWidgetIds(ComponentName(context, MightyHomeWidget::class.java))
+
+    /** MC-567: whether a refresh nobody asked for is worth it: a widget is placed, and no push or open app drew it lately. */
+    fun wantsRefresh(context: Context, now: Long): Boolean {
+      if (widgets(context, AppWidgetManager.getInstance(context)).isEmpty()) return false
+      val age = now - (load(context)?.updatedAt ?: 0L)
+      return age !in -60_000L until REFRESH_AFTER_MS
     }
 
     private fun update(context: Context, manager: AppWidgetManager, snapshot: HomeSnapshot?): Boolean {
-      val ids = manager.getAppWidgetIds(ComponentName(context, MightyHomeWidget::class.java))
+      val ids = widgets(context, manager)
       if (ids.isEmpty()) return true
+      HomeWidgetRefreshJob.ensure(context)
       val now = System.currentTimeMillis()
       val until = refreshingUntil(context).takeIf { it > now }
       val widget = HomeWidgetViews(context, snapshot, now, layout(context), until != null)

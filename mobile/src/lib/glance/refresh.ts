@@ -12,7 +12,8 @@ import { updateWidget, widgetSnapshot, type WidgetSnapshot } from './widget';
 /**
  * MC-475: the widget's ↻ button. The native provider starts this headless task (registered in index.js), even with the app
  * closed. It asks every paired computer once over the same leases a notification button uses, rebuilds the snapshot the app
- * would write and hands it to the widget. Like the app (MC-432), it keeps the last snapshot when no computer answers.
+ * would write and hands it to the widget. On Android the system also runs it about every half hour while a widget is placed
+ * (MC-567, HomeWidgetRefreshJob). Like the app (MC-432), it keeps the last snapshot when no computer answers.
  */
 export const WIDGET_REFRESH_TASK = 'MightyHomeWidgetRefresh';
 
@@ -71,15 +72,10 @@ export async function refreshWidget(deps: RefreshDeps): Promise<boolean> {
     const hosts = await Promise.all(paired.hosts.map((host) => readHost(host, paired, deps)));
     const summary = summarize(hosts, deps.now());
     if (!summary.connected) return false;
-    const snapshot = widgetSnapshot(summary, paired.clientId ?? '', await deps.showNames(), deps.now());
-    await deps.write(snapshot);
+    const names = { salt: paired.clientId ?? '', showNames: await deps.showNames() };
+    await deps.write(widgetSnapshot(summary, names.salt, names.showNames, deps.now()));
     // Kept as the open app keeps its own: a push right after redraws from these, not from older readings.
-    const readings = deps.readings ?? widgetReadings;
-    await readingSaver(readings)(appReadings(summary)).catch(() => undefined);
-    if (snapshot) {
-      await readings.saveRows({ at: deps.now(), active: snapshot.active, waiting: snapshot.needsAttention, tasks: snapshot.tasks })
-        .catch(() => undefined);
-    }
+    await readingSaver(deps.readings ?? widgetReadings)(appReadings(summary, names)).catch(() => undefined);
     return true;
   } catch {
     return false;

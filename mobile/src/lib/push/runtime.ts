@@ -456,9 +456,12 @@ export async function showPush(
     // Loaded only for a push that carries one: the widget's bridge pulls in Expo's native modules.
     if (message.widget) {
       const widget = message.widget;
-      await import('@/lib/glance/push-widget')
-        .then(({ followPushWidget }) =>
-          followPushWidget(state.hosts, storageId, widget, Date.now(), AppState.currentState !== 'active'))
+      await Promise.all([import('@/lib/glance/push-widget'), import('@/lib/glance/settings')])
+        .then(async ([{ followPushWidget }, { glanceSettings }]) => {
+          await glanceSettings.ready;
+          await followPushWidget(state.hosts, storageId, widget, Date.now(), AppState.currentState !== 'active',
+            { salt: state.clientId ?? '', showNames: glanceSettings.get() });
+        })
         .catch(() => undefined);
     }
     // Live updates are ordered by `seq` instead of the replay cache, so their stream never pushes alert ids out of it.

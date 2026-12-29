@@ -26,9 +26,10 @@ export function GlanceRoot() {
     if (!write) return;
     void updateWidget(widgetSnapshot(summary, salt ?? '', showNames, Date.now()));
   }, [loaded, salt, showNames, summary, hosts, status]);
-  // MC-433: what the open app reads is kept per computer, so a push from one computer later combines with the others.
+  // MC-433: what the open app reads is kept per computer, so a push from one computer later combines with the others. MC-567:
+  // its task rows too, for the names a push never carries.
   useEffect(() => {
-    if (loaded) void saveAppReadings(appReadings(summary));
-  }, [loaded, summary]);
+    if (loaded) void saveAppReadings(appReadings(summary, { salt: salt ?? '', showNames }));
+  }, [loaded, summary, salt, showNames]);
   return null;
 }

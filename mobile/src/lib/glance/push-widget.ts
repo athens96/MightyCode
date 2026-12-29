@@ -1,8 +1,8 @@
 import * as SecureStore from 'expo-secure-store';
 import type { GlanceUsage } from '@/api/types';
 import { setSecretItem, type SecretStore } from '@/lib/host-secrets';
-import { combinedTokens, hostQuotas, hostTasks, parseGlanceUsage, type GlanceHost, type GlanceSummary } from './model';
-import { updateWidget, WIDGET_TASKS, widgetSnapshot, type WidgetSnapshot } from './widget';
+import { combinedTokens, hostQuotas, parseGlanceUsage, type GlanceHost, type GlanceSummary } from './model';
+import { updateWidget, WIDGET_TASKS, widgetSnapshot, widgetTask, type WidgetSnapshot } from './widget';
 
 /**
  * MC-433: the phone's widget follows the computers with the app closed. Each sealed alert or live update carries the
@@ -19,53 +19,73 @@ export interface WidgetReading {
   usage: GlanceUsage;
   tasks: number;
   waiting: number;
+  /** MC-567: the widget rows of those tasks, waiting ones first; undefined when only the counts are known. */
+  rows?: WidgetRow[];
+  /** Phone time the rows were read. A push without rows keeps them only while they are fresh and the counts still match. */
+  rowsAt?: number;
+}
+
+/** What draws a computer's rows: this install's id for their links, and whether names may be shown. */
+export interface RowNames {
+  salt: string;
+  showNames: boolean;
 }
 
 /** A reading counts as the computer being connected this long, as the app's glance does. */
 export const READING_FRESH_MS = 15 * 60_000;
 const PREFIX = 'mightycode.widget.reading.v1.';
-/** The task rows the refresh button last drew, with the counts they belong to (0.8.7 review). */
-const ROWS_KEY = 'mightycode.widget.rows.v1';
+/** Until 0.8.14: one list of the refresh button's rows. The rows live in each computer's reading now (MC-567). */
+const OLD_ROWS_KEY = 'mightycode.widget.rows.v1';
+/** The most rows a push names and a reading keeps; the widget draws the first {@link WIDGET_TASKS} of all computers. */
+export const READING_ROWS = 8;
 
-/** The widget's last task rows from a refresh; a push keeps them while its counts still match. */
-export interface WidgetRows {
-  at: number;
-  active: number;
-  waiting: number;
-  tasks: WidgetSnapshot['tasks'];
+type WidgetRow = WidgetSnapshot['tasks'][number];
+
+/** A task as a push names it: what it is, its id and whether it waits. Never its title (MC-567). */
+export interface PushRow {
+  kind: WidgetRow['kind'];
+  id: string;
+  waiting: boolean;
 }
 
-function parseRows(text: string | null): WidgetRows | undefined {
-  if (!text) return;
-  try {
-    const value = JSON.parse(text) as Partial<WidgetRows> | null;
-    if (!value || typeof value.at !== 'number' || !Number.isFinite(value.at) || !Array.isArray(value.tasks)) return;
-    const active = count(value.active, 1_000_000);
-    const waiting = count(value.waiting, 1_000_000);
-    if (active === undefined || waiting === undefined) return;
-    const tasks = value.tasks.filter((task): task is WidgetSnapshot['tasks'][number] =>
-      !!task && typeof task === 'object' && typeof task.key === 'string' &&
-      (task.kind === 'session' || task.kind === 'bot' || task.kind === 'loop') &&
-      (task.title === null || typeof task.title === 'string') && (task.host === null || typeof task.host === 'string') &&
-      typeof task.waiting === 'boolean');
-    return { at: value.at, active, waiting, tasks: tasks.slice(0, WIDGET_TASKS) };
-  } catch {
-    return;
+const KINDS: Record<string, PushRow['kind']> = { s: 'session', b: 'bot', l: 'loop' };
+
+/** A push's `rows`, or undefined when it has none, one is malformed, or they contradict its counts. */
+function parsePushRows(raw: unknown, tasks: number, waiting: number): PushRow[] | undefined {
+  if (!Array.isArray(raw) || raw.length > READING_ROWS || raw.length > tasks) return;
+  const rows: PushRow[] = [];
+  for (const entry of raw) {
+    if (!Array.isArray(entry)) return;
+    const [kind, id, waits] = entry as unknown[];
+    if (typeof kind !== 'string' || !Object.hasOwn(KINDS, kind) || typeof id !== 'string' || !id || id.length > 128 ||
+      (waits !== 0 && waits !== 1)) return;
+    rows.push({ kind: KINDS[kind]!, id, waiting: waits === 1 });
   }
+  return rows.filter((row) => row.waiting).length <= waiting ? rows : undefined;
+}
+
+function isRow(row: unknown): row is WidgetRow {
+  if (!row || typeof row !== 'object') return false;
+  const { key, kind, title, host, waiting } = row as Partial<WidgetRow>;
+  return typeof key === 'string' && (kind === 'session' || kind === 'bot' || kind === 'loop') &&
+    (title === null || typeof title === 'string') && (host === null || typeof host === 'string') && typeof waiting === 'boolean';
 }
 
 function count(value: unknown, max: number): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max ? value : undefined;
 }
 
-/** A push's `widget`, validated as the glance it is plus its two counts; undefined for anything else. */
-export function parsePushWidget(raw: unknown, now: number): Pick<WidgetReading, 'usage' | 'tasks' | 'waiting'> | undefined {
+/** A push's `widget`, validated as the glance it is plus its two counts and the tasks it names; undefined for anything else. */
+export function parsePushWidget(
+  raw: unknown, now: number,
+): (Pick<WidgetReading, 'usage' | 'tasks' | 'waiting'> & { rows?: PushRow[] }) | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
   const usage = parseGlanceUsage(raw, now);
   const tasks = count((raw as Record<string, unknown>)['tasks'], 1_000_000);
   const waiting = count((raw as Record<string, unknown>)['waiting'], tasks ?? 0);
   if (!usage || tasks === undefined || waiting === undefined) return;
-  return { usage, tasks, waiting };
+  const rows = parsePushRows((raw as Record<string, unknown>)['rows'], tasks, waiting);
+  return { usage, tasks, waiting, ...(rows && { rows }) };
 }
 
 function parseReading(text: string | null, now: number): WidgetReading | undefined {
@@ -74,14 +94,19 @@ function parseReading(text: string | null, now: number): WidgetReading | undefin
     const value = JSON.parse(text) as Partial<WidgetReading> | null;
     if (!value || typeof value.pairedAt !== 'string' || typeof value.at !== 'number' || !Number.isFinite(value.at)) return;
     const parsed = parsePushWidget({ ...value.usage, tasks: value.tasks, waiting: value.waiting }, now);
-    return parsed && { pairedAt: value.pairedAt, at: value.at, ...parsed };
+    if (!parsed) return;
+    const rows = Array.isArray(value.rows) && typeof value.rowsAt === 'number' && value.rows.every(isRow)
+      ? { rows: value.rows.slice(0, Math.min(READING_ROWS, parsed.tasks)), rowsAt: value.rowsAt } : {};
+    const { usage, tasks, waiting } = parsed;
+    return { pairedAt: value.pairedAt, at: value.at, usage, tasks, waiting, ...rows };
   } catch {
     return;
   }
 }
 
-/** The readings in the phone's keychain, one per computer (each a few hundred bytes). */
+/** The readings in the phone's keychain, one per computer (a few hundred bytes, and its task rows). */
 export function createWidgetReadings(store: SecretStore) {
+  let swept = false;
   return {
     async load(ids: string[], now: number): Promise<Record<string, WidgetReading>> {
       const found: Record<string, WidgetReading> = {};
@@ -92,16 +117,14 @@ export function createWidgetReadings(store: SecretStore) {
       return found;
     },
     save(id: string, reading: WidgetReading): Promise<void> {
+      if (!swept) {
+        swept = true;
+        void store.deleteItemAsync(OLD_ROWS_KEY).catch(() => undefined);
+      }
       return setSecretItem(store, PREFIX + id, JSON.stringify(reading));
     },
     forget(id: string): Promise<void> {
       return store.deleteItemAsync(PREFIX + id);
-    },
-    async loadRows(): Promise<WidgetRows | undefined> {
-      return parseRows(await store.getItemAsync(ROWS_KEY).catch(() => null));
-    },
-    saveRows(rows: WidgetRows): Promise<void> {
-      return setSecretItem(store, ROWS_KEY, JSON.stringify(rows));
     },
   };
 }
@@ -111,13 +134,13 @@ export const widgetReadings = createWidgetReadings(SecureStore);
 
 /**
  * The widget from the readings alone: the computers with a fresh reading of their current day count as connected and add
- * their cost, limits and task counts; the task list itself (names) only comes from the open app, so the widget asks to
- * open it when tasks run. Null when no computer has a fresh reading (the kept widget then stays, MC-432).
+ * their cost, limits, task counts and task rows (MC-567). A computer whose rows are unknown adds only its counts. Null when no computer has a fresh reading (the kept widget then stays, MC-432).
  */
 export function widgetFromReadings(
   paired: { id: string; name: string; pairedAt: string }[],
   readings: Record<string, WidgetReading | undefined>,
   now: number,
+  showNames = false,
 ): WidgetSnapshot | null {
   const hosts: GlanceHost[] = paired.map(({ id, name, pairedAt }) => {
     const reading = readings[id];
@@ -141,18 +164,27 @@ export function widgetFromReadings(
   if (!snapshot) return null;
   snapshot.active = counted.reduce((sum, r) => sum + r.tasks, 0);
   snapshot.needsAttention = counted.reduce((sum, r) => sum + r.waiting, 0);
+  const rows = counted.flatMap((r) => r.rows ?? []);
+  snapshot.tasks = [...rows.filter((row) => row.waiting), ...rows.filter((row) => !row.waiting)]
+    .slice(0, WIDGET_TASKS)
+    // Names kept from before they were switched off are never drawn.
+    .map((row) => showNames ? row : { ...row, title: null, host: null });
   return snapshot;
 }
 
-/** The open app's readings, kept beside the pushed ones: each computer that answered with its usage, and its task counts. */
-export function appReadings(summary: GlanceSummary): Record<string, WidgetReading> {
+/** The open app's readings, kept beside the pushed ones: each computer that answered with its usage, its task counts and rows. */
+export function appReadings(summary: GlanceSummary, names?: RowNames): Record<string, WidgetReading> {
   const found: Record<string, WidgetReading> = {};
   for (const host of summary.hosts) {
     if (!host.state || !host.usage) continue;
-    const tasks = hostTasks(host);
+    // In the summary's order, which is the order the widget draws.
+    const tasks = summary.tasks.filter((task) => task.hostId === host.id);
     found[host.id] = {
       pairedAt: host.pairedAt, at: host.checkedAt, usage: host.usage,
       tasks: tasks.length, waiting: tasks.filter((task) => task.waiting).length,
+      ...(names?.salt && {
+        rows: tasks.slice(0, READING_ROWS).map((task) => widgetTask(names.salt, task, names.showNames)), rowsAt: host.checkedAt,
+      }),
     };
   }
   return found;
@@ -164,7 +196,7 @@ const RESAVE_MS = 5 * 60_000;
 export function readingSaver(readings: WidgetReadings) {
   const kept = new Map<string, { content: string; at: number }>();
   return (found: Record<string, WidgetReading>): Promise<void> => Promise.all(Object.entries(found).map(([id, reading]) => {
-    const content = JSON.stringify({ ...reading, at: 0, usage: { ...reading.usage, measuredAt: 0 } });
+    const content = JSON.stringify({ ...reading, at: 0, rowsAt: 0, usage: { ...reading.usage, measuredAt: 0 } });
     const last = kept.get(id);
     if (last && last.content === content && reading.at - last.at < RESAVE_MS) return Promise.resolve();
     kept.set(id, { content, at: reading.at });
@@ -173,6 +205,38 @@ export function readingSaver(readings: WidgetReadings) {
 }
 
 export const saveAppReadings = readingSaver(widgetReadings);
+
+/**
+ * MC-567: the rows a push's reading keeps. The push says which tasks run or wait; their names, when shown, come from the rows
+ * the phone read itself (the open app or a refresh). A push without rows (an older computer, or no room in the message) keeps
+ * the ones before it while they are fresh and its counts still match them.
+ */
+function pushedRows(
+  host: { id: string; name: string; pairedAt: string },
+  parsed: { tasks: number; waiting: number; rows?: PushRow[] },
+  kept: WidgetReading | undefined,
+  now: number,
+  { salt, showNames }: RowNames,
+): Pick<WidgetReading, 'rows' | 'rowsAt'> {
+  const known = kept?.rows ?? [];
+  if (!parsed.rows || !salt) {
+    const same = kept?.rows && kept.rowsAt !== undefined && kept.rowsAt <= now + 60_000 && now - kept.rowsAt < READING_FRESH_MS &&
+      kept.tasks === parsed.tasks && kept.waiting === parsed.waiting;
+    return same ? { rows: known, rowsAt: kept.rowsAt } : {};
+  }
+  const place = new Map(known.map((row, index) => [row.key, index]));
+  const rows = parsed.rows.map((task): WidgetRow => {
+    const row = widgetTask(salt, {
+      kind: task.kind, id: task.id, waiting: task.waiting, title: task.id, at: 0,
+      hostId: host.id, hostName: host.name, pairedAt: host.pairedAt,
+    }, showNames);
+    const before = showNames ? known[place.get(row.key) ?? -1] : undefined;
+    return before ? { ...row, title: before.title, host: before.host } : row;
+  });
+  // Rows already on the widget keep their order.
+  rows.sort((a, b) => Number(b.waiting) - Number(a.waiting) || (place.get(a.key) ?? READING_ROWS) - (place.get(b.key) ?? READING_ROWS));
+  return { rows, rowsAt: now };
+}
 
 /**
  * A push's summary from the computer paired as `storageId`: kept, and with the app in the background the widget rebuilt
@@ -184,6 +248,7 @@ export async function followPushWidget(
   raw: unknown,
   now: number,
   background: boolean,
+  names: RowNames,
   readings: WidgetReadings = widgetReadings,
   write: (snapshot: WidgetSnapshot) => Promise<void> = updateWidget,
 ): Promise<void> {
@@ -193,16 +258,13 @@ export async function followPushWidget(
   // Alerts and live updates leave the computer from separate tasks and may arrive out of order: a summary the computer
   // measured before the one already kept is stale and changes nothing.
   const kept = (await readings.load([storageId], now))[storageId];
-  if (kept && kept.pairedAt === host.pairedAt && parsed.usage.measuredAt < kept.usage.measuredAt) return;
-  await readings.save(storageId, { pairedAt: host.pairedAt, at: now, ...parsed });
+  const before = kept?.pairedAt === host.pairedAt ? kept : undefined;
+  if (before && parsed.usage.measuredAt < before.usage.measuredAt) return;
+  await readings.save(storageId, {
+    pairedAt: host.pairedAt, at: now, usage: parsed.usage, tasks: parsed.tasks, waiting: parsed.waiting,
+    ...pushedRows(host, parsed, before, now, names),
+  });
   if (!background) return;
-  const snapshot = widgetFromReadings(paired, await readings.load(paired.map((entry) => entry.id), now), now);
-  if (!snapshot) return;
-  // A push names no tasks. The rows the refresh button drew a moment ago stay while the counts still match them.
-  const rows = await readings.loadRows();
-  if (rows && now - rows.at < READING_FRESH_MS && rows.at <= now + 60_000 &&
-    rows.active === snapshot.active && rows.waiting === snapshot.needsAttention) {
-    snapshot.tasks = rows.tasks;
-  }
-  await write(snapshot);
+  const snapshot = widgetFromReadings(paired, await readings.load(paired.map((entry) => entry.id), now), now, names.showNames);
+  if (snapshot) await write(snapshot);
 }

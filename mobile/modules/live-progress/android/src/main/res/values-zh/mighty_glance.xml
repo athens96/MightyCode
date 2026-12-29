@@ -10,6 +10,7 @@
     <string name="mighty_glance_refresh_action">刷新</string>
     <string name="mighty_glance_refreshing">更新中…</string>
     <string name="mighty_glance_refresh">↻ 刷新以查看当前任务</string>
+    <string name="mighty_glance_unlisted">%1$s 项任务进行中 · 在应用中查看</string>
     <string name="mighty_glance_limits">剩余限额</string>
     <string name="mighty_glance_left">%1$s 剩余</string>
     <string name="mighty_glance_hours">5 小时</string>

@@ -425,7 +425,8 @@ internal class HomeWidgetViews(
   }
 
   /**
-   * The list the task area shows: rows while they are recent, otherwise a line that refreshes the widget. Returns the rows
+   * The list the task area shows: rows while they are recent, otherwise a line that refreshes the widget. Tasks
+   * known only by their number (MC-567) say so and open the app, since the widget is up to date. Returns the rows
    * shown and, with [moreBelow], whether the "+N more" line under them has room.
    */
   private fun RemoteViews.taskList(data: HomeSnapshot, fit: Fit, budget: Budget, max: Int, moreBelow: Boolean): Pair<Int, Boolean> {
@@ -433,10 +434,10 @@ internal class HomeWidgetViews(
     show(R.id.glance_stale_line, false)
     if (!recent || data.tasks.isEmpty()) {
       // MC-432: an hour-old list could show finished work as running; the counts stay and this line asks for fresh ones.
-      val line = text(R.string.mighty_glance_refresh)
+      val line = if (recent) context.getString(R.string.mighty_glance_unlisted, data.active.toString()) else text(R.string.mighty_glance_refresh)
       if (budget.take(maxOf(24f, fit.line(12f)))) {
         setTextViewText(R.id.glance_stale_line, line)
-        refreshOn(R.id.glance_stale_line, line)
+        if (recent) link(R.id.glance_stale_line, GLANCE, line) else refreshOn(R.id.glance_stale_line, line)
         show(R.id.glance_stale_line, true)
       }
       return 0 to false
