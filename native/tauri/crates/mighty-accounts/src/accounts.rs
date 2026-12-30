@@ -677,7 +677,11 @@ impl CliAccountsCoordinator {
         env.insert("NO_COLOR".into(), "1".into());
         env.insert("CI".into(), "1".into());
         env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
-        let arguments: Vec<String> = argv[1..].iter().map(|a| a.to_string()).collect();
+        let mut arguments: Vec<String> = argv[1..].iter().map(|a| a.to_string()).collect();
+        let mut binary = binary;
+        if provider == "gemini" {
+            (binary, arguments) = mighty_run::antigravity::reading::alone(&binary, arguments);
+        }
         let home = PathBuf::from(&self.home);
         let Ok(result) = self.runner.run(&binary, &arguments, STATUS_TIMEOUT, &env, Some(&home)).await else {
             return CliAccountStatus { detail: copy::detail_run_failed(), ..status(provider) };

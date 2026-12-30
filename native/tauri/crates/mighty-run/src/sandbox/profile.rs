@@ -285,7 +285,7 @@ fn subpath(path: &Path) -> Result<String, ProfileError> {
     Ok(format!("(subpath {})", quoted(path)?))
 }
 
-fn literal(path: &Path) -> Result<String, ProfileError> {
+pub(crate) fn literal(path: &Path) -> Result<String, ProfileError> {
     Ok(format!("(literal {})", quoted(path)?))
 }
 

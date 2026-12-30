@@ -1267,7 +1267,11 @@ impl ProviderCatalog {
         let cwd = working_directory.map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let mut all = command.prefix.clone();
         all.extend(arguments);
-        let mut child = match self.start_cli(&command.binary, &all, &cwd, &self.quiet_environment()).await {
+        let mut binary = command.binary.clone();
+        if provider == "gemini" {
+            (binary, all) = crate::antigravity::reading::alone(&binary, all);
+        }
+        let mut child = match self.start_cli(&binary, &all, &cwd, &self.quiet_environment()).await {
             Ok(child) => child,
             Err(error) => return fallback(provider).with_failure(read_failure(provider, error.message(), "")),
         };

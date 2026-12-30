@@ -447,7 +447,8 @@ impl AntigravityAccountProbe {
         quiet.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
         let mut args = command.prefix.clone();
         args.extend(Self::ARGUMENTS.iter().map(|a| a.to_string()));
-        let request = processes.cli_request(Path::new(&command.binary), &args, &std::env::temp_dir(), &quiet).map_err(|_| network())?;
+        let (binary, args) = mighty_run::antigravity::reading::alone(&command.binary, args);
+        let request = processes.cli_request(Path::new(&binary), &args, &std::env::temp_dir(), &quiet).map_err(|_| network())?;
         let mut child = processes.spawn(request).await.map_err(|_| network())?;
         let control = child.control();
         drop(child.stdin.take());

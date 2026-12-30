@@ -10,6 +10,8 @@
 | Codex | `codex login status` + `~/.codex/auth.json`의 id 토큰 안 계정 정보(이메일, ChatGPT 플랜) | 이메일 · 플랜 · ChatGPT / API 키 |
 | Antigravity | 상태 명령이 없고 자격 증명이 키체인에 있어 `agy models`(모델 목록)를 실행한다. 성공하면 로그인됨, "authentication required"로 실패하면 로그아웃됨, 그 밖의 실패(네트워크·시간 초과)는 알 수 없음 | Google 계정 |
 
+`agy`는 켜질 때마다 사용자의 MCP 서버도 함께 켠다. 읽기만 하는 `agy models`와 `agy -p /usage`도 같고, 끄는 옵션·설정·환경 변수가 없다(1.6.6에서 확인). 로그인하지 않은 `npx mcp-remote` 서버가 있으면 브라우저 로그인 창이 뜨는데, `agy`가 몇 초 뒤 끝나면서 답을 받을 포트도 닫혀 그 창은 오류로 끝난다. 그래서 맥에서는 앱이 읽기만 하려고 켜는 `agy`를 `sandbox-exec`로 감싸 자기 자신과 `/usr/bin/security`(키체인) 말고는 다른 프로그램을 켜지 못하게 한다(`mighty-run`의 `antigravity::reading`, MC-575). 에이전트의 실제 요청은 감싸지 않는다. `agy`가 스크립트이거나 Windows이면 예전처럼 그대로 켠다.
+
 ## 로그아웃
 
 - Claude: `claude auth logout`, Codex: `codex logout`.
