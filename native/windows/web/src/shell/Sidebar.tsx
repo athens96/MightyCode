@@ -444,7 +444,7 @@ export interface SidebarExtras {
   tools?: ReactNode;
 }
 
-export const Sidebar = memo(function Sidebar({ selectedLoopId = null, entry, notes, tools }: { selectedLoopId?: string | null } & SidebarExtras) {
+export const Sidebar = memo(function Sidebar({ selectedLoopId = null, botBoard = false, entry, notes, tools }: { selectedLoopId?: string | null; botBoard?: boolean } & SidebarExtras) {
   const { t } = useServices();
   const { has } = useOffers();
   const {
@@ -538,6 +538,8 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, entry, not
   const groups = useMemo(() => sidebarGroups(workspaces, servers, search), [workspaces, servers, search]);
   if (!hasSnapshot || !hasShell || !entryCounts) return <nav className="sidebar" />;
   const listed = groups.local;
+  // MC-577: 작업 현황 or 봇 현황 has the centre: no pane or workspace is drawn as the shown one.
+  const covered = dashboard || botBoard;
   // MC-68: what the search finds in the tab not shown.
   const workspaceMatches = listed.length + groups.servers.reduce((n, g) => n + g.workspaces.length, 0);
   return (
@@ -548,8 +550,8 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, entry, not
         <input id={sidebarSearchId} type="search" placeholder={t('sidebar.searchPlaceholder')} aria-label={t('sidebar.searchPlaceholder')} title={has('sidebarTabKeys') ? t('tooltip.sidebar.search') : undefined} value={search}
           onChange={(event) => setSearch(event.target.value)} />
       </div>
-      {has('showDashboard') && <button type="button" className={'sidebar-entry work-entry' + (dashboard ? ' selected' : '')} title={t('dashboard.sidebarHelp')} data-testid="sidebar-dashboard"
-        onClick={() => { closeLoopDetail(); call(dashboard ? 'hideDashboard' : 'showDashboard'); }}>
+      {has('showDashboard') && <button type="button" className={'sidebar-entry work-entry' + (dashboard && !botBoard ? ' selected' : '')} title={t('dashboard.sidebarHelp')} data-testid="sidebar-dashboard"
+        onClick={() => { closeLoopDetail(); call(dashboard && !botBoard ? 'hideDashboard' : 'showDashboard'); }}>
         <span className="sidebar-entry-tile" aria-hidden="true"><Icon name="layout-grid" size={12} weight={2.6} fill /></span>
         <span className="sidebar-entry-title">{t('phone.dashboard.title')}</span>
         <StatusCounts counts={entryCounts} running={false} />
@@ -600,22 +602,22 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, entry, not
               <div className="sidebar-empty">{t(searching ? 'sidebar.noSearchResults' : has('workspaceCreate') ? 'dashboard.empty' : 'phone.workspaces.empty.title')}</div>
             )}
             {listed.map((workspace) => (
-              <WorkspaceGroup key={workspace.id} workspace={workspace} bots={bots} activeId={activeId} dashboard={dashboard}
-                selected={!dashboard && activeWorkspaceId === workspace.id} />
+              <WorkspaceGroup key={workspace.id} workspace={workspace} bots={bots} activeId={activeId} dashboard={covered}
+                selected={!covered && activeWorkspaceId === workspace.id} />
             ))}
             {/* Each connected computer's shared workspaces under its own header (the remote mirror). */}
             {groups.servers.map((group) => (
               <div key={group.server.id} className="sidebar-server-group" data-testid="sidebar-server-group">
                 <ServerHeader server={group.server} />
                 {group.workspaces.map((workspace) => (
-                  <WorkspaceGroup key={workspace.id} workspace={workspace} bots={bots} activeId={activeId} dashboard={dashboard}
-                    selected={!dashboard && activeWorkspaceId === workspace.id} />
+                  <WorkspaceGroup key={workspace.id} workspace={workspace} bots={bots} activeId={activeId} dashboard={covered}
+                    selected={!covered && activeWorkspaceId === workspace.id} />
                 ))}
               </div>
             ))}
           </div>
         ) : tab === 'bots' ? (
-          <BotTab bots={bots} activeId={dashboard ? undefined : activeId} search={search} workspaces={workspaces}
+          <BotTab bots={bots} activeId={covered ? undefined : activeId} board={botBoard} search={search} workspaces={workspaces}
             focus={focusBot} onFocused={clearFocusBot} />
         ) : (
           <LoopTab search={search} selectedLoopId={selectedLoopId} />

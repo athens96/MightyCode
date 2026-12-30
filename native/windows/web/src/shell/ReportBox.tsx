@@ -40,6 +40,10 @@ interface OpenDetail { tab?: NoticeTab; handle?: string }
 export function openReportBox(handle?: string) {
   window.dispatchEvent(new CustomEvent<OpenDetail>(openReportBoxEvent, { detail: { tab: 'bots', handle } }));
 }
+/** MC-577: the 이벤트 tab, where the approvals waiting are listed. */
+export function openApprovals() {
+  window.dispatchEvent(new CustomEvent<OpenDetail>(openReportBoxEvent, { detail: { tab: 'events' } }));
+}
 /** The bell: the tab with unread notices first. */
 export function openNotices() {
   window.dispatchEvent(new CustomEvent<OpenDetail>(openReportBoxEvent, { detail: {} }));

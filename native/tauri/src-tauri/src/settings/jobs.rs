@@ -500,9 +500,10 @@ fn redraw(host: &Host) {
 static PRESET: std::sync::Mutex<Option<(String, Form)>> = std::sync::Mutex::new(None);
 
 /// MC-64: Settings opened on 예약과 트리거 with the bot's workspace chosen and a new schedule's form filled for it: sent to
-/// `@handle` (a heartbeat), with its agent.
-pub fn preset_for_bot(host: &Arc<Host>, workspace: &str, handle: &str, agent: &str) {
+/// `@handle` (a heartbeat), with its agent. MC-577: or a new trigger's, by its `kind`.
+pub fn preset_for_bot(host: &Arc<Host>, workspace: &str, handle: &str, agent: &str, kind: &str) {
     let form = Form {
+        kind: KINDS.iter().position(|k| *k == kind).unwrap_or(0),
         heartbeat: true,
         pane: format!("@{handle}"),
         agent: PROVIDERS.iter().position(|p| *p == agent).unwrap_or(0),
@@ -510,6 +511,15 @@ pub fn preset_for_bot(host: &Arc<Host>, workspace: &str, handle: &str, agent: &s
         cap: DEFAULT_DAILY_CAP.to_string(),
         ..Form::default()
     };
+    open_with(host, workspace, form);
+}
+
+/// MC-577: the same box with one of the app's own jobs in its form (봇 현황's 고치기).
+pub fn open_form_of(host: &Arc<Host>, job: &Job) {
+    open_with(host, &job.workspace, Form::of(job));
+}
+
+fn open_with(host: &Arc<Host>, workspace: &str, form: Form) {
     *PRESET.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((workspace.to_string(), form));
     crate::settings::open(host, Some("companion"));
     redraw(host);

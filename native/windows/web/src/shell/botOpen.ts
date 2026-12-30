@@ -17,3 +17,13 @@ export const showBotEvent = 'mighty:show-bot';
 export function showBotInList(id: string) {
   window.dispatchEvent(new CustomEvent<string>(showBotEvent, { detail: id }));
 }
+
+/** MC-577: 봇 현황 in the window's centre. It closes as a pane, a loop or 작업 현황 takes its place (Shell.tsx). */
+export const openBotBoardEvent = 'mighty:open-bot-board';
+export function openBotBoard() {
+  window.dispatchEvent(new Event(openBotBoardEvent));
+}
+export const closeBotBoardEvent = 'mighty:close-bot-board';
+export function closeBotBoard() {
+  window.dispatchEvent(new Event(closeBotBoardEvent));
+}

@@ -9,8 +9,8 @@ import { useLoopLines } from '../loops/useLoopLines';
 import { openBotHome } from './BotHome';
 import { keepPref, keptPref } from './botListPrefs';
 import { openBotMemory } from './botMemoryRules';
-import { openBotWizard, openQuickBot, showBotInList } from './botOpen';
-import { botKind, botMatches, botState, groupByKind, groupByState, statusLine, switchSidebarTab, watchWords, type BotKind, type BotState } from './botTab';
+import { closeBotBoard, openBotBoard, openBotWizard, openQuickBot, showBotInList } from './botOpen';
+import { botKind, botMatches, botState, groupByKind, groupByState, soonestRun, statusLine, switchSidebarTab, watchWords, type BotKind, type BotState } from './botTab';
 import { naturalWhen, scheduleWords } from './botTime';
 import { useChoosePane } from './choosePane';
 import { StatusGlyph, useCall, useMenu, usePaneInfo, type MenuItem } from './parts';
@@ -156,13 +156,34 @@ const BotRow = memo(function BotRow({
   );
 });
 
+/** MC-577: 봇 현황's row over the list: the approvals waiting, else when the next bot starts by itself. */
+function BoardEntry({ bots, open }: { bots: readonly SidebarBot[]; open: boolean }) {
+  const { t } = useServices();
+  const approvals = useStoreSelector((state) => state.shell?.automationApprovals ?? 0);
+  const next = naturalWhen(soonestRun(bots), t);
+  const waiting = t('automation.approvals.title');
+  return (
+    <button type="button" className={'sidebar-entry board-entry' + (open ? ' selected' : '')} title={t('botBoard.open.help')} aria-pressed={open} data-testid="sidebar-bot-board"
+      onClick={open ? closeBotBoard : openBotBoard}>
+      <span className="sidebar-entry-tile board-tile" aria-hidden="true"><Icon name="workflow" size={12} weight={2.6} /></span>
+      <span className="sidebar-entry-title">{t('botBoard.title')}</span>
+      {approvals > 0
+        ? <span className="sidebar-review-count answers" title={waiting} aria-label={`${waiting} ${approvals}`} data-testid="sidebar-bot-board-approvals">{approvals}</span>
+        : next && <span className="sidebar-entry-next" title={t('bot.sidebar.nextRun', { at: next })}>{next}</span>}
+    </button>
+  );
+}
+
 /**
  * MC-68: the 봇 tab: every bot (MC-89), grouped by kind (MC-88: 독립 봇 over 워크스페이스 봇) or by state (needs you, working, idle, asleep),
  * each row its name, where it works and one line saying what it is doing; a click selects its pane, a double click its workspace, the
  * row's menu opens its settings or puts it to sleep. `focus` is a bot a pane row's `@name` asked for: brought into view and flashed.
  */
-export const BotTab = memo(function BotTab({ bots, activeId, search, workspaces, focus, onFocused }: {
-  bots: readonly SidebarBot[]; activeId: string | undefined; search: string; workspaces: readonly SidebarWorkspace[];
+export const BotTab = memo(function BotTab({ bots, activeId, board = false, search, workspaces, focus, onFocused }: {
+  bots: readonly SidebarBot[]; activeId: string | undefined;
+  /** 봇 현황 has the window's centre. */
+  board?: boolean;
+  search: string; workspaces: readonly SidebarWorkspace[];
   focus: string | undefined; onFocused: () => void;
 }) {
   const { t, bridge } = useServices();
@@ -315,7 +336,8 @@ export const BotTab = memo(function BotTab({ bots, activeId, search, workspaces,
         void importRecipeDrop(file);
       }}
     >
-      {/* MC-71: 봇 추가 opens the new-bot wizard, the list's first row. */}
+      {offers.has('botBoard') && <BoardEntry bots={bots} open={board} />}
+      {/* MC-71: 봇 추가 opens the new-bot wizard, over the list. */}
       {offers.has('botWizard') && (
         <button type="button" className="sidebar-list-add" title={t('bot.sidebar.add')} data-testid="sidebar-add-bot" onClick={openBotWizard}>
           <Icon name="plus" size={13} />{t('bot.sidebar.add')}

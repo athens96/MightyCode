@@ -535,7 +535,7 @@ pub fn open(host: &Arc<Host>, id: String) {
             crate::automation::rename_bot(&host, &old, &name);
         }
         if answer == DialogResult::Secondary {
-            crate::settings::jobs::preset_for_bot(&host, &workspace, &name, &provider);
+            crate::settings::jobs::preset_for_bot(&host, &workspace, &name, &provider, "schedule");
         }
     });
 }

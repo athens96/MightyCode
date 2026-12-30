@@ -28,6 +28,7 @@ mod audit_fixes_tests;
 mod automation;
 mod bodies;
 mod bot;
+mod bot_board;
 mod bot_doctor;
 mod bot_draft;
 mod bot_dry_run;

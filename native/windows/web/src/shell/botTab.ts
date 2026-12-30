@@ -79,6 +79,13 @@ export function botCounts(bots: readonly SidebarBot[], panes: ReadonlyMap<string
   return { needsYou, working };
 }
 
+/** MC-577: when the next of these bots starts by itself (an asleep one's schedules pass by). */
+export function soonestRun(bots: readonly SidebarBot[]): string | undefined {
+  let soonest: string | undefined;
+  for (const bot of bots) if (bot.nextRun && !bot.asleep && (!soonest || Date.parse(bot.nextRun) < Date.parse(soonest))) soonest = bot.nextRun;
+  return soonest;
+}
+
 /** Whether a bot matches the sidebar's search: its name, its workspace, what it watches (MC-108) or its pane's title. */
 export function botMatches(bot: SidebarBot, info: PaneInfo | undefined, search: string): boolean {
   const words = search.trim().toLowerCase();

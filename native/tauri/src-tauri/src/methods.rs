@@ -233,6 +233,7 @@ pub fn registry() -> Registry {
     crate::bot_wizard::register(&mut methods);
     // MC-144: the bot home panel and 모두 멈춤.
     crate::bot_home::register(&mut methods);
+    crate::bot_board::register(&mut methods);
     // MC-446/447: a one-time request's card in the bot's chat, its start and its cancel.
     crate::bot_once::register(&mut methods);
     crate::bot_draft::register(&mut methods);

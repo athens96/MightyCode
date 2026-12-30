@@ -103,7 +103,11 @@ button { font: inherit; color: inherit; }
   background: var(--accent); color: var(--on-primary); font-size: var(--type-pill); font-weight: 700; font-variant-numeric: tabular-nums;
 }
 .sidebar-entry.review-entry { gap: var(--space-sm); }
-.review-entry .sidebar-review-count.answers { color: var(--disc-wait-ink); background: var(--disc-wait); }
+.sidebar-review-count.answers { color: var(--disc-wait-ink); background: var(--disc-wait); }
+/* MC-577: 봇 현황 over the bots list, which has its own sides. */
+.sidebar-entry.board-entry { gap: var(--space-sm); margin: 0; }
+.sidebar-entry-tile.board-tile { background: var(--accent); }
+.sidebar-entry-next { flex: none; color: var(--sidebar-ink2); font-size: var(--type-small); font-weight: 400; font-variant-numeric: tabular-nums; }
 .sidebar-section {
   display: flex; align-items: center; gap: var(--space-sm); padding: var(--inset-sidebar-section-t) var(--inset-sidebar-section-h) var(--inset-sidebar-section-b);
   color: var(--sidebar-ink2); font-size: var(--type-small); font-weight: 600;

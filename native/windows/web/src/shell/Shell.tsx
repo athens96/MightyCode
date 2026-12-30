@@ -34,8 +34,10 @@ import type { LoopListAnswer, RemoteLoopGroup } from '../loops/types';
 import { startInitialLoopSync, startLoopResync } from './loopSync';
 import { pruneClosedTerminals } from '../panes/terminal/entries';
 import { watchStorePaneCleanup } from '../pictures/paneCleanup';
+import { closeBotBoardEvent, openBotBoardEvent } from './botOpen';
 import { openUsageReportEvent } from './usageOpen';
 
+const LazyBotBoard = lazy(() => import('./BotBoard').then((m) => ({ default: m.BotBoard })));
 const LazyJarvis = lazy(() => import('../jarvis/JarvisDashboard'));
 const LazySurfaces = lazy(() => import('../native/Surfaces').then((m) => ({ default: m.Surfaces })));
 const LazyReviewPanel = lazy(() => import('../review/ReviewPanel').then((m) => ({ default: m.ReviewPanel })));
@@ -148,6 +150,8 @@ export function resolveEventPaneId(detailPaneId: string | null | undefined, acti
 export function Shell() {
   const { t, bridge, store } = useServices();
   const [selectedLoopId, setSelectedLoopId] = useState<string | null>(null);
+  // MC-577: 봇 현황 takes the centre (over 작업 현황 too) until a pane, a loop or 작업 현황 is asked for.
+  const [botBoard, setBotBoard] = useState(false);
   const {
     hasSnapshot, collapsed, savedWidth, hasWorkspaces, snapshotLayout, hasShell, dashboard,
     shellHeader, headerCounts, shellLayout, setupNeeded, selected, hasNatives, hasPicture, blocked,
@@ -186,16 +190,31 @@ export function Shell() {
   useEffect(() => {
     const onOpenLoop = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
-      if (id) setSelectedLoopId(id);
+      if (id) { setSelectedLoopId(id); setBotBoard(false); }
     };
-    const onCloseLoop = () => setSelectedLoopId(null);
+    // What closes a loop's detail (a pane chosen, 작업 현황) wants the centre for itself.
+    const onCloseLoop = () => { setSelectedLoopId(null); setBotBoard(false); };
+    const onOpenBoard = () => { setSelectedLoopId(null); setBotBoard(true); };
+    const onCloseBoard = () => setBotBoard(false);
     window.addEventListener(openLoopDetailEvent, onOpenLoop);
     window.addEventListener(closeLoopDetailEvent, onCloseLoop);
+    window.addEventListener(openBotBoardEvent, onOpenBoard);
+    window.addEventListener(closeBotBoardEvent, onCloseBoard);
     return () => {
       window.removeEventListener(openLoopDetailEvent, onOpenLoop);
       window.removeEventListener(closeLoopDetailEvent, onCloseLoop);
+      window.removeEventListener(openBotBoardEvent, onOpenBoard);
+      window.removeEventListener(closeBotBoardEvent, onCloseBoard);
     };
   }, []);
+  // A pane chosen or selected from anywhere else, and 작업 현황 shown from the menu, take the centre back.
+  const dashboardShown = dashboard !== undefined;
+  const beneath = useRef({ selected, dashboardShown });
+  useEffect(() => {
+    const before = beneath.current;
+    beneath.current = { selected, dashboardShown };
+    if (before.selected !== selected || (dashboardShown && !before.dashboardShown)) setBotBoard(false);
+  }, [selected, dashboardShown]);
   // Prune closed xterm entries only when the sessions list reference changes and at least one session id disappeared.
   useEffect(() => {
     let prevSessions = store.getState().snapshot?.sessions;
@@ -405,9 +424,10 @@ export function Shell() {
   useMenu(blocked || modalPanelOpen, openUsageReportFromMenu, jarvis.active);
   if (!hasSnapshot || !hasShell) return <div className="shell-loading" data-testid="loading">{t('launch.preparing')}</div>;
   const width = live ?? savedWidth;
-  const header = selectedLoop || selectedRemote || dashboard ? undefined : shellHeader;
+  const header = selectedLoop || selectedRemote || botBoard || dashboard ? undefined : shellHeader;
   const main = selectedLoop ? <LoopDetail key={selectedLoop.id} loop={selectedLoop} />
     : selectedRemote ? <RemoteLoopDetail key={selectedLoopId ?? ''} loop={selectedRemote.loop} group={selectedRemote.group} />
+    : botBoard ? <Suspense fallback={null}><LazyBotBoard /></Suspense>
     : dashboard ? <Dashboard model={dashboard} onUsage={openUsage} />
     : !hasWorkspaces ? <Welcome setupNeeded={setupNeeded} />
     : shellLayout ? <Layout layout={shellLayout} />
@@ -416,7 +436,7 @@ export function Shell() {
     <MenuHost>
       <div inert={jarvis.active} className={'shell' + (collapsed ? ' collapsed' : '')} data-testid="shell" style={{ gridTemplateColumns: collapsed ? '0 1fr' : `${width}px 1fr` }}>
         <div className="sidebar-column">
-          {!collapsed && <Sidebar selectedLoopId={selectedLoop?.id ?? (selectedRemote ? selectedLoopId : null)} />}
+          {!collapsed && <Sidebar selectedLoopId={selectedLoop?.id ?? (selectedRemote ? selectedLoopId : null)} botBoard={botBoard} />}
           {!collapsed && <Grip width={width} setLive={setLive} />}
         </div>
         <div className="detail">
