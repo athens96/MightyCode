@@ -19,6 +19,10 @@ import type {
   MobileLoopLimitRun,
   MobileLoopLimits,
   MobileLoopProgress,
+  MobileLoopProposal,
+  MobileLoopProposalAsk,
+  MobileLoopProposalSource,
+  MobileLoopProposals,
   MobileLoopRound,
   MobileLoopRoundCheck,
   MobileLoopRoundFile,
@@ -68,6 +72,7 @@ const PAUSE_KEYS: Readonly<Record<string, string>> = {
   filesChanged: 'loop.ui.pause.filesChanged',
   usageLimit: 'loop.ui.pause.usageLimit',
   accountSwitch: 'loop.ui.pause.accountSwitch',
+  proposal: 'loop.ui.pause.proposal',
 };
 
 const GUARD_KEYS: Readonly<Record<string, string>> = {
@@ -277,9 +282,11 @@ export interface LoopAfter {
   lenses: LoopLens[];
   rounds: number;
   judge: string;
+  /** MC-573: whether better ways are looked for and proposed: each asked about, all accepted, or none. */
+  propose?: 'ask' | 'auto' | 'off';
 }
 
-export const DEFAULT_AFTER: LoopAfter = { lenses: [...LOOP_LENSES], rounds: 1, judge: 'auto' };
+export const DEFAULT_AFTER: LoopAfter = { lenses: [...LOOP_LENSES], rounds: 1, judge: 'auto', propose: 'ask' };
 
 export const DEFAULT_LIMITS: MobileLoopLimits = { maxIterations: 10, maxMinutes: 360, maxCostUsd: 5 };
 
@@ -427,6 +434,7 @@ export function buildMobileLoopStartPayload(
       limits: { maxIterations, maxMinutes, maxCostUsd },
       improve,
       judge: after.judge === 'off' ? null : after.judge,
+      ...(after.propose && after.propose !== 'off' ? { propose: after.propose } : {}),
     },
   };
 }
@@ -536,6 +544,46 @@ export function lensWords(lens: string, t: Translate): string {
   return key ? t(key) : lens;
 }
 
+/** MC-573: an improvement's name: the accepted proposal it carries out, else the point of view it looked from. */
+export function improvementName(
+  loop: Pick<MobileLoop, 'proposals'>,
+  improvement: Pick<MobileLoopImprovement, 'lens' | 'proposal'>,
+  t: Translate,
+): string {
+  const proposal = improvement.proposal ? loop.proposals?.items.find((p) => p.id === improvement.proposal) : undefined;
+  return proposal ? sanitizeDisplayText(proposal.title) : lensWords(improvement.lens, t);
+}
+
+/** An improvement's own key: a round may carry out several proposals from the same point of view. */
+export function improvementKey(improvement: Pick<MobileLoopImprovement, 'round' | 'lens' | 'proposal'>): string {
+  return `m${improvement.round}-${improvement.lens}${improvement.proposal ? `-${improvement.proposal}` : ''}`;
+}
+
+/** MC-573: the proposals that wait for the person's word now. */
+export function waitingProposals(loop: Pick<MobileLoop, 'state' | 'pauseReason' | 'proposals'>): MobileLoopProposal[] {
+  if (loop.state !== 'paused' || loop.pauseReason !== 'proposal') return [];
+  return (loop.proposals?.items ?? []).filter((p) => p.status === 'waiting');
+}
+
+/** MC-573: how a proposal was answered. */
+export function proposalChip(proposal: Pick<MobileLoopProposal, 'status' | 'auto'>, t: Translate): { label: string; tone: Tone } {
+  switch (proposal.status) {
+    case 'waiting':
+      return { label: t('loop.ui.propose.chip.waiting'), tone: 'wait' };
+    case 'accepted':
+      return { label: t(proposal.auto ? 'loop.ui.propose.chip.auto' : 'loop.ui.propose.chip.accepted'), tone: 'done' };
+    case 'declined':
+      return { label: t('loop.ui.propose.chip.declined'), tone: 'stop' };
+    default:
+      return { label: proposal.status, tone: 'stop' };
+  }
+}
+
+/** MC-573: when a look for proposals came: before the work, or in a round of improvement. */
+export function proposalStageWords(at: Pick<MobileLoopProposal, 'stage' | 'round'>, t: Translate): string {
+  return at.stage === 'improve' ? t('loop.ui.propose.stage.improve', { n: at.round }) : t('loop.ui.propose.stage.direction');
+}
+
 export function improveEndWords(end: string | null | undefined, t: Translate): string {
   if (!end) return '';
   const key = Object.hasOwn(IMPROVE_END_KEYS, end) ? IMPROVE_END_KEYS[end] : undefined;
@@ -585,6 +633,7 @@ const PAUSE_GUIDE_KEYS: Readonly<Record<string, string>> = {
   guardLost: 'loop.ui.pause.guide.guardLost',
   restoreFailed: 'loop.ui.pause.guide.restoreFailed',
   accountSwitch: 'loop.ui.pause.guide.accountSwitch',
+  proposal: 'loop.ui.pause.guide.proposal',
 };
 
 export function pauseGuideKey(loop: Pick<MobileLoop, 'pauseReason'>): string {
@@ -674,7 +723,10 @@ export function loopStages(loop: MobileLoop): { stage: LoopStage; at: 'done' | '
   if (loop.judge) stages.push('judge');
   if (loop.improve) stages.push('improve');
   const improving = (loop.improvements ?? []).some((i) => i.outcome === 'running');
-  const now = loop.progress ? (improving ? 'improve' : STAGE_OF_STEP[loop.progress.step]) : undefined;
+  // MC-573: a look for proposals belongs to what it comes before: the work, or once there is some, its improving.
+  const proposing: LoopStage | undefined =
+    loop.progress?.step === 'propose' ? (loop.iterations.length > 0 ? 'improve' : 'work') : undefined;
+  const now = loop.progress ? (improving ? 'improve' : (proposing ?? STAGE_OF_STEP[loop.progress.step])) : undefined;
   const index = now ? stages.indexOf(now) : -1;
   return stages.map((stage, i) => ({ stage, at: index < 0 || i > index ? 'later' : i === index ? 'now' : 'done' }));
 }
@@ -695,10 +747,12 @@ export function progressWords(loop: MobileLoop, t: Translate): string {
     case 'repair':
       return t('loop.ui.progress.repair', { n: iterationProgress(loop).current });
     case 'improve':
-      return t('loop.ui.progress.improve', { lens: improving ? lensWords(improving.lens, t) : '' });
+      return t('loop.ui.progress.improve', { lens: improving ? improvementName(loop, improving, t) : '' });
+    case 'propose':
+      return progress.agent ? t('loop.ui.progress.proposeBy', { agent: judgeName(progress.agent) }) : t('loop.ui.progress.propose');
     case 'check': {
       const words = t('loop.ui.progress.check', { done, total: checks.length });
-      return improving ? `${lensWords(improving.lens, t)} · ${words}` : words;
+      return improving ? `${improvementName(loop, improving, t)} · ${words}` : words;
     }
     case 'recheck':
       return t('loop.ui.progress.recheck');
@@ -726,8 +780,12 @@ export function whyProgressNow(loop: MobileLoop, t: Translate): string {
       return t('loop.ui.progress.why.recheck');
     case 'judge':
       return t('loop.ui.progress.why.judge');
+    case 'propose':
+      return t('loop.ui.progress.why.propose');
     case 'improve':
-      return t('loop.ui.progress.why.improve', { lens: improving ? lensWords(improving.lens, t) : '' });
+      return improving?.proposal
+        ? t('loop.ui.round.why.proposal')
+        : t('loop.ui.progress.why.improve', { lens: improving ? lensWords(improving.lens, t) : '' });
     case 'repair': {
       const prev = [...loop.iterations].reverse().find((it) => it.outcome !== 'running');
       if (prev && prev.failed.length > 0) {
@@ -828,7 +886,7 @@ export function loopTurns(
       (it): LoopTurn => ({
         kind: 'improvement',
         it,
-        key: `m${it.round}-${it.lens}`,
+        key: improvementKey(it),
         startedAt: it.startedAt,
         runId: it.runId ?? null,
         running: it.outcome === 'running',
@@ -848,10 +906,14 @@ export function loopTurns(
   return { turns, loose };
 }
 
-export function turnLabel(turn: LoopTurn, t: Translate): { name: string; kind: string; chip: { label: string; tone: Tone } } {
+export function turnLabel(
+  turn: LoopTurn,
+  loop: Pick<MobileLoop, 'proposals'>,
+  t: Translate,
+): { name: string; kind: string; chip: { label: string; tone: Tone } } {
   if (turn.kind === 'improvement') {
     const chip = improvementChip(turn.it, t);
-    return { name: lensWords(turn.it.lens, t), kind: t('loop.ui.improve.round', { n: turn.it.round }), chip };
+    return { name: improvementName(loop, turn.it, t), kind: t('loop.ui.improve.round', { n: turn.it.round }), chip };
   }
   const kind =
     turn.it.kind === 'build'
@@ -885,7 +947,7 @@ export function turnLabel(turn: LoopTurn, t: Translate): { name: string; kind: s
 export function whyTurn(loop: MobileLoop, turns: readonly LoopTurn[], index: number, t: Translate): string {
   const turn = turns[index];
   if (!turn) return '';
-  if (turn.kind === 'improvement') return t('loop.ui.round.why.improve');
+  if (turn.kind === 'improvement') return t(turn.it.proposal ? 'loop.ui.round.why.proposal' : 'loop.ui.round.why.improve');
   if (turn.it.kind === 'build') return t('loop.ui.round.why.goal');
   const before = turns.slice(0, index).reverse();
   const last = before.find((b) => b.kind === 'iteration');
@@ -1155,10 +1217,12 @@ function parseImprovement(value: unknown): MobileLoopImprovement | undefined {
     typeof raw.outcome === 'string' && IMPROVEMENT_OUTCOMES.has(raw.outcome) ? (raw.outcome as ImprovementOutcome) : 'unfinished';
   const failed = strings(raw.failed);
   const flags = strings(raw.flags);
+  const proposal = text(raw.proposal);
   return {
     round: raw.round,
     lens: text(raw.lens) ?? '',
     runId: text(raw.runId) ?? null,
+    ...(proposal ? { proposal } : {}),
     startedAt: text(raw.startedAt) ?? '',
     finishedAt: text(raw.finishedAt) ?? null,
     outcome,
@@ -1184,6 +1248,60 @@ function parseJudgement(value: unknown): MobileLoopJudgement | undefined {
     model: text(raw.model) ?? null,
     ...(raw.sameAgent === true ? { sameAgent: true } : {}),
     costUsd: num(raw.costUsd),
+  };
+}
+
+function parseProposal(value: unknown): MobileLoopProposal | undefined {
+  const raw = obj(value);
+  const id = text(raw?.id);
+  const title = text(raw?.title);
+  if (!raw || !id || !title) return undefined;
+  const decidedAt = text(raw.decidedAt);
+  return {
+    id,
+    stage: text(raw.stage) ?? 'direction',
+    round: num(raw.round),
+    at: text(raw.at) ?? '',
+    title,
+    why: text(raw.why) ?? '',
+    change: text(raw.change) ?? '',
+    others: strings(raw.others),
+    sources: list(raw.sources).flatMap((item): MobileLoopProposalSource[] => {
+      const source = obj(item);
+      const name = text(source?.name);
+      if (!source || !name) return [];
+      const url = text(source.url);
+      return [{ name, ...(url && /^https?:\/\//i.test(url) ? { url } : {}), lesson: text(source.lesson) ?? '' }];
+    }),
+    // Only a state this app knows may put up buttons.
+    status: text(raw.status) ?? '',
+    ...(raw.auto === true ? { auto: true } : {}),
+    ...(decidedAt ? { decidedAt } : {}),
+  };
+}
+
+function parseProposalAsk(value: unknown): MobileLoopProposalAsk | undefined {
+  const raw = obj(value);
+  if (!raw) return undefined;
+  const reason = text(raw.reason);
+  const agent = text(raw.agent);
+  return {
+    stage: text(raw.stage) ?? 'direction',
+    round: num(raw.round),
+    at: text(raw.at) ?? '',
+    outcome: text(raw.outcome) ?? 'unavailable',
+    ...(reason ? { reason } : {}),
+    ...(agent ? { agent } : {}),
+  };
+}
+
+function parseProposals(value: unknown): MobileLoopProposals | undefined {
+  const raw = obj(value);
+  if (!raw) return undefined;
+  return {
+    autoAccept: raw.autoAccept === true,
+    items: list(raw.items).flatMap((item) => parseProposal(item) ?? []),
+    asks: list(raw.asks).flatMap((item) => parseProposalAsk(item) ?? []),
   };
 }
 
@@ -1360,6 +1478,8 @@ export function parseLoop(value: unknown): MobileLoop | undefined {
   if (agentNotes.length > 0) loop.agentNotes = agentNotes;
   const judgements = list(raw.judgements).flatMap((j) => parseJudgement(j) ?? []);
   if (judgements.length > 0) loop.judgements = judgements;
+  const proposals = parseProposals(raw.proposals);
+  if (proposals) loop.proposals = proposals;
   const progress = parseProgress(raw.progress);
   if (progress) loop.progress = progress;
   return loop;

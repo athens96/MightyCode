@@ -18,6 +18,7 @@ import type {
   MergeWarning,
   MobileLoop,
   MobileLoopAgentNote,
+  MobileLoopProposalAnswer,
   MobileLoopRound,
   MobileLoopRounds,
   PaneWorktreeAction,
@@ -31,6 +32,7 @@ import {
   LoopOutcomeSummary,
   clockOf,
 } from '@/components/loop-report';
+import { LoopProposalsCard } from '@/components/loop-proposals';
 import { JudgementCard, LoopRoundCard } from '@/components/loops';
 import { LoopsPoller } from '@/components/loops-poller';
 import { MergeChecksSheet } from '@/components/merge-checks-sheet';
@@ -81,6 +83,7 @@ import {
   stageLabel,
   stopReasonWords,
   turnLabel,
+  waitingProposals,
   mergeStepActive,
   whyProgressNow,
   whyTurn,
@@ -260,6 +263,8 @@ export default function LoopDetailScreen() {
   // MC-293: a loop that runs on a computer this one is connected to is shown here as that computer last sent it, without controls.
   const readOnly = loop?.readOnly === true;
   const canControl = !readOnly && hasCapability(capabilities, 'loopControl');
+  // MC-573: an older computer takes no answer to a proposal.
+  const canPropose = canControl && hasCapability(capabilities, 'loopProposals');
   const canCheck = !readOnly && hasCapability(capabilities, 'mergeChecks');
   const canWorkMap = !readOnly && hasCapability(capabilities, 'workMap');
   const canFiles = !readOnly && hasCapability(capabilities, 'files');
@@ -298,6 +303,8 @@ export default function LoopDetailScreen() {
   const key = loop ? roundsKey(loop) : '';
   const liveTurn = loop ? isTurning(loop) : false;
   const finished = loop ? isFinished(loop) : false;
+  // Right under the pause it explains while one waits; with the other cards once answered.
+  const proposing = loop ? waitingProposals(loop).length > 0 : false;
 
   const fetchRounds = useCallback(
     (force = false) => {
@@ -438,6 +445,21 @@ export default function LoopDetailScreen() {
         refreshLoops(targetHostId);
       });
   };
+
+  // MC-573: the person's word on a proposed improvement; the card shows what went wrong.
+  const answerProposal = async (answer: MobileLoopProposalAnswer) => {
+    if (!client || !hostId || !loop) return;
+    try {
+      const parsed = parseLoop(await client.loopProposal(loop.id, answer));
+      if (parsed) applyRecord(hostId, parsed);
+    } finally {
+      refreshLoops(hostId);
+    }
+  };
+
+  const proposalsCard = loop ? (
+    <LoopProposalsCard loop={loop} disabled={busy !== null} answer={canPropose && client ? answerProposal : null} />
+  ) : null;
 
   const runForget = (discard: boolean) => {
     if (!client || !hostId || !loop || busy) return;
@@ -996,6 +1018,8 @@ export default function LoopDetailScreen() {
               </View>
             ) : null}
 
+            {proposing ? proposalsCard : null}
+
             {whyStopped ? (
               <View style={styles.card} testID="loop-why-stopped">
                 <View style={styles.inlineRow}>
@@ -1057,6 +1081,8 @@ export default function LoopDetailScreen() {
               disabled={busy !== null}
               onSendNote={handleSendNote}
             />
+
+            {proposing ? null : proposalsCard}
 
             <LoopMetricCards loop={loop} report={report} elapsed={elapsed} long={long} />
 
@@ -1145,7 +1171,7 @@ export default function LoopDetailScreen() {
                   testID="loop-turn-strip"
                 >
                   {turns.map((turn) => {
-                    const label = turnLabel(turn, t);
+                    const label = turnLabel(turn, loop, t);
                     const open = isTurnOpen(turn.key);
                     const colors = toneColors(palette, label.chip.tone);
                     return (

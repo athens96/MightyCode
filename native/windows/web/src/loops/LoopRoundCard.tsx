@@ -7,7 +7,7 @@ import { Icon } from '../icons/Icon';
 import { StepDiff } from '../mighty/ResultRollUp';
 import { clockOf } from '../shell/reportRules';
 import { StatusGlyph } from '../shell/parts';
-import { failedCriterionLabel, formatDurationMs, formatUsd, guardFlagWords, improvementChip, judgeName, lensWords, noJudgement, sanitizeDisplayText, verdictChip } from './model';
+import { failedCriterionLabel, formatDurationMs, formatUsd, guardFlagWords, improvementChip, improvementName, judgeName, noJudgement, sanitizeDisplayText, verdictChip } from './model';
 import { diffShare, splitFilePath } from './report';
 import { answerLine, planDone, type LoopRound, type LoopTurn } from './rounds';
 import type { IterationOutcome, LoopJudgement, LoopRecord } from './types';
@@ -28,10 +28,10 @@ const ROWS = 12;
 const WORDS = 4;
 
 /** A turn's name and how it ended, as the strip and the card say them. */
-export function turnLabel(turn: LoopTurn, t: ReturnType<typeof useServices>['t']): { name: string; kind: string; chip: { label: string; tone: Tone } } {
+export function turnLabel(turn: LoopTurn, loop: Pick<LoopRecord, 'proposals'>, t: ReturnType<typeof useServices>['t']): { name: string; kind: string; chip: { label: string; tone: Tone } } {
   if (turn.kind === 'improvement') {
     const chip = improvementChip(turn.it, t);
-    return { name: lensWords(turn.it.lens, t), kind: t('loop.ui.improve.round', { n: turn.it.round }), chip: { label: chip.label, tone: chip.tone as Tone } };
+    return { name: improvementName(loop, turn.it, t), kind: t('loop.ui.improve.round', { n: turn.it.round }), chip: { label: chip.label, tone: chip.tone as Tone } };
   }
   const kind = turn.it.kind === 'build' ? t('loop.ui.kind.build') : turn.it.kind === 'repair' ? t('loop.ui.kind.repair') : turn.it.kind;
   const rejected = turn.it.outcome !== 'running' && turn.judgements[0]?.verdict === 'notMet';
@@ -100,7 +100,7 @@ export const LoopRoundCard = memo(function LoopRoundCard({ loop, turn, why, roun
   onReveal: (runId: string | null) => void;
 }) {
   const { t } = useServices();
-  const { name, kind, chip } = turnLabel(turn, t);
+  const { name, kind, chip } = turnLabel(turn, loop, t);
   const it = turn.it;
   const iteration = turn.kind === 'iteration';
   const end = it.finishedAt ? Date.parse(it.finishedAt) : turn.running ? now : NaN;

@@ -61,6 +61,15 @@ fn parses_note_forget_draft_and_start_payloads_strictly() {
     assert_eq!(status(phone_loops::parse("l1", "forget", &json!({ "discard": "yes" }).as_object().cloned().unwrap())), 400);
     assert_eq!(status(phone_loops::parse("l1", "forget", &json!({ "force": true }).as_object().cloned().unwrap())), 400);
 
+    // MC-573: the person's word on a proposal, and nothing else beside it.
+    let word = |body: serde_json::Value| phone_loops::parse("l1", "proposal", &body.as_object().cloned().unwrap());
+    let Ok(LoopAction::Proposal { id, answer }) = word(json!({ "proposalId": "p1", "accept": true })) else { panic!("a word on p1") };
+    assert_eq!((id.as_str(), answer.proposal.as_deref(), answer.accept, answer.auto), ("l1", Some("p1"), Some(true), None));
+    assert!(word(json!({ "auto": true })).is_ok());
+    for bad in [json!({}), json!({ "proposalId": "p1" }), json!({ "accept": 1 }), json!({ "accept": true, "goal": "other" })] {
+        assert_eq!(status(word(bad.clone())), 400, "{bad}");
+    }
+
     // Draft and start only route with empty id (3-segment route).
     let draft_body = json!({ "workspaceId": "ws-1", "goal": "Ship mobile loop UI" }).as_object().cloned().unwrap();
     assert_eq!(

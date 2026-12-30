@@ -2153,6 +2153,23 @@
 .loop-points-block summary { cursor: pointer; }
 .loop-points-block > .loop-notes-list,
 .loop-points-block > .loop-create-hint { margin-top: var(--space-xs); }
+/* MC-573: 개선 방향 제안: one proposal, set apart from the next by a hairline. */
+.loop-proposal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.loop-proposal + .loop-proposal {
+  padding-top: var(--space-md);
+  border-top: var(--stroke-line) solid var(--line);
+}
+.loop-proposal-title {
+  margin: 0;
+  font-size: var(--type-row);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
 
 .loop-note-form {
   display: flex;

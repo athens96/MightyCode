@@ -9,7 +9,7 @@ import { clockOf } from '../shell/reportRules';
 import { StatusGlyph } from '../shell/parts';
 import {
   criterionDetail, criterionTitle, formatDurationMs, formatMinutes, formatUsd, improveEndWords,
-  improvementChip, isFinished, iterationProgress, judgeName, lensWords, meterFraction, sanitizeDisplayText, verdictChip,
+  improvementChip, improvementKey, improvementName, isFinished, iterationProgress, judgeName, meterFraction, sanitizeDisplayText, verdictChip,
   type LoopTone,
 } from './model';
 import {
@@ -418,7 +418,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
   return (
     <section className="loop-report-outcome" data-testid="loop-report-summary" aria-label={t('loop.ui.report.summaryTitle')}>
       {conclusion && (
-        <ConclusionCard conclusion={conclusion} onJumpToTurn={onJumpToTurn} />
+        <ConclusionCard loop={loop} conclusion={conclusion} onJumpToTurn={onJumpToTurn} />
       )}
 
       {(report.latestJudgement || judgeWaiting || report.improvements.total > 0 || loop.improveEnd) && (
@@ -497,7 +497,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
                 <div className="loop-lens-pills">
                   {report.improvements.items.map((item) => {
                     const chip = improvementChip(item, t);
-                    const key = `m${item.round}-${item.lens}`;
+                    const key = improvementKey(item);
                     return (
                       <button
                         key={key}
@@ -507,7 +507,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
                         onClick={() => onJumpToTurn(key)}
                       >
                         <span className={'loop-dot tone-' + chip.tone} aria-hidden="true" />
-                        <span className="loop-lens-pill-name">{lensWords(item.lens, t)}</span>
+                        <span className="loop-lens-pill-name">{improvementName(loop, item, t)}</span>
                         <span className={'loop-state-chip tone-' + chip.tone}>{chip.label}</span>
                         {item.changedFiles > 0 && (
                           <span className="loop-lens-pill-diff mono">
@@ -527,7 +527,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
                     return (
                       <li key={note.turn.key} className="loop-lens-note">
                         <button type="button" className="link-button loop-lens-note-link" onClick={() => onJumpToTurn(note.turn.key)}>
-                          {lensWords(note.lens, t)}
+                          {turnLabel(note.turn, loop, t).name}
                         </button>
                         <span className="loop-lens-note-text" title={safeSummary}>{safeSummary}</span>
                       </li>
@@ -559,9 +559,11 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
 });
 
 function ConclusionCard({
+  loop,
   conclusion,
   onJumpToTurn,
 }: {
+  loop: LoopRecord;
   conclusion: NonNullable<ReportData['conclusion']>;
   onJumpToTurn: (turnKey: string) => void;
 }) {
@@ -569,7 +571,7 @@ function ConclusionCard({
   const [expanded, setExpanded] = useState(false);
   const onReferenceClick = useReferenceClick();
   const onReferenceKey = useReferenceKey();
-  const label = turnLabel(conclusion.turn, t);
+  const label = turnLabel(conclusion.turn, loop, t);
   const isLong = conclusion.answer.length > 900 || conclusion.answer.split('\n').length > 14;
 
   return (

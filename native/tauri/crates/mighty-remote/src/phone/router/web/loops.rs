@@ -119,6 +119,7 @@ fn project(record: &mut Value) {
             "improve",
             "improvements",
             "improveEnd",
+            "proposals",
             "judge",
             "judgements",
             "stopDetail",
@@ -159,8 +160,32 @@ fn project(record: &mut Value) {
     only_rows(
         record,
         "improvements",
-        &["round", "lens", "runId", "startedAt", "finishedAt", "outcome", "changedFiles", "added", "removed", "costUsd", "failed", "flags"],
+        &[
+            "round",
+            "lens",
+            "runId",
+            "startedAt",
+            "finishedAt",
+            "outcome",
+            "changedFiles",
+            "added",
+            "removed",
+            "costUsd",
+            "failed",
+            "flags",
+            "proposal",
+        ],
     );
+    // MC-573: the cards, not what they were made from; why nobody could look is the host's own words.
+    if let Some(proposals) = record.get_mut("proposals") {
+        only(proposals, &["autoAccept", "items", "asks"]);
+        only_rows(
+            proposals,
+            "items",
+            &["id", "stage", "round", "at", "title", "why", "change", "others", "sources", "status", "auto", "decidedAt"],
+        );
+        only_rows(proposals, "asks", &["stage", "round", "at", "outcome", "agent", "model", "sameAgent", "costUsd"]);
+    }
     only_rows(record, "judgements", &["at", "verdict", "reason", "agent", "model", "sameAgent", "costUsd"]);
     for judgement in record.get_mut("judgements").and_then(Value::as_array_mut).into_iter().flatten() {
         // A judge's own words; without a verdict the reason is the host's (an error, which may name a folder).
@@ -182,7 +207,7 @@ pub(in crate::phone::router) fn loop_list(desk: &dyn PhoneDesk, scope: &Scope, s
 }
 
 fn can_control(state: &str, verb: &str) -> bool {
-    matches!((state, verb), ("running", "pause" | "stop" | "note") | ("paused", "resume" | "stop" | "note"))
+    matches!((state, verb), ("running", "pause" | "stop" | "note" | "proposal") | ("paused", "resume" | "stop" | "note" | "proposal"))
 }
 
 impl WebRouter {
@@ -220,7 +245,7 @@ impl WebRouter {
                 }
                 ("", *verb)
             }
-            ("GET", [id, "rounds"]) | ("POST", [id, "note" | "pause" | "resume" | "stop"]) => {
+            ("GET", [id, "rounds"]) | ("POST", [id, "note" | "pause" | "resume" | "stop" | "proposal"]) => {
                 let data = loop_list(desk.as_ref(), &scope, &snapshot, platform).ok_or_else(not_found)?;
                 let row = data["loops"].as_array().and_then(|rows| rows.iter().find(|item| item["id"] == *id)).ok_or_else(not_found)?;
                 let verb = route[1];
@@ -235,7 +260,12 @@ impl WebRouter {
                 if !can_control(row["state"].as_str().unwrap_or_default(), verb) {
                     return Err(MobileError::Changed);
                 }
-                check_fields(&input, if verb == "note" { &["text"] } else { &[] })?;
+                let fields: &[&str] = match verb {
+                    "note" => &["text"],
+                    "proposal" => &["proposalId", "accept", "auto"],
+                    _ => &[],
+                };
+                check_fields(&input, fields)?;
                 (*id, verb)
             }
             _ => return Err(not_found()),

@@ -278,7 +278,7 @@ pub fn read_answer(answer: &str, facts: &[Fact]) -> Answer {
     // The label whose words are on the lines after it, and whether one came already (then only list items add to EVIDENCE).
     let mut open: Option<(&str, bool)> = None;
     for line in answer.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let (label, text) = match labelled(line) {
+        let (label, text) = match labelled(line, &["SITUATION", "ACTION", "EVIDENCE"]) {
             Some((label, text)) if text.is_empty() => {
                 open = Some((label, false));
                 continue;
@@ -324,10 +324,10 @@ pub fn read_answer(answer: &str, facts: &[Fact]) -> Answer {
 }
 
 /// A line that begins with one of the answer's labels, in a list or styled or not: the label, and its words without that styling.
-fn labelled(line: &str) -> Option<(&'static str, String)> {
+pub(crate) fn labelled(line: &str, labels: &[&'static str]) -> Option<(&'static str, String)> {
     let (key, rest) = line.split_once([':', '：'])?;
     let word = key.trim_matches(|c: char| !c.is_alphabetic());
-    let label = ["SITUATION", "ACTION", "EVIDENCE"].into_iter().find(|l| word.eq_ignore_ascii_case(l))?;
+    let label = labels.iter().copied().find(|l| word.eq_ignore_ascii_case(l))?;
     let style = |c: char| matches!(c, '*' | '_' | '`');
     let before = &key[..key.find(word)?];
     let mark = &before[before.trim_end_matches(style).len()..];

@@ -53,6 +53,13 @@ import {
   type Palette,
 } from '@/theme';
 
+/** MC-573: what happens to the better ways another agent proposes. */
+const PROPOSE_CHOICES: readonly { value: NonNullable<LoopAfter['propose']>; labelKey: string }[] = [
+  { value: 'ask', labelKey: 'loop.ui.create.proposeAsk' },
+  { value: 'auto', labelKey: 'loop.ui.create.proposeAuto' },
+  { value: 'off', labelKey: 'loop.ui.create.proposeOff' },
+];
+
 /**
  * Mobile loop creation screen (parity with desktop LoopCreateSheet): choose workspace & agent,
  * enter goal, review/toggle/edit/add executable criteria proposed by the host, configure
@@ -73,6 +80,8 @@ export default function LoopCreateScreen() {
   const antigravity = useRunsAntigravity(hostId);
   const applyRecord = useLoopsStore((store) => store.applyRecord);
   const canControl = hasCapability(capabilities, 'loopControl');
+  // MC-573: an older computer refuses a start that asks for better ways.
+  const canPropose = hasCapability(capabilities, 'loopProposals');
   const workspaces = state?.workspaces ?? [];
   const providers = useMemo(() => newPaneProviders(capabilities), [capabilities]);
 
@@ -195,7 +204,7 @@ export default function LoopCreateScreen() {
 
   const start = async () => {
     if (!client || !form || !formReady || draftLoading || busy) return;
-    const built = buildMobileLoopStartPayload({ workspaceId, agent }, form, after);
+    const built = buildMobileLoopStartPayload({ workspaceId, agent }, form, canPropose ? after : { ...after, propose: 'off' });
     if (!built.ok) {
       setError(t(built.errorKey));
       return;
@@ -415,6 +424,57 @@ export default function LoopCreateScreen() {
               </View>
             </View>
 
+            <View style={styles.card} testID="loop-create-review">
+              <Text style={styles.sectionLabel}>{t('loop.ui.create.review')}</Text>
+
+              <Text style={styles.fieldLabel}>{t('loop.ui.create.judge')}</Text>
+              <View style={styles.chips}>
+                <Chip
+                  label={t('loop.ui.create.judgeAuto')}
+                  color={palette.accent}
+                  selected={after.judge === 'auto'}
+                  disabled={busy}
+                  onPress={() => setAfter({ ...after, judge: 'auto' })}
+                />
+                {LOOP_JUDGES.map((j) => (
+                  <Chip
+                    key={j.id}
+                    label={j.id === agent ? t('loop.ui.create.judgeWorking', { agent: j.label }) : j.label}
+                    color={palette.accent}
+                    selected={after.judge === j.id}
+                    disabled={busy}
+                    onPress={() => setAfter({ ...after, judge: j.id })}
+                  />
+                ))}
+                <Chip
+                  label={t('loop.ui.create.judgeOff')}
+                  color={palette.accent}
+                  selected={after.judge === 'off'}
+                  disabled={busy}
+                  onPress={() => setAfter({ ...after, judge: 'off' })}
+                />
+              </View>
+              {canPropose ? (
+                <>
+                  <Text style={styles.fieldLabel}>{t('loop.ui.create.propose')}</Text>
+                  <View style={styles.chips}>
+                    {PROPOSE_CHOICES.map((choice) => (
+                      <Chip
+                        key={choice.value}
+                        label={t(choice.labelKey)}
+                        color={palette.accent}
+                        selected={after.propose === choice.value}
+                        disabled={busy}
+                        onPress={() => setAfter({ ...after, propose: choice.value })}
+                      />
+                    ))}
+                  </View>
+                  {after.propose !== 'off' ? <Text style={styles.hint}>{t('loop.ui.create.proposeNote')}</Text> : null}
+                </>
+              ) : null}
+              {after.judge !== 'off' ? <Text style={styles.hint}>{t('loop.ui.create.judgeNote')}</Text> : null}
+            </View>
+
             <View style={styles.card}>
               <Text style={styles.sectionLabel}>{t('loop.ui.create.after')}</Text>
 
@@ -450,35 +510,6 @@ export default function LoopCreateScreen() {
                   {after.lenses.length > 0 ? <Text style={styles.hint}>{t('loop.ui.create.improveNote')}</Text> : null}
                 </>
               ) : null}
-
-              <Text style={styles.fieldLabel}>{t('loop.ui.create.judge')}</Text>
-              <View style={styles.chips}>
-                <Chip
-                  label={t('loop.ui.create.judgeAuto')}
-                  color={palette.accent}
-                  selected={after.judge === 'auto'}
-                  disabled={busy}
-                  onPress={() => setAfter({ ...after, judge: 'auto' })}
-                />
-                {LOOP_JUDGES.map((j) => (
-                  <Chip
-                    key={j.id}
-                    label={j.label}
-                    color={palette.accent}
-                    selected={after.judge === j.id}
-                    disabled={busy}
-                    onPress={() => setAfter({ ...after, judge: j.id })}
-                  />
-                ))}
-                <Chip
-                  label={t('loop.ui.create.judgeOff')}
-                  color={palette.accent}
-                  selected={after.judge === 'off'}
-                  disabled={busy}
-                  onPress={() => setAfter({ ...after, judge: 'off' })}
-                />
-              </View>
-              {after.judge !== 'off' ? <Text style={styles.hint}>{t('loop.ui.create.judgeNote')}</Text> : null}
             </View>
 
             <View style={styles.card}>

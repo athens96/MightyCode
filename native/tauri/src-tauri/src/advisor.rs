@@ -238,13 +238,89 @@ pub fn launch(provider: &str, model: Option<&str>, prompt: &str) -> Option<Advis
     read_only(provider, &launch.args).then_some(launch)
 }
 
+/// MC-573: the agents that can be sent to look something up on the web and nothing else, in the order they are taken. (Antigravity's and
+/// pi's one-shot runs have no such mode.)
+pub const SEARCHERS: [&str; 2] = ["claude", "codex"];
+
+/// The model Claude searches with: its default one costs ten times as much for the same list of links.
+const CLAUDE_SEARCH_MODEL: &str = "sonnet";
+/// What Codex has besides its web search: all of it off, so that no page it reads can make it read this computer's files.
+const CODEX_NOT_SEARCH: [&str; 8] =
+    ["shell_tool", "unified_exec", "apps", "plugins", "hooks", "browser_use", "computer_use", "multi_agent"];
+
+/// The one-off run of `provider` that only searches the web for `prompt`; None for an agent that cannot be held to that.
+pub fn search_launch(provider: &str, prompt: &str) -> Option<AdvisorLaunch> {
+    let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    let args = match provider {
+        "claude" => strings(&[
+            "--print",
+            "--output-format",
+            "json",
+            "--permission-mode",
+            "plan",
+            "--permission-prompts",
+            "none",
+            "--tools",
+            "WebSearch",
+            "--disallowedTools",
+            "Bash,Edit,Write,MultiEdit,NotebookEdit,Read,Grep,Glob,WebFetch,Task",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--model",
+            CLAUDE_SEARCH_MODEL,
+        ]),
+        "codex" => {
+            let mut args = strings(&["-c", "approval_policy=\"never\"", "-c", "sandbox_mode=\"read-only\"", "-c", "web_search=\"live\""]);
+            args.extend(strings(&["exec", "--json", "--skip-git-repo-check", "--ignore-user-config"]));
+            args.extend(strings(&["--sandbox", "read-only", "--ephemeral"]));
+            args.extend(CODEX_NOT_SEARCH.iter().flat_map(|feature| ["--disable".to_string(), feature.to_string()]));
+            args.push("-".into());
+            args
+        }
+        _ => return None,
+    };
+    searches_only(provider, &args).then(|| AdvisorLaunch { args, stdin: Some(prompt.replace('\0', "\u{FFFD}")) })
+}
+
+/// Whether `args` leave `provider` its web search and nothing that reads or changes this computer. Every search run is checked with it.
+pub fn searches_only(provider: &str, args: &[String]) -> bool {
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|at| args.get(at + 1)).map(String::as_str);
+    if lifts_limits(args) {
+        return false;
+    }
+    match provider {
+        "claude" => {
+            after("--permission-mode") == Some("plan")
+                && after("--tools") == Some("WebSearch")
+                && ["--no-session-persistence", "--strict-mcp-config"].iter().all(|f| has(f))
+                && !has("--allowedTools")
+                && !has("--mcp-config")
+        }
+        "codex" => {
+            let off = |feature: &str| args.windows(2).any(|w| w[0] == "--disable" && w[1] == feature);
+            after("--sandbox") == Some("read-only")
+                && has("approval_policy=\"never\"")
+                && ["exec", "--ephemeral", "--ignore-user-config"].iter().all(|f| has(f))
+                && CODEX_NOT_SEARCH.iter().all(|feature| off(feature))
+                && !has("--enable")
+        }
+        _ => false,
+    }
+}
+
+/// Whether `args` name a way around an agent's own limits.
+fn lifts_limits(args: &[String]) -> bool {
+    let lifts = ["--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--auto", "--full-auto"];
+    args.iter().any(|a| lifts.contains(&a.as_str()) || a.starts_with("--allow-dangerously"))
+}
+
 /// Whether `args` keep `provider`'s run from changing anything: its read-only mode named, nothing that lifts it, no tool that writes
 /// or runs commands left on. Every advisor run is checked with it before it starts.
 pub fn read_only(provider: &str, args: &[String]) -> bool {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|at| args.get(at + 1)).map(String::as_str);
-    let lifts = ["--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--auto", "--full-auto"];
-    if args.iter().any(|a| lifts.contains(&a.as_str()) || a.starts_with("--allow-dangerously")) {
+    if lifts_limits(args) {
         return false;
     }
     match provider {
@@ -600,12 +676,22 @@ pub async fn ask_within(
     folder: &str,
     limit: Duration,
 ) -> Result<Answer, String> {
+    run(host, provider, launch(provider, model, prompt), folder, limit).await
+}
+
+/// MC-573: `provider`'s answer to `prompt` from the web alone ([`search_launch`]), in an empty `folder`.
+pub async fn search_within(host: &Arc<Host>, provider: &str, prompt: &str, folder: &str, limit: Duration) -> Result<Answer, String> {
+    run(host, provider, search_launch(provider, prompt), folder, limit).await
+}
+
+/// One run of `provider` as `launch` says, to its end or `limit`.
+async fn run(host: &Arc<Host>, provider: &str, launch: Option<AdvisorLaunch>, folder: &str, limit: Duration) -> Result<Answer, String> {
     let locale = host.locale;
     let name = mighty_run::providers::name(provider);
     let failed = |reason: &str| locale.get_with("advisor.error.failed", &[("agent", name), ("reason", reason)]);
     let runs = host.runs().cloned().ok_or_else(|| failed("no run engine"))?;
     let command = runs.catalog.find(provider).await.ok_or_else(|| locale.get_with("advisor.note.unavailable", &[("agent", name)]))?;
-    let Some(launch) = launch(provider, model, prompt) else { return Err(failed("no read-only mode")) };
+    let Some(launch) = launch else { return Err(failed("no read-only mode")) };
     let environment = if provider == "claude" {
         mighty_run::providers::claude_headless_environment(runs.catalog.environment().as_ref())
     } else {
@@ -769,6 +855,32 @@ mod tests {
             a[at + 1] = "read,bash,edit,write".into();
         }));
         assert!(!read_only("hermes", &["-z".into(), "q".into()]), "an agent with no read-only mode is never run");
+    }
+
+    /// MC-573: what looks things up on the web reads web pages, so it must have nothing that reads or changes this computer.
+    #[test]
+    fn a_search_run_has_the_web_and_nothing_else() {
+        for provider in SEARCHERS {
+            let made = search_launch(provider, "how do others do it?\0").unwrap();
+            assert!(searches_only(provider, &made.args), "{provider}: {:?}", made.args);
+            assert!(made.stdin.is_some_and(|text| !text.contains('\0')));
+        }
+        assert!(ADVISORS.iter().filter(|a| !SEARCHERS.contains(a)).all(|a| search_launch(a, "q").is_none()));
+        let with = |provider: &str, change: &dyn Fn(&mut Vec<String>)| {
+            let mut args = search_launch(provider, "q").unwrap().args;
+            change(&mut args);
+            searches_only(provider, &args)
+        };
+        assert!(!with("claude", &|a| {
+            let at = a.iter().position(|x| x == "--tools").unwrap();
+            a[at + 1] = "WebSearch,Read".into();
+        }));
+        assert!(!with("claude", &|a| a.extend(["--mcp-config".into(), "servers.json".into()])));
+        assert!(!with("claude", &|a| a.push("--dangerously-skip-permissions".into())));
+        assert!(!with("codex", &|a| a.retain(|x| x != "shell_tool")), "its shell reads any file, sandbox or not");
+        assert!(!with("codex", &|a| a.retain(|x| x != "--ignore-user-config")), "the person's own servers would be there");
+        assert!(!with("codex", &|a| a.extend(["--enable".into(), "shell_tool".into()])));
+        assert!(!searches_only("claude", &launch("claude", None, "q").unwrap().args), "a reading run is no search run");
     }
 
     #[test]

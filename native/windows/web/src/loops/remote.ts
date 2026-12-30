@@ -30,7 +30,7 @@ export function findRemoteLoop(
 }
 
 /** The verbs a connected computer's loop takes from here (the host's phone handlers: `forget` is its 루프 완료). */
-export type RemoteLoopVerb = 'pause' | 'resume' | 'stop' | 'note' | 'merge' | 'forget';
+export type RemoteLoopVerb = 'pause' | 'resume' | 'stop' | 'note' | 'proposal' | 'merge' | 'forget';
 
 /** What can be done to a remote loop now: nothing while its computer is not connected; otherwise what its state allows, as on the
  *  loop's own computer (병합 for a passed loop of a bot not yet merged, 완료 for a finished one not yet completed). */
@@ -42,6 +42,8 @@ export function remoteLoopVerbs(loop: LoopRecord, live: boolean): RemoteLoopVerb
   } else if (loop.state === 'paused') {
     verbs.push('resume', 'stop', 'note');
   }
+  // MC-573: the person's word on its proposals: one that waits, or whether later ones are asked about.
+  if (loop.proposals && !isFinished(loop)) verbs.push('proposal');
   const merging = loop.mergeStep && loop.mergeStep.stage !== 'stuck';
   if (loop.state === 'passed' && loop.bot && !loop.completedAt && !loop.mergedCommit && !merging) verbs.push('merge');
   if (isFinished(loop) && !loop.completedAt) verbs.push('forget');

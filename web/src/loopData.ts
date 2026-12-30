@@ -60,7 +60,25 @@ const improvement = z.object({
   costUsd: z.number(),
   failed: extra(z.string().array()),
   flags: extra(z.string().array()),
+  proposal: extra(text),
 })
+// MC-573: the better ways another agent proposed, and what the person said to each.
+const proposal = z.object({
+  id,
+  stage: z.string(),
+  round: z.number(),
+  at: z.string(),
+  title: z.string(),
+  why: z.string(),
+  change: z.string(),
+  others: extra(z.string().array()),
+  sources: extra(z.array(z.object({ name: z.string(), url: extra(text), lesson: z.string() }))),
+  status: z.string(),
+  auto: extra(z.boolean()),
+  decidedAt: extra(text),
+})
+const ask = z.object({ stage: z.string(), round: z.number(), at: z.string(), outcome: z.string(), agent: extra(text), model: extra(text) })
+const proposals = z.object({ autoAccept: extra(z.boolean()), items: extra(proposal.array()), asks: extra(ask.array()) })
 const judgement = z.object({
   at: z.string(),
   verdict: z.string(),
@@ -111,6 +129,7 @@ export const loop = draft.extend({
   improve: extra(z.object({ lenses: z.enum(['security', 'correctness', 'performance', 'ux']).array(), rounds: z.number() }).nullish()),
   improvements: extra(improvement.array()),
   improveEnd: extra(text),
+  proposals: extra(proposals.nullish()),
   judge: extra(text),
   judgements: extra(judgement.array()),
   stopDetail: extra(z.object({ reason: z.string(), phase: z.string(), iteration: z.number().nullish(), returnedRound: z.number().nullish() }).nullish()),

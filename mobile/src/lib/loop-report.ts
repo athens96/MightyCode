@@ -16,7 +16,8 @@ import {
   improvementChip,
   iterationProgress,
   judgeName,
-  lensWords,
+  improvementKey,
+  improvementName,
   loopReview,
   loopTurns,
   pauseReasonWords,
@@ -85,6 +86,8 @@ export interface MobileLoopConclusion {
 export interface KeptImprovementNote {
   turn: LoopTurn;
   lens: string;
+  /** MC-573: the accepted proposal it carried out. */
+  proposal?: string;
   round: number;
   summary: string;
 }
@@ -324,7 +327,7 @@ export function keptImprovementNotes(
     const round = roundOf(rounds, turn);
     const summary = answerLine(round?.answer ?? '');
     if (!summary) continue;
-    notes.push({ turn, lens: turn.it.lens, round: turn.it.round, summary });
+    notes.push({ turn, lens: turn.it.lens, round: turn.it.round, ...(turn.it.proposal ? { proposal: turn.it.proposal } : {}), summary });
   }
   return notes;
 }
@@ -643,9 +646,9 @@ export function formatMobileLoopReportMarkdown(
       const itemChip = improvementChip(item, t);
       const diff = item.changedFiles > 0 ? ` (${t('loop.ui.iteration.changedFiles', { count: item.changedFiles })}, +${item.added}/-${item.removed})` : '';
       const flags = (item.flags ?? []).length > 0 ? ` [${(item.flags ?? []).map((f) => markdownInlineText(guardFlagWords(f, t))).join(', ')}]` : '';
-      const rawNote = noteByKey.get(`m${item.round}-${item.lens}`);
+      const rawNote = noteByKey.get(improvementKey(item));
       const note = rawNote ? markdownInlineText(rawNote) : '';
-      lines.push(`- ${markdownInlineText(lensWords(item.lens, t))} (${t('loop.ui.improve.round', { n: item.round })}): **${itemChip.label}**${diff}${flags}${note ? ` — ${note}` : ''}`);
+      lines.push(`- ${markdownInlineText(improvementName(loop, item, t))} (${t('loop.ui.improve.round', { n: item.round })}): **${itemChip.label}**${diff}${flags}${note ? ` — ${note}` : ''}`);
     }
     if (loop.improveEnd) lines.push(`- ${markdownInlineText(improveEndWords(loop.improveEnd, t))}`);
     lines.push('');
@@ -687,7 +690,7 @@ export function formatMobileLoopReportMarkdown(
       const summary = markdownInlineText(answerLine(round?.answer ?? ''));
       const title =
         turn.kind === 'improvement'
-          ? `${markdownInlineText(lensWords(turn.it.lens, t))} (${t('loop.ui.improve.round', { n: turn.it.round })})`
+          ? `${markdownInlineText(improvementName(loop, turn.it, t))} (${t('loop.ui.improve.round', { n: turn.it.round })})`
           : t('loop.ui.iterationNumber', { n: turn.it.n });
       const status = markdownInlineText(turn.kind === 'improvement' ? improvementChip(turn.it, t).label : turn.it.outcome);
       lines.push(`- ${title} · ${status}${summary ? ` — ${summary}` : ''}`);

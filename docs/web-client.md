@@ -44,7 +44,7 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 
 | 화면 | 메서드와 경로 | 권한과 입력 | 응답 예시 | 실패 |
 |---|---|---|---|---|
-| 컴퓨터 | GET info, state | 조회 | `{web:1, capabilities:["bots","loops","loopControl","flow","flowTimeline"], agents:["codex"]}`, `{revision:2, workspaces:[], sessions:[]}` | 403 해제, 426 미지원 |
+| 컴퓨터 | GET info, state | 조회 | `{web:1, capabilities:["bots","loops","loopControl","loopProposals","flow","flowTimeline"], agents:["codex"]}`, `{revision:2, workspaces:[], sessions:[]}` | 403 해제, 426 미지원 |
 | 사이드바 | GET state의 `sessions[].row` | 조회 · 앱 0.8.11부터. 앱 사이드바의 창 줄과 같은 값: `tone`, `settled`, `beta`, `meta`(에이전트·상태·시각 한 줄), `agent`, `agentLabel`, `wait`, `worktree`, `bot`, `forkedFrom`, `child:{parent,word,tone}`. 글자는 200자까지. 다른 창을 가리키는 `forkedFrom`과 `child`는 브라우저가 그 창을 볼 수 있을 때만 보냄. 명령·폴더·출력·오류 원문은 보내지 않고, 시각이 흘러도 리비전은 오르지 않음. 필드가 없으면 웹이 제목과 상태로 줄을 만듦 (MC-524) | `{row:{tone:"idle",settled:false,beta:false,meta:"Claude"}}` | |
 | 새 창 | POST workspaces/{id}/sessions | 실행 · kind=claude, provider | `{sessionId:"s"}` | 400 에이전트, 404 비공개 |
 | 대화 | GET sessions/{id}, sessions/{id}/entries?before=…&limit=50 | 조회 · 1~100건 | `{entries:[],hasMore:false}` | 404 사라짐, 413 크기 |
@@ -59,6 +59,7 @@ MC-378 · MC-379 · MC-501 · 앱 0.8.9와 함께 출시한다. 공개 서비스
 | 루프 | GET loops, loops/{id}/rounds | 조회 · loops. 앱 0.8.11부터 테스트 보호 수치·판정 결과·개선 항목·멈춘 이유·걸린 시간도 보냄. 병합할 기준 브랜치의 이름(`mergedBaseBranch`)은 보내지만 검사 명령·출력·작업 브랜치·절대 경로·판정 기준은 보내지 않음. 웹은 데스크톱의 루프 탭과 루프 보고서를 그대로 그리고, 병합·버리기·완료·삭제는 표시하지 않음 (MC-522) | `{enabled:true,loops:[]}` | 404 미지원 |
 | 루프 | POST loops/draft, start | 실행 · loopControl, workspaceId, goal. 시작에 agent, draftId, 검사 ID 배열 criteria와 limits. 초안은 연결당 하나, 10분 유효하며 한 번만 사용. 앱의 최신 제안과 대조하고 한도를 늘릴 수 없음 | `{id:"l",criteria:[],limits:{}}` | 400 기준·한도, 409 꺼짐 |
 | 루프 | POST loops/{id}/note, pause, resume, stop | 실행 · note만 text | `{id:"l",state:"paused"}` | 409 종료, 429 메모 제한 |
+| 루프 제안 | POST loops/{id}/proposal | 실행 · info에 `loopProposals`가 있을 때(없으면 카드를 읽기만 함). proposalId와 accept로 제안 하나에 답하고, auto로 이 루프의 자동 허용을 켜거나 끔. 루프 응답의 `proposals`에는 카드 내용만 있고, 웹 검색 결과와 제안을 받지 못한 이유는 보내지 않음 (MC-573) | `{id:"l",state:"running"}` | 400 입력, 409 답을 기다리지 않음 |
 | 응답 | POST sessions/{id}/permission, answers, plan | 응답 · requestId, runId, allow 또는 answers 또는 decision과 feedback | `{ok:true}` | 403 앱 전용, 409 처리됨 |
 | 접수 | GET requests/{actionId} | 원래 기기·대상·권한 재검사 | `{state:"accepted",status:202,runId:"r"}` | 404 미확인, 409 입력 충돌 |
 

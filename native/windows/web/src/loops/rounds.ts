@@ -1,5 +1,5 @@
 // MC-151: the turns of a loop as one line of time, each with what it was asked for, planned, did, answered and changed (no browser).
-import { failedCriterionLabel, guardFlagWords } from './model';
+import { failedCriterionLabel, guardFlagWords, improvementKey } from './model';
 import type { LoopImprovement, LoopIteration, LoopJudgement, LoopRecord } from './types';
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
@@ -42,7 +42,7 @@ export function loopTurns(loop: Pick<LoopRecord, 'iterations' | 'improvements' |
       kind: 'iteration', it, key: `i${it.n}`, startedAt: it.startedAt ?? '', runId: it.runId ?? null, running: it.outcome === 'running', judgements: [],
     })),
     ...(loop.improvements ?? []).map((it): LoopTurn => ({
-      kind: 'improvement', it, key: `m${it.round}-${it.lens}`, startedAt: it.startedAt, runId: it.runId ?? null, running: it.outcome === 'running', judgements: [],
+      kind: 'improvement', it, key: improvementKey(it), startedAt: it.startedAt, runId: it.runId ?? null, running: it.outcome === 'running', judgements: [],
     })),
   ];
   // A turn without a time keeps its place (an old record's); the sort is stable.
@@ -62,7 +62,7 @@ export function loopTurns(loop: Pick<LoopRecord, 'iterations' | 'improvements' |
 export function whyTurn(loop: LoopRecord, turns: readonly LoopTurn[], index: number, t: Translate): string {
   const turn = turns[index];
   if (!turn) return '';
-  if (turn.kind === 'improvement') return t('loop.ui.round.why.improve');
+  if (turn.kind === 'improvement') return t(turn.it.proposal ? 'loop.ui.round.why.proposal' : 'loop.ui.round.why.improve');
   if (turn.it.kind === 'build') return t('loop.ui.round.why.goal');
   const before = turns.slice(0, index).reverse();
   const last = before.find((b) => b.kind === 'iteration');

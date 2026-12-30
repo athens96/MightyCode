@@ -110,7 +110,7 @@ Mac이나 Windows 컴퓨터 두 대의 Mighty Code를 Tailscale로 이으면, �
 | --- | --- | --- |
 | `GET /v2/mirror/loops` | — | 휴대폰 `GET /m1/loops`의 `{enabled, loops}`(공유 워크스페이스, 최근 64개까지, 크기에 맞춰 줄이면 `cut: true`) |
 | `GET /v2/mirror/loops/{id}/rounds` | — | 휴대폰 `…/rounds` 그대로 |
-| `POST /v2/mirror/loops/{id}/pause\|resume\|stop\|note\|merge\|forget` | 휴대폰 경로의 본문(`note`는 `{text}`, `merge`는 `{}`) | 휴대폰의 답. `merge`는 `{id, merge}`(창의 커밋·병합 결과) |
+| `POST /v2/mirror/loops/{id}/pause\|resume\|stop\|note\|merge\|forget\|proposal` | 휴대폰 경로의 본문(`note`는 `{text}`, `merge`는 `{}`, `proposal`은 `{proposalId?, accept?, auto?}`) | 휴대폰의 답. `merge`는 `{id, merge}`(창의 커밋·병합 결과) |
 | `POST /v2/mirror/workspaces/{id}/loops/draft\|start` | 휴대폰 경로의 본문. `workspaceId`를 쓰면 경로와 같아야 한다(400) | 휴대폰의 답. 공유하지 않은 워크스페이스는 403 |
 | `POST /v2/mirror/bots/ask` | 정확히 `{bot, prompt}`(봇 이름에 `@` 없음, 빈 글·NUL 없음, 글 한도는 보내기와 같음) | `ask_bot`의 답. 루프 중인 봇에는 루프 메모로 간다 |
 

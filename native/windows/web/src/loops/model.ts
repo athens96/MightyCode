@@ -1,8 +1,9 @@
 // MC-119: pure rules for the loop sidebar tab, detail view, pane band, and create sheet.
 import type { Translate } from '../i18n/locale';
 import type { WorktreeStatus } from '../pane/worktree';
+import type { WizardAgent } from '../shell/botWizardRules';
 import type {
-  Criterion, CriterionCheck, CriterionLevel, LoopImprovement, LoopJudgement, LoopLens, LoopLimits, LoopRecord, LoopStartArgs,
+  Criterion, CriterionCheck, CriterionLevel, LoopImprovement, LoopJudgement, LoopLens, LoopLimits, LoopProposal, LoopRecord, LoopStartArgs,
   WorkspaceLoopStartArgs,
 } from './types';
 
@@ -223,6 +224,7 @@ const knownPauseKeys: Readonly<Record<string, string>> = {
   filesChanged: 'loop.ui.pause.filesChanged',
   usageLimit: 'loop.ui.pause.usageLimit',
   accountSwitch: 'loop.ui.pause.accountSwitch',
+  proposal: 'loop.ui.pause.proposal',
 };
 
 /** MC-227: agents eligible for in-place usage-limit continuation (matches USAGE_LIMIT_PROVIDERS). */
@@ -352,7 +354,9 @@ export function loopStages(loop: LoopRecord): { stage: LoopStage; at: 'done' | '
   if (loop.judge) stages.push('judge');
   if (loop.improve) stages.push('improve');
   const improving = (loop.improvements ?? []).some((i) => i.outcome === 'running');
-  const now = loop.progress ? (improving ? 'improve' : stageOfStep[loop.progress.step]) : undefined;
+  // MC-573: a look for proposals belongs to what it comes before: the work, or once there is some, its improving.
+  const proposing: LoopStage | undefined = loop.progress?.step === 'propose' ? (loop.iterations.length > 0 ? 'improve' : 'work') : undefined;
+  const now = loop.progress ? (improving ? 'improve' : proposing ?? stageOfStep[loop.progress.step]) : undefined;
   const index = now ? stages.indexOf(now) : -1;
   return stages.map((stage, i) => ({ stage, at: index < 0 || i > index ? 'later' : i === index ? 'now' : 'done' }));
 }
@@ -393,13 +397,14 @@ export function progressWords(loop: LoopRecord, t: Translate): string {
     case 'baseline': return `${t('loop.ui.progress.baseline')} ${done}/${checks.length}`;
     case 'build': return t('loop.ui.progress.build');
     case 'repair': return t('loop.ui.progress.repair', { n: iterationProgress(loop).current });
-    case 'improve': return t('loop.ui.progress.improve', { lens: improving ? lensWords(improving.lens, t) : '' });
+    case 'improve': return t('loop.ui.progress.improve', { lens: improving ? improvementName(loop, improving, t) : '' });
     case 'check': {
       const words = t('loop.ui.progress.check', { done, total: checks.length });
-      return improving ? `${lensWords(improving.lens, t)} · ${words}` : words;
+      return improving ? `${improvementName(loop, improving, t)} · ${words}` : words;
     }
     case 'recheck': return t('loop.ui.progress.recheck');
     case 'judge': return progress.agent ? t('loop.ui.progress.judgeBy', { agent: judgeName(progress.agent) }) : t('loop.ui.progress.judge');
+    case 'propose': return progress.agent ? t('loop.ui.progress.proposeBy', { agent: judgeName(progress.agent) }) : t('loop.ui.progress.propose');
     default: return progress.step;
   }
 }
@@ -430,7 +435,10 @@ export function whyProgressNow(loop: LoopRecord, t: Translate): string {
     case 'check': return t('loop.ui.progress.why.check');
     case 'recheck': return t('loop.ui.progress.why.recheck');
     case 'judge': return t('loop.ui.progress.why.judge');
-    case 'improve': return t('loop.ui.progress.why.improve', { lens: improving ? lensWords(improving.lens, t) : '' });
+    case 'propose': return t('loop.ui.progress.why.propose');
+    case 'improve': return improving?.proposal
+      ? t('loop.ui.round.why.proposal')
+      : t('loop.ui.progress.why.improve', { lens: improving ? lensWords(improving.lens, t) : '' });
     case 'repair': {
       const prev = [...loop.iterations].reverse().find((it) => it.outcome !== 'running');
       if (prev && prev.failed.length > 0) {
@@ -458,6 +466,7 @@ const pauseGuideKeys: Readonly<Record<string, string>> = {
   guardLost: 'loop.ui.pause.guide.guardLost',
   restoreFailed: 'loop.ui.pause.guide.restoreFailed',
   accountSwitch: 'loop.ui.pause.guide.accountSwitch',
+  proposal: 'loop.ui.pause.guide.proposal',
 };
 
 /**
@@ -502,6 +511,8 @@ export interface LoopAfter {
   lenses: LoopLens[];
   rounds: number;
   judge: string;
+  /** MC-573: whether better ways are looked for and proposed: each asked about, all accepted, or none. */
+  propose?: 'ask' | 'auto' | 'off';
   /** The person's rubric for the judge: what "reached" means beyond the goal's words. Sent only with a judge. */
   rubric?: string;
 }
@@ -509,7 +520,7 @@ export interface LoopAfter {
 /** The longest rubric the host takes (loops.rs RUBRIC_CHARS); the field stops typing there. */
 export const RUBRIC_CHARS = 6_000;
 
-export const defaultAfter: LoopAfter = { lenses: [...loopLenses], rounds: 1, judge: 'auto', rubric: '' };
+export const defaultAfter: LoopAfter = { lenses: [...loopLenses], rounds: 1, judge: 'auto', propose: 'ask', rubric: '' };
 
 /** Ticks or unticks a lens, keeping the order they run in. */
 export function toggleLens(after: LoopAfter, lens: LoopLens): LoopAfter {
@@ -519,6 +530,43 @@ export function toggleLens(after: LoopAfter, lens: LoopLens): LoopAfter {
 
 export function lensWords(lens: string, t: Translate): string {
   return (loopLenses as readonly string[]).includes(lens) ? t(`loop.ui.lens.${lens}`) : lens;
+}
+
+/** MC-573: an improvement's name: the accepted proposal it carries out, else the point of view it looked from. */
+export function improvementName(loop: Pick<LoopRecord, 'proposals'>, improvement: Pick<LoopImprovement, 'lens' | 'proposal'>, t: Translate): string {
+  const proposal = improvement.proposal ? loop.proposals?.items?.find((p) => p.id === improvement.proposal) : undefined;
+  return proposal ? sanitizeDisplayText(proposal.title) : lensWords(improvement.lens, t);
+}
+
+/** An improvement's own key: a round may carry out several proposals from the same point of view. */
+export function improvementKey(improvement: Pick<LoopImprovement, 'round' | 'lens' | 'proposal'>): string {
+  return `m${improvement.round}-${improvement.lens}${improvement.proposal ? `-${improvement.proposal}` : ''}`;
+}
+
+/** MC-573: the proposals that wait for the person's word now. */
+export function waitingProposals(loop: Pick<LoopRecord, 'state' | 'pauseReason' | 'proposals'>): LoopProposal[] {
+  return loop.state === 'paused' && loop.pauseReason === 'proposal' ? (loop.proposals?.items ?? []).filter((p) => p.status === 'waiting') : [];
+}
+
+/** MC-573: how a proposal was answered. */
+export function proposalChip(proposal: Pick<LoopProposal, 'status' | 'auto'>, t: Translate): { label: string; tone: LoopTone } {
+  switch (proposal.status) {
+    case 'waiting': return { label: t('loop.ui.propose.chip.waiting'), tone: 'wait' };
+    case 'accepted': return { label: t(proposal.auto ? 'loop.ui.propose.chip.auto' : 'loop.ui.propose.chip.accepted'), tone: 'done' };
+    case 'declined': return { label: t('loop.ui.propose.chip.declined'), tone: 'stop' };
+    default: return { label: proposal.status, tone: 'stop' };
+  }
+}
+
+/** MC-573: when a look for proposals came: before the work, or in a round of improvement. */
+export function proposalStageWords(at: Pick<LoopProposal, 'stage' | 'round'>, t: Translate): string {
+  return at.stage === 'improve' ? t('loop.ui.propose.stage.improve', { n: at.round }) : t('loop.ui.propose.stage.direction');
+}
+
+/** MC-573: the agent 자동 asks first: the first one ready that does not do the work, else the working one; null when none is known to be ready. */
+export function autoJudge(agents: readonly Pick<WizardAgent, 'id' | 'available' | 'signedIn'>[], working: string): string | null {
+  const ready = loopJudges.map((j) => j.id).filter((id) => agents.some((a) => a.id === id && a.available !== false && a.signedIn === true));
+  return ready.find((id) => id !== working) ?? ready[0] ?? null;
 }
 
 const improvementOutcomes: Readonly<Record<string, { key: string; tone: LoopTone }>> = {
@@ -880,6 +928,7 @@ export function buildWorkspaceLoopStartArgs(
       ...(model ? { model } : {}),
       improve,
       judge: after.judge,
+      ...(after.propose && after.propose !== 'off' ? { propose: after.propose } : {}),
       ...(rubric ? { rubric } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       ...(usePoints ? {} : { usePoints: false as const }),

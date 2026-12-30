@@ -86,8 +86,8 @@ describe('MC-151: a loop as its turns', () => {
     for (const words of ['the goal', 'Read', 'Reading first.', '12 passed', 'src/a.ts', 'because', 'loop.ui.round.judgedLacking']) expect(html, words).toContain(words);
     expect(html).toContain('aria-expanded="true"');
     // The judge refused it: the host writes it failed, with no check that failed.
-    expect(turnLabel({ ...turn, it: iteration(1, '2026-11-30T01:00:00Z', { outcome: 'failed' }) } as typeof turn, t as never).chip.label).toBe('loop.ui.round.judgedLacking');
-    expect(turnLabel({ ...turn, it: iteration(1, '2026-11-30T01:00:00Z', { outcome: 'failed', failed: ['c1'] }) } as typeof turn, t as never).chip.label).not.toBe('loop.ui.round.judgedLacking');
+    expect(turnLabel({ ...turn, it: iteration(1, '2026-11-30T01:00:00Z', { outcome: 'failed' }) } as typeof turn, record, t as never).chip.label).toBe('loop.ui.round.judgedLacking');
+    expect(turnLabel({ ...turn, it: iteration(1, '2026-11-30T01:00:00Z', { outcome: 'failed', failed: ['c1'] }) } as typeof turn, record, t as never).chip.label).not.toBe('loop.ui.round.judgedLacking');
     const folded = draw(false);
     expect(folded).not.toContain('loop-round-body"');
     expect(folded).toContain('Done');

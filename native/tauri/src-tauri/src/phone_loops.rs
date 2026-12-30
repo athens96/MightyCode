@@ -23,6 +23,8 @@ use crate::host::Host;
 pub const CAPABILITY: &str = "loops";
 /// Capability advertising interactive loop control (`note`, `forget`, `draft`, `start`).
 pub const CONTROL_CAPABILITY: &str = "loopControl";
+/// MC-573: a loop started from the phone may ask for proposals, and `POST /m1/loops/{id}/proposal` answers them.
+pub const PROPOSALS_CAPABILITY: &str = "loopProposals";
 
 const MAX_RAW_NOTE_BYTES: usize = 2048;
 pub(crate) const NOTE_RATE_WINDOW: Duration = Duration::from_secs(30);
@@ -78,6 +80,11 @@ pub enum LoopAction {
     },
     /// MC-293: 병합 of a passed loop's worktree, as the desktop's loop report does it (`loops::merge`).
     Merge(String),
+    /// MC-573: the person's word on a loop's proposals.
+    Proposal {
+        id: String,
+        answer: crate::loop_proposals::Answer,
+    },
     Draft {
         workspace_id: String,
         goal: String,
@@ -89,7 +96,7 @@ impl LoopAction {
     fn id(&self) -> &str {
         match self {
             LoopAction::Pause(id) | LoopAction::Resume(id) | LoopAction::Stop(id) | LoopAction::Merge(id) => id,
-            LoopAction::Note { id, .. } | LoopAction::Forget { id, .. } => id,
+            LoopAction::Note { id, .. } | LoopAction::Forget { id, .. } | LoopAction::Proposal { id, .. } => id,
             LoopAction::Draft { workspace_id, .. } => workspace_id,
             LoopAction::Start(args) => &args.workspace_id,
         }
@@ -98,7 +105,12 @@ impl LoopAction {
     fn starts_work(&self) -> bool {
         matches!(
             self,
-            LoopAction::Resume(_) | LoopAction::Note { .. } | LoopAction::Forget { .. } | LoopAction::Merge(_) | LoopAction::Start(_)
+            LoopAction::Resume(_)
+                | LoopAction::Note { .. }
+                | LoopAction::Forget { .. }
+                | LoopAction::Merge(_)
+                | LoopAction::Proposal { .. }
+                | LoopAction::Start(_)
         )
     }
 }
@@ -115,7 +127,7 @@ fn bad_body() -> MobileError {
     refusal(400, "Invalid request body.")
 }
 
-/// Parses `POST /m1/loops/{id}/{verb}` (`pause`, `resume`, `stop`, `note`, `forget`) and `POST /m1/loops/{draft|start}`.
+/// Parses `POST /m1/loops/{id}/{verb}` (`pause`, `resume`, `stop`, `note`, `forget`, `proposal`) and `POST /m1/loops/{draft|start}`.
 pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopAction, MobileError> {
     let id = id.trim();
     match verb {
@@ -149,7 +161,17 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
             for key in body.keys() {
                 if !matches!(
                     key.as_str(),
-                    "workspaceId" | "agent" | "model" | "goal" | "criteria" | "limits" | "improve" | "judge" | "rubric" | "freshContext"
+                    "workspaceId"
+                        | "agent"
+                        | "model"
+                        | "goal"
+                        | "criteria"
+                        | "limits"
+                        | "improve"
+                        | "judge"
+                        | "rubric"
+                        | "freshContext"
+                        | "propose"
                 ) {
                     return Err(bad_body());
                 }
@@ -197,6 +219,7 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                 "rubric": body.get("rubric").cloned().unwrap_or(Value::Null),
                 "usageLimitFallback": Value::Null,
                 "freshContext": body.get("freshContext").cloned().unwrap_or(Value::Null),
+                "propose": body.get("propose").cloned().unwrap_or(Value::Null),
             });
             return Ok(LoopAction::Start(Box::new(StartArgs {
                 workspace_id: workspace_id.to_string(),
@@ -241,6 +264,13 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                 return Err(bad_body());
             }
             Ok(LoopAction::Note { id, text: text.to_string() })
+        }
+        "proposal" => {
+            if body.keys().any(|key| !matches!(key.as_str(), "proposalId" | "accept" | "auto")) {
+                return Err(bad_body());
+            }
+            let answer = crate::loop_proposals::Answer::read(&Value::Object(body.clone())).ok_or_else(bad_body)?;
+            Ok(LoopAction::Proposal { id, answer })
         }
         "forget" => {
             for key in body.keys() {
@@ -326,6 +356,11 @@ pub fn loop_value(record: &LoopRecord, snapshot: &AppSnapshot, progress: Option<
         // MC-526: the points between loops are decided on the computer the loop runs on.
         map.remove("nextLoopPoint");
         map.remove("usedPoints");
+        // MC-573: what the web search brought is the evaluator's reading, not the card's.
+        if let Some(proposals) = map.get_mut("proposals").and_then(Value::as_object_mut) {
+            proposals.remove("research");
+            proposals.remove("judgedTree");
+        }
         // MC-274: the phone says why in a sentence and what to do; the output tails stay on the desktop.
         if let Some(detail) = map.get_mut("stopDetail").and_then(Value::as_object_mut) {
             detail.remove("output");
@@ -447,6 +482,13 @@ fn hash_records(
         if let Some(imp) = r.improvements.last() {
             (imp.round, std::mem::discriminant(&imp.lens), std::mem::discriminant(&imp.outcome), imp.changed_files, &imp.finished_at)
                 .hash(&mut hash);
+        }
+        // MC-573: a card that came, was answered, or is answered by itself from now on.
+        if let Some(p) = &r.proposals {
+            (p.auto_accept, p.asks.len()).hash(&mut hash);
+            for item in &p.items {
+                (&item.id, std::mem::discriminant(&item.status), item.auto).hash(&mut hash);
+            }
         }
         r.judgements.len().hash(&mut hash);
         if let Some(j) = r.judgements.last() {
@@ -626,6 +668,10 @@ pub(crate) async fn act_from(
             host.log.line(&format!("{}: loop {id} note", who(&request.device)));
             let (updated, _) = crate::loops::post_agent_note(host, &id, "user", None, &text).map_err(busy)?;
             updated
+        }
+        LoopAction::Proposal { id, answer } => {
+            host.log.line(&format!("{}: loop {id} proposal", who(&request.device)));
+            crate::loop_proposals::answer(host, &id, answer, web).await.map_err(busy)?
         }
         LoopAction::Forget { id, discard } => {
             host.log.line(&format!("phone: loop {id} forget (discard={discard})"));
@@ -942,6 +988,7 @@ mod tests {
         imp_sec.improvements.push(Improvement {
             round: 1,
             lens: Lens::Security,
+            proposal: None,
             run_id: None,
             earlier_runs: vec![],
             started_at: "2026-12-01T00:02:00Z".into(),

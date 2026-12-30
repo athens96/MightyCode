@@ -28,10 +28,11 @@ import {
   formatUsd,
   improveEndWords,
   improvementChip,
+  improvementKey,
+  improvementName,
   isFinished,
   iterationProgress,
   judgeName,
-  lensWords,
   meterFraction,
   sanitizeDisplayText,
   turnLabel,
@@ -107,7 +108,7 @@ export const LoopFinalReportSection = memo(function LoopFinalReportSection({
           <Text style={styles.sectionLabel}>{t('loop.ui.final.did')}</Text>
           <View style={styles.listGap}>
             {shown.map(({ turn, index, summary }) => {
-              const label = turnLabel(turn, t);
+              const label = turnLabel(turn, loop, t);
               const chipColors = toneColors(palette, label.chip.tone);
               return (
                 <Pressable
@@ -232,7 +233,7 @@ export const LoopFinalReportSection = memo(function LoopFinalReportSection({
                 style={({ pressed }) => [pressed && styles.pressedSoft]}
               >
                 <Text style={styles.meta}>
-                  • <Text style={styles.linkInline}>{lensWords(note.lens, t)}</Text>: {sanitizeDisplayText(note.summary)}
+                  • <Text style={styles.linkInline}>{improvementName(loop, note, t)}</Text>: {sanitizeDisplayText(note.summary)}
                 </Text>
               </Pressable>
             ))}
@@ -662,7 +663,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
 
   return (
     <View style={styles.listGap} testID="loop-outcome-summary">
-      {conclusion ? <ConclusionCard conclusion={conclusion} onJumpToTurn={onJumpToTurn} /> : null}
+      {conclusion ? <ConclusionCard loop={loop} conclusion={conclusion} onJumpToTurn={onJumpToTurn} /> : null}
 
       {report.latestJudgement || judgeWaiting ? (
         <View style={styles.card} testID="loop-report-judge">
@@ -740,7 +741,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
               {report.improvements.items.map((item) => {
                 const chip = improvementChip(item, t);
                 const colors = toneColors(palette, chip.tone);
-                const key = `m${item.round}-${item.lens}`;
+                const key = improvementKey(item);
                 return (
                   <Pressable
                     key={key}
@@ -749,7 +750,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
                     style={({ pressed }) => [styles.lensPill, pressed && styles.pressedSoft]}
                   >
                     <StatusDot tone={chip.tone} />
-                    <Text style={styles.lensPillName}>{lensWords(item.lens, t)}</Text>
+                    <Text style={styles.lensPillName}>{improvementName(loop, item, t)}</Text>
                     <View style={[styles.pill, { backgroundColor: colors.soft }]}>
                       <Text style={[styles.pillText, { color: colors.ink }]}>{chip.label}</Text>
                     </View>
@@ -774,7 +775,7 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
                   style={({ pressed }) => [pressed && styles.pressedSoft]}
                 >
                   <Text style={styles.meta}>
-                    <Text style={styles.linkInline}>{lensWords(note.lens, t)}</Text> · {sanitizeDisplayText(note.summary)}
+                    <Text style={styles.linkInline}>{improvementName(loop, note, t)}</Text> · {sanitizeDisplayText(note.summary)}
                   </Text>
                 </Pressable>
               ))}
@@ -802,15 +803,17 @@ export const LoopOutcomeSummary = memo(function LoopOutcomeSummary({
 });
 
 function ConclusionCard({
+  loop,
   conclusion,
   onJumpToTurn,
 }: {
+  loop: MobileLoop;
   conclusion: MobileLoopConclusion;
   onJumpToTurn: (turnKey: string) => void;
 }) {
   const styles = useStyles(makeStyles);
   const [expanded, setExpanded] = useState(false);
-  const label = turnLabel(conclusion.turn, t);
+  const label = turnLabel(conclusion.turn, loop, t);
   const isLong = conclusion.answer.length > 900 || conclusion.answer.split('\n').length > 14;
 
   return (

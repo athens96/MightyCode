@@ -35,6 +35,7 @@ The {{ui:loop.ui.create.title}} sheet asks for these.
 - **Done criteria**: the check commands that must all pass. If the workspace has an approved `.mighty.yaml` verify, its commands are proposed; otherwise the test, type check, lint and build commands found in the folder are. Tests and the type check start ticked. Tick the ones to use, and add a missing one under {{ui:loop.ui.create.addCommand}} with a description, the command to run, and where to run it. A loop needs at least one command that can run.
 - **{{ui:loop.ui.create.where}}**: choose {{ui:loop.ui.create.workspace}}, {{ui:loop.ui.create.agent}} and {{ui:loop.ui.create.model}}. Where no worktree can be made (the folder is not a git repository, or has no branch), the loop does not start.
 - **{{ui:loop.ui.create.limits}}**: {{ui:loop.ui.create.maxIterations}} is 1–50 (10 by default), and reaching it ends the loop. {{ui:loop.ui.create.maxMinutes}} is 1–1440 (360 by default); past it the app only tells you, and the loop keeps running.
+- **{{ui:loop.ui.create.review}}**: choose the agent that evaluates the work, and whether it [proposes better directions](#directions).
 - **{{ui:loop.ui.create.after}}**: choose what else to do after the criteria pass ([After a pass](#after)).
 
 Pressing start locks the criteria as they are. They cannot be changed while the loop runs. When the bot changes files in a JS/TS project no criterion runs in (a folder whose `package.json` has a `test` or `typecheck` script), the app adds that folder's tests and type check to the criteria itself (up to 4). Criteria added this way are marked {{ui:loop.ui.criteria.area}}.
@@ -67,7 +68,7 @@ Past the time warning you only see that the loop has been running long. It does 
 - {{ui:loop.ui.action.resume}}: checks the folder as it is first, then goes on with a repair iteration if a criterion fails. You may fix things yourself in the bot's pane while it is paused, then continue.
 - {{ui:loop.ui.action.stop}}: stops at once. The changes so far stay in the worktree.
 
-A loop may also pause itself: when a check command ran out of time twice, when the independent judge said no three times in a row (while each judgement finds fewer parts missing, the loop keeps repairing instead), when the agent reached its usage limit, when Claude Code stopped before continuing a conversation that began on another account (choose how to go on in the pane's card, then resume), or when you quit the app. The detail says why and what to do next, and {{ui:loop.ui.action.resume}} continues it. Quitting the app does not end a loop; it stays paused.
+A loop may also pause itself: when it waits for your answer to a [proposed direction](#directions), when a check command ran out of time twice, when the independent judge said no three times in a row (while each judgement finds fewer parts missing, the loop keeps repairing instead), when the agent reached its usage limit, when Claude Code stopped before continuing a conversation that began on another account (choose how to go on in the pane's card, then resume), or when you quit the app. The detail says why and what to do next, and {{ui:loop.ui.action.resume}} continues it. Quitting the app does not end a loop; it stays paused.
 
 A loop ends without passing when it reaches the iteration limit, the same failure happens twice (also when an earlier failure comes back after a different one), a criterion's command cannot run in this folder, or the worktree could not be prepared. Passing the daily budget only warns you; it never stops a loop.
 
@@ -78,11 +79,36 @@ A finished loop's detail shows a {{ui:loop.ui.why.title}} card: which criterion'
 > [!tip]
 > To tell a running loop something, write it in the {{ui:loop.ui.notes.title}} box in the detail and press {{ui:loop.ui.notes.send}}. It does not interrupt the loop: the note is passed along as background for the next turn. A note carries up to 500 characters.
 
-## After a pass: improvements and the independent judge {#after}
-Two things can be chosen under {{ui:loop.ui.create.after}} when you start.
+## Proposed directions {#directions}
+A loop also looks for a direction that would serve the people who use the feature better, and proposes it. The evaluating agent does this, not the one that does the work. It looks at why the feature is wanted, how similar software gets the same job done, and whether there is another way.
 
-- **{{ui:loop.ui.create.improve}}**: for each lens you choose among {{ui:loop.ui.lens.security}}, {{ui:loop.ui.lens.correctness}}, {{ui:loop.ui.lens.performance}} and {{ui:loop.ui.lens.ux}}, the bot works one more turn and every criterion is checked again. If a check fails, only that improvement is undone, so the passing state is kept.
-- **{{ui:loop.ui.create.judge}}**: after the criteria pass, another agent reads the goal and the changes, read-only, and judges whether the goal was met. If it says no, its reason goes into another repair iteration, which is asked to add a test that shows each finding first. The next judge checks the previous judge's findings first, and small points the goal does not ask for are listed as notes that do not decide the verdict. A judge that says it could not read the files counts as no judgement, not as a no, and pauses the loop. Resuming a loop paused after three refusals, or running again a loop whose rounds ran out on a no, repairs the last findings at once. If you press {{ui:loop.ui.action.stop}} after a no, fix things in the bot pane yourself and then go on, your fix is checked and judged first. With {{ui:loop.ui.create.judgeAuto}}, the goal and the changes (lines that look like secrets are masked) may be sent to an agent from a different company than the one that did the work. Choose {{ui:loop.ui.create.judgeOff}} to send nothing.
+- **Before the work**: it proposes which way to build the goal.
+- **In every round of improvement**: it looks at the result that passed the criteria and proposes improvements. This happens only when {{ui:loop.ui.lens.ux}} is chosen under {{ui:loop.ui.create.after}}.
+
+When there are proposals, the loop pauses and its detail shows a {{ui:loop.ui.propose.title}} card. The card says why, what changes, which other ways were considered, and which features it learned from, with their addresses. There are at most three proposals at a time.
+
+| Button | What it does |
+|---|---|
+| {{ui:loop.ui.propose.accept}} | The loop builds this proposal. |
+| {{ui:loop.ui.propose.decline}} | The loop does not build this proposal. |
+| {{ui:loop.ui.propose.auto}} | The loop builds these and every later proposal of this loop without asking. A switch on the same card turns this off later. |
+
+The loop goes on once every proposal has an answer. If you press {{ui:loop.ui.action.resume}} without answering, it goes on without them. Accepting a proposal never changes the goal or the criteria. Every criterion is checked again after a proposal is built, and if one fails in a round of improvement, only that improvement is undone.
+
+You decide this under {{ui:loop.ui.create.review}} when you start the loop.
+
+- **{{ui:loop.ui.create.judge}}**: with {{ui:loop.ui.create.judgeAuto}}, an agent other than the one that does the work evaluates it. The same agent does it, in a new conversation, only when no other agent is installed and signed in. You can also name the agent. That agent also gives the [judgement after a pass](#after).
+- **{{ui:loop.ui.create.propose}}**: choose {{ui:loop.ui.create.proposeAsk}} (the default), {{ui:loop.ui.create.proposeAuto}} or {{ui:loop.ui.create.proposeOff}}.
+
+Claude or Codex looks up similar software on the web once per loop, and only the text of the goal is sent for that. The agent that proposes is sent the goal, the criteria and the changes (lines that look like secrets are masked), and reads a copy of the work, read-only. With {{ui:loop.ui.create.judgeOff}}, a loop that takes proposals still sends them to an agent chosen automatically. To send nothing, choose {{ui:loop.ui.create.proposeOff}} as well. Each look uses some of your usage.
+
+Nothing is proposed for a goal that changes nothing for its users, such as a refactoring or a test fix. Loops started from the command line or a web browser, and loops started on a connected computer, take no proposals either.
+
+## After a pass: improvements and the independent judge {#after}
+When you start, choose improvements under {{ui:loop.ui.create.after}} and the judge under {{ui:loop.ui.create.review}}.
+
+- **{{ui:loop.ui.create.improve}}**: for each lens you choose among {{ui:loop.ui.lens.security}}, {{ui:loop.ui.lens.correctness}}, {{ui:loop.ui.lens.performance}} and {{ui:loop.ui.lens.ux}}, the bot works one more turn and every criterion is checked again. If a check fails, only that improvement is undone, so the passing state is kept. In a loop that takes [proposed directions](#directions), the turns for {{ui:loop.ui.lens.ux}} build the proposals you accepted.
+- **{{ui:loop.ui.create.judge}}**: after the criteria pass, another agent reads the goal and the changes, read-only, and judges whether the goal was met. If it says no, its reason goes into another repair iteration, which is asked to add a test that shows each finding first. The next judge checks the previous judge's findings first, and small points the goal does not ask for are listed as notes that do not decide the verdict. A judge that says it could not read the files counts as no judgement, not as a no, and pauses the loop. Resuming a loop paused after three refusals, or running again a loop whose rounds ran out on a no, repairs the last findings at once. If you press {{ui:loop.ui.action.stop}} after a no, fix things in the bot pane yourself and then go on, your fix is checked and judged first. With {{ui:loop.ui.create.judgeAuto}}, the goal and the changes (lines that look like secrets are masked) may be sent to an agent from a different company than the one that did the work. Choose {{ui:loop.ui.create.judgeOff}} for no judgement.
 - **{{ui:loop.ui.create.rubric}}**: optional items, one per line, for the judge to check as part of the goal. They are saved with the loop when it starts, so the bot doing the work cannot change them, and they are not sent when judging is off.
 
 ## Reading the result and merging {#finish}
@@ -119,7 +145,7 @@ When you [connect to another computer](remote.md#mirror), its loops appear in th
 - Each iteration's detailed record is seen on that computer.
 
 ## On the phone {#phone}
-{{platform:phone}} The phone app's {{ui:loop.ui.tab}} tab, along the bottom, shows the loops of the connected computers with their state, what they are doing now and their iteration records. You can pause, continue and stop a loop. Starting and merging are done on the computer. If loops are off on the computer, they do not appear on the phone either. Loops of the other computers that computer is [connected to remotely](remote.md#mirror) appear too, tagged with the computer's name, to view only.
+{{platform:phone}} The phone app's {{ui:loop.ui.tab}} tab, along the bottom, shows the loops of the connected computers with their state, what they are doing now and their iteration records. You can start, pause, continue, stop and merge a loop. You can also answer [proposed directions](#directions) on the phone. If loops are off on the computer, they do not appear on the phone either. Loops of the other computers that computer is [connected to remotely](remote.md#mirror) appear too, tagged with the computer's name, to view only.
 
 ## Command line and automation {#cli}
 Loops can also be driven with the [mighty command](settings.md#cli). Loops must be on in Settings.

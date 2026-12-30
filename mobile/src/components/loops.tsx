@@ -229,7 +229,7 @@ export const LoopRoundCard = memo(function LoopRoundCard({
   const [showWholeAnswer, setShowWholeAnswer] = useState(false);
   const [showAllFiles, setShowAllFiles] = useState(false);
 
-  const { name, kind, chip } = turnLabel(turn, t);
+  const { name, kind, chip } = turnLabel(turn, loop, t);
   const chipColors = toneColors(palette, chip.tone);
   const it = turn.it;
   const end = it.finishedAt ? Date.parse(it.finishedAt) : turn.running ? now : NaN;

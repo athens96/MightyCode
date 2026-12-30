@@ -66,7 +66,8 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "judge": "auto", "judgements": [ /* oldest first */ ], "judgedBefore": 3, // MC-138; judgedBefore: refusals the person went on after
   "personAnswered": 3,           // MC-472: judgements there were when the person, having stopped the loop, went on; absent when 0
   "rubric": "- A wrong password shows an error", // MC-295: the person's rubric for the judge; absent when none or nobody judges
-  "pauseReason": "judgeRejected", // why it paused itself (see States; also "usageLimit" in MC-227)
+  "pauseReason": "judgeRejected", // why it paused itself (see States; also "usageLimit" in MC-227, "proposal" in MC-573)
+  "proposals": { "autoAccept": false, "asks": [], "items": [] }, // MC-573: 개선 방향 제안 (see Proposed directions); absent: this loop asks for none
   "freshContext": true,        // MC-345: optional, omitted when off
   "usedPoints": [{ "id": "…", "text": "when …\n→ do …" }], // MC-526: the saved points the goal request carried, as they read then
   "nextLoopPoint": { "at": "…", "state": "proposed", "askedRounds": 4, "situation": "…", "action": "…", "agent": "codex", "costUsd": 0.02,
@@ -221,7 +222,7 @@ pane at any time, not only during a turn, ends the loop (`person`): nothing is p
 
 What a running loop does now (MC-141): the list, the push and `loop status <id>` carry `progress` on a record that is driven:
 `{ "step", "since", "agent"?, "checks"?: [{ "id", "state", "startedAt"?, "durationMs"?, "summary"?, "line"? }] }`. `step` is `prepare`,
-`baseline`, `build`, `repair`, `improve`, `check`, `recheck` (what failed, once more) or `judge` (`agent`: who). A round lists its
+`baseline`, `build`, `repair`, `improve`, `check`, `recheck` (what failed, once more), `judge` or `propose` (MC-573) (`agent`: who). A round lists its
 criteria (`waiting`, `running`, `passed`, `failed`) and is pushed as each begins and ends; a running command's newest whole line is
 looked at every 3 seconds, colours and the workspace's `worktree.env` values taken out, at most 160 characters. It is never kept on
 disk and absent on a paused or finished loop. The criteria's own `status` still changes only when the round ends.
@@ -307,7 +308,7 @@ The goal turn lists each criterion with its command and, for a `command` one wit
 |---|---|
 | `draft` | made by `loopDraft`, not started (only lives in the sheet) |
 | `running` | a turn or a check is under way (`phase` says which) |
-| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`, MC-139 `filesChanged`, MC-218 `judgeWithheld` when the work could not be handed to the judge, MC-157 `guardLost` when a guard that read the folder at the start cannot after a turn — its `unavailableReason` is then `sshLost`, MC-227 `usageLimit` with optional `limitResetsAt` when an agent hits its usage limit and fallback continuation is off or unavailable, MC-237 `appClosed` when the app quit; see below); `loopResume` continues |
+| `paused` | stopped after the current turn by the person, by the app restarting, or by itself (MC-132: `pauseReason: "checkTimedOut"` when a check outran its time twice — no repair of the code makes a check finish sooner, so the person decides; cleared when it goes on; MC-138 `judgeRejected`, MC-137 `restoreFailed`, MC-139 `filesChanged`, MC-218 `judgeWithheld` when the work could not be handed to the judge, MC-157 `guardLost` when a guard that read the folder at the start cannot after a turn — its `unavailableReason` is then `sshLost`, MC-227 `usageLimit` with optional `limitResetsAt` when an agent hits its usage limit and fallback continuation is off or unavailable, MC-573 `proposal` while a proposed direction waits for the person's word, MC-237 `appClosed` when the app quit; see below); `loopResume` continues |
 | `passed` | every criterion passed with a clean guard |
 | `failed` | a stop condition ended it before a pass |
 | `stopped` | the person stopped it |
@@ -370,13 +371,14 @@ baseline keep their status and `evidence` from it (MC-274; before, a loop that s
 |---|---|---|
 | `loopList` | `{}` | `{ "enabled": bool, "loops": LoopRecord[] }` newest first, at most 50 |
 | `loopDraft` | `{ "paneId", "goal" }` | a `LoopRecord` in `draft`: its `criteria` proposed from the workspace's approved `verify` (one `verifyConfig` criterion per command, plus the browser check), each titled in plain words (MC-130: a verify one by its name, its `command` and `cwd` copied for the detail line only — it still runs the approved config by name; the browser check 화면에 오류가 없음), or without one (MC-129) the checks the folder's projects suggest as `command` criteria with their `cwd`, titled like "Rust 테스트가 모두 통과" (tests, L2; up to six suites, so a deeper app folder is not crowded out by shallower ones, and two that would read alike get their folder after the title: MC-131) then "JS/TS 타입 검사가 통과", "… 린트 검사가 통과", "Rust 빌드가 통과" (`npm run typecheck`, `npm run lint`, `cargo check`: L1, which the sheet leaves unticked while there are tests) (`npm test` where a package.json has a real test script, `cargo test` at the top-most Cargo.toml, `go test ./...`, `pytest`; root first, then up to three levels down), and its default `limits` |
-| `loopStart` | `{ "workspaceId", "agent", "model"?, "goal", "criteria": Criterion[], "limits", "improve"?: {"lenses", "rounds"}, "judge"?: "auto"\|"off"\|agent, "freshContext"?: boolean, "usePoints"?: false, "usageLimitFallback"?: "off"\|"auto"\|agent }` or, in a pane, `{ "paneId", "goal", "criteria", "limits", "freshContext"?: boolean }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
+| `loopStart` | `{ "workspaceId", "agent", "model"?, "goal", "criteria": Criterion[], "limits", "improve"?: {"lenses", "rounds"}, "judge"?: "auto"\|"off"\|agent, "propose"?: "ask"\|"auto"\|"off", "freshContext"?: boolean, "usePoints"?: false, "usageLimitFallback"?: "off"\|"auto"\|agent }` or, in a pane, `{ "paneId", "goal", "criteria", "limits", "freshContext"?: boolean }` | the started `LoopRecord`. Starting is the person's approval of the criteria; they are locked (hash) from here |
 | `loopSetUsageLimitFallback` | `{ "id", "fallback": null \| "off" \| "auto" \| "claude" \| "codex" \| "gemini" }` | MC-227: updates a running or paused local loop's usage-limit continuation target live (requires Settings › Labs switch ON when enabling) |
 | `loopAddNote` | `{ "id", "text", "from"?, "fromPaneId"? }` | v0.7.0: records a non-interrupting status note on a running or paused loop (`agentNotes`), posts a system note in the bot pane without stopping the loop, and returns `{ "loop": LoopRecord, "status": LoopStatusSummary }` |
 | `loopPoints` | `{ "workspaceId" }` | MC-526: `{ "points": [{ "id", "text", "on", "given", "updatedAt" }], "most": 3, "comparison": { "with", "without" } }`; each side of the comparison is `{ "loops", "repairs", "rejections" }` in total |
 | `loopPointSave` | `{ "id", "situation", "action" }` | the record: the point it found is saved as the person left it. Only while it is `proposed` |
 | `loopPointDrop` | `{ "id" }` | the record, its point `dropped` (its text is not kept) |
 | `loopPointSet` / `loopPointDelete` | `{ "workspaceId", "pointId", "on" }` / `{ "workspaceId", "pointId" }` | a saved point switched on or off, or deleted; answers as `loopPoints` |
+| `loopProposalAnswer` | `{ "id", "proposalId"?, "accept"?: bool, "auto"?: bool }` | MC-573: the record after the person's word on a proposed direction (see Proposed directions). At least one of `accept` and `auto`; refused with `loop.host.error.proposalGone` when nothing waits for it |
 | `loopPause` | `{ "id" }` | the record |
 | `loopResume` | `{ "id" }` | the record |
 | `loopStop` | `{ "id" }` | the record |
@@ -391,6 +393,45 @@ criterion, loops are off, a limit out of range (`loop.host.error.limits`; a mist
 `loopPause` takes effect after the current turn and its checks; `loopStop` stops at once (the agent's turn that is running goes on as
 an ordinary request; a check's command that is running is ended, MC-149).  `loopResume` on a paused loop checks the folder as it is first, then repairs; pressed while the record is still
 `pausing`, it cancels the pause. A paused loop does not hold the pane: an ordinary request in it gets the usual verify.
+
+## Proposed directions (MC-573)
+
+개선 방향 제안: whether the request could serve its user better is looked at from the user's side, by another agent than the one that
+works, and the person decides. A loop asks for it with `loopStart`'s `propose`: `ask` (a card each time), `auto` (each accepted as it
+comes) or `off`; without the key it asks for none, so older callers, the CLI and a loop started on a connected computer or from a
+browser get none. `loops/loop_proposals.rs` in both crates.
+
+- **When**: once before the goal's turn (`stage: "direction"`, `round: 0`; the criteria's baseline has run), and once at the start of each
+  round of improvement whose lenses include `ux` (`stage: "improve"`), after the criteria passed. In the improve stage it takes the
+  place of the working agent's own UX turn: each accepted proposal gets a turn of its own, before the other lenses.
+- **Who**: the loop's `judge`, in the judge's order (`auto`: the first ready agent other than the one that works, else that one as
+  `sameAgent`; `off` counts as `auto` here). It runs read-only in a copy of the work and is sent the goal, the criteria, the diff
+  (secrets masked) and what the search found.
+- **The web search** is a run of its own, once per loop (`research`): Claude or Codex, held to a web search in an empty folder, told the
+  goal's text and nothing of the folder. When the person named an agent, only that one or the loop's own searches. A goal that changes
+  nothing a person uses ends the look there (`outcome: "nothing"`). An address the search did not bring back is dropped from a proposal.
+- **What it may change**: nothing by itself. The goal, the criteria, the limits and the guard stay. Accepted directions go into the goal
+  request as reference and into what the judge looks at; an accepted improvement is kept or `reverted` as any other.
+
+```jsonc
+"proposals": {
+  "autoAccept": false,           // 이 루프는 계속 자동 허용
+  "items": [{ "id": "p1", "stage": "direction", "round": 0, "at": "…", "title": "…", "why": "…", "change": "…",
+    "others": ["…"], "sources": [{ "name": "…", "url": "https://…", "lesson": "…" }],   // at most 3 of each look, 3 others, 4 sources
+    "status": "waiting", "auto": true, "decidedAt": "…" }],                                // waiting | accepted | declined; auto: by the setting
+  "asks": [{ "stage": "direction", "round": 0, "at": "…", "outcome": "found",               // found | nothing | unavailable (reason: why)
+    "agent": "codex", "model": "…", "sameAgent": true, "costUsd": 0.05 }],                 // its cost counts in costUsd
+  "research": "…", "judgedTree": "…"                                                        // the host's own
+}
+```
+
+An improvement that carries out a proposal has its id as `proposal` (lens `ux`; one round can have several).
+
+A proposal that waits pauses the loop (`pauseReason: "proposal"`). `loopProposalAnswer` with `proposalId` and `accept` answers one;
+without `proposalId`, all that wait; `auto: true` accepts all that wait and every later one, `auto: false` turns that off and can be
+said at any time while the loop has not finished. The loop goes on by itself once none waits. `loopResume` without an answer declines
+what waits. A loop that goes on does not look again in a stage and round it looked in, and files the judge accepted before the pause
+are not judged twice. With nobody able to look (`unavailable`), the loop goes on, and the UX lens is the working agent's own turn.
 
 ## A point for the next loop (MC-526)
 
@@ -483,6 +524,10 @@ and serves three routes over the existing end-to-end encrypted `/m1/*` tunnel (n
 | `GET /m1/loops/{id}/rounds` | `{ "protocol": 1, "rounds": { <run id>: Round }, "live"?: Round }` (404 outside allowed workspaces) |
 | `POST /m1/loops/{id}/{pause\|resume\|stop}` | the updated loop record (`resume` requires a non-legacy paired device, else 403 `legacyClient`) |
 
+`POST /m1/loops/{id}/proposal` (MC-573, capability `loopProposals`) takes `loopProposalAnswer`'s `{ proposalId?, accept?, auto? }` and
+answers with the updated record; `POST /m1/loops/start` takes `propose` with the same capability. Like `resume`, it is refused to a
+legacy paired device.
+
 `POST /m1/loops/{id}/merge` (MC-293) takes an empty body and answers `{ "id", "merge" }` with `loopMerge`'s answer; it is held to
 the same allowed workspaces as the other verbs and, like `resume`, refused to a legacy paired device (403 `legacyClient`).
 
@@ -496,9 +541,9 @@ device `remote-mirror`.
 | page method | args | answer |
 |---|---|---|
 | `remoteLoopList` | `{}` | `{ "groups": RemoteLoopGroup[] }` |
-| `remoteLoopAction` | `{ "connectionId", "id", "verb": "pause"\|"resume"\|"stop"\|"note"\|"merge"\|"forget", "body"? }` | the other computer's answer (`note`'s body is `{ "text" }`) |
+| `remoteLoopAction` | `{ "connectionId", "id", "verb": "pause"\|"resume"\|"stop"\|"note"\|"merge"\|"forget"\|"proposal", "body"? }` | the other computer's answer (`note`'s body is `{ "text" }`, `proposal`'s `loopProposalAnswer`'s without `id`) |
 | `remoteLoopRounds` | `{ "connectionId", "id" }` | the other computer's `rounds` answer |
-| `remoteLoopDraft` / `remoteLoopStart` | `loopDraft` / `loopStart`'s args, `workspaceId` the mirror workspace's | the record that computer drafted or started |
+| `remoteLoopDraft` / `remoteLoopStart` | `loopDraft` / `loopStart`'s args (without `propose`), `workspaceId` the mirror workspace's | the record that computer drafted or started |
 
 `RemoteLoopGroup` is `{ connectionId, hostName, live, enabled, loops: LoopRecord[], cut?, error? }`; each record carries
 `remote: { connectionId, hostName }` and `remotePaneId` (the mirror pane of its bot, when shown here). The host pushes

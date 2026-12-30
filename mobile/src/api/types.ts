@@ -152,7 +152,12 @@ export type Capability =
    * MC-393: a paired phone lets a new browser use the computer, or refuses it (`GET /m1/web-approvals`, `POST …/{id}/allow|deny`,
    * `/m1/state`'s `webApprovalsRevision`).
    */
-  | 'webApproval';
+  | 'webApproval'
+  /**
+   * MC-573: a loop started from the phone may look for better ways (`propose` of `POST /m1/loops/start`), and the person answers the
+   * ones it proposes (`POST /m1/loops/{id}/proposal`).
+   */
+  | 'loopProposals';
 
 export const CAPABILITIES: readonly Capability[] = [
   'submit-mode',
@@ -189,6 +194,7 @@ export const CAPABILITIES: readonly Capability[] = [
   'sendOnce',
   'rerunPreview',
   'webApproval',
+  'loopProposals',
 ] as const;
 
 export interface HostInfo {
@@ -846,6 +852,8 @@ export interface MobileLoopImprovement {
   round: number;
   lens: string;
   runId?: string | null;
+  /** MC-573: the accepted proposal this one carries out. */
+  proposal?: string;
   startedAt: string;
   finishedAt?: string | null;
   outcome: ImprovementOutcome;
@@ -865,6 +873,56 @@ export interface MobileLoopJudgement {
   model?: string | null;
   sameAgent?: boolean;
   costUsd: number;
+}
+
+/** MC-573: a similar feature a proposal learned from. */
+export interface MobileLoopProposalSource {
+  name: string;
+  url?: string;
+  lesson: string;
+}
+
+/** MC-573: a better way another agent sees for the goal, for the person to take or leave. */
+export interface MobileLoopProposal {
+  id: string;
+  /** `direction`: before the work; `improve`: in a round of improvement. */
+  stage: string;
+  round: number;
+  at: string;
+  title: string;
+  why: string;
+  change: string;
+  others: string[];
+  sources: MobileLoopProposalSource[];
+  /** `waiting`, `accepted` or `declined`. */
+  status: string;
+  /** Accepted by the loop itself, as the person said it may. */
+  auto?: boolean;
+  decidedAt?: string;
+}
+
+/** MC-573: one look for proposals and what came of it (`found`, `nothing` or `unavailable`). */
+export interface MobileLoopProposalAsk {
+  stage: string;
+  round: number;
+  at: string;
+  outcome: string;
+  reason?: string;
+  agent?: string;
+}
+
+export interface MobileLoopProposals {
+  /** The loop takes every later proposal without asking. */
+  autoAccept: boolean;
+  items: MobileLoopProposal[];
+  asks: MobileLoopProposalAsk[];
+}
+
+/** MC-573: the person's word: on one proposal, or that this loop takes the later ones by itself. */
+export interface MobileLoopProposalAnswer {
+  proposalId?: string;
+  accept?: boolean;
+  auto?: boolean;
 }
 
 export interface MobileLoopGuard {
@@ -966,6 +1024,8 @@ export interface MobileLoop {
   improve?: { lenses: string[]; rounds: number } | null;
   judge?: string | null;
   judgements?: MobileLoopJudgement[];
+  /** MC-573: absent on a loop that looks for no better ways. */
+  proposals?: MobileLoopProposals;
   guard: MobileLoopGuard;
   costUsd: number;
   startedAt?: string | null;
@@ -1025,6 +1085,8 @@ export interface MobileLoopStartPayload {
   limits: MobileLoopLimits;
   improve?: { lenses: string[]; rounds: number } | null;
   judge?: string | null;
+  /** MC-573: better ways are looked for: each asked about, or all taken. Sent only to a host with `loopProposals`. */
+  propose?: 'ask' | 'auto';
 }
 
 export interface MobileLoopForgetAnswer {

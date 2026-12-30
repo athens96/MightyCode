@@ -315,7 +315,7 @@ export function devHost(): HostPort {
       }
       if (call.method === 'loopStart') {
         const a = (call.args ?? {}) as {
-          paneId?: string; workspaceId?: string; goal?: string; criteria?: Criterion[]; limits?: LoopLimits; improve?: LoopImprove | null; judge?: string;
+          paneId?: string; workspaceId?: string; goal?: string; criteria?: Criterion[]; limits?: LoopLimits; improve?: LoopImprove | null; judge?: string; propose?: 'ask' | 'auto';
         };
         if (!loopsEnabled) { send({ kind: 'result', id: call.id, ok: false, error: 'loops are off' }); return; }
         const paneSession = snapshot.sessions.find((s) => (a.workspaceId ? s.workspaceId === a.workspaceId : s.id === a.paneId));
@@ -352,9 +352,29 @@ export function devHost(): HostPort {
           ...(a.workspaceId ? { bot: 'dev' } : {}),
           improve: a.improve ?? null,
           judge: a.judge && a.judge !== 'off' ? a.judge : null,
+          ...(a.propose ? { proposals: { autoAccept: a.propose === 'auto', items: [], asks: [] } } : {}),
         };
         loops = [created, ...loops];
         send({ kind: 'result', id: call.id, ok: true, value: created });
+        pushLoops();
+        return;
+      }
+      // MC-573: the person's word on a proposal; the loop goes on once none waits.
+      if (call.method === 'loopProposalAnswer') {
+        const { id, proposalId, accept, auto } = args as { id?: string; proposalId?: string; accept?: boolean; auto?: boolean };
+        const found = loops.find((l) => l.id === id);
+        if (!found?.proposals) { send({ kind: 'result', id: call.id, ok: false, error: 'no such proposal' }); return; }
+        const items = (found.proposals.items ?? []).map((p) => (p.status === 'waiting' && (auto === true || p.id === proposalId)
+          ? { ...p, status: auto === true || accept === true ? 'accepted' : 'declined', auto: auto === true, decidedAt: new Date().toISOString() }
+          : p));
+        const goesOn = found.pauseReason === 'proposal' && !items.some((p) => p.status === 'waiting');
+        const updated: LoopRecord = {
+          ...found,
+          ...(goesOn ? { state: 'running', pauseReason: null } : {}),
+          proposals: { ...found.proposals, items, autoAccept: auto ?? found.proposals.autoAccept },
+        };
+        loops = loops.map((l) => (l.id === id ? updated : l));
+        send({ kind: 'result', id: call.id, ok: true, value: updated });
         pushLoops();
         return;
       }

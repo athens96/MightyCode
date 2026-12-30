@@ -54,9 +54,10 @@ fn reject_swaps_stale_drafts_limits_and_criteria_injection() {
 fn a_finished_loop_cannot_be_restarted_by_a_browser() {
     assert!(can_control("paused", "resume"));
     assert!(can_control("running", "pause"));
+    assert!(can_control("paused", "proposal") && can_control("running", "proposal"));
     assert!(!can_control("running", "resume"));
     for state in ["failed", "passed", "stopped", "draft", "unknown"] {
-        for op in ["pause", "stop", "resume", "note", "merge", "forget"] {
+        for op in ["pause", "stop", "resume", "note", "merge", "forget", "proposal"] {
             assert!(!can_control(state, op));
         }
     }
@@ -81,6 +82,9 @@ fn the_loop_report_carries_figures_and_verdicts_but_nothing_of_the_computer() {
             {"at":"a","verdict":"notMet","reason":"no tests","agent":"codex","costUsd":0.1,"extra":secret},
             {"at":"b","verdict":"unavailable","reason":secret,"costUsd":0.0}
         ],
+        "proposals":{"autoAccept":true,"research":secret,"judgedTree":secret,
+            "items":[{"id":"p1","stage":"direction","round":0,"title":"Recent first","status":"waiting","extra":secret}],
+            "asks":[{"stage":"direction","round":0,"outcome":"unavailable","reason":secret,"agent":"codex"}]},
         "stopReason":"sameFailure",
         "stopDetail":{"reason":"sameFailure","phase":"iteration","iteration":2,"command":secret,"message":secret,"output":secret,
             "criteria":[{"id":"c1","title":"tests","command":secret,"cwd":secret,"said":secret,"output":secret}]},
@@ -93,6 +97,8 @@ fn the_loop_report_carries_figures_and_verdicts_but_nothing_of_the_computer() {
     assert_eq!(record["guard"]["testsNow"], 2);
     assert_eq!(record["stopDetail"], json!({"reason":"sameFailure","phase":"iteration","iteration":2}));
     assert_eq!(record["judgements"][0]["reason"], "no tests");
+    assert_eq!(record["proposals"]["items"][0]["title"], "Recent first");
+    assert_eq!(record["proposals"]["asks"][0], json!({"stage":"direction","round":0,"outcome":"unavailable","agent":"codex"}));
     assert_eq!(record["judgements"][1], json!({"at":"b","verdict":"unavailable","costUsd":0.0}));
     assert_eq!((record["bot"].as_str(), record["improvements"][0]["outcome"].as_str()), (Some("fixer"), Some("kept")));
 }

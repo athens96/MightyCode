@@ -42,7 +42,7 @@ export const LoopFinalReport = memo(function LoopFinalReport({ loop, report, rou
           <h4 className="loop-final-label">{t('loop.ui.final.did')}</h4>
           <ol className="loop-final-steps">
             {shown.map(({ turn, index, summary }) => {
-              const label = turnLabel(turn, t);
+              const label = turnLabel(turn, loop, t);
               return (
                 <li key={turn.key}>
                   <button type="button" className="loop-final-step" data-testid="loop-final-step" onClick={() => onJumpToTurn(turn.key)}>

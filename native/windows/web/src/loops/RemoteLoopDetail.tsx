@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
 import { Icon } from '../icons/Icon';
 import { StatusGlyph } from '../shell/parts';
+import { LoopProposalsCard } from './LoopProposals';
 import { closeLoopDetail } from './events';
 import { isFinished, loopRowText, rowChip, sanitizeDisplayText } from './model';
 import { remoteLoopVerbs, type RemoteLoopVerb } from './remote';
@@ -12,7 +13,10 @@ import type { LoopRecord, RemoteLoopGroup } from './types';
 import { useNow } from './useNow';
 import './loops.css';
 
-const verbKeys: Record<Exclude<RemoteLoopVerb, 'note'>, { label: string; help?: string; tone?: string }> = {
+/** The verbs that are a button in the header; a note and a proposal's answer have a card. */
+type ButtonVerb = Exclude<RemoteLoopVerb, 'note' | 'proposal'>;
+
+const verbKeys: Record<ButtonVerb, { label: string; help?: string; tone?: string }> = {
   pause: { label: 'loop.ui.action.pause', help: 'loop.ui.action.pauseHelp' },
   resume: { label: 'loop.ui.action.resume', help: 'loop.ui.action.resumeHelp', tone: 'primary' },
   stop: { label: 'loop.ui.action.stop', help: 'loop.ui.action.stopHelp', tone: 'danger' },
@@ -73,7 +77,7 @@ export function RemoteLoopDetail({ loop, group }: { loop: LoopRecord; group: Rem
           <span className={'loop-state-chip tone-' + chip.tone} data-testid="remote-loop-state">{chip.label}</span>
           <span className="spacer" />
           <div className="loop-detail-actions">
-            {verbs.filter((v): v is Exclude<RemoteLoopVerb, 'note'> => v !== 'note').map((verb) => (
+            {verbs.filter((v): v is ButtonVerb => v !== 'note' && v !== 'proposal').map((verb) => (
               <button key={verb} type="button" className={'loop-btn' + (verbKeys[verb].tone ? ' ' + verbKeys[verb].tone : '')}
                 data-testid={'remote-loop-' + verb} disabled={busy !== null}
                 title={verbKeys[verb].help ? t(verbKeys[verb].help) : undefined} onClick={() => void act(verb)}>
@@ -107,6 +111,13 @@ export function RemoteLoopDetail({ loop, group }: { loop: LoopRecord; group: Rem
               </div>
             )}
           </section>
+          <LoopProposalsCard
+            loop={loop}
+            disabled={busy !== null}
+            answer={verbs.includes('proposal')
+              ? (body) => bridge.call('remoteLoopAction', { connectionId: group.connectionId, id: loop.id, verb: 'proposal', body })
+              : null}
+          />
           <section className="loop-report-card">
             <div className="loop-report-card-head"><strong>{t('loop.ui.report.goalLabel')}</strong></div>
             <div className="remote-loop-goal">{sanitizeDisplayText(loop.goal)}</div>

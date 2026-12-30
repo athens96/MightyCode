@@ -15,11 +15,12 @@ import { reducesMotion } from '../theme/tokens';
 import { closeLoopDetail } from './events';
 import { LoopFinishBar } from './LoopFinish';
 import { LoopPointsCard } from './LoopPoints';
+import { LoopProposalsCard } from './LoopProposals';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopCriteriaCard, LoopMetricCards, LoopOutcomeSummary, LoopReportHero } from './LoopReportSummary';
 import {
   buildLoopFallbackOptions, drivenMinutes, formatMinutes, guardFlagWords, hasGuardFlags, isFinished, loopContinues, loopRunsAgain, roundsPerRun, loopFallbackAgents, loopMergeAction,
-  loopOffersResolve, MAXIMUM_AGENT_NOTE_CHARS, mergeStepActive, mergeStepLine, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, progressShown, ranLong, sanitizeDisplayText, stateChip, stopReasonWords,
+  loopOffersResolve, MAXIMUM_AGENT_NOTE_CHARS, mergeStepActive, mergeStepLine, offersDiscard, noJudgement, pauseGuideKey, pauseReasonWords, phaseWords, progressShown, ranLong, sanitizeDisplayText, stateChip, stopReasonWords, waitingProposals,
   supportsLoopUsageLimitFallback, whyProgressNow, hasReleaseTask,
 } from './model';
 import type { WizardModel } from '../shell/botWizardRules';
@@ -527,6 +528,16 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
     }
   }, [bridge, loop.id]);
 
+  const proposalWaits = waitingProposals(loop).length > 0;
+  const proposalsCard = (
+    <LoopProposalsCard
+      key={'proposals-' + loop.id}
+      loop={loop}
+      disabled={busy !== null || Boolean(offers.off('loopProposalAnswer', loop.id))}
+      answer={offers.has('loopProposalAnswer') ? (body) => bridge.call('loopProposalAnswer', { id: loop.id, ...body }) : null}
+    />
+  );
+
   const switchedFromLabel = loop.switchedFromProvider
     ? (loopFallbackAgents.find((a) => a.id === loop.switchedFromProvider)?.label ?? loop.switchedFromProvider)
     : null;
@@ -759,6 +770,8 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
                 <p className="loop-pause-guide-text">{t(pauseGuideKey(loop, showFallbackControl))}</p>
               </section>
             )}
+            {/* MC-573: a proposal that waits stands first; once answered it is a part of the record. */}
+            {proposalWaits && proposalsCard}
 
             {long && (
               <div className="loop-detail-long" role="status" data-testid="loop-detail-long">
@@ -826,6 +839,8 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               disabled={busy !== null || offers.off('loopAddNote', loop.id)}
               onError={setError}
             />
+
+            {!proposalWaits && proposalsCard}
 
             {/* MC-526: what the loop taught waits here for the person. A web client and a connected computer's loop have no such call. */}
             {finished && !loop.remote && offers.has('loopPointSave') && <LoopPointsCard key={loop.id} loop={loop} />}
@@ -924,7 +939,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
               {newest.length > 1 && (
                 <nav className="loop-strip" data-testid="loop-strip" aria-label={t('loop.ui.round.strip')}>
                   {turns.map((turn, idx) => {
-                    const label = turnLabel(turn, t);
+                    const label = turnLabel(turn, loop, t);
                     const open = isTurnOpen(turn);
                     return (
                       <span key={turn.key} className="loop-strip-node">

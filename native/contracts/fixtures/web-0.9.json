@@ -21,7 +21,8 @@
     "capabilities": [
       "bots",
       "loops",
-      "loopControl"
+      "loopControl",
+      "loopProposals"
     ],
     "agents": [
       "claude",

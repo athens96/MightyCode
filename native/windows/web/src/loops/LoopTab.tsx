@@ -165,11 +165,11 @@ export function LoopTab({ search, selectedLoopId, virtualize = true }: { search:
   // MC-293: a connected computer's loop: its row's menu steers it there, while its computer is connected.
   const remoteVerbLabels: Record<RemoteLoopVerb, string> = {
     pause: 'loop.ui.action.pause', resume: 'loop.ui.action.resume', stop: 'loop.ui.action.stop',
-    note: 'loop.ui.notes.title', merge: 'loop.ui.detail.merge', forget: 'loop.ui.action.complete',
+    note: 'loop.ui.notes.title', proposal: 'loop.ui.propose.title', merge: 'loop.ui.detail.merge', forget: 'loop.ui.action.complete',
   };
   const remoteRowMenu = (loop: LoopRecord, group: RemoteLoopGroup): MenuItem[] => {
     const items: MenuItem[] = remoteLoopVerbs(loop, group.live)
-      .filter((verb) => verb !== 'note')
+      .filter((verb) => verb !== 'note' && verb !== 'proposal')
       .map((verb) => ({ label: t(remoteVerbLabels[verb]), action: () => call('remoteLoopAction', { connectionId: group.connectionId, id: loop.id, verb }) }));
     const paneHere = loop.remotePaneId;
     if (paneHere && openPanes.has(paneHere)) items.push({ label: t('loop.ui.action.viewInPane'), action: () => openPane(paneHere) });

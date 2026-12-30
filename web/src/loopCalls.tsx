@@ -8,7 +8,7 @@ import { loop, type Loop, type LoopRead } from './loopData'
 import { Failure, label, pathId } from './protocol'
 import { barred, useNow, type Screen } from './ui'
 
-const verbs = { loopPause: 'pause', loopResume: 'resume', loopStop: 'stop', loopAddNote: 'note' } as const
+const verbs = { loopPause: 'pause', loopResume: 'resume', loopStop: 'stop', loopAddNote: 'note', loopProposalAnswer: 'proposal' } as const
 const isVerb = (method: string): method is keyof typeof verbs => Object.hasOwn(verbs, method)
 
 /** Whether this browser may steer a loop now, and why it may start none. */
@@ -27,7 +27,7 @@ export function loopRights({ view }: Pick<Screen, 'view'>, read: LoopRead) {
 }
 
 export type Steer = { screen: Screen; store: Store; loops: readonly Loop[]; allowed: boolean; locked: boolean }
-/** The desktop's calls about a loop, answered with this browser's four commands. */
+/** The desktop's calls about a loop, answered with this browser's five commands. */
 export function useSteering({ screen, store, loops, allowed, locked, told }: Steer & { told: boolean }) {
   const { desk, view, go } = screen
   const task = useSend(told)
@@ -37,7 +37,10 @@ export function useSteering({ screen, store, loops, allowed, locked, told }: Ste
       // A loop that ended goes on only from the computer.
       method === 'loopResume'
         ? loops.some((row) => row.id === id && ['paused', 'running'].includes(row.state))
-        : isVerb(method) || method === 'loopStart' || method === 'selectSession',
+        : // MC-573: an older app takes no answer to a proposal.
+          method === 'loopProposalAnswer'
+          ? view.info.capabilities.includes('loopProposals')
+          : isVerb(method) || method === 'loopStart' || method === 'selectSession',
     off: (method, id) => {
       if (method === 'selectSession') return !view.data.sessions.some((item) => item.id === id)
       if (method === 'loopStart') return locked
@@ -51,11 +54,11 @@ export function useSteering({ screen, store, loops, allowed, locked, told }: Ste
       if (!offers.off(method, sessionId)) go({ section: 'workspaces', sessionId })
       return null
     }
-    return isVerb(method) ? control(method, String(args.id), args.text) : null
+    return isVerb(method) ? control(method, String(args.id), args) : null
   }
   const services = useDeskServices(store, answer)
   const { ask, dialog } = useAsk(services, offers, label(view.host), task.busy)
-  async function control(method: keyof typeof verbs, id: string, text: unknown) {
+  async function control(method: keyof typeof verbs, id: string, args: Args) {
     const row = loops.find((item) => item.id === id)
     if (!row || offers.off(method, id)) return null
     if (
@@ -71,7 +74,8 @@ export function useSteering({ screen, store, loops, allowed, locked, told }: Ste
       return null
     await task.send(async () => {
       const verb = verbs[method]
-      const input = verb === 'note' ? { text: String(text ?? '').trim() } : {}
+      const { proposalId, accept, auto } = args
+      const input = verb === 'note' ? { text: String(args.text ?? '').trim() } : verb === 'proposal' ? { proposalId, accept, auto } : {}
       const reply = loop.parse(await desk.command(now(), '/m1/loops/' + pathId(id) + '/' + verb, input))
       if (reply.id !== id) throw new Failure('protocol')
       return 'received'

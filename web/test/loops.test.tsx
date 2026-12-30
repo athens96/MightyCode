@@ -49,7 +49,9 @@ const rounds = {
   },
 }
 afterEach(cleanup)
-async function setup(options: { enabled?: boolean; readonly?: boolean; empty?: boolean; rows?: unknown[] } = {}) {
+async function setup(
+  options: { enabled?: boolean; readonly?: boolean; empty?: boolean; rows?: unknown[]; capabilities?: string[] } = {},
+) {
   const posts: unknown[] = []
   let rows: unknown[] = options.rows ?? (options.empty ? [] : [running])
   const { user } = await openDesk(
@@ -68,6 +70,7 @@ async function setup(options: { enabled?: boolean; readonly?: boolean; empty?: b
       throw Error('Unexpected request')
     },
     { ...fixture.info.access, execute: !options.readonly },
+    options.capabilities,
   )
   if (options.enabled !== false) await user.click(screen.getByText(t('loop.ui.tab')))
   return { user, posts }
@@ -202,6 +205,46 @@ test('an older app’s loop leaves out what it does not tell', async () => {
   await screen.findByTestId('loop-detail-state')
   expect(screen.queryByTestId('loop-stat-guard')).toBeNull()
   expect(screen.queryByTestId('loop-detail-review')).toBeNull()
+})
+// MC-573: a better way another agent saw waits for the person's word.
+const proposal = {
+  id: 'p1',
+  stage: 'direction',
+  round: 0,
+  at: startedAt,
+  title: 'Show the state first',
+  why: 'People open it to see what is running',
+  change: 'Move the state above the list',
+  others: ['Send a notification instead'],
+  sources: [{ name: 'OpenHands', url: 'https://example.com/openhands', lesson: 'keeps the state on top' }],
+  status: 'waiting',
+}
+const asking = {
+  ...running,
+  state: 'paused',
+  pauseReason: 'proposal',
+  proposals: { autoAccept: false, items: [proposal], asks: [{ stage: 'direction', round: 0, at: startedAt, outcome: 'found', agent: 'codex' }] },
+}
+test.each([
+  ['accept', { proposalId: 'p1', accept: true }],
+  ['decline', { proposalId: 'p1', accept: false }],
+  ['auto', { auto: true }],
+])('a proposed direction waits for the person’s word (%s)', async (button, input) => {
+  const { user, posts } = await setup({ rows: [asking] })
+  await user.click(await row())
+  const card = within(await screen.findByTestId('loop-proposals'))
+  for (const words of [proposal.title, proposal.why, proposal.change, 'Send a notification instead', 'OpenHands'])
+    expect(card.getByText(words)).toBeTruthy()
+  expect(card.getByTestId('loop-proposal-waiting').textContent).toContain('Codex')
+  await user.click(card.getByTestId('loop-proposal-' + button))
+  await waitFor(() => expect(posts).toEqual([['/m1/loops/loop/proposal', input]]))
+})
+test('an older app’s proposal can be read but not answered', async () => {
+  const { user } = await setup({ rows: [asking], capabilities: fixture.info.capabilities.filter((name) => name !== 'loopProposals') })
+  await user.click(await row())
+  const card = within(await screen.findByTestId('loop-proposals'))
+  expect(card.getByText(proposal.title)).toBeTruthy()
+  for (const button of ['accept', 'decline', 'auto']) expect(card.queryByTestId('loop-proposal-' + button)).toBeNull()
 })
 test('control characters in a loop are written out', async () => {
   const { user } = await setup({ rows: [{ ...running, title: 'Sync \u202Egpj.exe', goal: 'Check \u2066sync' }] })

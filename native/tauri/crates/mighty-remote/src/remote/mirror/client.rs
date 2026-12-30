@@ -81,7 +81,7 @@ fn queue_path(host_session_id: &str, item_id: &str, action: &str) -> Result<Stri
 }
 
 /// MC-293: the verbs a host loop takes from a connected computer.
-pub const LOOP_VERBS: [&str; 6] = ["pause", "resume", "stop", "note", "merge", "forget"];
+pub const LOOP_VERBS: [&str; 7] = ["pause", "resume", "stop", "note", "merge", "forget", "proposal"];
 
 /// MC-293: what a loop action is on: one of the host's loops, or one of its shared workspaces (a draft, a start).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

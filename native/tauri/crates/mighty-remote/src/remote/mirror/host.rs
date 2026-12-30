@@ -274,7 +274,9 @@ impl RemoteHost {
             ("GET", ["loops", id, "rounds"]) if wire::identifier(id) => {
                 host.loop_rounds(id.to_string(), shared.clone()).await.map(loop_answer).map_err(refused)
             }
-            ("POST", ["loops", id, verb @ ("pause" | "resume" | "stop" | "note" | "merge" | "forget")]) if wire::identifier(id) => {
+            ("POST", ["loops", id, verb @ ("pause" | "resume" | "stop" | "note" | "merge" | "forget" | "proposal")])
+                if wire::identifier(id) =>
+            {
                 let body = body(request, loop_body)?;
                 host.loop_action(id.to_string(), verb.to_string(), body, shared.clone()).await.map(loop_answer).map_err(refused)
             }

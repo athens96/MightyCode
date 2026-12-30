@@ -144,6 +144,55 @@ export interface LoopImprovement {
   failed?: string[];
   /** The guard's flags raised with it. */
   flags?: string[];
+  /** MC-573: the accepted proposal it carries out (absent: the agent looked from `lens` by itself). */
+  proposal?: string | null;
+}
+
+/** MC-573: another program's feature a proposal learned from. */
+export interface LoopProposalSource {
+  name: string;
+  url?: string | null;
+  lesson: string;
+}
+
+/** MC-573: one better way the evaluating agent sees, for the person to take or leave. */
+export interface LoopProposal {
+  id: string;
+  /** Before the work began, or after a pass (then `round` counts the rounds of improvement). */
+  stage: 'direction' | 'improve' | (string & {});
+  round: number;
+  at: string;
+  title: string;
+  why: string;
+  change: string;
+  /** Other ways it weighed, and why not those. */
+  others?: string[];
+  sources?: LoopProposalSource[];
+  status: 'waiting' | 'accepted' | 'declined' | (string & {});
+  /** Accepted because the loop accepts every one by itself. */
+  auto?: boolean;
+  decidedAt?: string | null;
+}
+
+/** MC-573: one look for proposals and what came of it. */
+export interface LoopProposalAsk {
+  stage: 'direction' | 'improve' | (string & {});
+  round: number;
+  at: string;
+  outcome: 'found' | 'nothing' | 'unavailable' | (string & {});
+  reason?: string | null;
+  agent?: string | null;
+  model?: string | null;
+  sameAgent?: boolean;
+  costUsd?: number;
+}
+
+/** MC-573: a loop's proposals (absent: it looks for none). */
+export interface LoopProposals {
+  /** Every proposal of this loop is accepted without asking. */
+  autoAccept?: boolean;
+  items?: LoopProposal[];
+  asks?: LoopProposalAsk[];
 }
 
 /** MC-138: what another agent said about the goal. */
@@ -171,7 +220,7 @@ export interface LoopCheckProgress {
 
 /** MC-141: what a running loop does now (only while the app drives it; never kept). */
 export interface LoopProgress {
-  step: 'prepare' | 'baseline' | 'build' | 'repair' | 'improve' | 'check' | 'recheck' | 'judge' | (string & {});
+  step: 'prepare' | 'baseline' | 'build' | 'repair' | 'improve' | 'check' | 'recheck' | 'judge' | 'propose' | (string & {});
   since: string;
   agent?: string;
   checks?: LoopCheckProgress[];
@@ -236,7 +285,7 @@ export interface LoopRecord {
    *  "restoreFailed": an improvement could not be taken back. MC-138 "judgeRejected": the judge said no three times in a row.
    *  MC-139 "filesChanged": the files kept changing while they were judged. MC-218 "judgeWithheld": the work could not be
    *  handed to the judge (an SSH folder too large). MC-489 "accountSwitch": Claude stopped before going on with a conversation
-   *  another sign-in began, and the pane's card waits for the person's choice. */
+   *  another sign-in began, and the pane's card waits for the person's choice. MC-573 "proposal": a proposal waits for the person. */
   pauseReason?: string | null;
   /** MC-135: the handle of the bot the loop made for itself (its pane is `paneId`, in its own worktree). */
   bot?: string | null;
@@ -247,6 +296,8 @@ export interface LoopRecord {
   /** MC-138: who judges the goal ("auto" or an agent; absent: nobody) and what was said, oldest first. */
   judge?: string | null;
   judgements?: LoopJudgement[];
+  /** MC-573: the better ways another agent proposed, and what the person said to each. */
+  proposals?: LoopProposals | null;
   /** MC-295: the person's rubric the judge reads with the goal, fixed at the start. */
   rubric?: string | null;
   /** MC-145: the commit the bot's branch was merged as. */
@@ -357,6 +408,8 @@ export interface WorkspaceLoopStartArgs {
   /** MC-137, MC-138: what happens after the criteria pass (null and 'off': nothing). */
   improve: LoopImprove | null;
   judge: string;
+  /** MC-573: whether the loop looks for better ways to propose, and accepts them by itself; omitted when off. */
+  propose?: 'ask' | 'auto';
   /** MC-295: the person's rubric for the judge, omitted when empty or when nobody judges. */
   rubric?: string;
   /** MC-345: start each turn in a new provider conversation, omitted when off. */

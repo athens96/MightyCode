@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use mighty_core::model::{PaneBot, PaneWorktree, RunSession};
 use mighty_core::time;
 use mighty_delegation::dependencies;
+use mighty_delegation::loop_proposals::{self, PROPOSAL_PAUSE, ProposalStage, Proposals, Proposed, in_force};
 use mighty_delegation::loop_tools;
 use mighty_delegation::loops::{
     self, Changes, CheckKind, CheckResult, Control, Criterion, Guard, GuardBaseline, Judgement, Limits, LoopHost, LoopRecord, LoopState,
@@ -114,6 +115,8 @@ struct Live {
     underway: Option<oneshot::Receiver<TurnOutcome>>,
     /// MC-227: live usage-limit continuation setting (toggleable while running without losing updates on `AppLoopHost::update`).
     usage_limit_fallback: Option<String>,
+    /// MC-573: whether the loop accepts every proposal by itself, as the person last set it while the loop runs.
+    auto_accept: Option<bool>,
     /// Peer agent status notes synced across driver `update()` calls so concurrent notes are never overwritten.
     agent_notes: Vec<loops::LoopAgentNote>,
     /// Cached non-empty `worktree.env` secret values from the running loop's loaded config so `post_agent_note` avoids disk YAML reads.
@@ -577,6 +580,11 @@ fn show(host: &Host, id: &str, edit: impl FnOnce(Option<Progress>) -> Option<Pro
     if changed {
         push(host);
     }
+}
+
+/// The other agent that looks at the work now.
+pub(crate) fn show_agent(host: &Host, id: &str, agent: &str) {
+    show(host, id, |progress| progress.map(|p| Progress { agent: Some(agent.to_string()), ..p }));
 }
 
 fn show_check(host: &Host, id: &str, check: &str, edit: impl FnOnce(&mut CheckProgress)) {
@@ -1238,6 +1246,7 @@ impl LoopHost for AppLoopHost {
             // Asked for and not reached yet: the driver's copy of the record does not know, the page must.
             record.pausing = record.state == LoopState::Running && live.control == Control::Pause;
             record.usage_limit_fallback = live.usage_limit_fallback.clone();
+            keep_auto_accept(&mut record, live.auto_accept);
             let merged_notes = merge_agent_notes(&record.agent_notes, &live.agent_notes);
             live.agent_notes = merged_notes.clone();
             record.agent_notes = merged_notes;
@@ -1315,24 +1324,18 @@ impl LoopHost for AppLoopHost {
         let host = self.host.clone();
         let (ctx, record, snapshot, exhausted) =
             (self.ctx.clone(), record.clone(), self.snapshot_to_judge().await, self.limit_hit_providers.clone());
-        let asked = judge(&host, &ctx, &record, snapshot, &exhausted);
-        tokio::pin!(asked);
-        loop {
-            tokio::select! {
-                judgement = &mut asked => return Some(judgement),
-                () = tokio::time::sleep(Duration::from_secs(1)) => {
-                    if self.host.closing() {
-                        if let Some(live) = lock(&LIVE).get_mut(&self.id) {
-                            live.control = Control::Pause;
-                        }
-                        return None;
-                    }
-                    if self.control_now() == Control::Stop {
-                        return None;
-                    }
-                }
-            }
-        }
+        self.unless_cut_off(judge(&host, &ctx, &record, snapshot, &exhausted)).await
+    }
+
+    async fn propose(&mut self, record: &LoopRecord, stage: ProposalStage, _round: u32) -> Option<Proposed> {
+        let host = self.host.clone();
+        let (ctx, record, snapshot, exhausted) =
+            (self.ctx.clone(), record.clone(), self.snapshot_to_judge().await, self.limit_hit_providers.clone());
+        self.unless_cut_off(crate::loop_proposals::look(&host, &ctx, &record, stage, snapshot, &exhausted)).await
+    }
+
+    fn accepts_proposals(&mut self) -> Option<bool> {
+        lock(&LIVE).get(&self.id).and_then(|live| live.auto_accept)
     }
 
     async fn handle_usage_limit(
@@ -1464,6 +1467,27 @@ impl LoopHost for AppLoopHost {
 }
 
 impl AppLoopHost {
+    /// What `asked` (another agent) answers; None once the person stopped the loop or the app closes, the agent ending with it.
+    async fn unless_cut_off<T>(&self, asked: impl Future<Output = T>) -> Option<T> {
+        tokio::pin!(asked);
+        loop {
+            tokio::select! {
+                answer = &mut asked => return Some(answer),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {
+                    if self.host.closing() {
+                        if let Some(live) = lock(&LIVE).get_mut(&self.id) {
+                            live.control = Control::Pause;
+                        }
+                        return None;
+                    }
+                    if self.control_now() == Control::Stop {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
     /// The worktree the loop's own bot works in, the only place its files are ever put back; None in a pane of the person's or over SSH.
     fn own_worktree(&self) -> Option<PathBuf> {
         let record = self.ctx.record.as_ref().filter(|_| self.bot && !self.ctx.ssh())?;
@@ -1620,6 +1644,14 @@ pub(crate) fn judge_prompt_with_secrets(record: &LoopRecord, agent: &str, diff: 
         );
         out.push_str(&verify::cap_chars(&crate::verify::redact_with(rubric, secrets), RUBRIC_CHARS));
     }
+    let directions: Vec<String> = in_force(record).into_iter().map(loop_proposals::proposal_text).collect();
+    if !directions.is_empty() {
+        out.push_str(
+            "\n\n## Directions the person accepted on the way\nThe agent was asked to follow these. Judge each as part of the goal; where one \
+             says it differently than the goal does, the direction holds.\n",
+        );
+        out.push_str(&verify::cap_chars(&crate::verify::redact_with(&directions.join("\n"), secrets), JUDGE_DIRECTIONS_CHARS));
+    }
     out.push_str("\n\n## Checks the app ran itself (all passed)\n");
     for c in record.criteria.iter().filter(|c| c.decides()) {
         let summary = c.evidence.as_ref().map(|e| e.summary.as_str()).unwrap_or_default();
@@ -1649,6 +1681,8 @@ pub(crate) fn judge_prompt_with_secrets(record: &LoopRecord, agent: &str, diff: 
     out
 }
 
+/// MC-573: how much of the accepted directions the judge is shown.
+const JUDGE_DIRECTIONS_CHARS: usize = 3_000;
 /// MC-459: how much of the previous judge's reason the next one is shown.
 const PREVIOUS_FINDINGS_CHARS: usize = 3_000;
 
@@ -1864,25 +1898,71 @@ async fn ssh_judge_material(host: &Arc<Host>, ctx: &Context, base: &str) -> Resu
     Ok((diff, copy, place))
 }
 
+/// The agents that may look at the loop's work for it, in the order they are asked: the one the person named, else every one that is not
+/// `own` (those at their usage limit last), then `own`, which can only look at its own work in a conversation of its own.
+fn judge_order(named: Option<&str>, own: &str, exhausted: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    use crate::advisor::ADVISORS;
+    if let Some(named) = named.filter(|n| *n != "auto") {
+        return ADVISORS.into_iter().filter(|a| *a == named).collect();
+    }
+    let others = |out: bool| ADVISORS.into_iter().filter(|a| *a != own && exhausted(a) == out).collect::<Vec<_>>();
+    [others(false), others(true), ADVISORS.into_iter().filter(|a| *a == own).collect()].concat()
+}
+
+/// [`judge_order`] of the ones installed and signed in now.
+pub(crate) async fn judges(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, exhausted: &[String]) -> Vec<String> {
+    let out = |a: &str| exhausted.iter().any(|e| e == a) || crate::usage_limit::is_provider_in_cooldown(a);
+    let mut agents = Vec::new();
+    for one in judge_order(record.judge.as_deref(), &ctx.provider, out) {
+        if crate::advisor::ready(host, one).await {
+            agents.push(one.to_string());
+        }
+    }
+    agents
+}
+
+/// MC-573: a copy of the work as it is now for an agent that only reads it, with what changed since the start (its secrets masked, the
+/// sources first); else why there is none.
+pub(crate) async fn reading_copy(
+    host: &Arc<Host>,
+    ctx: &Context,
+    record: &LoopRecord,
+    tree: Option<String>,
+) -> Result<(String, JudgeCopy, PathBuf), String> {
+    let l = host.locale;
+    let base = record.base_commit.as_deref();
+    let (diff, copy, place) = if ctx.ssh() {
+        let base = base.ok_or_else(|| l.get(no_diff_key(false)))?;
+        ssh_judge_material(host, ctx, base).await.map_err(|error| l.get(ssh_judge_key(error)))?
+    } else {
+        let (folder, none) = (ctx.local_folder(), || l.get(no_diff_key(base.is_some())));
+        let tree = tree.ok_or_else(none)?;
+        let (copy, place) = judge_copy(host, &folder, &tree).await.ok_or_else(none)?;
+        let diff = match (base, crate::runs::SNAPSHOTS.get()) {
+            (Some(base), Some(snapshots)) => snapshots.diff_from_commit(&folder, base, &tree).await,
+            _ => None,
+        };
+        (diff.unwrap_or_default(), copy, place)
+    };
+    let safe = crate::git_workbench::redact_secret_lines(&sources_first(&diff));
+    Ok((crate::verify::redact_with(&safe, &ctx_worktree_secrets(ctx)), copy, place))
+}
+
+/// Why the work of a loop over SSH could not be read here.
+fn ssh_judge_key(error: SshJudgeError) -> &'static str {
+    match error {
+        SshJudgeError::TooLarge => "loop.host.judge.sshTooLarge",
+        SshJudgeError::NoDiff => no_diff_key(true),
+        SshJudgeError::Ssh => "loop.host.judge.ssh",
+    }
+}
+
 /// Another agent's judgement of the goal: the one named, else the first installed and signed-in one that did not do the work and gives a
 /// clear verdict (preferring agents not hit by a usage limit), else the agent that did in a conversation of its own (said as such).
 /// Read-only ([`crate::advisor::ask_within`]), in a copy of the work ([`JudgeCopy`]).
 async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Option<String>, exhausted: &[String]) -> Judgement {
     let l = host.locale;
-    let named = record.judge.clone().filter(|j| j != "auto");
-    let mut order: Vec<String> = named.into_iter().collect();
-    if order.is_empty() {
-        let is_exhausted = |a: &str| exhausted.iter().any(|e| e == a) || crate::usage_limit::is_provider_in_cooldown(a);
-        order.extend(crate::advisor::ADVISORS.iter().filter(|a| **a != ctx.provider && !is_exhausted(a)).map(|a| a.to_string()));
-        order.extend(crate::advisor::ADVISORS.iter().filter(|a| **a != ctx.provider && is_exhausted(a)).map(|a| a.to_string()));
-        order.extend(crate::advisor::ADVISORS.iter().filter(|a| **a == ctx.provider).map(|a| a.to_string()));
-    }
-    let mut agents = Vec::new();
-    for one in order {
-        if crate::advisor::ADVISORS.contains(&one.as_str()) && crate::advisor::ready(host, &one).await {
-            agents.push(one);
-        }
-    }
+    let agents = judges(host, ctx, record, exhausted).await;
     if agents.is_empty() {
         return unavailable(l.get("loop.host.judge.noAgent"));
     }
@@ -1897,12 +1977,7 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
             // this computer's disk), a read that outruns its time, `.git` or the base commit gone; and a lost connection pauses a loop
             // as the guard's does (`guardLost`).
             Err(error) => {
-                let reason = match error {
-                    SshJudgeError::TooLarge => "loop.host.judge.sshTooLarge",
-                    SshJudgeError::NoDiff => no_diff_key(true),
-                    SshJudgeError::Ssh => "loop.host.judge.ssh",
-                };
-                return Judgement { verdict: loops::Verdict::Withheld, ..unavailable(l.get(reason)) };
+                return Judgement { verdict: loops::Verdict::Withheld, ..unavailable(l.get(ssh_judge_key(error))) };
             }
         }
     } else {
@@ -1928,8 +2003,7 @@ async fn judge(host: &Arc<Host>, ctx: &Context, record: &LoopRecord, tree: Optio
     let language = answer_language(host);
     let mut asked = Vec::new();
     for agent in agents {
-        let named = agent.clone();
-        show(host, &record.id, |progress| progress.map(|p| Progress { agent: Some(named), ..p }));
+        show_agent(host, &record.id, &agent);
         let prompt = judge_prompt_with_secrets(record, &agent, &diff, language, &secrets);
         let judgement = ask_judge(host, ctx, &agent, &prompt, &place).await;
         let settled = settles(&judgement);
@@ -2769,6 +2843,8 @@ fn words(host: &Host) -> PromptWords {
         judge_no_test: l.get("loop.host.prompt.judgeNoTest"),
         final_report: l.get("loop.host.prompt.finalReport"),
         points_header: l.get("loop.host.prompt.points"),
+        directions_header: l.get("loop.host.prompt.directions"),
+        improve_proposal: l.get("loop.host.prompt.improveProposal"),
     }
 }
 
@@ -3047,6 +3123,7 @@ async fn start_with(
     record.rubric = after.rubric.filter(|_| after.judge.is_some());
     record.judge = after.judge;
     record.fresh_context = after.fresh_context;
+    record.proposals = after.proposals;
     record.usage_limit_fallback = after.usage_limit_fallback.filter(|_| !ctx.ssh() && host.view().snapshot.usage_limit_handoff_on());
     record.phase = loops::LoopPhase::Prepare;
     // MC-526: what the person saved from the project's earlier loops, at most three; the page's "off" for one loop leaves them out.
@@ -3069,6 +3146,8 @@ pub struct After {
     usage_limit_fallback: Option<String>,
     /// MC-526: the person left the saved points out of this loop.
     without_points: bool,
+    /// MC-573: another agent proposes directions and improvements from the user's side; None: it does not.
+    proposals: Option<Proposals>,
 }
 
 /// MC-227: parses `usageLimitFallback` (`null` | `"off"` -> None, `"auto"` | supported provider -> Some(..)).
@@ -3123,7 +3202,15 @@ impl After {
             Value::Null => false,
             value => !value.as_bool()?,
         };
-        Some(After { fresh_context, improve, judge, rubric, usage_limit_fallback, without_points })
+        // "ask": a card for each; "auto": accepted without asking; a loop started without the word (a bot, the CLI, an older page) asks
+        // nothing, as no one may be there to answer.
+        let proposals = match &args["propose"] {
+            Value::Null => None,
+            Value::String(how) if how == "off" => None,
+            Value::String(how) if how == "ask" || how == "auto" => Some(Proposals { auto_accept: how == "auto", ..Proposals::default() }),
+            _ => return None,
+        };
+        Some(After { fresh_context, improve, judge, rubric, usage_limit_fallback, without_points, proposals })
     }
 }
 
@@ -3250,6 +3337,7 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
             waiting: None,
             underway: None,
             usage_limit_fallback: record.usage_limit_fallback.clone(),
+            auto_accept: record.proposals.as_ref().map(|p| p.auto_accept),
             agent_notes: record.agent_notes.clone(),
             worktree_secrets,
         },
@@ -3353,6 +3441,7 @@ fn spawn(host: &Arc<Host>, ctx: Context, record: LoopRecord, baseline: GuardBase
             waiting,
             underway,
             usage_limit_fallback: record.usage_limit_fallback.clone(),
+            auto_accept: record.proposals.as_ref().map(|p| p.auto_accept),
             agent_notes: record.agent_notes.clone(),
             worktree_secrets,
         },
@@ -3386,11 +3475,12 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
         ctx = driver.ctx.clone();
         record.active_minutes = driver.elapsed_minutes();
         record.active_at = Some(time::now_o());
-        let (control, live_fallback) = lock(&LIVE)
+        let (control, live_fallback, auto_accept) = lock(&LIVE)
             .get(&record.id)
-            .map(|l| (Some(l.control), l.usage_limit_fallback.clone()))
-            .unwrap_or((None, record.usage_limit_fallback.clone()));
+            .map(|l| (Some(l.control), l.usage_limit_fallback.clone(), l.auto_accept))
+            .unwrap_or((None, record.usage_limit_fallback.clone(), None));
         record.usage_limit_fallback = live_fallback;
+        keep_auto_accept(&mut record, auto_accept);
         // 계속 pressed after the driver had already decided to pause: it goes on, checking first (its Ok must not leave it paused).
         if restart_after_pause(record.state, control) && !host.closing() {
             record.state = LoopState::Running;
@@ -3415,12 +3505,20 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
     let removed = lock(&LIVE).remove(&record.id);
     if let Some(live) = removed {
         record.usage_limit_fallback = live.usage_limit_fallback;
+        keep_auto_accept(&mut record, live.auto_accept);
         record.agent_notes = merge_agent_notes(&record.agent_notes, &live.agent_notes);
     }
     lock(&PROGRESS).remove(&record.id);
     save(host, &record);
     finished(host, &record);
     crate::loop_points::ask_after(host, &ctx, &record);
+}
+
+/// MC-573: the person's 계속 자동 허용 as it was last set, in the driver's copy of the record.
+fn keep_auto_accept(record: &mut LoopRecord, live: Option<bool>) {
+    if let (Some(proposals), Some(auto)) = (record.proposals.as_mut(), live) {
+        proposals.auto_accept = auto;
+    }
 }
 
 /// The control of a loop whose record says `state`: one that paused waits for the person's 계속; a stop stays a stop.
@@ -3484,6 +3582,8 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
                 crate::notifications::notify_custom(host, title, body);
             } else if record.pause_reason.as_deref() == Some(loops::ACCOUNT_SWITCH) {
                 needs_you(host, record);
+            } else if record.pause_reason.as_deref() == Some(PROPOSAL_PAUSE) {
+                proposal_waits(host, record);
             } else {
                 crate::pane_worktree::append_system_note(
                     host,
@@ -3533,12 +3633,29 @@ fn needs_you(host: &Arc<Host>, record: &LoopRecord) {
     if crate::account_switch::heard(bot, true) != crate::account_switch::Heard::Loop {
         return;
     }
-    let title = l.get_with("loop.host.notify.title", &[("title", &record.title)]);
-    let body = l.get("loop.ui.pause.accountSwitch");
+    tell_person(host, record, l.get("loop.ui.pause.accountSwitch"));
+}
+
+/// A notice here and a push to the phone: the loop waits for something only the person decides.
+fn tell_person(host: &Arc<Host>, record: &LoopRecord, body: String) {
+    let title = host.locale.get_with("loop.host.notify.title", &[("title", &record.title)]);
     crate::notifications::notify_custom(host, title.clone(), body.clone());
     if let Some(push) = crate::mobile::push(host) {
         let _ = push.send_custom(mighty_remote::push::message::QUESTION, &title, &body, &record.pane_id);
     }
+}
+
+/// MC-573: a loop paused for the person's word on the proposals: a line in its pane, a notice and a push, with the first one's title.
+fn proposal_waits(host: &Arc<Host>, record: &LoopRecord) {
+    use mighty_delegation::loop_proposals::ProposalStatus;
+    let l = host.locale;
+    let waiting: Vec<&str> =
+        record.proposals.iter().flat_map(|p| &p.items).filter(|p| p.status == ProposalStatus::Waiting).map(|p| p.title.as_str()).collect();
+    let n = waiting.len().to_string();
+    let first = waiting.first().copied().unwrap_or_default();
+    let note = l.get_with("loop.host.note.pausedProposal", &[("title", &record.title), ("n", &n)]);
+    crate::pane_worktree::append_system_note(host, &record.pane_id, note);
+    tell_person(host, record, l.get_with("loop.host.notify.proposal", &[("proposal", first)]));
 }
 
 /// Pure builder for the safe, secret-free `loop.*` automation event payload.
@@ -4104,6 +4221,7 @@ async fn check_again(host: &Arc<Host>, record: &LoopRecord) -> Result<Vec<CheckR
                 waiting: None,
                 underway: None,
                 usage_limit_fallback: record.usage_limit_fallback.clone(),
+                auto_accept: record.proposals.as_ref().map(|p| p.auto_accept),
                 agent_notes: record.agent_notes.clone(),
                 worktree_secrets: ctx_worktree_secrets(&ctx),
             },
@@ -4630,6 +4748,19 @@ pub fn register(methods: &mut Registry) {
     });
 }
 
+/// MC-573: whether the loop's driver still holds its record (what is written into the record meanwhile, the driver writes over).
+pub(crate) fn is_driven(id: &str) -> bool {
+    lock(&LIVE).contains_key(id)
+}
+
+/// MC-573: 계속 자동 허용 of the loop `id`, also while it runs.
+pub(crate) fn set_auto_accept(host: &Arc<Host>, id: &str, auto: bool) {
+    if let Some(live) = lock(&LIVE).get_mut(id) {
+        live.auto_accept = Some(auto);
+    }
+    edit_record(host, id, |record| keep_auto_accept(record, Some(auto)));
+}
+
 /// MC-227: updates a running or paused loop's usage-limit continuation setting live (persisted on `LoopRecord` and mirrored in `LIVE`).
 pub async fn set_usage_limit_fallback(host: &Arc<Host>, id: &str, fallback: Option<String>) -> Result<LoopRecord, String> {
     let l = host.locale;
@@ -4825,6 +4956,11 @@ mod tests {
         assert!(After::read(&json!({"freshContext": "false"})).is_none());
         assert!(!nothing.without_points && After::read(&json!({"usePoints": false})).unwrap().without_points);
         assert!(After::read(&json!({"usePoints": "no"})).is_none());
+        // MC-573: a loop started without the word asks nothing, as no one may be there to answer.
+        let asks = |how: Value| After::read(&json!({ "propose": how })).map(|after| after.proposals.map(|p| p.auto_accept));
+        assert_eq!(nothing.proposals, None);
+        assert_eq!((asks(json!("ask")), asks(json!("auto")), asks(json!("off"))), (Some(Some(false)), Some(Some(true)), Some(None)));
+        assert_eq!((asks(json!("always")), asks(json!(true))), (None, None));
         assert!(nothing.improve.is_none() && nothing.judge.is_none());
         let off = After::read(&json!({ "improve": null, "judge": "off" })).unwrap();
         assert!(off.improve.is_none() && off.judge.is_none());
@@ -4894,6 +5030,48 @@ mod tests {
         // A judgement that passed hands nothing on.
         record.judgements.last_mut().unwrap().verdict = loops::Verdict::Met;
         assert!(!judge_prompt(&record, "", "English").contains("What the previous judge found missing"));
+    }
+
+    /// MC-573: another agent looks at the work, the loop's own only when there is no other; one the person named is the only one.
+    #[test]
+    fn another_agent_looks_at_the_work_first() {
+        let none = |_: &str| false;
+        assert_eq!(judge_order(None, "claude", none), ["codex", "gemini", "pi", "claude"]);
+        assert_eq!(judge_order(Some("auto"), "codex", none), ["claude", "gemini", "pi", "codex"]);
+        assert_eq!(judge_order(Some("auto"), "claude", |a| a == "codex"), ["gemini", "pi", "codex", "claude"], "one at its limit waits");
+        assert_eq!(judge_order(Some("gemini"), "claude", none), ["gemini"]);
+        assert_eq!(judge_order(Some("claude"), "claude", none), ["claude"], "the person may choose the loop's own");
+        assert_eq!(judge_order(None, "opencode", none), ["claude", "codex", "gemini", "pi"], "one that cannot only read is never asked");
+    }
+
+    /// MC-573: what the person accepted counts as part of the goal; what they declined, or what was tried and taken back, does not.
+    #[test]
+    fn the_judge_is_told_of_the_directions_in_force() {
+        use mighty_delegation::loop_proposals::{ProposalDraft, ProposalStage};
+        let mut record = LoopRecord::draft("l".into(), "p", "w", "Show three panes", vec![]);
+        assert!(!judge_prompt(&record, "", "English").contains("## Directions"));
+        let draft = |title: &str| ProposalDraft { title: title.into(), why: "w".into(), change: "c".into(), ..ProposalDraft::default() };
+        let mut proposals = Proposals::default();
+        let found = |drafts| Proposed { drafts: Some(drafts), ..Proposed::unavailable("now".into(), "") };
+        proposals.take_in(ProposalStage::Direction, 0, found(vec![draft("Recent first SECRETWORD"), draft("A settings page")]));
+        proposals.answer(Some("p1"), true, false, "now");
+        proposals.answer(Some("p2"), false, false, "now");
+        record.proposals = Some(proposals);
+        let prompt = judge_prompt_with_secrets(&record, "codex", "", "English", &["SECRETWORD".into()]);
+        assert!(prompt.contains("## Directions the person accepted on the way") && prompt.contains("Recent first"), "{prompt}");
+        assert!(!prompt.contains("A settings page") && !prompt.contains("SECRETWORD"));
+    }
+
+    /// MC-573: the driver's copy of the record takes the person's word on 계속 자동 허용, not the other way round.
+    #[test]
+    fn the_last_word_on_accepting_by_itself_is_the_persons() {
+        let mut record = LoopRecord::draft("l".into(), "p", "w", "g", vec![]);
+        keep_auto_accept(&mut record, Some(true));
+        assert_eq!(record.proposals, None, "a loop that asks nothing does not begin to");
+        record.proposals = Some(Proposals::default());
+        keep_auto_accept(&mut record, Some(true));
+        keep_auto_accept(&mut record, None);
+        assert!(record.proposals.unwrap().auto_accept);
     }
 
     #[test]
