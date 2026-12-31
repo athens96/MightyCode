@@ -1,19 +1,20 @@
 //! A human's merge, undo and discard from a child's card, and its close (C# Core/DelegationCards.cs, the coordinator's part of
 //! DelegationCleanup.cs and DelegationMerge.cs's `RecordingMerge`/`RecordingUndo`; M/DelegationCards.swift, M/DelegationCleanup.swift:
 //! 214-313): the merge queue's steps, the merge a card can undo, the card's answers (`DelegationCardResult`, `DelegationCardNote`, the
-//! pending confirmations W7-D's window asks), and the coordinator's card actions. The tools never reach these. The git steps are W7-B's
+//! pending confirmations W7-D's window asks), and the coordinator's card actions. The tools reach only [`Coordinator::discard_finished`]. The git steps are W7-B's
 //! [`crate::git`]. Owner: W7-A.
 
 use std::collections::HashSet;
 
 use crate::coordinator::Coordinator;
 use crate::copy::{DelegationCopy, DelegationCopyKind};
-use crate::git::cleanup::{self, ChildCleanupHold, ChildCleanupOutcome, ChildDiscardOutcome};
+use crate::git::cleanup::{self, ChildCleanupHold, ChildCleanupOutcome, ChildDiscardOutcome, CleanupStop};
 use crate::git::merge::{self, ChildMergeOutcome, ChildUndoOutcome};
 use crate::git::paths;
 use crate::git::worktree::{report_file_in, task_file_in};
 use crate::host::DelegationPaneActivity;
-use crate::model::{ChildRecord, ChildState, ChildStateEvent, ChildStates, MergeRecord};
+use crate::model::{ChildRecord, ChildState, ChildStateEvent, ChildStates, DeliveryLane, MergeRecord};
+use crate::pruning::DelegationPruneContext;
 use crate::request::DelegationReasonCode;
 use crate::store::{DelegationFile, DelegationFileError, SaveError};
 use crate::tools::actions::trim_message;
@@ -74,6 +75,36 @@ pub enum ChildCardDiscardOutcome {
     NestedChanged(Vec<String>),
     /// Nothing after this step was removed; a later discard goes on from here. In the app's language, git's and the OS's output kept.
     Failed(String),
+}
+
+/// MC-590: the answer to a discard that no human confirmed ([`Coordinator::discard_finished`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinishedDiscardOutcome {
+    /// The child is discarded: everything it had is in this branch of its parent.
+    Discarded { parent_branch: String },
+    /// The child may have something to lose, or is not finished: nothing changed.
+    Kept(FinishedDiscardHold),
+    /// Git did not answer a check (what it said), so nothing was removed.
+    Unread(String),
+    /// Git would not remove the worktree, or the report's copy could not be saved: the worktree and branch stay.
+    Failed(String),
+    /// The worktree is gone but git kept the branch, which holds what the parent's branch does not; the child keeps its card.
+    BranchKept(String),
+}
+
+/// Why [`Coordinator::discard_finished`] kept a child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishedDiscardHold {
+    /// It has neither reported nor been merged, or a new run has taken its report back.
+    NotFinished,
+    /// Its pane is closed, its start failed, or it is discarded already.
+    NotOpen,
+    /// A run is going in its pane, or one's end is not recorded yet.
+    Busy,
+    /// A follow-up has not reached it yet.
+    FollowUpWaiting,
+    /// What a cleanup's rules found.
+    Rule(ChildCleanupHold),
 }
 
 /// `DelegationCardResult`: what a child's card action did (M/AppStore+Delegation.swift:6-17).
@@ -466,6 +497,102 @@ impl Coordinator {
         Box::pin(cleanup::clean_up(self.inner.worktrees.git(), &self.inner.paths, &child.git(), &merge_record, &checkout, activity)).await
     }
 
+    /// MC-590: the discard of a finished child that loses nothing, with no human's confirmation: the discard tool's, and the cleanup
+    /// after a merge. The child must be reported or merged and open, with no run going in its pane and no follow-up waiting for it, and
+    /// [`cleanup::check_finished`] must hold: its head is in its parent's branch and nothing in its worktree is uncommitted. Its state is
+    /// looked at again right before the removal, which never forces, so a run that starts meanwhile loses nothing either. It takes its
+    /// turn with the merges, and meanwhile delivery starts no run in the child's pane. The child is discarded once its worktree and
+    /// branch are gone; otherwise it keeps its state and card.
+    pub async fn discard_finished(&self, id: &str) -> FinishedDiscardOutcome {
+        let id = id.to_string();
+        self.isolated(FinishedDiscardOutcome::Failed, move |coordinator| async move { coordinator.discard_finished_now(&id).await }).await
+    }
+
+    pub(crate) async fn discard_finished_now(&self, id: &str) -> FinishedDiscardOutcome {
+        let outcome = {
+            let _turn = self.inner.merge_turns.lock().await;
+            let _panes = CardPanes(self);
+            {
+                let mut flags = self.flags();
+                flags.card_panes.clear();
+                flags.card_panes.insert(id.to_string());
+            }
+            Box::pin(self.finished_discard(id)).await
+        };
+        self.deliver_pending().await;
+        outcome
+    }
+
+    async fn finished_discard(&self, id: &str) -> FinishedDiscardOutcome {
+        use FinishedDiscardOutcome::{Discarded, Failed, Kept};
+        let stopped = |stop: CleanupStop| match stop {
+            CleanupStop::Held(hold) => Kept(FinishedDiscardHold::Rule(hold)),
+            CleanupStop::Unread(text) => FinishedDiscardOutcome::Unread(text),
+            CleanupStop::Failed(text) => Failed(text),
+            CleanupStop::BranchKept(text) => FinishedDiscardOutcome::BranchKept(text),
+        };
+        if let Some(hold) = self.finished_hold(id).await {
+            return Kept(hold);
+        }
+        let Some(child) = self.file().child(id).cloned() else { return Kept(FinishedDiscardHold::NotFinished) };
+        if !cleanup::worktree_exists(&child.worktree_path) {
+            return Kept(FinishedDiscardHold::Rule(ChildCleanupHold::WorktreeMissing));
+        }
+        let git = self.inner.worktrees.git();
+        let not_checked_out = Kept(FinishedDiscardHold::Rule(ChildCleanupHold::BranchNotCheckedOut));
+        let Some(checkout) = self.parent_checkout(&child).await else { return not_checked_out };
+        let Some(parent_branch) = merge::merge_branch(git, &child.git(), &checkout).await else { return not_checked_out };
+        if let Err(stop) = Box::pin(cleanup::check_finished(git, &self.inner.paths, &child.git(), &parent_branch, &checkout)).await {
+            return stopped(stop);
+        }
+        let context = self.prune_context().await;
+        let Some(child) = self.keep_report(id, &context) else {
+            return Failed("The delegation file could not be saved.".into());
+        };
+        // Again right before git: a run may have started, or a follow-up come, since the first look.
+        if let Some(hold) = self.finished_hold(id).await {
+            return Kept(hold);
+        }
+        if let Err(stop) = Box::pin(cleanup::remove_finished(git, &child.git(), &checkout)).await {
+            return stopped(stop);
+        }
+        self.mark_discarded(id).await;
+        Discarded { parent_branch }
+    }
+
+    /// Why the child `id` is not finished now, as far as its record and its pane say; None when it is.
+    async fn finished_hold(&self, id: &str) -> Option<FinishedDiscardHold> {
+        let running = self.host_pane_state(id).await.is_some_and(|pane| pane.activity == DelegationPaneActivity::Running);
+        let state = self.lock();
+        let Some(child) = state.file.child(id) else { return Some(FinishedDiscardHold::NotFinished) };
+        if !child.state.is_open() {
+            return Some(FinishedDiscardHold::NotOpen);
+        }
+        if !matches!(child.state, ChildState::Reported | ChildState::Merged) {
+            return Some(FinishedDiscardHold::NotFinished);
+        }
+        if running || self.is_starting(id) || self.ending_runs().contains(id) {
+            return Some(FinishedDiscardHold::Busy);
+        }
+        // One being handed over is delivered already, but its receipt names no run until its pane took it.
+        let waiting = state.file.follow_ups.iter().any(|follow_up| {
+            follow_up.child_id == id
+                && (follow_up.lane != DeliveryLane::Delivered || follow_up.receipt.as_ref().is_none_or(|receipt| receipt.run_id.is_empty()))
+        });
+        waiting.then_some(FinishedDiscardHold::FollowUpWaiting)
+    }
+
+    /// MC-590: whether the child `id` is still merged with nothing on its branch since that merge, so a question that says its work is
+    /// in the parent's branch says the truth; None when git could not tell.
+    pub async fn merge_holds_all(&self, id: &str) -> Option<bool> {
+        let file = self.file();
+        let Some(child) = file.child(id).filter(|child| child.state == ChildState::Merged) else { return Some(false) };
+        let record = file.merges.iter().rev().find(|merge| merge.child_id == id)?;
+        let checkout = self.parent_checkout(child).await;
+        let head = merge::branch_head(self.inner.worktrees.git(), &child.branch, checkout.as_deref(), &child.worktree_path).await?;
+        Some(head.eq_ignore_ascii_case(&record.child_head))
+    }
+
     /// `DiscardChild`: a human's discard of the child from its card, after a confirmation naming any nested worktrees. It is the only
     /// path that removes unmerged work: the child's run is stopped, a copy of its REPORT.md is kept, and then W7-B's discard removes its
     /// worktree, the worktrees nested in it and its branch by force, with whatever a failed start left. While the child's start is still
@@ -493,25 +620,10 @@ impl Coordinator {
         let Some(found) = self.file().child(id).cloned() else { return failed("delegation.card.error.cannotDiscard") };
         let Some(checkout) = self.parent_checkout(&found).await else { return failed("delegation.card.error.parentCheckoutUnknown") };
         let context = self.prune_context().await;
-        let child = {
-            let mut state = self.lock();
-            let Some(index) = state.file.child_index(id).filter(|index| state.file.children[*index].state != ChildState::Discarded) else {
-                return failed("delegation.card.error.cannotDiscard");
-            };
-            let child = state.file.children[index].clone();
-            let mut next = DelegationFile::clone(&state.file);
-            let report = report_file_in(&child.worktree_path);
-            if let Some(copy) =
-                DelegationCopy::try_read(id, DelegationCopyKind::Report, i64::from(child.report_revision), std::path::Path::new(&report))
-                    .filter(|copy| copy.original_bytes > 0)
-            {
-                next = next.setting_copy(copy);
-            }
-            if self.commit(&mut state, next, &context).is_err() {
-                return failed("delegation.card.error.notSaved");
-            }
-            child
-        };
+        if self.file().child(id).is_none_or(|child| child.state == ChildState::Discarded) {
+            return failed("delegation.card.error.cannotDiscard");
+        }
+        let Some(child) = self.keep_report(id, &context) else { return failed("delegation.card.error.notSaved") };
         let outcome = Box::pin(cleanup::discard(
             self.inner.worktrees.git(),
             &self.inner.paths,
@@ -524,15 +636,37 @@ impl Coordinator {
         if outcome != ChildDiscardOutcome::Discarded {
             return outcome;
         }
-        let after = self.prune_context().await;
+        self.mark_discarded(id).await;
+        outcome
+    }
+
+    /// Before a discard removes anything: a copy of the child's REPORT.md as it is now is saved, so child_status still reads it
+    /// afterwards. The child, or None when the file could not be saved (or it is discarded already).
+    fn keep_report(&self, id: &str, context: &DelegationPruneContext) -> Option<ChildRecord> {
+        let mut state = self.lock();
+        let child = state.file.child(id).filter(|child| child.state != ChildState::Discarded)?.clone();
+        let mut next = DelegationFile::clone(&state.file);
+        let report = report_file_in(&child.worktree_path);
+        if let Some(copy) =
+            DelegationCopy::try_read(id, DelegationCopyKind::Report, i64::from(child.report_revision), std::path::Path::new(&report))
+                .filter(|copy| copy.original_bytes > 0)
+        {
+            next = next.setting_copy(copy);
+        }
+        self.commit(&mut state, next, context).ok()?;
+        Some(child)
+    }
+
+    /// The child's worktree and branch are gone: it is discarded.
+    async fn mark_discarded(&self, id: &str) {
+        let context = self.prune_context().await;
         let mut state = self.lock();
         if let Some(index) = state.file.child_index(id)
             && let Some(discarded) = state.file.children[index].applying(ChildStateEvent::Discard)
         {
             let next = state.file.setting_child(index, discarded);
-            self.save_or_keep(&mut state, next, &after);
+            self.save_or_keep(&mut state, next, &context);
         }
-        outcome
     }
 
     /// `ParentCheckout`: where git runs on the parent's side — the checkout recorded when the child was made, else the parent pane's

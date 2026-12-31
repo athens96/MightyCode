@@ -1,12 +1,14 @@
 //! The action tools (C# Core/DelegationActionTools.cs; M/DelegationActionTools.swift:18-136): a parent merges a reported child into its
 //! recorded branch, fast-forward only, and sends its children follow-ups. Owner: W7-A.
 
+use crate::cards::{FinishedDiscardHold, FinishedDiscardOutcome};
 use crate::coordinator::{Coordinator, MAXIMUM_FOLLOW_UP_BYTES, MAXIMUM_FOLLOW_UPS, not_your_child_message};
 use crate::copy::stored_bytes;
+use crate::git::cleanup::ChildCleanupHold;
 use crate::git::merge::{self, ChildMergeOutcome};
 use crate::model::{ChildStates, DeliveryLane, FollowUp};
 use crate::providers;
-use crate::request::{DelegationCaller, DelegationFollowUpInfo, DelegationReasonCode, DelegationResponse};
+use crate::request::{DelegationCaller, DelegationDiscarded, DelegationFollowUpInfo, DelegationReasonCode, DelegationResponse};
 use crate::store::{DelegationFileError, SaveError};
 
 impl Coordinator {
@@ -115,6 +117,75 @@ impl Coordinator {
         DelegationResponse {
             follow_up: Some(DelegationFollowUpInfo::of(&saved, MAXIMUM_FOLLOW_UPS - count)),
             ..DelegationResponse::default()
+        }
+    }
+
+    /// discard(child) from `caller` (MC-590): only a child that loses nothing by it ([`Coordinator::discard_finished`]), so the parent
+    /// tidies up what it merged or what only looked something up; unmerged work is a human's to discard, from the child's card. The first
+    /// rule that applies answers, and every refusal changes nothing:
+    /// 1. a child that is not the caller's: an error; 2. human_started; 3. merge_human_only, by the merge tool's own rule;
+    /// 4. child_closed (closed, failed or discarded); 5. not_reported (no report standing, a run going, or a follow-up waiting);
+    /// 6. worktree_missing, branch_not_checked_out, head_moved (not on its own branch), tracked_changes; 7. discard_human_only: commits
+    ///    the parent's branch does not have, untracked files or a nested worktree; 8. git_timed_out: git did not answer a check.
+    ///
+    /// Should git not finish the removal, the answer is an error saying what stays.
+    pub(crate) async fn discard_now(&self, id: &str, caller: &DelegationCaller) -> DelegationResponse {
+        use DelegationReasonCode as Code;
+        let id = id.trim();
+        if !self.is_child(id, caller) {
+            return DelegationResponse::failure(not_your_child_message(id));
+        }
+        if self.is_human_started(id) {
+            return DelegationResponse::refusal(Code::HumanStarted);
+        }
+        if !providers::agent_may_merge(&caller.provider, &caller.permission_mode) {
+            return DelegationResponse::refusal_with(
+                Code::MergeHumanOnly,
+                "in this permission mode only the human discards, from the child's card in the app",
+            );
+        }
+        let hold = match Box::pin(self.discard_finished_now(id)).await {
+            FinishedDiscardOutcome::Discarded { parent_branch } => {
+                let discarded = DelegationDiscarded { child: id.to_string(), parent_branch };
+                return DelegationResponse { discarded: Some(discarded), ..DelegationResponse::default() };
+            }
+            FinishedDiscardOutcome::Unread(why) => {
+                return DelegationResponse::refusal_with(Code::GitTimedOut, format!("git did not answer a check: {}", trim_message(&why)));
+            }
+            FinishedDiscardOutcome::Failed(why) => {
+                return DelegationResponse::failure(format!(
+                    "The child is not discarded; its worktree and branch stay: {}. A human can discard it, from its card.",
+                    trim_message(&why)
+                ));
+            }
+            FinishedDiscardOutcome::BranchKept(why) => {
+                return DelegationResponse::failure(format!(
+                    "The child is not discarded: its worktree is gone, but git kept its branch: {}. A human can discard it, from its card.",
+                    trim_message(&why)
+                ));
+            }
+            FinishedDiscardOutcome::Kept(hold) => hold,
+        };
+        let (code, detail) = match hold {
+            FinishedDiscardHold::NotFinished => (Code::NotReported, None),
+            FinishedDiscardHold::NotOpen => (Code::ChildClosed, None),
+            FinishedDiscardHold::Busy => (Code::NotReported, Some("a run is going in its pane")),
+            FinishedDiscardHold::FollowUpWaiting => (Code::NotReported, Some("a follow-up is still waiting for it")),
+            FinishedDiscardHold::Rule(rule) => match rule {
+                ChildCleanupHold::NotMerged | ChildCleanupHold::ChildBusy => (Code::NotReported, None),
+                ChildCleanupHold::WorktreeMissing => (Code::WorktreeMissing, None),
+                ChildCleanupHold::Link => (Code::WorktreeMissing, Some("a link stands in its worktree's place")),
+                ChildCleanupHold::HeadMoved => (Code::HeadMoved, Some("its worktree is not on its own branch")),
+                ChildCleanupHold::TrackedChanges => (Code::TrackedChanges, None),
+                ChildCleanupHold::BranchNotCheckedOut => (Code::BranchNotCheckedOut, None),
+                ChildCleanupHold::UntrackedFiles => (Code::DiscardHumanOnly, Some("its worktree holds files that are not committed")),
+                ChildCleanupHold::NestedWorktree => (Code::DiscardHumanOnly, Some("another worktree lies inside its worktree")),
+                ChildCleanupHold::NotInParent => (Code::DiscardHumanOnly, None),
+            },
+        };
+        match detail {
+            Some(detail) => DelegationResponse::refusal_with(code, detail),
+            None => DelegationResponse::refusal(code),
         }
     }
 

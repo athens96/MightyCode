@@ -285,6 +285,14 @@ pub struct DelegationFollowUpInfo {
     pub remaining: i32,
 }
 
+/// MC-590: a child the discard tool discarded. `parent_branch`: the parent's branch, which holds everything the child committed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegationDiscarded {
+    pub child: String,
+    pub parent_branch: String,
+}
+
 /// `DelegationResponse`: the app's answer to one delegation call (M/Delegation.swift:72-101). One member is set, except that a refusal
 /// with a detail sets both `refused` and `error` ([`DelegationResponse::refusal_with`]). On the wire (`Wire.Json`): camelCase, nulls
 /// omitted, in this order.
@@ -312,6 +320,9 @@ pub struct DelegationResponse {
     /// follow_up's answer.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub follow_up: Option<DelegationFollowUpInfo>,
+    /// discard's answer (MC-590).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub discarded: Option<DelegationDiscarded>,
 }
 
 impl DelegationResponse {

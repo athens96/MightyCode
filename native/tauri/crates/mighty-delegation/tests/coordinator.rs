@@ -1115,15 +1115,15 @@ mod checks {
         .await;
     }
 
-    /// "delegation: the gates, discard_human_only, the status tools and the server's protocol" (the server's protocol and an answer's
+    /// "delegation: the gates, the status tools and the server's protocol" (the server's protocol and an answer's
     /// rendering are W7-C's `mcp::delegation` checks)
     #[tokio::test]
-    async fn the_gates_discard_human_only_the_status_tools_and_the_servers_protocol() {
+    async fn the_gates_the_status_tools_and_the_servers_protocol() {
         // Its future is large in a debug build: on the heap, not the test thread's stack.
-        Box::pin(the_gates_discard_human_only_the_status_tools_and_the_servers_protocol_body()).await;
+        Box::pin(the_gates_the_status_tools_and_the_servers_protocol_body()).await;
     }
 
-    async fn the_gates_discard_human_only_the_status_tools_and_the_servers_protocol_body() {
+    async fn the_gates_the_status_tools_and_the_servers_protocol_body() {
         let _lane = lane::enter().await;
         let reported_head = "b".repeat(40);
         let with = |r: ChildRecord, revision: i32, head: Option<String>| ChildRecord { report_revision: revision, report_head: head, ..r };
@@ -1192,11 +1192,11 @@ mod checks {
                 DelegationResponse::failure(DETACHED_MESSAGE)
             );
             assert_eq!(fixture.call("no_such_tool", &[]).await, DelegationResponse::failure("Unknown delegation tool no_such_tool."));
-            for given in [&[("child", "reported")][..], &[("child", "no-such-child")], &[], &[("child", "reported"), ("force", "true")]] {
+            // MC-590: what the discard tool does discard, and each case it keeps, is tests/finished_discard.rs's.
+            for given in [&[][..], &[("child", "reported"), ("force", "true")]] {
                 assert_eq!(
                     fixture.call("discard", given).await,
-                    DelegationResponse::refusal(DelegationReasonCode::DiscardHumanOnly),
-                    "discard is for the human only"
+                    DelegationResponse::failure("discard takes exactly these string arguments: child.")
                 );
             }
             assert_eq!(

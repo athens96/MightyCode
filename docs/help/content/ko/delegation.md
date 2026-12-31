@@ -158,7 +158,7 @@ Claude나 Codex 창(부모)이 일을 나눠 다른 창(자식)에게 맡길 수
 2. "delegate 도구로 Mighty 자식 창 두 개를 열어 이 일을 나눠 맡겨"처럼 도구 이름을 넣어 요청합니다. 그냥 "나눠서 해"라고 하면 Claude가 자기 안의 하위 에이전트로 처리할 수 있습니다.
 3. 자식 창이 부모 옆에 열리고, 사이드바에서 부모 아래 한 칸 들여 보입니다.
 
-- 부모가 쓰는 도구는 `delegate`(맡기기. `agent`로 자식의 에이전트를 `claude`, `codex`, `antigravity` 중에서 지정할 수 있습니다), `list_children`(자식 목록), `child_status`(상태와 보고서 읽기), `merge`(병합), `follow_up`(후속 지시)입니다. `discard`(폐기)는 부모가 부를 수 없고 사람만 카드에서 합니다.
+- 부모가 쓰는 도구는 `delegate`(맡기기. `agent`로 자식의 에이전트를 `claude`, `codex`, `antigravity` 중에서 지정할 수 있습니다), `list_children`(자식 목록), `child_status`(상태와 보고서 읽기), `merge`(병합), `follow_up`(후속 지시), `discard`(폐기)입니다. `discard`는 잃을 것이 없는 자식만 폐기하고, 병합하지 않은 작업이 있는 자식은 사람만 카드에서 폐기합니다([폐기하기](#discard)).
 - 자식마다 브랜치 `mighty/<자식 id>`와 worktree(Mac은 `~/.mightycode/worktrees/<자식 id>`, Windows는 `%USERPROFILE%\.mightycode\worktrees\<자식 id>`)가 생깁니다. 자식은 부모의 마지막 커밋에서 시작합니다.
 - 맡긴 일은 TASK.md에, 결과는 REPORT.md에 적힙니다. 두 파일은 worktree 안의 git이 무시하는 폴더에 있어 커밋되지 않습니다.
 - 자식의 권한 모드는 부모가 고른 모드이고, 부모 창의 모드보다 넓을 수 없습니다. 다른 에이전트의 자식은 부모의 모드가 하지 않는 일을 할 수 없습니다. 부모의 모드가 묻지 않고 파일을 바꿀 때만(편집 수락·auto 모드의 Claude, {{ui:permission.label.onRequest}}·{{ui:permission.label.acceptEditsCodex}} 모드의 Codex, {{ui:permission.label.acceptEdits}} 모드의 Antigravity, {{ui:permission.label.fullAccess}} 모드의 모든 에이전트) 묻지 않고 파일을 바꾸고, 부모의 모드가 파일을 바꿀 수 있을 때만 물어본 뒤 파일을 바꾸며, 부모의 모드가 묻지 않고 셸 명령을 실행할 때만(auto 모드의 Claude, {{ui:permission.label.defaultCodex}}·{{ui:permission.label.acceptEditsCodex}} 모드의 Codex, {{ui:permission.label.fullAccess}} 모드의 모든 에이전트) 묻지 않고 실행하고, {{ui:permission.label.fullAccess}} 모드 아래에서만 전체 권한을 가집니다. 그래서 셸 명령 전에 묻는 Claude의 편집 수락 모드 아래에서 Codex 자식은 {{ui:permission.label.acceptEditsCodex}} 모드가 아니라 {{ui:permission.label.onRequest}} 모드를 받고, 계획 모드나 수동 모드의 Claude 창에는 Codex·Antigravity 자식을 둘 수 없습니다. 넓히는 것은 사람만, 실행과 실행 사이에 자식 창 입력창의 권한 메뉴나 휴대폰 설정에서 할 수 있습니다.
@@ -204,23 +204,32 @@ Claude나 Codex 창(부모)이 일을 나눠 다른 창(자식)에게 맡길 수
    병합이 되면 worktree에 커밋하지 않은 파일이 없을 때 자식 창을 닫고 worktree와 브랜치를 바로 지웁니다. 남은 파일이 있으면 그 목록과 함께 지울지 묻습니다. 자식 worktree 안에 다른 worktree가 있거나 git이 답하지 못하면 예전처럼 바로 폐기할지 묻고, {{ui:delegation.mergedDiscard.confirm}}를 고르면 자식 창을 닫고 worktree와 브랜치를 지웁니다. 병합된 내용은 부모 브랜치에 그대로 남지만, 그 병합은 더 이상 되돌릴 수 없습니다. {{ui:delegation.mergedDiscard.later}}를 고르면 카드가 그대로 남습니다.
    충돌로 거절되면 앱이 자식 창에 부모 브랜치를 가져와 충돌을 풀고, 커밋하고, 다시 보고하라고 요청합니다. 카드에 그렇다고 나오고 자식은 {{ui:delegation.child.state.running}} 상태가 됩니다. 자식이 다시 보고하면 저절로 병합됩니다. 이 요청은 보고마다 한 번만 갑니다. 자식 창이 지금 실행을 시작하지 못하면 보내지 않고 거절 이유만 카드에 남으며, 다음에 병합할 때 다시 시도합니다. 요청을 받고도 시작하지 못했거나, 자식이 계획 모드여서 계획만 세우고 끝났다면, 자식 창에 직접 충돌을 풀고 다시 보고하라고 요청하세요. Codex와 Antigravity 자식에게는 {{ui:permission.label.fullAccess}}일 때만 요청합니다([Codex와 Antigravity](#agents)).
 2. **부모의 `merge` 도구**: Claude에게 맡긴 자식만 됩니다. 빨리 감기만 합니다. 부모는 `child_status`가 준 자식의 head를 함께 넘깁니다. 자식이 아직 보고하지 않았거나, 자식이나 부모 폴더에 커밋하지 않은 변경이 있거나, 자식의 head가 움직였거나, 부모 브랜치가 그새 더 나아갔거나(갈라짐), 부모 브랜치가 체크아웃되어 있지 않으면 거절하고 아무것도 바꾸지 않습니다. 이 도구에 승인 카드가 뜨는지는 부모 창의 권한 모드에 따릅니다. Codex 부모는 실행이 {{ui:permission.label.fullAccess}} 모드로 시작했을 때만 쓸 수 있고, 다른 모드에서는 `merge_human_only`로 거절되므로 카드에서 병합합니다.
+   병합이 되면 카드로 병합했을 때와 똑같이 자식을 정리합니다. 커밋하지 않은 파일이 없으면 묻지 않고 자식 창과 worktree, 브랜치를 지우고, 남은 파일이 있으면 묻습니다. 자식을 지운 뒤에는 이 병합을 {{ui:delegation.card.undo}} 단추로 되돌릴 수 없습니다. 부모는 그 뒤에도 `child_status`로 보고서를 읽을 수 있습니다.
 
 > [!tip]
 > 자식 하나를 병합하면 부모 브랜치가 앞으로 가므로, 나머지 자식은 보통 `merge` 도구에서 갈라짐으로 거절됩니다. 그때는 카드의 {{ui:delegation.card.merge}} 단추로 병합하세요.
 
-병합한 뒤 자식이 새 실행을 시작하기 전까지는, 창이 열려 있는 동안 카드에 {{ui:delegation.card.undo}} 단추가 남습니다. 병합한 자식 창을 닫으면 카드도 목록에서 사라지므로, 되돌릴 생각이 있으면 창을 닫기 전에 되돌리세요. 부모 브랜치가 그 병합에 머물러 있고, 부모 창이 쉬고 있고, 커밋하지 않은 변경이 없을 때만 됩니다. 되돌리면 파일이 병합 전으로 돌아가고, 창이 열린 자식은 다시 {{ui:delegation.child.state.reported}} 상태가 됩니다.
+병합한 뒤 자식을 바로 정리하지 않았다면(남은 파일이 있어 남겨 두었을 때 등), 자식이 새 실행을 시작하기 전까지는 창이 열려 있는 동안 카드에 {{ui:delegation.card.undo}} 단추가 남습니다. 병합한 자식 창을 닫으면 카드도 목록에서 사라지므로, 되돌릴 생각이 있으면 창을 닫기 전에 되돌리세요. 부모 브랜치가 그 병합에 머물러 있고, 부모 창이 쉬고 있고, 커밋하지 않은 변경이 없을 때만 됩니다. 되돌리면 파일이 병합 전으로 돌아가고, 창이 열린 자식은 다시 {{ui:delegation.child.state.reported}} 상태가 됩니다.
 
 > [!note]
 > 병합은 됐는데 위임 기록을 저장하지 못하면 카드가 그렇다고 알려 줍니다. 병합은 그대로이고, 기록은 다음에 저장할 때 다시 씁니다.
 
 ## 폐기하기 {#discard}
-카드의 {{ui:delegation.card.discard}} 단추는 자식의 worktree와 브랜치를 병합하지 않은 작업까지 함께 지웁니다. 사람만 할 수 있고, 부모는 하지 못합니다. 병합한 자식은 병합 직후에 묻는 창에서도 폐기할 수 있습니다([병합하기](#merge)).
+카드의 {{ui:delegation.card.discard}} 단추는 자식의 worktree와 브랜치를 병합하지 않은 작업까지 함께 지웁니다. 병합하지 않은 작업은 사람만 폐기할 수 있고, 부모는 하지 못합니다. 병합한 자식은 병합 직후에 묻는 창에서도 폐기할 수 있습니다([병합하기](#merge)).
 
 - 확인 창({{ui:delegation.discard.title}})이 자식 worktree 안에 들어 있어 함께 지워질 다른 worktree를 모두 보여 줍니다.
 - 그 목록을 확인할 수 없으면 확인 창에 폐기 단추가 나오지 않고, 아무것도 멈추거나 지우지 않습니다.
 
 > [!tip]
 > 앱은 병합하지 않은 작업을 스스로 지우지 않습니다. 병합하지 않은 작업이 사라지는 길은 사람이 누르는 폐기뿐입니다.
+
+부모의 `discard` 도구는 잃을 것이 없는 자식만 폐기합니다. 조사만 하고 커밋하지 않은 자식을 정리할 때 씁니다. 다음이 모두 맞아야 하고, 하나라도 맞지 않거나 git이 답하지 못하면 거절하고 아무것도 바꾸지 않습니다.
+
+- 그 부모가 맡긴 자식입니다. 직접 띄운 자식은 거절합니다(`human_started`).
+- 보고를 마쳤거나 병합되었고, 실행 중이 아니며 기다리는 후속 지시가 없습니다.
+- 자식의 커밋이 모두 부모 브랜치에 들어 있습니다. 커밋이 없는 자식도 됩니다. 병합하지 않은 커밋이 있으면 `discard_human_only`로 거절합니다.
+- worktree에 커밋하지 않은 파일이 없고, 안에 다른 worktree도 없습니다. git이 무시하는 파일은 worktree와 함께 지워집니다.
+- 부모가 `merge` 도구를 쓸 수 있는 모드입니다. Codex 부모는 실행이 {{ui:permission.label.fullAccess}} 모드로 시작했을 때만 됩니다.
 
 ## 창 닫기와 정리 {#close}
 - **병합된 자식 창을 닫으면** 작업이 모두 병합되어 있고 남은 변경이 없을 때 앱이 worktree와 브랜치를 정리하고, 그 자식은 사이드바에서 사라집니다(`git branch -d`, 강제 삭제는 하지 않음). 조건이 맞지 않으면 창만 닫히고 worktree는 남으며, 카드도 남아 무엇이 남았는지 알려 줍니다.

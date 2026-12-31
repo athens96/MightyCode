@@ -61,8 +61,8 @@ from [brief-template.md](brief-template.md). Every brief has:
 
 - Agent tool: `subagent_type: "general-purpose"`, `isolation: "worktree"`, `run_in_background: true`. Send all the calls in one message
   so they run together. Each gets `.claude/worktrees/agent-<id>` on branch `worktree-agent-<id>`.
-- Inside the Mighty Code app, `mcp__mighty-delegation__delegate` can be used instead. It has no limit on open children, and only the
-  user can close a child card. If `delegate` refuses (for example low disk), use the Agent tool. Merge a delegation child with its
+- Inside the Mighty Code app, `mcp__mighty-delegation__delegate` can be used instead. It has no limit on open children. If
+  `delegate` refuses (for example low disk), use the Agent tool. Merge a delegation child with its
   `merge` tool, never by cherry-picking.
 - Do not poll. A notification arrives when each subagent finishes. Meanwhile, do other work or review the other branches.
 - When the main branch moves (another branch merged), `SendMessage` each running subagent: "main moved; run `git merge main` before you
@@ -110,7 +110,8 @@ git worktree prune
 - If `git branch -d` refuses, the branch is not merged. Stop and find out why. Never use `-D` to get past it.
 - Check: `git worktree list` and `git branch --list 'worktree-agent-*'` no longer show it.
 - The Agent tool deletes only worktrees with no changes. Anything with a commit is yours to remove.
-- Delegation children: after `merge`, tell the user which child cards to close in the app.
+- Delegation children: the app discards a child by itself after `merge` (pane, worktree and branch). Discard a child that only reported
+  and committed nothing with the `discard` tool. It refuses a child with anything unmerged; leave that one, and tell the user why.
 
 ## 7. 일감 갱신 (update the task)
 
@@ -126,5 +127,5 @@ With a tracker only. Without one, put the same content in the report in step 8.
 - Run the checks once more on main. Each branch passed alone, but together they can still break something.
 - `git worktree list` shows no `agent-*` worktree left from this round.
 - Run the after-merge steps from `.claude/rules/checks.md`, if it lists any (for example staging a local build of the app).
-- Report to the user in their language: each task with its result, what was left out, which manual checks to run, which delegation child
-  cards to close, and that the worktrees are deleted.
+- Report to the user in their language: each task with its result, what was left out, which manual checks to run, which delegation
+  children are left and why, and that the worktrees are deleted.

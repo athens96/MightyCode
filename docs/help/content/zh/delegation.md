@@ -158,7 +158,7 @@ Claude 或 Codex 窗格（父窗格）也可以把工作拆开，交给其他窗
 2. 在请求中写明工具名称，例如“用 delegate 工具打开两个 Mighty 子窗格，把这件事分给它们”。如果只说“分开做”，Claude 可能会改用它自己内置的子智能体。
 3. 子窗格在父窗格旁边打开，并在侧边栏中缩进一格列在父窗格下方。
 
-- 父窗格使用的工具有 `delegate`（交出任务；可以用 `agent` 指定子窗格的代理：`claude`、`codex` 或 `antigravity`）、`list_children`（子窗格列表）、`child_status`（读取状态和报告）、`merge`（合并）和 `follow_up`（后续指示）。父窗格不能调用 `discard`（丢弃），只有你能在卡片上丢弃。
+- 父窗格使用的工具有 `delegate`（交出任务；可以用 `agent` 指定子窗格的代理：`claude`、`codex` 或 `antigravity`）、`list_children`（子窗格列表）、`child_status`（读取状态和报告）、`merge`（合并）、`follow_up`（后续指示）和 `discard`（丢弃）。`discard` 只丢弃没有东西会丢失的子窗格；有未合并工作的子窗格只有你能在卡片上丢弃（[丢弃](#discard)）。
 - 每个子窗格都有一个分支 `mighty/<子窗格 id>` 和一个 worktree（Mac 上为 `~/.mightycode/worktrees/<子窗格 id>`，Windows 上为 `%USERPROFILE%\.mightycode\worktrees\<子窗格 id>`）。子窗格从父窗格的最后一次提交开始。
 - 交出的任务写在 TASK.md 中，结果写在 REPORT.md 中。这两个文件位于 worktree 内被 git 忽略的文件夹里，不会被提交。
 - 子窗格的权限模式是父窗格选择的模式，不能比父窗格自己的模式更宽。另一个代理的子窗格不能做父窗格模式不做的事：只有父窗格的模式不经询问就更改文件时（接受编辑或 auto 模式的 Claude、{{ui:permission.label.onRequest}} 或 {{ui:permission.label.acceptEditsCodex}} 模式的 Codex、{{ui:permission.label.acceptEdits}} 模式的 Antigravity、{{ui:permission.label.fullAccess}} 模式的任何代理）才不经询问更改文件，只有父窗格的模式能更改文件时才在询问后更改文件，只有父窗格的模式不经询问就运行 shell 命令时（auto 模式的 Claude、{{ui:permission.label.defaultCodex}} 或 {{ui:permission.label.acceptEditsCodex}} 模式的 Codex、{{ui:permission.label.fullAccess}} 模式的任何代理）才不经询问运行，只有在 {{ui:permission.label.fullAccess}} 下才有完全访问权限。因此在运行 shell 命令前会询问的 Claude 接受编辑模式下，Codex 子窗格得到的是 {{ui:permission.label.onRequest}}，而不是 {{ui:permission.label.acceptEditsCodex}}；计划模式或手动模式的 Claude 窗格完全不能有 Codex 或 Antigravity 子窗格。只有你能在两次运行之间，从子窗格输入框的权限菜单或手机设置中放宽它。
@@ -204,23 +204,32 @@ Mighty 编排也适用于 Codex 和 Antigravity 窗格。默认情况下，子�
    合并成功后，若 worktree 中没有未提交的文件，会立即关闭子窗格并删除其 worktree 和分支；若有剩余文件，会连同列表询问是否一起删除。子 worktree 中还有其他 worktree 或 git 无法判断时，会像以前一样询问是否立即丢弃：选择{{ui:delegation.mergedDiscard.confirm}}会关闭子窗格并删除其 worktree 和分支；已合并的内容仍保留在父窗格的分支中，但这次合并将无法撤销。选择{{ui:delegation.mergedDiscard.later}}则保留卡片。
    因冲突被拒绝时，应用会请子窗格并入父分支、解决冲突、提交并重新报告。卡片上会这样提示，子窗格变为{{ui:delegation.child.state.running}}。子窗格重新报告后会自动合并。这个请求每次报告只发送一次。子窗格现在无法开始运行时不会发送，卡片上只留下拒绝原因，下次合并时会再试一次。如果子窗格收到请求却没能开始，或者子窗格处于计划模式、只做了计划就结束了，请直接让子窗格解决冲突并重新报告。对于 Codex 和 Antigravity 子窗格，只有在{{ui:permission.label.fullAccess}}模式下才会发送此请求（[Codex 和 Antigravity](#agents)）。
 2. **父窗格的 `merge` 工具**：只适用于交给 Claude 的子窗格，只做快进。父窗格要一起传入 `child_status` 给出的子窗格 head。子窗格尚未报告、子窗格或父窗格文件夹中有未提交的更改、子窗格的 head 已移动、父窗格的分支在此期间已经前进（分叉），或者父窗格的分支没有被检出时，合并会被拒绝，并且不做任何更改。这个工具是否会弹出批准卡片，取决于父窗格的权限模式。只有当运行以{{ui:permission.label.fullAccess}}模式开始时，Codex 父窗格才能使用它，在其他模式下会以 `merge_human_only` 被拒绝，请在卡片上合并。
+   合并完成后，会像在卡片上合并一样清理子窗格。没有未提交的文件时，不询问就删除子窗格、worktree 和分支；还有文件时会询问。删除子窗格之后，就不能再用{{ui:delegation.card.undo}}按钮撤销这次合并。父窗格之后仍然可以用 `child_status` 读取报告。
 
 > [!tip]
 > 合并一个子窗格后，父窗格的分支会向前移动，所以其余子窗格通常会被 `merge` 工具以分叉为由拒绝。这时请用卡片上的{{ui:delegation.card.merge}}按钮合并。
 
-合并之后，在子窗格开始新的运行之前，只要窗格还开着，卡片上就会保留{{ui:delegation.card.undo}}按钮。关闭已合并子窗格的窗格时，卡片也会从列表中消失，所以如果可能要撤销，请在关闭窗格之前撤销。只有当父窗格的分支仍停在这次合并、父窗格空闲且没有未提交的更改时才能使用。撤销后，文件会回到合并之前的样子，窗格还开着的子窗格会重新变为{{ui:delegation.child.state.reported}}。
+如果合并后没有立即清理子窗格（例如因为还有文件而选择保留），在子窗格开始新的运行之前，只要窗格还开着，卡片上就会保留{{ui:delegation.card.undo}}按钮。关闭已合并子窗格的窗格时，卡片也会从列表中消失，所以如果可能要撤销，请在关闭窗格之前撤销。只有当父窗格的分支仍停在这次合并、父窗格空闲且没有未提交的更改时才能使用。撤销后，文件会回到合并之前的样子，窗格还开着的子窗格会重新变为{{ui:delegation.child.state.reported}}。
 
 > [!note]
 > 如果合并已完成，但委派记录没能保存，卡片会告诉你。合并保持不变，记录会在下次保存时重新写入。
 
 ## 丢弃 {#discard}
-卡片上的{{ui:delegation.card.discard}}按钮会删除子窗格的 worktree 和分支，连同尚未合并的工作一起删除。只有你能丢弃，父窗格不能。已合并的子窗格也可以在合并后立即弹出的询问窗口中丢弃（[合并](#merge)）。
+卡片上的{{ui:delegation.card.discard}}按钮会删除子窗格的 worktree 和分支，连同尚未合并的工作一起删除。未合并的工作只有你能丢弃，父窗格不能。已合并的子窗格也可以在合并后立即弹出的询问窗口中丢弃（[合并](#merge)）。
 
 - 确认窗口（{{ui:delegation.discard.title}}）会列出嵌套在子窗格 worktree 中、将被一起删除的所有其他 worktree。
 - 无法确认这份列表时，确认窗口不会出现丢弃按钮，也不会停止或删除任何东西。
 
 > [!tip]
 > 应用绝不会自行删除尚未合并的工作。只有你点击的丢弃才会让未合并的工作消失。
+
+父窗格的 `discard` 工具只丢弃没有东西会丢失的子窗格，用来清理只做了调查、没有提交的子窗格。以下条件必须全部满足；只要有一项不满足，或者 git 无法回答，工具就会拒绝，并且不做任何更改。
+
+- 子窗格的任务由这个父窗格交出。你自己打开的子窗格会被拒绝（`human_started`）。
+- 子窗格已报告或已合并，没有在运行，也没有等待中的后续指示。
+- 子窗格的提交全部在父窗格的分支中，没有提交的子窗格也可以。有未合并的提交时，以 `discard_human_only` 拒绝。
+- worktree 中没有未提交的文件，里面也没有其他 worktree。git 忽略的文件会随 worktree 一起删除。
+- 父窗格处于可以使用 `merge` 工具的模式。Codex 父窗格只有在运行以{{ui:permission.label.fullAccess}}模式开始时才可以。
 
 ## 关闭窗格和清理 {#close}
 - **关闭已合并的子窗格时**，如果它的工作已全部合并且没有留下更改，应用会清理它的 worktree 和分支（`git branch -d`，从不强制删除），该子窗格也会从侧边栏消失。否则只会关闭窗格，worktree 保留，卡片也会留下并说明保留了什么。

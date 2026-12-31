@@ -57,7 +57,7 @@ pub const CHILD_STATUS: Tool = Tool {
 
 pub const MERGE: Tool = Tool {
     name: "merge",
-    description: "Fast-forward your recorded branch to a reported child's head. Refused, changing nothing, unless the child has reported at exactly expected_head with no tracked changes, your recorded branch is checked out with no tracked changes and it can fast-forward. Follows your permission mode; a Codex pane may merge only when its run started in fullAccess and is otherwise refused with merge_human_only, so the human merges from the child's card.",
+    description: "Fast-forward your recorded branch to a reported child's head. Refused, changing nothing, unless the child has reported at exactly expected_head with no tracked changes, your recorded branch is checked out with no tracked changes and it can fast-forward. Follows your permission mode; a Codex pane may merge only when its run started in fullAccess and is otherwise refused with merge_human_only, so the human merges from the child's card. Once merged, Mighty Code discards the child (its pane, worktree and branch) by itself, so the merge can no longer be undone; if uncommitted files or other worktrees are left in its worktree, it asks the human first. child_status still reads its report.",
     arguments: &[
         CHILD,
         Argument { name: "expected_head", description: "The child's reported head commit, as child_status gave it.", required: true },
@@ -72,7 +72,7 @@ pub const FOLLOW_UP: Tool = Tool {
 
 pub const DISCARD: Tool = Tool {
     name: "discard",
-    description: "Discarding a child is for the human only, from the child's card in the app. This tool always refuses with discard_human_only and changes nothing.",
+    description: "Discard one of your finished children: its pane, worktree and branch. Only a child that loses nothing by it: it has reported or is merged, no run or follow-up is going or waiting, its head is already in your recorded branch (as when it only looked something up and committed nothing) and its worktree holds no uncommitted files and no other worktree. Otherwise refused, changing nothing; unmerged work is refused with discard_human_only, and only the human discards it, from the child's card in the app. A merged child is discarded by itself, so call this for one you do not merge. Follows your permission mode as merge does. child_status still reads its report afterwards.",
     arguments: &[CHILD],
 };
 

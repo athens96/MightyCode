@@ -31,7 +31,7 @@ use tokio::sync::watch;
 use crate::app_host::{self, DelegationRunEvent, DelegationRunEventPump, DelegationRunLedger};
 use crate::cards::{
     ChildCardDiscardOutcome, DelegationCardAction, DelegationCardNote, DelegationCardResult, DelegationMergeStep, DelegationMergeWait,
-    PendingChildDiscard, PendingParentClose, merge_step, wait_after,
+    FinishedDiscardOutcome, PendingChildDiscard, PendingParentClose, merge_step, wait_after,
 };
 use crate::coordinator::{ANSWER_SECONDS, Coordinator, CoordinatorOptions};
 use crate::copy::DelegationCopyKind;
@@ -94,8 +94,13 @@ pub trait DelegationWindow: Send + Sync {
     fn noted(&self, session_id: &str) {
         let _ = session_id;
     }
-    /// C# `QueuedMergeDone`: a merge queued from a child's card went through by itself; the window offers to discard the child.
+    /// C# `QueuedMergeDone`: a merge queued from a child's card went through by itself, or (MC-590) its parent's merge tool merged it; the
+    /// window cleans the child up as after a merge from its card.
     fn queued_merge_done(&self, child_id: &str) {
+        let _ = child_id;
+    }
+    /// MC-590: the parent's discard tool discarded the child, and its pane is closed; the window gives back what it kept for the worktree.
+    fn tool_discarded(&self, child_id: &str) {
         let _ = child_id;
     }
     /// GitHub #101: a child of the pane `session_id` was refused with low_disk; the window offers to free space.
@@ -182,6 +187,18 @@ impl DelegationHost for HostLink {
             app.window.low_disk(&session_id);
         }
     }
+    fn tool_merged(&self, session_id: String) {
+        if let Some(app) = self.0.upgrade() {
+            app.window.queued_merge_done(&session_id);
+        }
+    }
+    fn tool_discarded(&self, session_id: String) {
+        let Some(app) = self.0.upgrade() else { return };
+        app.runtime.clone().spawn(async move {
+            app.close_discarded(&session_id).await;
+            app.window.tool_discarded(&session_id);
+        });
+    }
     fn agent_availability(&self, provider: String) -> BoxFuture<'_, DelegationAgentAvailability> {
         let availability = self.0.upgrade().map_or(DelegationAgentAvailability::Ready, |app| app.window.agent_availability(&provider));
         Box::pin(async move { availability })
@@ -198,6 +215,17 @@ pub struct HumanChildExtras {
     pub compare_group: Option<String>,
     /// MC-523: where the person sent the child's request from.
     pub source: Option<RequestSource>,
+}
+
+/// MC-590: what [`DelegationApp::clean_up_merged`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergedCleanup {
+    /// The child is discarded and its pane closed.
+    Discarded,
+    /// The child went on, or has something the parent's branch does not: it keeps its worktree, branch and card.
+    Kept,
+    /// Git would not do it without force: the human is asked.
+    Ask,
 }
 
 /// What the app keeps of its cards, its merge queue, its closes and its human children; one lock, never held across an await.
@@ -1294,10 +1322,50 @@ impl DelegationApp {
         if note.result != DelegationCardResult::Done {
             return Some(note);
         }
-        lock(&self.cards).notes.remove(&confirmed.id);
-        let _ = self.close_session(&confirmed.id, || {}).await;
-        self.window.changed();
+        self.close_discarded(&confirmed.id).await;
         Some(note)
+    }
+
+    /// The child `id` is discarded: its card's note goes and its pane closes.
+    async fn close_discarded(&self, id: &str) {
+        lock(&self.cards).notes.remove(id);
+        let _ = self.close_session(id, || {}).await;
+        self.window.changed();
+    }
+
+    /// MC-590: after a merge that left nothing in the child's worktree, the child is discarded without a question, only while it still
+    /// has nothing to lose ([`Coordinator::discard_finished`]); its pane closes once done.
+    pub async fn clean_up_merged(&self, id: &str) -> MergedCleanup {
+        let Some(coordinator) = self.coordinator() else { return MergedCleanup::Kept };
+        if !lock(&self.cards).busy.insert(id.to_string()) {
+            return MergedCleanup::Kept;
+        }
+        self.window.changed();
+        let outcome = coordinator.discard_finished(id).await;
+        lock(&self.cards).busy.remove(id);
+        match outcome {
+            FinishedDiscardOutcome::Discarded { .. } => {
+                self.close_discarded(id).await;
+                MergedCleanup::Discarded
+            }
+            FinishedDiscardOutcome::Unread(_) | FinishedDiscardOutcome::Failed(_) => {
+                self.window.changed();
+                MergedCleanup::Ask
+            }
+            FinishedDiscardOutcome::Kept(_) | FinishedDiscardOutcome::BranchKept(_) => {
+                self.window.changed();
+                MergedCleanup::Kept
+            }
+        }
+    }
+
+    /// MC-590: whether the merged child has done nothing since its merge ([`Coordinator::merge_holds_all`]); true when git cannot tell,
+    /// so the human is asked as before.
+    pub async fn merge_holds_all(&self, id: &str) -> bool {
+        match self.coordinator() {
+            Some(coordinator) => coordinator.merge_holds_all(id).await.unwrap_or(true),
+            None => false,
+        }
     }
 
     /// C# `CardAction`: one card action of the child at a time, its answer kept for the card.
