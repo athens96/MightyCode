@@ -5,6 +5,8 @@
 # and each rebase started its push and pull_request runs, about 40 runs that filled GitHub's macOS runners while a
 # release commit's smoke and notarization waited. Refresh a stale or conflicting PR by hand with the comment
 # `@dependabot rebase` on it.
+# Not here (MC-595): the npm side of web/ and auth/ keeps only a package-lock.json (scripts/install-web.mjs) and Dependabot
+# needs a package.json, so check those two by hand with `npm audit`; marketing/intro-video has one font, pinned on purpose.
 version: 2
 updates:
 
@@ -28,6 +30,36 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: webview2-com
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: cargo
+    directory: /auth
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    rebase-strategy: disabled
+    # sha2, hkdf and hmac share the traits of one `digest` version (0.10 here): Hkdf<Sha256> and Hmac<Sha256> do not compile when
+    # one of them moves to the next 0.x alone. Move the three together by hand (MC-595).
+    ignore:
+      - dependency-name: sha2
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: hkdf
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: hmac
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  # The Tauri CLI that builds every release.
+  - package-ecosystem: npm
+    directory: /native/tauri
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    rebase-strategy: disabled
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -91,6 +123,16 @@ updates:
 
   - package-ecosystem: npm
     directory: /relay/cloudflare
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    rebase-strategy: disabled
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /phone-updates
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
