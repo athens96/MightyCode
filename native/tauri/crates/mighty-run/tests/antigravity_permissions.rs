@@ -1601,13 +1601,11 @@ mod runs {
             logs.iter().map(|l| format!("{}:{}", l.kind(), l.text())).collect::<Vec<_>>()
         );
         common::until(|| folder.text().as_deref() == Some(real().as_str()), 10000, "the rule leaves with its run").await;
-        // The ledger lets go once a second look a little later finds the rule gone.
-        let rules = service.antigravity_rules().clone();
-        tokio::task::spawn_blocking(move || rules.settled()).await.unwrap();
-        assert!(
-            !folder.root.join("state").join("antigravity-temporary-rules.json").exists() && service.antigravity_rules().held().is_empty(),
-            "the rule left with its run, and the ledger with it"
-        );
+        // The ledger lets go once a second look a little later finds the rule gone. The run's end takes the rule out on a thread of its
+        // own, so that look may not have begun yet: `settled` would not wait for it.
+        let ledger = folder.root.join("state").join("antigravity-temporary-rules.json");
+        common::until(|| !ledger.exists(), 20000, "the ledger leaves with the rule").await;
+        assert!(service.antigravity_rules().held().is_empty(), "nothing is held any more");
         assert_eq!(pane(&service).title, title, "the pane's title is not the continuation's words");
         // Always keeps the rule.
         let card = first_turn(&service, &workspace, 3).await;
