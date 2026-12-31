@@ -3,7 +3,7 @@
 //!
 //! - `--agy-usage-cli <state> [args…]` (C# AntigravityAccountUsageVerification.FakeAgyUsageAsync): agy answering `-p /usage
 //!   --output-format json` as 1.5.5 does. Records its argv in `<state>/agy-argv.json` and how it ran in `<state>/agy-run.json`
-//!   (`NO_COLOR`, `CI`, and whether the marker only the temporary folder holds is in its working folder); with
+//!   (`NO_COLOR`, `CI`, and whether its working folder is empty); with
 //!   `<state>/agy-signed-out` present it says it is signed out on standard error.
 //! - `--codex-app-server <state> [args…]`: `codex app-server --listen stdio://` for the account read: records its argv in
 //!   `<state>/codex-argv.json` and each line it reads in `<state>/codex-stdin.jsonl`, answers `initialize`, `account/read` and
@@ -30,10 +30,8 @@ fn variable(name: &str) -> Value {
 
 fn agy_usage(state: &Path, args: &[String]) -> i32 {
     write(&state.join("agy-argv.json"), &json!(args).to_string());
-    let folder = state.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let marker = format!("mighty-agy-usage-{folder}.marker");
-    let here = std::env::current_dir().map(|d| d.join(&marker).is_file()).unwrap_or(false);
-    let run = json!({"NO_COLOR": variable("NO_COLOR"), "CI": variable("CI"), "inTemporaryFolder": if here { "yes" } else { "no" }});
+    let empty = std::env::current_dir().and_then(std::fs::read_dir).is_ok_and(|mut entries| entries.next().is_none());
+    let run = json!({"NO_COLOR": variable("NO_COLOR"), "CI": variable("CI"), "inEmptyFolder": empty});
     write(&state.join("agy-run.json"), &run.to_string());
     if args != ["-p", "/usage", "--output-format", "json"] {
         eprintln!("Error: unexpected arguments");

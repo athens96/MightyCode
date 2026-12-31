@@ -49,9 +49,9 @@ use crate::store::DelegationFileStore;
 use crate::tools::delegate::{HumanChildFirstRun, HumanChildStart, HumanChildStarter};
 use crate::{sidebar, text};
 
-/// How long a stop waits for the pane's run to end (C# `StopAndWait`).
 /// The characters of a child's error its parent reads.
 const RUN_ERROR_CHARS: usize = 600;
+/// How long a stop waits for the pane's run to end (C# `StopAndWait`).
 const STOP_WAIT: Duration = Duration::from_secs(10);
 /// C# `MergeRetryInterval`'s default.
 pub const MERGE_RETRY: Duration = Duration::from_secs(10);

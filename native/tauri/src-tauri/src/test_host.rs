@@ -115,7 +115,7 @@ fn own_process(name: &str, folder: &Path) -> std::process::Command {
 /// The OS's process host, held to the programs a check needs: git, a shell, and this executable (the scripted agent).
 struct Programs {
     real: Arc<dyn ProcessHost>,
-    refused: Mutex<Vec<PathBuf>>,
+    refused: Mutex<Vec<SpawnRequest>>,
 }
 
 impl ProcessHost for Programs {
@@ -125,7 +125,7 @@ impl ProcessHost for Programs {
         if own || ["git", "sh", "cmd"].contains(&name.as_str()) {
             return self.real.spawn(request);
         }
-        lock(&self.refused).push(request.program.clone());
+        lock(&self.refused).push(request.clone());
         Box::pin(async move { Err(PlatformError::Refused(format!("{} is not started in a unit test", request.program.display()))) })
     }
 }
@@ -334,7 +334,16 @@ impl World {
 
     /// The programs something tried to start that no test may.
     pub fn refused_programs(&self) -> Vec<PathBuf> {
-        lock(&self.programs.refused).clone()
+        lock(&self.programs.refused).iter().map(|request| request.program.clone()).collect()
+    }
+
+    /// The folder and arguments of each start of `program` that was refused, but for the app's reads (`reading::Neutral`: each in a new
+    /// folder of its own).
+    pub fn refused_starts(&self, program: &Path) -> Vec<(PathBuf, Vec<String>)> {
+        let refused = lock(&self.programs.refused);
+        let read = |request: &SpawnRequest| request.cwd.file_name().is_some_and(|n| n.to_string_lossy().starts_with("mighty-read-"));
+        let runs = refused.iter().filter(|request| request.program == program && !read(request));
+        runs.map(|request| (request.cwd.clone(), request.args.clone())).collect()
     }
 
     /// `arguments` run by git in `folder`, which must be in the test's own; what it printed, or its complaint.

@@ -1292,9 +1292,6 @@ async fn opencode_and_hermes_have_no_account_usage_and_no_cli_is_asked() {
 async fn the_apps_probe_runs_agy_usage() {
     common::korean();
     let state = temp("agy-usage");
-    let folder = state.file_name().unwrap().to_string_lossy().into_owned();
-    let marker = std::env::temp_dir().join(format!("mighty-agy-usage-{folder}.marker"));
-    std::fs::write(&marker, "").unwrap();
     let agy = mighty_run::model::CliCommand::new(text(&common::fake_cli()), vec!["--agy-usage-cli".into(), text(&state)], None);
     let processes = common::processes();
     let environment: std::collections::BTreeMap<String, String> = std::env::vars().collect();
@@ -1329,7 +1326,7 @@ async fn the_apps_probe_runs_agy_usage() {
     );
     let ran = common::json(&std::fs::read_to_string(state.join("agy-run.json")).unwrap());
     assert!(ran["NO_COLOR"] == "1" && ran["CI"] == "1", "quiet");
-    assert_eq!(ran["inTemporaryFolder"], "yes", "run in the temporary folder, so no project's configuration is read");
+    assert_eq!(ran["inEmptyFolder"], true, "run in an empty folder of its own, so no project's configuration is read (MC-604)");
     std::fs::write(state.join("agy-signed-out"), "").unwrap();
     let signed_out = probe("gemini".into()).await;
     assert!(
@@ -1365,7 +1362,6 @@ async fn the_apps_probe_runs_agy_usage() {
         bars.len() == 1 && bars[0].bars.iter().map(|b| b.label.as_str()).eq(["Gemini · 세션", "Gemini · 주간"]),
         "the dashboard's bars"
     );
-    let _ = std::fs::remove_file(&marker);
     common::remove_when_free(&state).await;
 }
 

@@ -201,7 +201,7 @@ host_test!(a_loop_whose_agent_may_not_start_pauses_at_once_with_the_reason, |wor
         assert_eq!((&row["state"], &row["pauseReason"]), (&json!("paused"), &json!("repoConfig")), "{row}");
     }
     assert_eq!(world.said(&record.pane_id).matches(&why).count(), 1, "one attempt, not repeated");
-    assert!(!world.refused_programs().contains(&agy), "never started");
+    assert_eq!(world.refused_starts(&agy), [], "never started");
 });
 
 host_test!(a_judge_that_may_not_start_is_passed_over_for_the_next, |world| {
@@ -215,11 +215,11 @@ host_test!(a_judge_that_may_not_start_is_passed_over_for_the_next, |world| {
     let l = world.host.locale;
     let why = l.get_with("run.error.repoConfigNotAllowed", &[("count", "1"), ("agent", "Antigravity")]);
     assert_eq!((judged.verdict, judged.reason.as_str()), (loops::Verdict::Unavailable, why.as_str()));
-    assert!(!settles(&judged) && !world.refused_programs().contains(&agy), "never started");
+    assert!(!settles(&judged) && world.refused_starts(&agy).is_empty(), "never started");
     let next = Judgement { verdict: loops::Verdict::NotMet, ..judged.clone() };
     assert_eq!(judged_by(vec![judged.clone(), next], judged).verdict, loops::Verdict::NotMet);
     // The copy a judge gets has none of it, so there it starts.
     strip_steering(&place).unwrap();
     let judged = ask_judge(&world.host, &ctx, "gemini", "met?", &place).await;
-    assert!(judged.reason != why && world.refused_programs().contains(&agy), "{}", judged.reason);
+    assert!(judged.reason != why && !world.refused_starts(&agy).is_empty(), "{}", judged.reason);
 });

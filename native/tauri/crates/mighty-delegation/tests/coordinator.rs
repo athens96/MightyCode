@@ -2764,7 +2764,7 @@ mod checks {
         fixture.host.set_run_error(&id, "Antigravity was not started: why");
         let failed = fixture.call("child_status", &[("child", &id)]).await;
         let rendered = mighty_delegation::mcp::delegation::result(&failed);
-        assert_eq!(rendered["structuredContent"]["runError"], "Antigravity was not started: why", "{rendered}");
+        assert_eq!(rendered["structuredContent"]["status"]["runError"], "Antigravity was not started: why", "{rendered}");
         assert!(rendered["content"].to_string().contains("ended in an error: Antigravity was not started: why"), "{rendered}");
         drop(fixture);
     }

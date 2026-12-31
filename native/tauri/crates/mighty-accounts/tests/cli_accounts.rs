@@ -343,10 +343,10 @@ async fn coordinator_reads_statuses_and_calls_logout() {
         "coordinator: ran codex login status"
     );
     assert!(
-        runner.calls().iter().all(|c| c.working_directory.as_deref() == Some(home.as_path())
+        runner.calls().iter().all(|c| (c.working_directory.as_deref() == Some(home.as_path())) == (stem(&c.executable) != "agy")
             && c.environment.get("NO_COLOR").map(String::as_str) == Some("1")
             && c.environment.get("CI").map(String::as_str) == Some("1")),
-        "in the home, quiet"
+        "in the home (agy: a folder of its own, MC-604), quiet"
     );
 
     let before = runner.calls().len();
@@ -872,7 +872,7 @@ async fn the_coordinator_reads_real_children_through_the_process_host() {
         calls.len() == 5
             && calls.iter().all(|c| c["NO_COLOR"] == "1"
                 && c["CI"] == "1"
-                && c["cwd"].as_str().is_some_and(|cwd| common::same_folder(std::path::Path::new(cwd), &home))),
+                && c["cwd"].as_str().is_some_and(|cwd| common::same_folder(std::path::Path::new(cwd), &home) == (c["name"] != "agy"))),
         "{calls:?}"
     );
     common::remove_when_free(&home).await;

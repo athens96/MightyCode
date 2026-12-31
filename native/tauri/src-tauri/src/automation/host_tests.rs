@@ -216,6 +216,8 @@ host_test!(a_job_whose_agent_may_not_start_fails_once_and_says_why, |world| {
     let agy = world.root.join("agy");
     let command = mighty_run::model::CliCommand::new(agy.to_string_lossy(), vec![], Some("1.6.7"));
     world.host.runs().unwrap().catalog.set_override("gemini", Some(command));
+    // The app does this as it starts: a run's end settles its record.
+    follow_bus(&world.host);
     reload(&world.host).await;
     approve(&world.host, workspace.id()).await.unwrap();
     assert_eq!(chain::deliver_named(&world.host, "check.told", event("check.told", "it")), 1);
@@ -224,5 +226,5 @@ host_test!(a_job_whose_agent_may_not_start_fails_once_and_says_why, |world| {
     let why = world.host.locale.get_with("run.error.repoConfigNotAllowed", &[("count", "1"), ("agent", "Antigravity")]);
     let got = records();
     assert_eq!((got.len(), got[0].error.as_deref()), (1, Some(why.as_str())));
-    assert!(!world.refused_programs().contains(&agy), "never started");
+    assert_eq!(world.refused_starts(&agy), [], "never started");
 });

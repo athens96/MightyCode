@@ -362,7 +362,6 @@ host_test!(antigravity_is_asked_about_again_after_a_no_and_starts_after_a_yes, |
     let agy = world.root.join("agy");
     let command = mighty_run::model::CliCommand::new(agy.to_string_lossy(), vec![], Some("1.6.7"));
     host.runs().unwrap().catalog.set_override("gemini", Some(command));
-    let tried = || world.refused_programs().contains(&agy);
     let send = |source: RequestSourceKind| {
         let mut request = mighty_run::StartRunRequest::new("p", workspace.id(), "claude", "hello").with_provider("gemini");
         request.source = Some(source.into());
@@ -397,12 +396,12 @@ host_test!(antigravity_is_asked_about_again_after_a_no_and_starts_after_a_yes, |
     assert_eq!(asked.err(), Some(why.clone()));
     let dry = crate::bot_dry_run::run_dry_run(&host, None, "gemini", None, "hello", &folder).await;
     assert_eq!(dry.err(), Some(why));
-    assert!(!tried(), "never started");
+    assert_eq!(world.refused_starts(&agy), [], "never started");
 
     send(RequestSourceKind::Desktop).await;
     let card = shown(&world).await;
     answers(&world, &card, true).await;
     until("the allowed run's end", ended).await;
-    assert!(tried());
+    assert_eq!(world.refused_starts(&agy).len(), 1, "started once");
     assert!(input(&host, "p").is_none());
 });
