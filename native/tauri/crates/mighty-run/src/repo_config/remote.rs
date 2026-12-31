@@ -67,7 +67,7 @@ impl Files for Sent {
 fn unhex(text: &str) -> Option<Vec<u8>> {
     let digit = |byte: u8| (byte as char).to_digit(16);
     let bytes = text.as_bytes();
-    (bytes.len() % 2 == 0).then(|| bytes.chunks(2).map(|pair| Some((digit(pair[0])? * 16 + digit(pair[1])?) as u8)).collect())?
+    bytes.len().is_multiple_of(2).then(|| bytes.chunks(2).map(|pair| Some((digit(pair[0])? * 16 + digit(pair[1])?) as u8)).collect())?
 }
 
 /// The machine's answer read; None unless every line of it is one of the script's, to the last.
@@ -173,6 +173,7 @@ mod tests {
         let folder = base.join(tree).join("sub");
         let over_there = |agent: Agent, dir: &str| {
             let text = script::scan_script(dir, agent == Agent::Codex);
+            #[allow(clippy::disallowed_methods, reason = "a test runs the script as a real shell does")]
             let mut command = std::process::Command::new("/bin/sh");
             command.args(["-c", &text]).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin");
             command.output().unwrap()
