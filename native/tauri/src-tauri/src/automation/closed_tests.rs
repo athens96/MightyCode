@@ -78,6 +78,15 @@ async fn events(world: &World) -> usize {
     world.page.call("automationEvents", Value::Null).await.unwrap()["events"].as_array().map_or(0, Vec::len)
 }
 
+/// The names of the files the folder's events are about.
+async fn told(world: &World) -> Vec<String> {
+    let events = world.page.call("automationEvents", Value::Null).await.unwrap();
+    let name = |event: &Value| event["event"]["fields"]["file.name"].as_str().unwrap().to_string();
+    let mut names: Vec<String> = events["events"].as_array().unwrap().iter().map(name).collect();
+    names.sort();
+    names
+}
+
 host_test!(a_file_that_came_while_closed_starts_the_trigger_once, |world| {
     let (workspace, inbox) = workspace(&world).await;
     keep_before(&world, &workspace, &inbox, &["old.md"]);
@@ -161,6 +170,113 @@ host_test!(what_the_bot_wrote_just_before_the_quit_is_not_the_persons, |world| {
     before_shutdown(&world.host);
     shutdown(&world.host);
     assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["mine.md".to_string()]));
+});
+
+/// MC-602: one of the bot's tool calls, that names no file, writes `name`.
+fn bot_writes(inbox: &Path, name: &str) {
+    let tool = |state: &str| {
+        let call = mighty_core::model::AgentActivity {
+            id: name.into(),
+            provider: "claude".into(),
+            kind: "tool".into(),
+            summary: "python3 make.py".into(),
+            state: state.into(),
+            tool_name: Some("Bash".into()),
+            output: None,
+            duration_ms: None,
+        };
+        folder::on_run_activity("helper", &call);
+    };
+    tool("running");
+    write(&inbox.join(name), &format!("the bot's {name}"));
+    tool("completed");
+}
+
+/// MC-602: a watch with a bot, its folder quiet, whose file notices are held back from here on; the bot's run has begun.
+async fn late_notices(world: &World, debounce: u32) -> PathBuf {
+    let (workspace, inbox) = workspace(world).await;
+    bot(world, &workspace, None);
+    put(world, &workspace, trigger("in", folder_on(&inbox, false, debounce), true));
+    start(&world.host, &world.platform);
+    until("watching", || watching(world)).await;
+    folder::notices::hold();
+    folder::on_bot_run_started(&world.host, "helper");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    inbox
+}
+
+/// Once the bot's time is over: its files and what follows clearly on their side of it.
+async fn after_the_run() {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    folder::notices::end_run("helper");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+host_test!(the_bots_file_does_not_wake_it_when_its_notice_comes_late, |world| {
+    let inbox = late_notices(&world, 1).await;
+    bot_writes(&inbox, "summary.md");
+    bot_writes(&inbox, "shared.md");
+    after_the_run().await;
+    until("the notices", || ["summary.md", "shared.md"].iter().all(|name| folder::notices::held(name))).await;
+    folder::notices::let_go();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(told(&world).await, [""; 0], "the bot's own");
+    // The person goes on in the same folder, in a file of the bot's too.
+    write(&inbox.join("mine.md"), "the person's");
+    write(&inbox.join("shared.md"), "the person's edit");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(told(&world).await, ["mine.md", "shared.md"], "the person's");
+    shutdown(&world.host);
+});
+
+host_test!(the_persons_change_right_after_the_bots_counts_when_both_notices_come_late, |world| {
+    let inbox = late_notices(&world, 1).await;
+    bot_writes(&inbox, "summary.md");
+    bot_writes(&inbox, "shared.md");
+    after_the_run().await;
+    write(&inbox.join("mine.md"), "the person's");
+    write(&inbox.join("shared.md"), "the person's edit");
+    until("the notices", || ["summary.md", "shared.md", "mine.md"].iter().all(|name| folder::notices::held(name))).await;
+    folder::notices::let_go();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(told(&world).await, ["mine.md", "shared.md"], "the person's, not the bot's");
+    shutdown(&world.host);
+});
+
+host_test!(a_quit_with_the_bots_notice_come_late_does_not_tell_its_file_as_the_persons, |world| {
+    let inbox = late_notices(&world, 30).await;
+    bot_writes(&inbox, "summary.md");
+    after_the_run().await;
+    write(&inbox.join("mine.md"), "the person's");
+    until("the notices", || ["summary.md", "mine.md"].iter().all(|name| folder::notices::held(name))).await;
+    folder::notices::let_go();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    before_shutdown(&world.host);
+    shutdown(&world.host);
+    assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["mine.md".to_string()]));
+});
+
+host_test!(a_quit_before_the_bots_notice_came_does_not_tell_its_file_as_the_persons, |world| {
+    let inbox = late_notices(&world, 1).await;
+    bot_writes(&inbox, "summary.md");
+    bot_writes(&inbox, "old.md");
+    after_the_run().await;
+    write(&inbox.join("mine.md"), "the person's");
+    before_shutdown(&world.host);
+    shutdown(&world.host);
+    assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["mine.md".to_string()]));
+});
+
+host_test!(a_file_of_the_bots_the_person_edits_while_closed_is_the_persons, |world| {
+    let inbox = late_notices(&world, 1).await;
+    folder::notices::let_go();
+    bot_writes(&inbox, "summary.md");
+    after_the_run().await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    before_shutdown(&world.host);
+    shutdown(&world.host);
+    write(&inbox.join("summary.md"), "the person's edit");
+    assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["summary.md".to_string()]));
 });
 
 host_test!(a_folder_the_bot_moved_in_is_known_as_its_own, |world| {

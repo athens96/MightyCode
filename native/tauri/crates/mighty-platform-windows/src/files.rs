@@ -21,6 +21,31 @@ fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// MC-602: when the file or folder at `path` last changed in any way (NTFS's ChangeTime): written, or moved here with its own times
+/// kept. None where the file system keeps no such time.
+pub fn changed_at(path: &Path) -> Option<SystemTime> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    /// 1601 to 1970, in the 100 ns steps of a Windows time.
+    const TO_UNIX: i64 = 116_444_736_000_000_000;
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let file = std::fs::OpenOptions::new().access_mode(0).custom_flags(flags).open(path).ok()?;
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the file's own open handle and an out-structure of the size given, which lives across the call.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    let steps = u64::try_from(info.ChangeTime.checked_sub(TO_UNIX)?).ok().filter(|_| read != 0)?;
+    Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_micros(steps / 10))
+}
+
 /// `MAX_PATH`: a path this long (in UTF-16 units, its NUL not counted) no longer reaches a plain Win32 call.
 const MAX_PATH: usize = 260;
 

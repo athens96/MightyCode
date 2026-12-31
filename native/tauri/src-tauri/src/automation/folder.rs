@@ -12,6 +12,8 @@
 //!   Files that arrive while the bot runs are held, and once it is done those the person put there are delivered; the bot's own
 //!   writes never are. Which are whose is told from the run's tool calls (MC-323, [`folder_watch::HeldEvidence`]): what they name,
 //!   and whether a file appeared while one of them ran.
+//! - MC-602: whether the bot ran is asked of when the file itself last changed ([`changed_at`]) as well as of when its events came:
+//!   on a busy computer they can come after the bot's time is over.
 //! - MC-103: with 앱이 꺼져 있어도 예약·트리거 실행 on, the app's quit keeps what each folder held ([`keep_baselines`]) and the next
 //!   start compares: files that arrived while the app was closed fire then. Not kept while the bot runs, on in the daemon too, or
 //!   has just ended (what it writes after the quit is its own) nor after a crash: the start then only learns what is there, as with
@@ -242,6 +244,84 @@ fn bot_run_start_at(bot_key: &str, at: Instant) -> Option<Instant> {
     windows.chain(active).min()
 }
 
+/// When a file's first and last event came, and when the file itself last changed.
+#[derive(Debug, Clone, Copy)]
+struct Times {
+    first: Instant,
+    last: Instant,
+    changed: Instant,
+}
+
+impl Times {
+    /// From a watch's clock, which counts from `epoch`.
+    fn of(epoch: Instant, ms: [u64; 3]) -> Times {
+        let [first, last, changed] = ms.map(|ms| epoch + Duration::from_millis(ms));
+        Times { first, last, changed }
+    }
+
+    /// Whether the bot ran, or had just ended, at one of them.
+    fn in_a_run(&self, bot_key: &str) -> bool {
+        [self.first, self.last, self.changed].into_iter().any(|at| bot_was_active_at(bot_key, at))
+    }
+
+    /// When the run they fell in started.
+    fn run_start(&self, bot_key: &str) -> Option<Instant> {
+        [self.first, self.changed].into_iter().filter_map(|at| bot_run_start_at(bot_key, at)).min()
+    }
+
+    fn during_tool(&self, bot_key: &str) -> bool {
+        tool_ran_between(bot_key, self.first, self.last) || tool_ran_between(bot_key, self.changed, self.changed)
+    }
+}
+
+/// When the file or folder at `path` last changed, a move here with its own modification time kept included. None where it is not
+/// told; a file system without such a time (FAT, exFAT) tells the modification time.
+#[cfg(unix)]
+fn changed_at(_path: &Path, meta: &std::fs::Metadata) -> Option<SystemTime> {
+    use std::os::unix::fs::MetadataExt as _;
+    let since = Duration::new(u64::try_from(meta.ctime()).ok()?, u32::try_from(meta.ctime_nsec()).ok()?);
+    SystemTime::UNIX_EPOCH.checked_add(since)
+}
+
+#[cfg(windows)]
+fn changed_at(path: &Path, _meta: &std::fs::Metadata) -> Option<SystemTime> {
+    mighty_platform_windows::files::changed_at(path)
+}
+
+/// Now, on the clock files are stamped by and on the one runs are.
+#[derive(Clone, Copy)]
+struct Now {
+    wall: SystemTime,
+    at: Instant,
+}
+
+impl Now {
+    fn read() -> Now {
+        Now { wall: SystemTime::now(), at: Instant::now() }
+    }
+
+    /// How long ago `time` was (one ahead of the clock is now).
+    fn since(&self, time: SystemTime) -> Duration {
+        self.wall.duration_since(time).unwrap_or_default()
+    }
+}
+
+/// What the run tells of the held file at `path` in the watched folder `root`. None without a run known for its times: the file is
+/// left the bot's.
+fn run_facts(bot_key: &str, path: &Path, root: &Path, times: Times, now: Now) -> Option<RunFacts> {
+    let started_at = times.run_start(bot_key)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let during_tool = times.during_tool(bot_key);
+    // A folder moved in whole is named by its own name, not its files'.
+    let folders = path.strip_prefix(root).ok().and_then(Path::parent).unwrap_or(Path::new(""));
+    let folder_named = || folders.components().any(|folder| tool_named(bot_key, started_at, &folder.as_os_str().to_string_lossy()));
+    Some(RunFacts {
+        run_started: now.wall.checked_sub(now.at.saturating_duration_since(started_at))?,
+        named_by_run: tool_named(bot_key, started_at, &name) || (during_tool && folder_named()),
+        during_tool,
+    })
+}
+
 /// What the run tells of a held file (see [`HeldEvidence`]), but its modification time and marks, read off the disk by
 /// [`dropped_by_person`].
 #[derive(Debug, Clone, Copy)]
@@ -397,14 +477,25 @@ impl Open {
         let mut kept = self.carried.clone();
         kept.files.extend(super::lock(&self.guard).known_under(&self.root));
         // Written while the bot ran and not settled yet: whose it is was not told, so it is not told as the person's either.
-        let queue = super::lock(&self.queue);
-        let at = |ms: u64| self.epoch + Duration::from_millis(ms);
-        let of_a_run = queue
-            .waiting()
-            .filter(|(_, first, last)| bot_key.is_some_and(|key| bot_was_active_at(key, at(*first)) || bot_was_active_at(key, at(*last))));
-        for (path, ..) in of_a_run {
-            let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            kept.unread.extend(path.strip_prefix(&self.root).ok().map(|rel| rel.to_string_lossy().replace('\\', "/")));
+        let Some(bot_key) = bot_key else { return kept };
+        let rel = |path: &Path| path.strip_prefix(&self.root).ok().map(|rel| rel.to_string_lossy().replace('\\', "/"));
+        for (path, times) in super::lock(&self.queue).waiting() {
+            if Times::of(self.epoch, times).in_a_run(bot_key) {
+                kept.unread.extend(rel(&std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())));
+            }
+        }
+        // MC-602: nor what the bot's time changed whose event has not come yet.
+        let now = Now::read();
+        let in_a_run = |time: SystemTime| now.at.checked_sub(now.since(time)).is_some_and(|at| bot_was_active_at(bot_key, at));
+        for file in files_in(&self.root, None, if kept.recursive { MAX_SEED_DEPTH } else { 0 }) {
+            if !file.changed.is_some_and(in_a_run) && !file.came.is_some_and(in_a_run) {
+                continue;
+            }
+            let Some(rel) = rel(&file.path).filter(|rel| !kept.unread.contains(rel)) else { continue };
+            let told = fingerprint_file(&file.path).is_ok_and(|(_, hash)| kept.files.get(&rel) == Some(&hash));
+            if !told {
+                kept.unread.push(rel);
+            }
         }
         kept
     }
@@ -673,6 +764,8 @@ pub(crate) async fn watch(
 
     let (tx, mut rx) = mpsc::channel::<notify::Result<Event>>(RAW_EVENT_CAPACITY);
     let watcher_res = notify::recommended_watcher(move |res| {
+        #[cfg(test)]
+        let Some(res) = notices::pass(res, &tx) else { return };
         let _ = tx.try_send(res);
     });
     let mut watcher = match watcher_res {
@@ -723,14 +816,7 @@ pub(crate) async fn watch(
             drop(looking.take());
             let Some(msg) = rx.recv().await else { return };
             looking = Some(super::triggers::Looking::begin());
-            ingest_notify_event(
-                &canon_root,
-                recursive,
-                msg,
-                &mut super::lock(&queue),
-                &mut super::lock(&guard),
-                epoch.elapsed().as_millis() as u64,
-            );
+            ingest_notify_event(&canon_root, recursive, msg, &mut super::lock(&queue), &mut super::lock(&guard), epoch);
             continue;
         }
 
@@ -738,7 +824,7 @@ pub(crate) async fn watch(
         tokio::select! {
             maybe = rx.recv() => {
                 let Some(msg) = maybe else { return };
-                ingest_notify_event(&canon_root, recursive, msg, &mut super::lock(&queue), &mut super::lock(&guard), epoch.elapsed().as_millis() as u64);
+                ingest_notify_event(&canon_root, recursive, msg, &mut super::lock(&queue), &mut super::lock(&guard), epoch);
             }
             _ = tokio::time::sleep(Duration::from_millis(250)) => {}
         }
@@ -776,28 +862,13 @@ pub(crate) async fn watch(
         // The bot is done: the files the person dropped while it ran are delivered now; the bot's own never are.
         let held = super::lock(&guard).take_held(now_ms, bot_running);
         if !held.is_empty() {
-            let (now_wall, now_at) = (SystemTime::now(), Instant::now());
+            let now = Now::read();
             // A run whose start is unknown leaves its files the bot's, as before.
             let checks: Vec<(PathBuf, HeldFile, Option<RunFacts>)> = held
                 .into_iter()
                 .map(|(path, file)| {
-                    let (first_at, last_at) =
-                        (epoch + Duration::from_millis(file.first_event_ms), epoch + Duration::from_millis(file.last_event_ms));
-                    let facts = bot_key.as_deref().and_then(|key| {
-                        let started_at = bot_run_start_at(key, first_at)?;
-                        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                        let during_tool = tool_ran_between(key, first_at, last_at);
-                        // A folder moved in whole is named by its own name, not its files'.
-                        let folders = path.strip_prefix(&canon_root).ok().and_then(Path::parent).unwrap_or(Path::new(""));
-                        let folder_named = |key: &str, since: Instant| {
-                            folders.components().any(|folder| tool_named(key, since, &folder.as_os_str().to_string_lossy()))
-                        };
-                        Some(RunFacts {
-                            run_started: now_wall.checked_sub(now_at.saturating_duration_since(started_at))?,
-                            named_by_run: tool_named(key, started_at, &name) || (during_tool && folder_named(key, started_at)),
-                            during_tool,
-                        })
-                    });
+                    let times = Times::of(epoch, [file.first_event_ms, file.last_event_ms, file.changed_ms]);
+                    let facts = bot_key.as_deref().and_then(|key| run_facts(key, &path, &canon_root, times, now));
                     (path, file, facts)
                 })
                 .collect();
@@ -849,18 +920,9 @@ pub(crate) async fn watch(
             let Ok(Ok((size, hash))) = tauri::async_runtime::spawn_blocking(move || fingerprint_file(&fp_path)).await else {
                 continue;
             };
-            let first_at = epoch + Duration::from_millis(ready_file.first_event_ms);
-            let last_at = epoch + Duration::from_millis(ready_file.last_event_ms);
-            let arrived_during_bot_run =
-                bot_key.as_deref().is_some_and(|k| bot_was_active_at(k, first_at) || bot_was_active_at(k, last_at));
-            let Some(kind) = super::lock(&guard).observe_event(
-                &canon_file,
-                &hash,
-                ready_file.first_event_ms,
-                ready_file.last_event_ms,
-                now_ms,
-                bot_running || arrived_during_bot_run,
-            ) else {
+            let times = [ready_file.first_event_ms, ready_file.last_event_ms, ready_file.changed_ms];
+            let of_a_run = bot_running || bot_key.as_deref().is_some_and(|key| Times::of(epoch, times).in_a_run(key));
+            let Some(kind) = super::lock(&guard).observe_changed(&canon_file, &hash, times, now_ms, of_a_run) else {
                 continue;
             };
 
@@ -878,9 +940,16 @@ fn ingest_notify_event(
     res: notify::Result<Event>,
     queue: &mut DebounceQueue,
     guard: &mut LoopGuard,
-    now_ms: u64,
+    epoch: Instant,
 ) {
     let Ok(event) = res else { return };
+    let now = Now::read();
+    let now_ms = now.at.saturating_duration_since(epoch).as_millis() as u64;
+    // Rounded once: a change just before a run's end is not taken for one after it.
+    let changed_ms = |time: Option<SystemTime>| {
+        let since = now.at.saturating_duration_since(epoch);
+        time.map_or(now_ms, |time| since.saturating_sub(now.since(time)).as_millis() as u64)
+    };
     let came = matches!(event.kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)));
     let kind = match event.kind {
         EventKind::Create(_) => Some(FolderEventKind::Added),
@@ -910,24 +979,36 @@ fn ingest_notify_event(
         // A folder moved in is one event of its own: what is in it came with it.
         if meta.is_dir() {
             if recursive && came && path != canon_root {
-                for (file, size) in files_in(&path) {
-                    queue.record(file, kind, now_ms, Some(size));
+                for file in files_in(&path, changed_at(&path, &meta), MAX_SEED_DEPTH) {
+                    queue.record_changed(file.path, kind, now_ms, changed_ms(file.came), Some(file.size));
                 }
             }
             continue;
         }
         let size = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len());
         if size.is_some() {
-            queue.record(path, kind, now_ms, size);
+            let changed = changed_at(&path, &meta);
+            queue.record_changed(path, kind, now_ms, changed_ms(changed), size);
         }
     }
 }
 
-/// The files in the folder `dir` and under it, with their sizes, as far as a watch's start would read them.
-fn files_in(dir: &Path) -> Vec<(PathBuf, u64)> {
+/// A file found by [`files_in`].
+struct FileIn {
+    path: PathBuf,
+    size: u64,
+    /// When it last changed itself.
+    changed: Option<SystemTime>,
+    /// When it or a folder it lies in did, whichever is later: the files of a folder moved in keep their own times.
+    came: Option<SystemTime>,
+}
+
+/// The files in the folder `dir`, which last changed at `came`, and in those under it down to `depth`, as far as a watch's start would
+/// read them.
+fn files_in(dir: &Path, came: Option<SystemTime>, depth: usize) -> Vec<FileIn> {
     let mut files = vec![];
-    let mut stack = vec![(dir.to_path_buf(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
+    let mut stack = vec![(dir.to_path_buf(), came, depth)];
+    while let Some((dir, came, depth)) = stack.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
             // A symlink is neither here: its own type, not its target's.
@@ -935,10 +1016,12 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, u64)> {
             if is_ignored_path(&path) {
                 continue;
             }
-            if meta.is_dir() && depth < MAX_SEED_DEPTH {
-                stack.push((path, depth + 1));
+            let changed = changed_at(&path, &meta);
+            let came = changed.max(came);
+            if meta.is_dir() && depth > 0 {
+                stack.push((path, came, depth - 1));
             } else if meta.is_file() {
-                files.push((path, meta.len()));
+                files.push(FileIn { path, size: meta.len(), changed, came });
                 if files.len() >= MAX_SEED_FILES {
                     return files;
                 }
@@ -946,6 +1029,48 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, u64)> {
         }
     }
     files
+}
+
+/// MC-602: a busy computer's late file notices, on purpose: held back until the test lets them go.
+#[cfg(test)]
+pub(super) mod notices {
+    use super::*;
+
+    type Notice = notify::Result<Event>;
+    static HELD: Mutex<Option<Vec<(Notice, mpsc::Sender<Notice>)>>> = Mutex::new(None);
+
+    /// The notice to send now; none while they are held back.
+    pub(super) fn pass(notice: Notice, to: &mpsc::Sender<Notice>) -> Option<Notice> {
+        match super::super::lock(&HELD).as_mut() {
+            Some(held) => {
+                held.push((notice, to.clone()));
+                None
+            }
+            None => Some(notice),
+        }
+    }
+
+    pub fn hold() {
+        *super::super::lock(&HELD) = Some(vec![]);
+    }
+
+    /// Whether a notice about the file `name` is held back.
+    pub fn held(name: &str) -> bool {
+        let held = super::super::lock(&HELD);
+        held.iter().flatten().any(|(notice, _)| notice.as_ref().is_ok_and(|event| event.paths.iter().any(|path| path.ends_with(name))))
+    }
+
+    pub fn let_go() {
+        for (notice, to) in super::super::lock(&HELD).take().into_iter().flatten() {
+            let _ = to.try_send(notice);
+        }
+    }
+
+    /// The run of `session_id`'s bot ends, and its grace period with it.
+    pub fn end_run(session_id: &str) {
+        let key = super::super::lock(run_sessions()).remove(session_id).expect("a bot's run");
+        record_bot_run_finished(&key, Instant::now(), Duration::ZERO);
+    }
 }
 
 #[cfg(test)]
@@ -997,7 +1122,13 @@ mod tests {
     }
 
     fn held(path: &Path) -> HeldFile {
-        HeldFile { hash: fingerprint_file(path).unwrap().1, kind: FolderEventKind::Added, first_event_ms: 0, last_event_ms: 0 }
+        HeldFile {
+            hash: fingerprint_file(path).unwrap().1,
+            kind: FolderEventKind::Added,
+            first_event_ms: 0,
+            last_event_ms: 0,
+            changed_ms: 0,
+        }
     }
 
     fn write_at(path: &Path, bytes: &[u8], modified: SystemTime) {
@@ -1147,6 +1278,63 @@ mod tests {
         );
     }
 
+    /// MC-602: the notices of a run's files come half a minute late, after the run and its grace period. What its tool made is still
+    /// the run's; what the person saved while no tool ran, before the run or after it is theirs.
+    #[test]
+    fn a_late_notice_is_judged_by_when_the_file_changed() {
+        let root = std::env::temp_dir().join(format!("mc-folder-late-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let key = format!("mc-602-{}", uuid::Uuid::new_v4().simple());
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let now = Now { wall: SystemTime::now(), at: at(60) };
+        record_bot_run_started(&key, at(10));
+        record_tool_activity(&key, "script", true, "python3 make_table.py", at(12));
+        record_tool_activity(&key, "script", false, "python3 make_table.py", at(14));
+        record_bot_run_finished(&key, at(30), Duration::from_millis(SELF_WRITE_GRACE_MS));
+        // (file, when it changed, one of the run's time, the person's)
+        let cases = [
+            ("table.csv", at(13), true, false),
+            ("while-it-thought.md", at(22), true, true),
+            ("just-after.md", at(32), true, true),
+            ("later.md", at(40), false, true),
+            ("before.md", at(5), false, true),
+        ];
+        for (name, changed, in_a_run, persons) in cases {
+            let path = root.join(name);
+            write_at(&path, name.as_bytes(), now.wall - (now.at - changed));
+            let times = Times { first: at(50), last: at(50), changed };
+            assert_eq!(times.in_a_run(&key), in_a_run, "{name}");
+            // One outside the run is not held at all: it fires.
+            let delivered =
+                !in_a_run || dropped_by_person(&path, &held(&path), run_facts(&key, &path, &root, times, now).unwrap()).is_some();
+            assert_eq!(delivered, persons, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        super::super::lock(bot_runs()).remove(&key);
+    }
+
+    /// MC-602: a file's change time tells when it was put there, whatever modification time it kept; one in a folder moved in came with
+    /// the folder.
+    #[test]
+    fn a_moved_file_changed_when_it_was_moved() {
+        let base = std::env::temp_dir().join(format!("mc-folder-moved-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(base.join("out/deep")).unwrap();
+        std::fs::create_dir_all(base.join("in")).unwrap();
+        for name in ["out/a.md", "out/deep/b.md"] {
+            write_at(&base.join(name), b"old", SystemTime::now() - Duration::from_secs(3_600));
+        }
+        std::thread::sleep(Duration::from_millis(1_100));
+        let moved = SystemTime::now() - Duration::from_millis(100);
+        std::fs::rename(base.join("out/a.md"), base.join("in/a.md")).unwrap();
+        std::fs::rename(base.join("out"), base.join("in/out")).unwrap();
+        let mut files = files_in(&base.join("in"), None, MAX_SEED_DEPTH);
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let came: Vec<(bool, bool)> = files.iter().map(|file| (file.changed >= Some(moved), file.came >= Some(moved))).collect();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(came, [(true, true), (false, true)]);
+    }
+
     /// MC-333: a command that leaves a process running after it returns, and the `&` that do not.
     #[test]
     fn background_commands_are_told_from_the_rest() {
@@ -1267,7 +1455,7 @@ mod tests {
         while tokio::time::Instant::now() < deadline && found.is_empty() {
             tokio::select! {
                 Some(ev) = rx.recv() => {
-                    ingest_notify_event(&canon_root, false, ev, &mut queue, &mut guard, epoch.elapsed().as_millis() as u64);
+                    ingest_notify_event(&canon_root, false, ev, &mut queue, &mut guard, epoch);
                 }
                 _ = tokio::time::sleep(Duration::from_millis(80)) => {
                     let now_ms = epoch.elapsed().as_millis() as u64;

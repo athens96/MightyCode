@@ -310,13 +310,15 @@ pub fn event_of(root_display: &str, kind: FolderEventKind, rel_path: &str, abs_p
     event
 }
 
-/// Stabilized file event drained from [`DebounceQueue`], preserving the interval when its OS events arrived.
+/// Stabilized file event drained from [`DebounceQueue`], preserving the interval when its OS events arrived and when the file itself
+/// last changed (MC-602: on a busy computer an event can arrive long after the change it tells of).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadyFile {
     pub path: PathBuf,
     pub kind: FolderEventKind,
     pub first_event_ms: u64,
     pub last_event_ms: u64,
+    pub changed_ms: u64,
 }
 
 /// Pending file entry in [`DebounceQueue`].
@@ -325,6 +327,7 @@ struct PendingEntry {
     kind: FolderEventKind,
     first_event_ms: u64,
     last_event_ms: u64,
+    changed_ms: u64,
     last_size: Option<u64>,
 }
 
@@ -341,13 +344,19 @@ impl DebounceQueue {
     /// Records an OS notification for `path` at `now_ms`.
     /// If `path` was already queued as `Added`, subsequent `Changed` events before flush keep it as `Added`.
     pub fn record(&mut self, path: PathBuf, kind: FolderEventKind, now_ms: u64, size: Option<u64>) {
+        self.record_changed(path, kind, now_ms, now_ms, size);
+    }
+
+    /// [`Self::record`] for a file known to have last changed at `changed_ms`. The quiet period still counts from the notification.
+    pub fn record_changed(&mut self, path: PathBuf, kind: FolderEventKind, now_ms: u64, changed_ms: u64, size: Option<u64>) {
         self.entries
             .entry(path)
             .and_modify(|e| {
                 e.last_event_ms = now_ms;
+                e.changed_ms = changed_ms;
                 e.last_size = size;
             })
-            .or_insert(PendingEntry { kind, first_event_ms: now_ms, last_event_ms: now_ms, last_size: size });
+            .or_insert(PendingEntry { kind, first_event_ms: now_ms, last_event_ms: now_ms, changed_ms, last_size: size });
     }
 
     /// Removes `path` from the queue (e.g. deleted before debounce completed).
@@ -359,9 +368,9 @@ impl DebounceQueue {
         self.entries.is_empty()
     }
 
-    /// The files still waiting, each with when its first and last event came.
-    pub fn waiting(&self) -> impl Iterator<Item = (&Path, u64, u64)> {
-        self.entries.iter().map(|(path, entry)| (path.as_path(), entry.first_event_ms, entry.last_event_ms))
+    /// The files still waiting, each with when its first and last event came and when it last changed.
+    pub fn waiting(&self) -> impl Iterator<Item = (&Path, [u64; 3])> {
+        self.entries.iter().map(|(path, entry)| (path.as_path(), [entry.first_event_ms, entry.last_event_ms, entry.changed_ms]))
     }
 
     /// Returns paths whose debounce window (`debounce_ms`) has elapsed at `now_ms`, checking current size via `size_of`.
@@ -386,6 +395,7 @@ impl DebounceQueue {
                             kind: entry.kind,
                             first_event_ms: entry.first_event_ms,
                             last_event_ms: entry.last_event_ms,
+                            changed_ms: entry.changed_ms,
                         });
                     }
                 }
@@ -397,6 +407,7 @@ impl DebounceQueue {
         for (path, new_size) in extend {
             if let Some(entry) = self.entries.get_mut(&path) {
                 entry.last_event_ms = now_ms;
+                entry.changed_ms = now_ms;
                 entry.last_size = Some(new_size);
             }
         }
@@ -441,6 +452,8 @@ pub struct HeldFile {
     pub first_event_ms: u64,
     /// When its last OS event arrived (the watcher's clock).
     pub last_event_ms: u64,
+    /// When it last changed (the watcher's clock), which can be well before its events arrived.
+    pub changed_ms: u64,
 }
 
 /// MC-323: what the host knows of a file held through the bot's run, to tell whether the run made it. An agent touches files only
@@ -463,7 +476,7 @@ pub struct HeldEvidence {
     pub predates_run: bool,
     /// One of the run's tool calls names it.
     pub named_by_run: bool,
-    /// One of its OS events came while one of the run's tools ran (or just before or after, for the clocks' slack).
+    /// It changed, or one of its OS events came, while one of the run's tools ran (or just before or after, for the clocks' slack).
     pub during_tool: bool,
     /// It carries a download's or a screenshot's mark.
     pub outside_mark: bool,
@@ -614,6 +627,18 @@ impl LoopGuard {
         now_ms: u64,
         bot_running: bool,
     ) -> Option<FolderEventKind> {
+        self.observe_changed(path, hash, [first_event_ms, last_event_ms, last_event_ms], now_ms, bot_running)
+    }
+
+    /// [`Self::observe_event`] with when the first and last event arrived and when the file last changed.
+    pub fn observe_changed(
+        &mut self,
+        path: &Path,
+        hash: &str,
+        [first_event_ms, last_event_ms, changed_ms]: [u64; 3],
+        now_ms: u64,
+        bot_running: bool,
+    ) -> Option<FolderEventKind> {
         // Expire old self-write marks.
         self.self_writes.retain(|_, exp| *exp > now_ms);
 
@@ -632,7 +657,7 @@ impl LoopGuard {
             return None;
         }
         // A file event that arrived during a bot run / post-run grace window: held until the bot is done (`take_held`).
-        if self.bot_busy(now_ms, bot_running) || self.was_bot_active_at(first_event_ms) || self.was_bot_active_at(last_event_ms) {
+        if self.bot_busy(now_ms, bot_running) || [first_event_ms, last_event_ms, changed_ms].iter().any(|at| self.was_bot_active_at(*at)) {
             let (kind, first_event_ms) = match self.held.iter().position(|(held, _)| held == path) {
                 Some(at) => self.held.remove(at).map_or((FolderEventKind::Changed, first_event_ms), |(_, earlier)| {
                     (earlier.kind, earlier.first_event_ms.min(first_event_ms))
@@ -640,7 +665,8 @@ impl LoopGuard {
                 None if previous.is_none() => (FolderEventKind::Added, first_event_ms),
                 None => (FolderEventKind::Changed, first_event_ms),
             };
-            self.held.push_back((path.to_path_buf(), HeldFile { hash: hash.to_string(), kind, first_event_ms, last_event_ms }));
+            let file = HeldFile { hash: hash.to_string(), kind, first_event_ms, last_event_ms, changed_ms };
+            self.held.push_back((path.to_path_buf(), file));
             while self.held.len() > MAX_HELD_FILES {
                 if let Some((_, dropped)) = self.held.pop_front() {
                     self.remember_hash(&dropped.hash);
@@ -887,7 +913,10 @@ mod tests {
         assert!(q.drain_ready(8_000, 4_000, |_| Some(250)).is_empty());
         // At 9_000ms, size stayed 250 -> fires once as Added!
         let ready = q.drain_ready(9_000, 4_000, |_| Some(250));
-        assert_eq!(ready, vec![ReadyFile { path: file, kind: FolderEventKind::Added, first_event_ms: 1_000, last_event_ms: 5_000 }]);
+        assert_eq!(
+            ready,
+            vec![ReadyFile { path: file, kind: FolderEventKind::Added, first_event_ms: 1_000, last_event_ms: 5_000, changed_ms: 5_000 }]
+        );
         assert!(q.is_empty());
     }
 
