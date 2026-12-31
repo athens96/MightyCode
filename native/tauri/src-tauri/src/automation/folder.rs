@@ -1037,7 +1037,8 @@ pub(super) mod notices {
     use super::*;
 
     type Notice = notify::Result<Event>;
-    static HELD: Mutex<Option<Vec<(Notice, mpsc::Sender<Notice>)>>> = Mutex::new(None);
+    type Held = Vec<(Notice, mpsc::Sender<Notice>)>;
+    static HELD: Mutex<Option<Held>> = Mutex::new(None);
 
     /// The notice to send now; none while they are held back.
     pub(super) fn pass(notice: Notice, to: &mpsc::Sender<Notice>) -> Option<Notice> {
@@ -1061,7 +1062,8 @@ pub(super) mod notices {
     }
 
     pub fn let_go() {
-        for (notice, to) in super::super::lock(&HELD).take().into_iter().flatten() {
+        let held = super::super::lock(&HELD).take();
+        for (notice, to) in held.into_iter().flatten() {
             let _ = to.try_send(notice);
         }
     }
