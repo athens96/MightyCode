@@ -19,16 +19,17 @@ An approval applies to this one request only. No rule is made that keeps allowin
 > Approval cards appear in Claude panes ({{ui:permission.label.claude.default}} and similar modes) with Codex's {{ui:permission.label.onRequest}} mode, and in opencode panes in every mode but {{ui:permission.label.fullAccess}}. In Hermes panes they appear for file edits and dangerous commands. In other modes the CLI's own settings allow or block the action. Antigravity works differently and [asks in its own way](#antigravity-permission).
 
 ## Checking what a folder wants to run {#folder-config}
-Claude Code runs or applies the hooks (`.claude/settings.json`), MCP servers (`.mcp.json`), helper commands and environment variables in a folder without asking. Codex and OpenCode can also start a folder's MCP servers or plugins without asking. When a repository someone else made has such settings, the {{ui:repoConfig.title}} card appears above the input box as you send one of these three agents the first request from the desktop, and the run waits. A folder without them shows no card. The card names the agent and, in an SSH workspace, the remote computer.
+Claude Code runs or applies the hooks (`.claude/settings.json`), MCP servers (`.mcp.json`), helper commands and environment variables in a folder without asking. Codex, OpenCode and Antigravity can also start a folder's MCP servers or plugins without asking. When a repository someone else made has such settings, the {{ui:repoConfig.title}} card appears above the input box as you send one of these four agents the first request from the desktop, and the run waits. A folder without them shows no card. The card names the agent and, in an SSH workspace, the remote computer.
 
 1. Read what each file runs. Environment variables and headers show their names only; the values are hidden. Characters that hide text or change its direction show as a number, like `\u{202E}`.
 2. Choose a button.
    - {{ui:repoConfig.allow}}: allows this content in this workspace and runs. You are not asked again, and the workspace's worktree panes are covered too. Each agent and each computer is allowed separately.
    - {{ui:repoConfig.leaveOut}}: runs without the folder's settings. That pane does not ask about the same content again until the app is reopened. To allow it later, send a request from a new pane of that agent.
+   - {{ui:repoConfig.doNotRun}}: appears for Antigravity in place of {{ui:repoConfig.leaveOut}}. Only this request ends without running. The next request asks again.
 
 If the content changes after you allowed it, the {{ui:repoConfig.titleChanged}} card asks again. A change inside a script file that a hook or plugin calls is not noticed.
 
-Requests from bots, loops, schedules, triggers, child panes, phones and the web do not wait. They run without the settings that were not allowed and leave one line about it in the conversation.
+Requests from bots, loops, schedules, triggers, child panes, phones and the web do not wait. They run without the settings that were not allowed and leave one line about it in the conversation. Antigravity cannot run without them, so it is not started, and the reason is in the conversation and the bot's report. A loop pauses and shows the reason. On the desktop, send a request from an Antigravity pane in that workspace and allow them on the card, then run it again or resume the loop.
 
 For Claude, running without them also leaves out the repository's skills, commands and agents, `CLAUDE.local.md`, and any `CLAUDE.md` in parent folders. This folder's `CLAUDE.md`, its deny and ask permission rules, your own global settings and the tools the app adds still apply. For Codex and OpenCode, the folder's other settings are left out too, while `AGENTS.md` and your own global settings still apply.
 
@@ -39,15 +40,15 @@ For Claude, running without them also leaves out the repository's skills, comman
 | Codex | MCP servers, hooks and command rules in `.codex` folders, and the settings applied with them. Hooks run only after you also review them in Codex (`/hooks`) | Checked |
 | OpenCode | MCP servers, plugins, model providers and helper commands in `opencode.json` and `.opencode` folders, including those of parent folders | Cannot run there |
 | pi, Hermes | The app does not ask. They do not use a folder's settings by themselves until you allow it in them | The app does not ask |
-| Antigravity | **Cannot be checked.** See the warning below | Cannot be checked |
+| Antigravity | Hooks, MCP servers and plugins in `.agents` folders (also `.agent`, `_agents` and `_agent`), and the same settings in their skills and agents, including those of parent folders up to the top of the repository | Checked |
 
-In an SSH workspace, the folder on the remote computer is read right before the run. If it cannot be read, because the connection drops or it takes too long, the run goes on without the folder's settings even if you allowed them before, and the conversation says so.
+In an SSH workspace, the folder on the remote computer is read right before the run. If it cannot be read, because the connection drops or it takes too long, the run goes on without the folder's settings even if you allowed them before, and the conversation says so. Antigravity is not started then.
 
 > [!warning]
-> Antigravity runs the hooks, MCP servers and plugins in a folder's `.agents` without asking and offers no way to turn that off. Do not run Antigravity in a repository you do not trust.
+> Antigravity offers no way to run without the hooks, MCP servers and plugins in a folder's `.agents`. So the app does not start Antigravity until you allow them. In a repository you do not trust, do not allow them; use another agent.
 
 > [!note]
-> For a workspace where an agent ran before this feature existed, what is there when you first open the new version counts as allowed. For an SSH workspace, it is what is there at the first run within 30 days of opening the new version. For Codex, this covers only folders already trusted in Codex's own settings. Agents you start yourself in a terminal are not covered by this feature.
+> For a workspace where an agent ran before this feature existed, what is there when you first open the new version counts as allowed. For an SSH workspace, it is what is there at the first run within 30 days of opening the new version. For Codex, this covers only folders already trusted in Codex's own settings. For Antigravity, it is the first version that checks Antigravity that counts. Agents you start yourself in a terminal are not covered by this feature.
 
 ## Antigravity's permission card {#antigravity-permission}
 Antigravity cannot ask the app while it works. When it meets an action it would have to ask about (running a command, writing a file and so on), it skips just that action, finishes the turn, and then asks about everything it declined in one card. The card appears in {{ui:permission.label.default}} too, and the same card appears on your phone.
