@@ -510,7 +510,8 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
       setReports(value.reports);
       setDigestTime(value.digestTime ?? '');
       setBriefing(value.briefing ?? null);
-    }, () => setReports([]));
+    // MC-601: read every minute: one that failed leaves the reports listed.
+    }, () => setReports((list) => list ?? []));
   }, [bridge]);
   const loadNotices = useCallback(() => {
     void bridge.call<{ notices: Notice[] }>('notices').then((value) => setNotices(value.notices), () => setNotices([]));

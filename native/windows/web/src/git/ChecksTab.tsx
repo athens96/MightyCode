@@ -275,11 +275,12 @@ export function ChecksTab({ workspaceId, paneId, active, refreshNonce, busy, onF
     if (!active || !workspaceId) return undefined;
     let live = true;
     let inFlight = false;
-    const read = () => {
+    // MC-601: only the read as the tab opens or the user refreshes shows; the clock's own leaves the tab as it is.
+    const read = (shown: boolean) => {
       if (inFlight || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
       const seq = ++reqSeqRef.current;
       inFlight = true;
-      setLoading(true);
+      if (shown) setLoading(true);
       void bridge.call<ChecksModel>('gitWorkbenchChecks', { workspaceId, paneId }).then(
         (next) => {
           if (!live || seq !== reqSeqRef.current || !next) return;
@@ -294,8 +295,8 @@ export function ChecksTab({ workspaceId, paneId, active, refreshNonce, busy, onF
         if (live && seq === reqSeqRef.current) setLoading(false);
       });
     };
-    read();
-    const timer = setInterval(read, ChecksRefreshMs);
+    read(true);
+    const timer = setInterval(() => read(false), ChecksRefreshMs);
     return () => { live = false; clearInterval(timer); };
   }, [active, bridge, workspaceId, paneId, refreshNonce]);
 
