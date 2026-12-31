@@ -845,6 +845,9 @@ fn main() {
             let _ = updates::of(&host);
             // MC-258: the team's own Claude Code skills (the shipped `claude-marketplace`) installed into the user's Claude Code.
             claude_skills::start(&host, platform.paths.data_dir());
+            // MC-587: an older version's `~/.local/bin/mighty` made the current one, on a blocking thread (shell_command/refresh.rs).
+            #[cfg(target_os = "macos")]
+            shell_command::start(&host);
             // The user's settings outside the state (the text setting: frame.rs).
             app.manage(platform.prefs.clone());
             // W6's ports: the terminal window, the font families, the HTTPS GET (platform.rs; a smoke's fakes).

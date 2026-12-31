@@ -142,7 +142,7 @@ hooks:
 ```
 
 ### mighty 명령 {#cli}
-Mac에서는 {{ui:menu.workspace}} 메뉴의 {{ui:shellCommand.install}} 항목으로 `~/.local/bin/mighty`를 설치합니다. `mighty`, `mighty 폴더`, `mighty "요청"`은 예전처럼 폴더를 엽니다. 이름이 명령과 같은 폴더는 `mighty ./status`처럼 엽니다. 아래 명령은 실행 중인 앱에 연결하고 JSON으로 답합니다. 0.6.0 전에 설치했다면 한 번 다시 설치하세요.
+Mac에서는 {{ui:menu.workspace}} 메뉴의 {{ui:shellCommand.install}} 항목으로 `~/.local/bin/mighty`를 설치합니다. `mighty`, `mighty 폴더`, `mighty "요청"`은 예전처럼 폴더를 엽니다. 이름이 명령과 같은 폴더는 `mighty ./status`처럼 엽니다. 아래 명령은 실행 중인 앱에 연결하고 JSON으로 답합니다. 앱을 업데이트하면 다음에 시작할 때 설치된 `mighty`도 새 버전으로 바뀝니다. 직접 고친 스크립트, 심볼릭 링크, 다른 프로그램의 `mighty`는 그대로 둡니다. 이때 `mighty`가 새 명령을 모르면 메뉴에서 다시 설치하세요.
 
 Windows에서는 설치 폴더의 `bin\mighty.exe`가 `mighty` 명령입니다. 설치 프로그램의 "mighty 명령을 PATH에 추가"(기본으로 켜짐)가 그 폴더를 내 사용자 PATH에 넣습니다. 앱을 업데이트로만 받았다면 {{ui:settings.nav.companion}} 탭의 {{ui:automation.api.title}}에서 {{ui:shellCommand.windows.addPath}}를 누르세요. 그 뒤 새로 연 cmd, PowerShell, Windows Terminal에서 Mac과 같은 명령을 씁니다. 인자, 파이프(`| jq`, `> out.json`, `-`로 표준 입력), 끝 코드, Ctrl+C가 그대로 전달됩니다. 폴더 열기(`mighty 폴더`)는 아직 Mac에서만 됩니다. `MightyCode.exe --cli status`처럼 앱을 직접 불러도 출력이 콘솔에 보이지만, 셸이 기다리지 않아 프롬프트 뒤에 찍힐 수 있으니 `mighty`를 쓰세요.
 

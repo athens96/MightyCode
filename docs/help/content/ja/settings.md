@@ -142,7 +142,7 @@ hooks:
 ```
 
 ### mighty コマンド {#cli}
-Mac では {{ui:menu.workspace}} メニューの {{ui:shellCommand.install}} で `~/.local/bin/mighty` を入れます。`mighty`、`mighty フォルダー`、`mighty "依頼"` はこれまでどおりフォルダーを開きます。コマンドと同じ名前のフォルダーは `mighty ./status` のように開きます。下のコマンドは実行中のアプリに接続し、JSON で答えます。0.6.0 より前に入れた場合は一度入れ直してください。
+Mac では {{ui:menu.workspace}} メニューの {{ui:shellCommand.install}} で `~/.local/bin/mighty` を入れます。`mighty`、`mighty フォルダー`、`mighty "依頼"` はこれまでどおりフォルダーを開きます。コマンドと同じ名前のフォルダーは `mighty ./status` のように開きます。下のコマンドは実行中のアプリに接続し、JSON で答えます。アプリを更新すると、次に起動したときにインストール済みの `mighty` も新しいバージョンになります。自分で編集したスクリプト、シンボリックリンク、ほかのプログラムの `mighty` はそのまま残します。その `mighty` が新しいコマンドを知らない場合は、メニューから入れ直してください。
 
 Windows ではインストールフォルダーの `bin\mighty.exe` が `mighty` コマンドです。セットアップの「mighty コマンドを PATH に追加」(既定でオン)がそのフォルダーをユーザーの PATH に入れます。アプリを更新だけで受け取った場合は、{{ui:settings.nav.companion}} タブの {{ui:automation.api.title}} で {{ui:shellCommand.windows.addPath}} を押してください。その後、新しく開いた cmd、PowerShell、Windows Terminal で Mac と同じコマンドを使えます。引数、パイプ(`| jq`、`> out.json`、`-` で標準入力)、終了コード、Ctrl+C はそのまま渡ります。フォルダーを開く(`mighty フォルダー`)のは今は Mac だけです。`MightyCode.exe --cli status` のようにアプリを直接呼んでも出力はコンソールに出ますが、シェルが待たないためプロンプトの後に出ることがあるので、`mighty` を使ってください。
 
