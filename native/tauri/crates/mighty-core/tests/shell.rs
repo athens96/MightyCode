@@ -160,9 +160,7 @@ fn the_app_update_rows_sit_where_csharp_writes_them_and_go_while_hidden() {
     let text = serde_json::to_string(&model).unwrap();
     let at = |key: &str| text.find(key).unwrap_or_else(|| panic!("{key} is written"));
     assert!(text.contains("\"countdown\":\"Restarting in 60 s\"") && at("\"countdown\"") < at("\"status\""));
-    assert!(
-        at("\"running\"") < at("\"updateHelp\"") && at("\"updateHelp\"") < at("\"staged\"") && at("\"staged\"") < at("\"stagedVersion\"")
-    );
+    assert!(at("\"updateHelp\"") < at("\"staged\"") && at("\"staged\"") < at("\"stagedVersion\""));
     assert!(at("\"stagedVersion\"") < at("\"setup\""));
     assert_eq!(model.status.update, None);
     assert_eq!(model.status.staged.as_deref(), Some("Installs 9.9.9 at the next launch"));

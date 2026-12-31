@@ -29,7 +29,7 @@ Choose a target, type or dictate your request, then send it yourself. You can re
 From the top, the sidebar has:
 - {{ui:sidebar.searchPlaceholder}}: press {{kbd:⌘K}} to jump to the search field.
 - {{ui:phone.dashboard.title}}: the state of every pane in every workspace, in one place.
-- {{ui:sidebar.now.title}}: up to five tasks that need you or are in progress. The current step and the time keep moving, and clicking a row goes to its pane. Click the heading to fold the list down to its counts. It stays folded when you reopen the app. The list is hidden when there is nothing to show.
+- {{ui:sidebar.now.title}}: up to five tasks that need you or are in progress. The current step and the time keep moving, and clicking a row goes to its pane. Bot approvals and results to review take one row each, which opens their list. Click the heading to fold the list down to its counts. It stays folded when you reopen the app. The list is hidden when there is nothing to show.
 - {{ui:review.sidebar}} separates requests you can answer from changes to review ([Review queue](#review)).
 - The {{ui:sidebar.workspacesHeader}} list: click a workspace to switch to it. Click the arrow beside it to show or hide its panes.
 - At the bottom: the help button, the theme button (dark or light) and the settings button.
@@ -59,11 +59,11 @@ The top right of the workspace has what you use most: {{ui:menu.showFiles}}, {{u
 - The menu you get by right-clicking a workspace in the sidebar has them in the same order. A workspace on another computer lists only what works there.
 
 ## Work status {#dashboard}
-Click {{ui:phone.dashboard.title}} under the search field in the sidebar to see the panes and loops of all workspaces, grouped by where they stand now. The line under its name always shows how many panes all workspaces have and how many are running. The numbers on the right are requests waiting for you and panes with an error.
-- {{ui:dashboard.state.check}}: panes that wait for an answer or a permission, panes that failed today and that you have not opened since, and paused loops. Once you open a failed pane, it moves to {{ui:dashboard.state.ended}}.
+Click {{ui:phone.dashboard.title}} under the search field in the sidebar to see the panes and loops of all workspaces, grouped by where they stand now. The line under its name always shows how many panes all workspaces have and how many panes and loops are working now. The numbers on the right are requests waiting for you and panes with an error.
+- {{ui:dashboard.state.check}}: panes that wait for an answer or a permission, agent panes that failed today and that you have not opened since, and paused loops. The number at the top also counts bot approvals and results to review. Once you open a failed agent pane, it moves to {{ui:dashboard.state.ended}}.
 - {{ui:dashboard.state.running}}: each row shows the step it is on, how many steps are done, and how long it has run. Click a row with steps to unfold them all. Click a row without steps to open its pane. {{ui:dashboard.row.stop}} stops only that run. Stop a loop on [its own screen](loops.md#control).
 - {{ui:dashboard.state.ended}}: panes whose run ended today, with the first sentence of the last answer.
-- {{ui:dashboard.state.rest}}: panes that have not worked today. They are folded until you click the heading. Panes of a disconnected computer are here too.
+- {{ui:dashboard.state.rest}}: agent panes that have not worked today, and terminal panes with nothing running, including those whose command failed. They are folded until you click the heading. Panes of a disconnected computer are here too.
 
 Click a number at the top to see only that state, and click it again to see everything. Choose {{ui:dashboard.by.workspace}} at the top right to see every pane under its workspace. Your choice is kept. In this view each workspace has a {{ui:files.pane.title}} button and an {{ui:workspace.addPane}} menu.
 

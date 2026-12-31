@@ -1475,9 +1475,9 @@ pub struct Status {
     /// While a mirror workspace is shown: "원격 · {host}에서 실행 중 · {state}" (W9-J; the host fills it, src-tauri mirror.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mirror: Option<String>,
-    /// MC-565: the sidebar's 작업 현황 line: every workspace's panes, as the dashboard's subtitle counts them, and those running.
+    /// MC-565: the sidebar's 작업 현황 line: every workspace's panes, as the dashboard's subtitle counts them. How many are under way
+    /// is the page's own count, that of the list below the line (MC-608).
     pub panes: String,
-    pub running: String,
     /// The badge's words while a newer version is available or ready and not staged to install on quit (C# `updateBadgeText`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<String>,
@@ -1818,7 +1818,6 @@ pub fn shell_model(state: &AppSnapshot, context: &ShellContext, defaults: &mut H
             },
         }
     });
-    let running = sessions.iter().filter(|s| is_counted(s.kind()) && s.status() == "running").count();
     let machine = match active.and_then(|w| w.remote.as_ref().map(|r| (w, r))) {
         Some((w, r)) => {
             let c = connection(w);
@@ -1859,7 +1858,6 @@ pub fn shell_model(state: &AppSnapshot, context: &ShellContext, defaults: &mut H
             remote: active.and_then(|w| w.remote.as_ref().map(|_| connection(w).is_some_and(|c| c.connected))),
             mirror: None,
             panes: locale.get_with("window.status.paneCount", &[("count", &sessions.len().to_string())]),
-            running: locale.get_with("window.status.runningCount", &[("count", &running.to_string())]),
             update: context.app_update.and_then(|u| u.update.clone()),
             update_help: locale.get("window.status.updateBadgeHelp"),
             staged: context.app_update.and_then(|u| u.staged.clone()),

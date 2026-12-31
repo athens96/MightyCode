@@ -7,7 +7,7 @@ import { workText } from '@mobile/api/my-work';
 import { useServices, useStoreSelector } from '../app/context';
 import { BotApprovals, WaitingRows } from '../review/WaitingRows';
 import { decisionLabel, desktopWork } from '../review/waiting';
-import { setReviewOpen, useReviewCount } from '../review/queue';
+import { setReviewOpen } from '../review/queue';
 import { ProviderMark } from '../conversation/ProviderMark';
 import { useAddMenu, useWorkspaceAddChoices } from '../shell/addMenu';
 import { keepPref, keptPref } from '../shell/botListPrefs';
@@ -41,15 +41,13 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
   const call = useCall();
   const panes = usePaneInfo();
   const addMenu = useAddMenu();
-  const results = useReviewCount();
   const text = workText(t);
   const { waiting, summary, offline } = useStoreSelector((state) => desktopWork(state.shell));
-  const { groups, counts, now } = useNowGroups();
+  const { groups, results, counts, now } = useNowGroups();
   const [by, setBy] = useState<By>(() => (keptPref(byKey) === 'workspace' ? 'workspace' : 'state'));
   const [filter, setFilter] = useState<NowState | null>(null);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [restOpen, setRestOpen] = useState(false);
-  const approvals = useStoreSelector((state) => state.shell?.automationApprovals ?? 0);
   const look = (next: By) => { setBy(next); setFilter(null); keepPref(byKey, next); };
   // A figure is the way to its own rows: they stand by state, whichever way the page is shown.
   const only = (state: NowState) => { setFilter(by === 'state' && filter === state ? null : state); setBy('state'); };
@@ -59,7 +57,7 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
     return next;
   });
   const shows = (state: NowState) => by === 'state' && (filter === null || filter === state);
-  const needsLook = counts.check > 0 || summary.checking || approvals > 0 || results > 0;
+  const needsLook = counts.check > 0 || summary.checking;
   // A generic jump may pick an offline mirror or a newer approval. Each notification opens only its original pane.
   const notices = Array.from(panes.values()).flatMap(({ id, title, workspaceId, attention }) =>
     attention && !['question', 'approval'].includes(attention.kind) && !offline.has(workspaceId)
@@ -108,7 +106,7 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
       {(by === 'workspace' || filter === 'check' || (filter === null && needsLook)) && <section className="dashboard-work" aria-label={t('dashboard.state.check')} data-testid="dashboard-work">
         <div className="work-heading">
           <h2>{t('dashboard.state.check')}</h2>
-          <span className="work-summary" role="status">{decisionLabel(summary, text) || (groups.stuck.length > 0 ? '' : text.empty)}</span>
+          <span className="work-summary" role="status">{decisionLabel(summary, text) || (counts.check > 0 ? '' : text.empty)}</span>
           <div className="work-links">
             <BotApprovals />
             {results > 0 && (

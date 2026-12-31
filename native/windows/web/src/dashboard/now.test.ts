@@ -9,7 +9,12 @@ import { translator } from '../i18n/locale';
 import type { LoopRecord } from '../loops/types';
 import { closeLoopDetailEvent, openLoopDetailEvent } from '../loops/events';
 import { NowList } from '../shell/NowList';
+import { openBotBoardEvent } from '../shell/botOpen';
+import { openReportBoxEvent } from '../shell/ReportBox';
+import { Shell } from '../shell/Shell';
+import { Sidebar } from '../shell/Sidebar';
 import type { DashboardModel, PaneInfo, ShellModel } from '../shell/types';
+import { setReviewOpen, setReviewQueue, type ReviewQueue } from '../review/queue';
 import type { AppSnapshot } from '../store/models';
 import { Store } from '../store/store';
 import { Dashboard } from './Dashboard';
@@ -62,6 +67,14 @@ describe('nowGroups', () => {
     expect(nowCounts(found)).toEqual({ check: 3, running: 4, ended: 2, rest: 2 });
   });
 
+  it('keeps a terminal that failed today among the panes at rest, which the words say of terminals (MC-608)', () => {
+    // As running_now.rs sends it: a terminal gets no `failedAt` and no place among what ended today.
+    const found = nowGroups(shell({ panes: [pane('term', { kind: 'shell', tone: 'err' })] }), [], {});
+    expect(keys(found.rest)).toEqual(['term']);
+    expect(ko['dashboard.rest.note']).toContain('터미널');
+    expect(ko['tooltip.dashboard.tileRest']).toContain('터미널');
+  });
+
   it('leaves a failure that was looked at among what ended, until the pane fails again', () => {
     expect(keys(groups({ failed: 50 }).stuck)).toEqual(['halted']);
     expect(keys(groups({ failed: 50 }).ended)).toEqual(['failed', 'ended', 'older']);
@@ -107,6 +120,8 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   kept.clear();
+  setReviewOpen(false);
+  setReviewQueue({ items: [], count: 0 });
   vi.unstubAllGlobals();
 });
 
@@ -136,6 +151,24 @@ describe('작업 현황 by state', () => {
     await click(id('dashboard-stat-waiting'));
     expect(id('now-running')).not.toBeNull();
     expect(id('now-ended')).not.toBeNull();
+  });
+
+  it('counts the bot approvals and the results to review it lists, and says no request waits only when nothing does (MC-608)', async () => {
+    const quiet = { panes: [], servers: [], workspaces: [{ id: 'here', name: 'Here', local: true }] } as unknown as Partial<ShellModel>;
+    const figure = () => id('dashboard-stat-waiting')!.querySelector('.dashboard-tile-count')!.textContent;
+    put({ ...quiet, automationApprovals: 2 }, []);
+    await page();
+    expect(figure()).toBe('2');
+    expect(id('dashboard-stat-waiting')!.className).not.toContain('zero');
+    expect(id('dashboard-work')!.textContent).toContain('봇 실행 승인 2건');
+    expect(id('dashboard-work')!.textContent).not.toContain(ko['myWork.empty']);
+    await act(async () => setReviewQueue({ items: [], count: 3 } as ReviewQueue));
+    expect(figure()).toBe('5');
+    await click(id('dashboard-stat-waiting'));
+    expect(id('dashboard-work')!.textContent).toContain('검토할 결과 3건');
+    await act(async () => { put(quiet, []); setReviewQueue({ items: [], count: 0 }); });
+    expect(figure()).toBe('0');
+    expect(id('dashboard-work')!.textContent).toContain(ko['myWork.empty']);
   });
 
   it('says why a row needs a look, and what ended with what', async () => {
@@ -222,6 +255,40 @@ describe('지금 in the sidebar', () => {
     expect(rowKeys('sidebar-now-row')).toHaveLength(5);
   });
 
+  it('lists and counts the bot approvals and the results to review as 작업 현황 does (MC-608)', async () => {
+    put({ panes: [busy('early', 100), pane('asks', { tone: 'wait', pendingQuestions: 1, waiting: 1 })], automationApprovals: 2 }, []);
+    setReviewQueue({ items: [], count: 3 } as ReviewQueue);
+    const opened = vi.fn();
+    window.addEventListener(openReportBoxEvent, opened, { once: true });
+    await show(createElement(Dashboard, { model, onUsage() {} }), createElement(NowList));
+    expect(rowKeys('sidebar-now-row')).toEqual(['asks', 'approvals', 'results', 'early']);
+    expect(id('dashboard-stat-waiting')!.querySelector('.dashboard-tile-count')!.textContent).toBe('6');
+    await click(id('sidebar-now-fold'));
+    expect(id('sidebar-now-fold')!.getAttribute('aria-label')).toContain('확인 필요 6');
+    await click(id('sidebar-now-fold'));
+    expect(all('[data-key="approvals"]')[0]!.textContent).toBe('봇 실행 승인 2건');
+    await click(all('[data-key="approvals"]')[0]);
+    expect(opened).toHaveBeenCalledOnce();
+  });
+
+  it('says on the 작업 현황 row as many running as it lists, without a pane that waits for the person (MC-608)', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    store.dispatch({ kind: 'snapshot', snapshot: { workspaces: [], sessions: [], theme: 'dark' } as unknown as AppSnapshot });
+    const counts = { questions: 1, permissions: 0, errors: 0, running: 1, done: 0, stopped: 0, idle: 0 };
+    const over = {
+      workspaces: [{ id: 'here', name: 'Here', path: '/here', local: true, expanded: false, counts }], servers: [], entry: counts,
+      status: { machine: '', panes: '3개 실행 창' }, panes: [busy('early', 100), busy('asks', 200, { tone: 'wait', pendingQuestions: 1, waiting: 1 }), pane('between')],
+    } as unknown as Partial<ShellModel>;
+    put(over, []);
+    await show(createElement(Sidebar));
+    expect(id('status-running')!.textContent).toBe('1개 실행 중');
+    expect(id('sidebar-now-fold')!.getAttribute('aria-label')).toContain('진행 중 1');
+    // A loop's pane stands still between two rounds; the loop runs.
+    await act(async () => put(over, [loop('round', 'between')]));
+    expect(id('status-running')!.textContent).toBe('2개 실행 중');
+    expect(id('sidebar-now-fold')!.getAttribute('aria-label')).toContain('진행 중 2');
+  });
+
   it('shows the step and the clock as they move, and goes away with the last row', async () => {
     put({ panes: [busy('early', 100)] }, []);
     await list();
@@ -249,6 +316,40 @@ describe('지금 in the sidebar', () => {
       window.removeEventListener(openLoopDetailEvent, opened);
       window.removeEventListener(closeLoopDetailEvent, opened);
     }
+  });
+});
+
+describe('작업 현황 asked for from 지금 (MC-608)', () => {
+  const many = Array.from({ length: 7 }, (_, n) => busy('p' + n, n));
+  const counts = { questions: 0, permissions: 0, errors: 0, running: 7, done: 0, stopped: 0, idle: 0 };
+  const frame = (dashboard: boolean) => put({
+    panes: many, servers: [], entry: counts, workspaces: [{ id: 'here', name: 'Here', path: '/here', local: true, expanded: false, counts }],
+    status: { machine: '', panes: '7개 실행 창' }, dashboard: dashboard ? { ...model, workspaces: [] } : undefined,
+  } as unknown as Partial<ShellModel>, [loop('open', 'gone', { state: 'passed' } as Partial<LoopRecord>)]);
+
+  it.each([['a loop', false], ['a loop over 작업 현황', true], ['봇 현황', false], ['봇 현황 over 작업 현황', true]])('comes in front of %s', async (name, beneath) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    store.dispatch({ kind: 'snapshot', snapshot: {
+      activeWorkspaceId: 'here', activeSessionId: null, workspaces: [{ id: 'here', name: 'Here', path: '/here' }], sessions: [], sidebarCollapsed: false, sidebarWidth: 260, layout: 'columns', theme: 'dark',
+    } as unknown as AppSnapshot });
+    frame(beneath);
+    // The host answers with a frame that shows 작업 현황.
+    call.mockImplementation(async (method) => { if (method === 'showDashboard') frame(true); return null; });
+    await show(createElement(Shell));
+    await act(async () => { window.dispatchEvent(name.startsWith('a loop') ? new CustomEvent(openLoopDetailEvent, { detail: 'open' }) : new Event(openBotBoardEvent)); });
+    expect(id('dashboard')).toBeNull();
+    await click(id('sidebar-now-more'));
+    expect(asked()).toContain('showDashboard');
+    expect(id('dashboard')).not.toBeNull();
+    // 작업 현황's own row does the same, and turns it off only while it is in front.
+    await act(async () => { window.dispatchEvent(new CustomEvent(openLoopDetailEvent, { detail: 'open' })); });
+    call.mockClear();
+    await click(id('sidebar-dashboard'));
+    expect(asked()).toEqual(['showDashboard']);
+    expect(id('dashboard')).not.toBeNull();
+    await click(id('sidebar-dashboard'));
+    expect(asked()).toEqual(['showDashboard', 'hideDashboard']);
   });
 });
 

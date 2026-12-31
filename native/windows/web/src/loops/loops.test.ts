@@ -495,7 +495,7 @@ describe('shortcuts, send menu, store push, and rendering (MC-119)', () => {
       kind: 'shell',
       shell: {
         version: '0.7.0', dialogOpen: false, panes: [], entry: counts, workspaces: [],
-        status: { machine: '', panes: '1', running: '1', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' },
+        status: { machine: '', panes: '1', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' },
         setupNeeded: false,
       } as unknown as ShellModel,
     });

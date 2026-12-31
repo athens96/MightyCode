@@ -73,8 +73,12 @@ export function nowGroups(shell: ShellModel | null, loops: readonly LoopRecord[]
   return groups;
 }
 
-export function nowCounts(groups: NowGroups): Record<NowState, number> {
-  return { check: groups.waiting.length + groups.stuck.length, running: groups.running.length, ended: groups.ended.length, rest: groups.rest.length };
+/** What needs the person outside the panes and loops: the bot runs to approve and the results to review. */
+export interface NowAsks { approvals: number; results: number }
+
+/** The figure of each state: `check` counts all that 확인 필요 lists, the approvals and the results too (MC-608). */
+export function nowCounts(groups: NowGroups, { approvals, results }: NowAsks = { approvals: 0, results: 0 }): Record<NowState, number> {
+  return { check: groups.waiting.length + groups.stuck.length + approvals + results, running: groups.running.length, ended: groups.ended.length, rest: groups.rest.length };
 }
 
 /** Where a row's work is: its workspace, or an independent bot's own folder. */

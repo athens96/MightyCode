@@ -109,7 +109,7 @@ describe('perf.rs page script selectors (MC-311)', () => {
       servers: [],
       entry: { running: 0, waiting: 0, questions: 0, permissions: 0, errors: 0, done: 1, stopped: 0, idle: 0 },
       bots: [],
-      status: { machine: 'local', panes: '1', running: '0' },
+      status: { machine: 'local', panes: '1' },
     } as unknown as ShellModel;
     store.dispatch({ kind: 'shell', shell });
     // The add menu's rows are the host's entries: a click on the button asks for them and draws the menu.
@@ -194,7 +194,7 @@ describe('perf.rs page script selectors (MC-311)', () => {
         tabMark: false,
       }],
       bots: [],
-      status: { machine: 'local', panes: '1', running: '0' },
+      status: { machine: 'local', panes: '1' },
     } as unknown as ShellModel;
     store.dispatch({ kind: 'snapshot', snapshot });
     store.dispatch({ kind: 'shell', shell });
