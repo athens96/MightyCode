@@ -341,7 +341,7 @@ The app keeps the last 5 shared tabs until it quits and tells you with a notific
 You sign in to each agent CLI on its row. A CLI that is not signed in shows {{ui:settings.cliAccounts.buttonLogin}} right on its row; its other account buttons are in the opened row.
 1. Click {{ui:settings.cliAccounts.buttonLogin}}. For Claude, choose {{ui:settings.cliAccounts.buttonLoginClaude}} or {{ui:settings.cliAccounts.buttonLoginConsole}}.
 2. The CLI's sign-in starts in a terminal. Approve it in the browser.
-   - {{platform:mac}} A terminal pane opens in the app. It opens in a local workspace, so at least one workspace must be open.
+   - {{platform:mac}} A terminal pane opens in the app. When no local workspace is open (the first run), the sign-in opens in a new Terminal.app window instead, and the screen you were on stays open.
    - {{platform:windows}} A separate console window opens. No workspace is needed.
 3. When you're signed in, the row's status changes. If it doesn't, open the row and click {{ui:settings.cliAccounts.refreshTooltip}}. A changed account is used from the next request.
 

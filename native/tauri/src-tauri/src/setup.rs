@@ -695,7 +695,7 @@ async fn request_install(host: &Arc<Host>, only: Option<&str>) -> Result<(), Str
 /// `%LOCALAPPDATA%\MightyCode\setup` (W9-F, plan §1.5: the installed app it replaced is gone), and a development build's this machine's
 /// local folder of the Tauri build for the profile — never the C# app's, whose leftovers (a running install's script among them) a
 /// start would remove while that app may still run beside it.
-fn script_folder(host: &Host) -> Option<PathBuf> {
+pub(crate) fn script_folder(host: &Host) -> Option<PathBuf> {
     let profile = crate::args::parse(std::env::args().skip(1)).ok().and_then(|options| options.profile);
     let paths = host.app.try_state::<Arc<dyn Paths>>();
     folder_for(profile.as_deref(), crate::build_info::RELEASE, paths.as_deref().map(|paths| paths.as_ref()))
@@ -768,9 +768,18 @@ fn open_mac_terminal(host: &Host, window: &dyn TerminalLauncher, launch: Termina
         Ok(_) => return Ok(()),
         Err(error) => host.log.line(&format!("setup: no terminal pane ({error}); the script opens in Terminal.app")),
     }
+    in_terminal_app(window, launch).map(|_| ())
+}
+
+/// A pane's launch of a script (`mac::launch_arguments`) in a Terminal.app window of its own: the install's, and a CLI's sign-in
+/// without a local workspace (sign_in_pane.rs).
+pub(crate) fn in_terminal_app(
+    window: &dyn TerminalLauncher,
+    launch: TerminalLaunch,
+) -> mighty_platform::Result<Box<dyn mighty_platform::TerminalWindow>> {
     let argv = mighty_tools::setup::mac::terminal_app_arguments(&launch.argv)
-        .ok_or_else(|| mighty_platform::PlatformError::Invalid("the install launch names no script".into()))?;
-    window.open(TerminalLaunch { argv, resolved: None, ..launch }).map(|_| ())
+        .ok_or_else(|| mighty_platform::PlatformError::Invalid("the launch names no script".into()))?;
+    window.open(TerminalLaunch { argv, resolved: None, ..launch })
 }
 
 /// The Mac's install pane as the screen sees it: the launch is kept, and the pane opened with it once the screen's lock is let go

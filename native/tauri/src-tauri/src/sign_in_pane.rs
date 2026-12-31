@@ -5,7 +5,8 @@
 //!
 //! The setup screen's install runs the same way on the Mac ([`SetupPane`], Swift's setup terminal): its script typed into a shell pane,
 //! where the user watches it and answers what a step asks. Without a local workspace to hold the pane, setup.rs hands the script to
-//! Terminal.app instead (the platform's `TerminalLauncher`).
+//! Terminal.app instead (the platform's `TerminalLauncher`), and a sign-in goes there the same way (MC-593: the setup screen comes
+//! before the first folder), its command in a script of its own.
 
 use std::sync::Arc;
 
@@ -68,9 +69,11 @@ fn title(launch: &TerminalLaunch, locale: &mighty_core::locale::Locale) -> Strin
     locale.get_with("loginRecovery.terminalTitle", &[("provider", label)])
 }
 
-/// The Mac's sign-in "window": a shell pane of the window.
+/// The Mac's sign-in "window": a shell pane of the window, or a Terminal.app window while no local workspace can hold the pane.
 pub struct PaneSignIn {
     pub app: crate::host::AppHandle,
+    /// The platform's terminal window (Terminal.app).
+    pub window: Arc<dyn TerminalLauncher>,
 }
 
 /// The Mac's setup install "window": a shell pane of the window with the setup script typed into it (the setup screen's
@@ -101,8 +104,35 @@ pub fn local_workspace(snapshot: &mighty_core::AppSnapshot) -> Option<String> {
 
 impl TerminalLauncher for PaneSignIn {
     fn open(&self, launch: TerminalLaunch) -> mighty_platform::Result<Box<dyn TerminalWindow>> {
+        if let Some(host) = self.app.try_state::<Arc<Host>>().map(|host| host.inner().clone()) {
+            let homeless = local_workspace(&host.view().snapshot).is_none();
+            if homeless {
+                return in_terminal_app(&host, self.window.as_ref(), launch).map_err(|error| {
+                    host.log.line(&format!("sign-in: Terminal.app did not open: {error}"));
+                    // What the person can do about it: a folder opened gives the sign-in its pane.
+                    PlatformError::Refused(host.locale.get("settings.cliAccounts.noWorkspace"))
+                });
+            }
+        }
         open_pane(&self.app, launch)
     }
+}
+
+/// The sign-in in Terminal.app, as setup.rs opens the install there: the line a pane would get, in a script in the setup's own folder
+/// (this user's alone). Of the launch's environment only Bedrock's switch is written ([`command_line`]), never a value that could be
+/// a secret; the rest is the login shell's own. Settings and the setup screen stay open: the person comes back to them.
+fn in_terminal_app(host: &Host, window: &dyn TerminalLauncher, launch: TerminalLaunch) -> mighty_platform::Result<Box<dyn TerminalWindow>> {
+    use mighty_tools::setup::{files, mac};
+    let command = command_line(&launch).ok_or_else(|| PlatformError::Invalid("no command".into()))?;
+    let folder = crate::setup::script_folder(host).ok_or_else(|| PlatformError::unsupported("setup folder", "open"))?;
+    files::prepare_directory(crate::setup::of(host).files.as_ref(), &folder).map_err(PlatformError::Refused)?;
+    let script = files::write_sign_in_script(&mac::sign_in_script(&command, &mac::home(&launch.environment)), &folder)?;
+    let argv = mac::launch_arguments(&script.to_string_lossy());
+    let opened = crate::setup::in_terminal_app(window, TerminalLaunch { argv, ..launch });
+    if opened.is_err() {
+        let _ = std::fs::remove_file(&script);
+    }
+    opened
 }
 
 impl TerminalLauncher for SetupPane {
@@ -226,6 +256,88 @@ mod tests {
         session.control.close().await.unwrap();
         assert!(seen.contains(&expected), "every word as given: {seen:?}");
     }
+
+    #[cfg(target_os = "macos")]
+    fn sign_in(host: &Host, window: &Arc<RecordingTerminalLauncher>) -> PaneSignIn {
+        PaneSignIn { app: host.app.clone(), window: window.clone() }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn scripts(host: &Host) -> usize {
+        std::fs::read_dir(crate::setup::script_folder(host).unwrap()).map_or(0, |entries| entries.count())
+    }
+
+    #[cfg(target_os = "macos")]
+    crate::test_host::host_test!(
+        /// MC-593: before the first folder the sign-in opens in Terminal.app, as one script in the setup's own folder: every word
+        /// reaches the command as given, no value of the environment but Bedrock's switch is written, and the script is gone once it ran.
+        a_sign_in_without_a_workspace_opens_in_terminal_app,
+        |world| {
+            use std::os::unix::fs::PermissionsExt as _;
+            let home = world.root.join("it's home");
+            std::fs::create_dir_all(&home).unwrap();
+            let words = ["it's", "~x", "=y", "%1", "a b", "$HOME", "`id`", "/setup-bedrock"];
+            let mut argv =
+                vec!["/bin/sh".to_string(), "-c".into(), r#"printf '[%s]' "$CLAUDE_CODE_USE_BEDROCK" "$PWD" "$@""#.into(), "sh".into()];
+            argv.extend(words.iter().map(ToString::to_string));
+            let environment = BTreeMap::from([
+                ("HOME".to_string(), home.to_string_lossy().into_owned()),
+                ("CLAUDE_CODE_USE_BEDROCK".to_string(), "1".to_string()),
+                ("ANTHROPIC_API_KEY".to_string(), "sk-secret-value".to_string()),
+            ]);
+            let window = Arc::new(RecordingTerminalLauncher::default());
+            sign_in(&world.host, &window).open(TerminalLaunch { argv, environment, ..TerminalLaunch::default() }).expect("Terminal.app");
+
+            let opened = window.opened();
+            assert_eq!((opened.len(), opened[0].argv.len()), (1, 1), "one script, no arguments");
+            let script = std::path::PathBuf::from(&opened[0].argv[0]);
+            let folder = script.parent().unwrap();
+            assert!(folder.starts_with(&world.root) && script.extension().is_some_and(|e| e == "command"));
+            assert_eq!(std::fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
+            assert!(!std::fs::read_to_string(&script).unwrap().contains("sk-secret-value"));
+            let processes = crate::platform::process_host();
+            let values = BTreeMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
+            let bash = std::path::Path::new(mighty_tools::setup::mac::BASH);
+            let request = processes.cli_request(bash, &[script.to_string_lossy().into_owned()], &world.root, &values).unwrap();
+            let limit = std::time::Duration::from_secs(20);
+            let ran = mighty_tools::process::run(processes.as_ref(), request, None, limit, 1 << 16).await.unwrap();
+            let place = std::fs::canonicalize(&home).unwrap();
+            let expected: String = ["1", &place.to_string_lossy()].iter().chain(&words).map(|w| format!("[{w}]")).collect();
+            assert_eq!(ran.output.replace(&*home.to_string_lossy(), &place.to_string_lossy()), expected);
+            assert!(!script.exists(), "the script removed itself");
+        }
+    );
+
+    #[cfg(target_os = "macos")]
+    crate::test_host::host_test!(
+        /// MC-593: Terminal.app that does not open either says why in the person's words, and leaves no script behind.
+        a_sign_in_nothing_can_open_says_why,
+        |world| {
+            let window = Arc::new(RecordingTerminalLauncher::default());
+            window.refuse();
+            let launch = TerminalLaunch { argv: vec!["claude".into(), "auth".into(), "login".into()], ..TerminalLaunch::default() };
+            let refused = sign_in(&world.host, &window).open(launch).err();
+            let sentence = world.host.locale.get("settings.cliAccounts.noWorkspace");
+            assert!(matches!(refused, Some(PlatformError::Refused(said)) if said == sentence));
+            assert_eq!(scripts(&world.host), 0);
+        }
+    );
+
+    #[cfg(target_os = "macos")]
+    crate::test_host::host_test!(
+        /// With a local workspace the sign-in is a shell pane of the window, and Terminal.app is not asked.
+        a_sign_in_with_a_workspace_opens_in_a_pane,
+        |world| {
+            let repo = world.repository("repo").await;
+            world.workspace(&repo);
+            let window = Arc::new(RecordingTerminalLauncher::default());
+            let launch = TerminalLaunch { argv: vec!["claude".into(), "auth".into(), "login".into()], ..TerminalLaunch::default() };
+            sign_in(&world.host, &window).open(launch).expect("a pane");
+            assert!(window.opened().is_empty() && scripts(&world.host) == 0);
+            let view = world.host.view();
+            assert!(view.snapshot.sessions().iter().any(|pane| pane.kind() == "shell" && pane.title() == "Claude sign-in"));
+        }
+    );
 
     /// The pane goes to the active workspace when it is local, else the first local one; none when every workspace is remote.
     #[test]

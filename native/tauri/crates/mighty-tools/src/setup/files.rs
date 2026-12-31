@@ -34,7 +34,16 @@ pub fn write_script(text: &str, folder: &Path) -> std::io::Result<PathBuf> {
 /// `folder` (the folder is this user's alone). The pane hands its path to bash; Terminal.app, the fallback, runs a `.command` file
 /// (the Mac's terminal launcher makes it runnable by its owner first). A name that is already there fails the write.
 pub fn write_shell_script(text: &str, folder: &Path) -> std::io::Result<PathBuf> {
-    let path = folder.join(format!("install-{}.command", uuid::Uuid::new_v4().simple()));
+    write_command_file("install", text, folder)
+}
+
+/// [`write_shell_script`] for a CLI's sign-in in Terminal.app (`mac::sign_in_script`).
+pub fn write_sign_in_script(text: &str, folder: &Path) -> std::io::Result<PathBuf> {
+    write_command_file("sign-in", text, folder)
+}
+
+fn write_command_file(name: &str, text: &str, folder: &Path) -> std::io::Result<PathBuf> {
+    let path = folder.join(format!("{name}-{}.command", uuid::Uuid::new_v4().simple()));
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
     file.write_all(text.as_bytes())?;
     Ok(path)

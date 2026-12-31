@@ -64,12 +64,14 @@ pub fn home(environment: &BTreeMap<String, String>) -> String {
 /// The lines that run before any step, shown in the confirmation too (Swift `SetupScript.preamble`): the home folder as the working
 /// folder (not a project whose settings could steer an install), the installers' folders after the PATH, npm's public registry.
 pub fn preamble(home: &str) -> Vec<String> {
+    let [folder, path] = places(home);
+    vec![folder, path, format!("export npm_config_registry={}", quote(NPM_REGISTRY))]
+}
+
+/// The home folder as the working folder, and the installers' folders after the PATH.
+fn places(home: &str) -> [String; 2] {
     let folders: String = well_known_folders(home).iter().map(|folder| format!(":{}", quote(folder))).collect();
-    vec![
-        "cd \"$HOME\" || exit 1".to_string(),
-        format!("export PATH=\"$PATH\"{folders}"),
-        format!("export npm_config_registry={}", quote(NPM_REGISTRY)),
-    ]
+    ["cd \"$HOME\" || exit 1".to_string(), format!("export PATH=\"$PATH\"{folders}")]
 }
 
 /// The steps for `ids` in that order; items that only open a page, or have no Mac entry, are left out.
@@ -187,13 +189,22 @@ pub fn render(steps: &[SetupScriptStep], labels: &MacScriptLabels, home: &str, s
     lines.join("\n") + "\n"
 }
 
+/// The script of a CLI's sign-in in Terminal.app (MC-593: no local workspace holds a pane yet): `command`, a line already quoted for
+/// the shell, in the home folder with the installers' folders on the PATH (a CLI just installed is found there). It removes itself
+/// first: nothing watches it, and the install's cleaning of the folder is not the sign-in's to do (an install may be running).
+pub fn sign_in_script(command: &str, home: &str) -> String {
+    let [folder, path] = places(home);
+    ["#!/bin/bash", "rm -f -- \"$0\"", &folder, &path, command].join("\n") + "\n"
+}
+
 /// The command the terminal pane runs: bash on the written script (the path is never read as code).
 pub fn launch_arguments(script_path: &str) -> Vec<String> {
     vec![BASH.to_string(), script_path.to_string()]
 }
 
-/// The script of a pane's launch ([`launch_arguments`]), for the Terminal.app window it falls back to without a local workspace:
-/// the script file alone (its `#!/bin/bash` line runs it there). None for any other launch.
+/// The script of a pane's launch ([`launch_arguments`]), for the Terminal.app window it falls back to without a local workspace
+/// (the install's, and a sign-in's [`sign_in_script`]): the script file alone (its `#!/bin/bash` line runs it there). None
+/// for any other launch.
 pub fn terminal_app_arguments(pane_arguments: &[String]) -> Option<Vec<String>> {
     match pane_arguments {
         [bash, script] if bash == BASH => Some(vec![script.clone()]),
