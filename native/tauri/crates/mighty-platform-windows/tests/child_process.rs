@@ -91,8 +91,6 @@ async fn a_removed_variable_is_not_inherited_and_one_set_again_has_its_new_value
     remove_when_free(&directory).await;
 }
 
-/// The grandchild dies with the job: a `--group-child` whose own child was started with no job of its own (std's spawn) is
-/// killed, grandchild and all, by `kill`, and a close after it finds the job empty.
 /// MC-600: a child held to one process runs and answers but starts no other; held to two it starts one, as without a limit.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_process_limit_keeps_a_child_from_starting_another_program() {
@@ -120,6 +118,8 @@ async fn a_process_limit_keeps_a_child_from_starting_another_program() {
     remove_when_free(&directory).await;
 }
 
+/// The grandchild dies with the job: a `--group-child` whose own child was started with no job of its own (std's spawn) is
+/// killed, grandchild and all, by `kill`, and a close after it finds the job empty.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_grandchild_dies_when_the_parents_job_closes() {
     let host = WindowsProcessHost::new();
