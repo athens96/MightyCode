@@ -1,7 +1,10 @@
 //! MC-585: what 작업 현황 and the sidebar's 지금 list say of the work under way over every workspace: each running pane's step (n of m,
 //! as its progress panel and the pet count them), and the panes whose run ended today with the first sentence of what they said. The
-//! frame is built about once a second while something runs, so each pane's step list and the ended panes go out only while 작업 현황
-//! shows.
+//! frame goes out about once a second while something runs, so each pane's step list and the ended panes go out only while 작업 현황
+//! shows. MC-612: it is built far more often while an answer streams; [`PassingWords`] keeps the words that only follow a run as they
+//! were until the next second, and the frame's clocks are all read at the whole second (host.rs `shell_model_with`).
+
+use std::collections::HashMap;
 
 use chrono::Local;
 use mighty_companion::progress::CompanionProgress;
@@ -48,11 +51,13 @@ fn now_of(pane: &RunSession, now: DateTimeOffset, locale: &Locale) -> (PaneNow, 
         .and_then(|(done, total)| Some((done.parse().ok()?, total.parse().ok()?)))
         .unwrap_or_default();
     let timing = pane.run_timing.as_ref().filter(|t| t.is_valid() && t.finished_at.is_none());
+    let step = progress.as_ref().and_then(|p| p.current_step());
+    let passing = waiting.is_none() && step.is_none();
     let doing = match waiting {
         Some(on) => Some(shell::waiting_words(locale, on)),
-        None => progress
-            .as_ref()
-            .and_then(|p| p.current_step().map(str::to_string).or_else(|| p.now.as_ref().map(|now| now.text.clone())))
+        None => step
+            .map(str::to_string)
+            .or_else(|| progress.as_ref()?.now.as_ref().map(|now| now.text.clone()))
             .or_else(|| shell::make_card(pane, Default::default()).last_activity),
     };
     let steps = rows
@@ -74,6 +79,7 @@ fn now_of(pane: &RunSession, now: DateTimeOffset, locale: &Locale) -> (PaneNow, 
         total,
         clock: timing.map(|t| shell::timing_label(locale, t, now)),
         since: timing.map(|t| unix_ms(t.started_at)),
+        passing,
     };
     (state, steps)
 }
@@ -142,9 +148,79 @@ pub fn decorate(snapshot: &AppSnapshot, now: DateTimeOffset, locale: &Locale, mo
     }
 }
 
+/// A pane as the last frame had it: its tone, and while it runs its words that follow the stream.
+struct PaneWords {
+    tone: &'static str,
+    now: Option<PaneNow>,
+    activity: Option<String>,
+    activity_error: bool,
+}
+
+/// MC-612: what in the frame only follows the runs, as it was last sent: what each pane says or does now, and the order of 작업 현황's
+/// rows, the pane that moved last first. They change with nearly every event of an answer, so all of them change together, once in a
+/// second; a frame that goes out in between for something else has them as they were.
+#[derive(Default)]
+pub struct PassingWords {
+    second: i64,
+    panes: HashMap<String, PaneWords>,
+    /// Each workspace's rows on 작업 현황, by its id.
+    rows: HashMap<String, Vec<String>>,
+    held_back: bool,
+}
+
+impl PassingWords {
+    /// Whether newer words than those sent wait and their second has come.
+    pub fn due(&self, second: i64) -> bool {
+        self.held_back && self.second != second
+    }
+
+    /// Puts the words of this second's first frame back in `model`. A pane that started, waits or has a step says so at once.
+    pub fn hold(&mut self, model: &mut ShellModel, second: i64) {
+        let same_second = self.second == second;
+        self.second = second;
+        self.held_back = false;
+        if same_second {
+            let tone_kept = |id: &String, panes: &[shell::PaneInfo]| {
+                let tone = panes.iter().find(|info| info.id == *id).map(|info| info.tone);
+                tone.is_some() && tone == self.panes.get(id).map(|held| held.tone)
+            };
+            for workspace in model.dashboard.iter_mut().flat_map(|dashboard| &mut dashboard.workspaces) {
+                let Some(rows) = self.rows.get(&workspace.id).filter(|rows| **rows != workspace.rows) else { continue };
+                let same_panes = rows.len() == workspace.rows.len() && rows.iter().all(|id| workspace.rows.contains(id));
+                if same_panes && rows.iter().all(|id| tone_kept(id, &model.panes)) {
+                    workspace.rows.clone_from(rows);
+                    self.held_back = true;
+                }
+            }
+            for info in &mut model.panes {
+                let (Some(now), Some(held)) = (&mut info.now, self.panes.get(&info.id)) else { continue };
+                // Another run's words are not this one's.
+                let Some(before) = held.now.as_ref().filter(|before| before.since == now.since) else { continue };
+                if now.passing && before.passing && now.line != before.line {
+                    now.line.clone_from(&before.line);
+                    self.held_back = true;
+                }
+                if (&info.activity, info.activity_error) != (&held.activity, held.activity_error) {
+                    info.activity.clone_from(&held.activity);
+                    info.activity_error = held.activity_error;
+                    self.held_back = true;
+                }
+            }
+        }
+        let words = |info: &shell::PaneInfo| PaneWords {
+            tone: info.tone,
+            now: info.now.clone(),
+            activity: info.activity.clone(),
+            activity_error: info.activity_error,
+        };
+        self.panes = model.panes.iter().map(|info| (info.id.clone(), words(info))).collect();
+        let workspaces = model.dashboard.iter().flat_map(|dashboard| &dashboard.workspaces);
+        self.rows = workspaces.map(|workspace| (workspace.id.clone(), workspace.rows.clone())).collect();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::Arc;
 
     use chrono::TimeZone;

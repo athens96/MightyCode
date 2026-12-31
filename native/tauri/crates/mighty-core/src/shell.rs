@@ -479,6 +479,9 @@ pub struct PaneNow {
     pub clock: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,
+    /// MC-612: whether `line` is what the agent says or does now, not a step or a wait. Not sent.
+    #[serde(skip)]
+    pub passing: bool,
 }
 
 /// MC-585: a step of a pane's request on 작업 현황, with the glyph's tone for where it stands.

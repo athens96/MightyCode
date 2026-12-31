@@ -43,6 +43,7 @@ use tauri::Emitter;
 use crate::delta::Bridge;
 use crate::logfile::LogFile;
 use crate::panes::PaneUi;
+use crate::running_now::PassingWords;
 use crate::runs::Runs;
 #[cfg(feature = "dev-harness")]
 pub use crate::smoke::Smoke;
@@ -168,6 +169,8 @@ pub struct View {
     pub(crate) bridge: Bridge,
     sent_shell: Option<String>,
     last_shell_key: Option<ShellKey>,
+    /// MC-612: the words of the last frame that only follow the runs.
+    passing_words: PassingWords,
     /// The window's `layoutDefaults`: layouts made for workspaces without a saved one, kept so their ids stay put.
     pub layout_defaults: HashMap<String, PaneLayoutNode>,
     pub shows_dashboard: bool,
@@ -209,6 +212,7 @@ impl View {
             bridge: Bridge::default(),
             sent_shell: None,
             last_shell_key: None,
+            passing_words: PassingWords::default(),
             layout_defaults: HashMap::new(),
             shows_dashboard: false,
             dialog_open: false,
@@ -876,6 +880,7 @@ impl Host {
             bridge: Bridge::default(),
             sent_shell: None,
             last_shell_key: None,
+            passing_words: PassingWords::default(),
             layout_defaults: HashMap::new(),
             shows_dashboard: false,
             dialog_open: false,
@@ -1314,6 +1319,7 @@ impl Host {
         self.sent_revision_atomic.store(NO_REVISION, Ordering::Release);
         view.sent_shell = None;
         view.last_shell_key = None;
+        view.passing_words = PassingWords::default();
         // The page asks for its panes' composer, cards and Mighty views again as it mounts them.
         view.mighty = MightyPushes::default();
         for pane in view.panes.values_mut() {
@@ -1363,6 +1369,8 @@ impl Host {
     }
 
     fn shell_model_with(&self, view: &mut View, now: chrono::DateTime<chrono::Utc>, app_update: Option<&AppUpdateFrame>) -> ShellModel {
+        // MC-612: every pane's clock moves at the same moment, whatever part of a second its run started at.
+        let now = chrono::DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now);
         // Opening a pane clears its notification dot, but the decision stays pending.
         let mut first_request = HashMap::new();
         let attention: HashMap<String, Attention> = view
@@ -1484,23 +1492,35 @@ impl Host {
     }
 
     fn push_shell_with(&self, view: &mut View, app_update: Option<AppUpdateFrame>, skip_if_unchanged: bool) {
+        self.push_shell_at(view, app_update, skip_if_unchanged, chrono::Utc::now());
+    }
+
+    fn push_shell_at(
+        &self,
+        view: &mut View,
+        app_update: Option<AppUpdateFrame>,
+        skip_if_unchanged: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
         if !view.ready {
             view.sent_shell = None;
             view.last_shell_key = None;
+            view.passing_words = PassingWords::default();
             return;
         }
-        let now = chrono::Utc::now();
         let epoch = self.shell_epoch();
         let time_bucket = shell_time_bucket(&view.snapshot, now);
         if skip_if_unchanged
             && view.sent_shell.is_some()
+            && !view.passing_words.due(now.timestamp())
             && view.last_shell_key.as_ref().is_some_and(|key| {
                 key.matches(view.revision, epoch, time_bucket, view.shows_dashboard, view.dialog_open, &view.error, &view.git, &app_update)
             })
         {
             return;
         }
-        let model = self.shell_model_with(view, now, app_update.as_ref());
+        let mut model = self.shell_model_with(view, now, app_update.as_ref());
+        view.passing_words.hold(&mut model, now.timestamp());
         let text = serde_json::to_string(&model).unwrap_or_default();
         view.last_shell_key = Some(ShellKey {
             revision: view.revision,
@@ -2151,6 +2171,7 @@ mod tests {
             bridge: Bridge::default(),
             sent_shell: None,
             last_shell_key: None,
+            passing_words: PassingWords::default(),
             layout_defaults: HashMap::new(),
             shows_dashboard: false,
             dialog_open: false,
@@ -2247,6 +2268,178 @@ mod tests {
             std::fs::remove_dir_all(std::path::Path::new(&repo).join(".git")).expect("no repository any more");
             world.host.refresh_git(true);
             crate::test_host::until("the header without git", || branch().is_none()).await;
+        }
+    );
+
+    /// MC-612: a page of the panes `a` and `b` under way, at a time the test sets; the view stays locked, so nothing else pushes.
+    struct Streamed<'a> {
+        host: &'a Host,
+        view: MutexGuard<'a, View>,
+        start: chrono::DateTime<chrono::Utc>,
+        frames: usize,
+    }
+
+    impl Streamed<'_> {
+        fn new<'a>(world: &'a crate::test_host::World, panes: &[(&str, i64)], shows_dashboard: bool) -> Streamed<'a> {
+            use mighty_core::Wire as _;
+            let folder = world.root.join("project");
+            std::fs::create_dir_all(&folder).expect("the project");
+            let workspace = world.workspace(&folder);
+            let start = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
+            let mut view = world.host.view();
+            view.shows_dashboard = shows_dashboard;
+            for (id, started_ms) in panes {
+                let at = (start + chrono::Duration::milliseconds(*started_ms)).to_rfc3339();
+                let pane = mighty_core::model::RunSession::read(&json!({
+                    "id": id, "workspaceId": workspace.id, "title": id, "kind": "claude", "provider": "claude", "status": "running",
+                    "runTiming": { "startedAt": at, "lastObservedAt": at, "isApproximate": false },
+                }))
+                .expect("a pane");
+                view.snapshot.sessions_mut().push(Arc::new(pane));
+            }
+            Streamed { host: &world.host, view, start, frames: 0 }
+        }
+
+        fn change(&mut self, id: &str, fields: Value) {
+            use mighty_core::Wire as _;
+            let sessions = self.view.snapshot.sessions_mut();
+            let pane = sessions.iter_mut().find(|pane| pane.id() == id).expect("the pane");
+            let mut value: Value = serde_json::from_str(&pane.to_json()).expect("the pane's JSON");
+            value.as_object_mut().expect("an object").extend(fields.as_object().expect("fields").clone());
+            *pane = Arc::new(mighty_core::model::RunSession::read(&value).expect("the pane changed"));
+            self.view.bump_revision();
+        }
+
+        /// The agent's answer so far: one line, as it is written, last moved at `ms`.
+        fn say(&mut self, id: &str, text: &str, ms: i64) {
+            let at = (self.start + chrono::Duration::milliseconds(ms)).to_rfc3339();
+            self.change(id, json!({ "logs": [{ "id": "answer", "kind": "assistant", "text": text, "timestamp": at }] }));
+        }
+
+        /// A look at the frame `ms` in, after a flush or by the clock: whether it was pushed.
+        fn look(&mut self, ms: i64, clock: bool) -> bool {
+            let before = self.view.sent_shell.clone();
+            self.host.push_shell_at(&mut self.view, None, clock, self.start + chrono::Duration::milliseconds(ms));
+            let pushed = self.view.sent_shell != before;
+            self.frames += usize::from(pushed);
+            pushed
+        }
+
+        fn sent(&self) -> Value {
+            serde_json::from_str(self.view.sent_shell.as_deref().expect("a frame")).expect("its JSON")
+        }
+
+        fn now(&self, id: &str) -> Value {
+            let frame = self.sent();
+            frame["panes"].as_array().expect("panes").iter().find(|pane| pane["id"] == id).expect("the pane")["now"].clone()
+        }
+    }
+
+    fn a_step(content: &str, done: usize) -> Value {
+        let steps: Vec<Value> = (0..3)
+            .map(|n| {
+                let status = if n < done {
+                    "completed"
+                } else if n == done {
+                    "in_progress"
+                } else {
+                    "pending"
+                };
+                json!({ "key": format!("text:{n}"), "content": format!("{content} {n}"), "status": status })
+            })
+            .collect();
+        json!({ "graphRuns": [{
+            "id": "r", "input": "go", "status": "running", "provider": "claude", "sourceRunId": "r",
+            "rootEntries": [], "resultEntries": [], "agents": [], "steps": steps,
+        }] })
+    }
+
+    crate::test_host::host_test!(
+        /// MC-612: 25 changes a second over 4 s, one pane: about a frame a second, and the last words once the text stops.
+        an_answer_that_streams_sends_the_frame_about_once_a_second,
+        |world| {
+            let mut page = Streamed::new(&world, &[("a", -300)], false);
+            page.look(0, false);
+            page.frames = 0;
+            for n in 1..100 {
+                page.say("a", &format!("sentence {n}"), n * 40);
+                page.look(n * 40, false);
+            }
+            assert_eq!(page.frames, 3, "the frames of just under 4 s");
+
+            page.say("a", "the last words", 3970);
+            assert!(!page.look(3970, false), "held back");
+            assert!(page.look(4020, true), "the clock sends them, with nothing changed since");
+            assert_eq!(page.now("a")["line"], "the last words");
+            assert!(!page.look(4270, true), "once");
+        }
+    );
+
+    crate::test_host::host_test!(
+        /// MC-612: a run whose start is not known has no clock to send its last words with.
+        the_last_words_of_a_run_without_a_clock_go_out,
+        |world| {
+            let mut page = Streamed::new(&world, &[("a", 0)], false);
+            page.change("a", json!({ "runTiming": null }));
+            page.say("a", "first", 100);
+            page.look(100, false);
+            page.say("a", "last", 200);
+            assert!(!page.look(200, false), "held back");
+            assert!(page.look(1050, true));
+            assert_eq!(page.now("a")["line"], "last");
+        }
+    );
+
+    crate::test_host::host_test!(
+        /// MC-612: panes that started at other parts of a second do not each add a frame, on 작업 현황 too, where the pane that spoke
+        /// last is listed first.
+        panes_that_run_at_once_share_the_frame_of_a_second,
+        |world| {
+            let mut page = Streamed::new(&world, &[("a", -300), ("b", -750)], true);
+            page.look(0, false);
+            page.frames = 0;
+            for n in 1..100 {
+                let id = if n % 2 == 0 { "a" } else { "b" };
+                page.say(id, &format!("words {n}"), n * 40);
+                page.look(n * 40, n % 5 == 0);
+            }
+            assert_eq!(page.frames, 3, "the frames of just under 4 s");
+        }
+    );
+
+    crate::test_host::host_test!(
+        /// MC-612: what the person must see goes out at once, in the middle of a second.
+        a_wait_a_step_and_an_end_go_out_at_once,
+        |world| {
+            let mut page = Streamed::new(&world, &[("a", -300), ("b", -750)], true);
+            page.say("a", "working", 50);
+            page.look(100, false);
+
+            page.change("a", a_step("step", 0));
+            assert!(page.look(140, false), "its steps came");
+            assert_eq!((page.now("a")["line"].clone(), page.now("a")["total"].clone()), (json!("step 0"), json!(3)));
+            page.change("a", a_step("step", 1));
+            assert!(page.look(180, false), "the next step");
+            assert_eq!((page.now("a")["line"].clone(), page.now("a")["done"].clone()), (json!("step 1"), json!(1)));
+            page.change("a", a_step("other", 1));
+            assert!(page.look(220, false), "the step in progress has other words");
+
+            page.change(
+                "b",
+                json!({ "backgroundWork": { "turnEnded": true, "tasks": [{ "id": "t", "kind": "shell", "status": "running" }] } }),
+            );
+            assert!(page.look(260, false), "it waits on background work");
+            let waits = page.now("b")["line"].clone();
+            page.say("b", "back at work", 290);
+            page.change("b", json!({ "backgroundWork": null }));
+            assert!(page.look(300, false), "it waits no more");
+            assert_ne!(page.now("b")["line"], waits);
+
+            page.change("b", json!({ "status": "completed" }));
+            assert!(page.look(340, false), "it ended");
+            assert!(page.now("b").is_null());
+            page.change("b", json!({ "status": "running" }));
+            assert!(page.look(380, false), "it started");
         }
     );
 
