@@ -50,6 +50,16 @@ pub fn command_line(launch: &TerminalLaunch) -> Option<String> {
     Some(if bedrock { format!("CLAUDE_CODE_USE_BEDROCK=1 {line}") } else { line })
 }
 
+const AGY: &str = "agy";
+
+/// [`command_line`] as a workspace's pane gets it. MC-604: agy runs what the folder it starts in holds, and nobody was asked about the
+/// workspace's here, so it signs in from the home folder.
+fn pane_line(launch: &TerminalLaunch) -> Option<String> {
+    let line = command_line(launch)?;
+    let program = std::path::Path::new(launch.argv.first()?).file_stem()?;
+    Some(if program == AGY { format!("cd ~ && {line}") } else { line })
+}
+
 /// The pane's title: the caller's, else Swift's ("{provider} sign-in", Bedrock's setup its own).
 fn title(launch: &TerminalLaunch, locale: &mighty_core::locale::Locale) -> String {
     if let Some(title) = &launch.title {
@@ -61,7 +71,7 @@ fn title(launch: &TerminalLaunch, locale: &mighty_core::locale::Locale) -> Strin
     let program =
         launch.argv.first().map(|first| std::path::Path::new(first).file_stem().unwrap_or_default().to_string_lossy().into_owned());
     let provider = match program.as_deref() {
-        Some("agy") => "gemini",
+        Some(AGY) => "gemini",
         Some(name) => name,
         None => "claude",
     };
@@ -148,7 +158,7 @@ fn open_pane(app: &crate::host::AppHandle, launch: TerminalLaunch) -> mighty_pla
     let Some(host) = app.try_state::<Arc<Host>>().map(|host| host.inner().clone()) else {
         return Err(PlatformError::unsupported("terminal pane", "open"));
     };
-    let command = command_line(&launch).ok_or_else(|| PlatformError::Invalid("no command".into()))?;
+    let command = pane_line(&launch).ok_or_else(|| PlatformError::Invalid("no command".into()))?;
     let refused = |key: &str| PlatformError::Refused(host.locale.get(key));
     let workspace = {
         let mut view = host.view();
@@ -217,6 +227,8 @@ mod tests {
         assert_eq!(command_line(&launch(&["/Users/me/my tools/agy", "it's"], &[])).as_deref(), Some(r"'/Users/me/my tools/agy' 'it'\''s'"));
         assert_eq!(command_line(&launch(&["agy", "~x", "=y", "%1", "a=b"], &[])).as_deref(), Some("agy '~x' '=y' '%1' a=b"));
         assert_eq!(command_line(&launch(&[], &[])), None);
+        assert_eq!(pane_line(&launch(&["/Users/me/.local/bin/agy"], &[])).as_deref(), Some("cd ~ && /Users/me/.local/bin/agy"));
+        assert_eq!(pane_line(&launch(&["claude", "auth", "login"], &[])).as_deref(), Some("claude auth login"));
         let l = mighty_core::locale::Locale::new("en");
         assert_eq!(title(&launch(&["/opt/bin/agy"], &[]), &l), "Antigravity sign-in");
         assert_eq!(title(&launch(&["claude", "/setup-bedrock"], &[]), &l), "Claude Bedrock setup");

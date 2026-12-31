@@ -731,7 +731,12 @@ impl CliAccountsCoordinator {
         env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
         let arguments: Vec<String> = argv[1..].iter().map(|a| a.to_string()).collect();
         let home = PathBuf::from(&self.home);
-        let (runner, asked, folder) = (&self.runner, &env, home.as_path());
+        // MC-604: agy is asked where there is nothing of a folder's.
+        let Ok(neutral) = (provider == "gemini").then(reading::Neutral::new).transpose() else {
+            return CliAccountStatus { detail: copy::detail_run_failed(), ..status(provider) };
+        };
+        let folder = neutral.as_ref().map_or(home.as_path(), reading::Neutral::path);
+        let (runner, asked) = (&self.runner, &env);
         let run = |start: reading::Start| async move { runner.run_read(&start, STATUS_TIMEOUT, asked, Some(folder)).await };
         let Ok(result) = reading::read(provider, "status", &binary, arguments, run, |read| status_answer(provider, read)).await else {
             return CliAccountStatus { detail: copy::detail_run_failed(), ..status(provider) };
@@ -827,7 +832,11 @@ impl CliAccountsCoordinator {
     ) -> mighty_platform::Result<SignInWindow> {
         let Some(launcher) = self.terminal.clone() else { return Err(PlatformError::unsupported("terminal", "open")) };
         let environment = self.environment(true).await;
-        let directory = directory.filter(|folder| Path::new(folder).is_dir());
+        let mut directory = directory.filter(|folder| Path::new(folder).is_dir());
+        // MC-604: agy runs what the folder it starts in holds, and nobody was asked about a workspace's here.
+        if login_argv.first().is_some_and(|name| name == "agy") {
+            directory = Some(self.home.as_str()).filter(|home| Path::new(home).is_dir());
+        }
         let mut argv = login_argv.to_vec();
         let resolved = argv
             .first()

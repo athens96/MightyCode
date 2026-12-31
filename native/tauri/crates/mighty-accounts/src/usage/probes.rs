@@ -470,8 +470,10 @@ impl AntigravityAccountProbe {
         quiet: &BTreeMap<String, String>,
         timeout: Option<Duration>,
     ) -> Result<AccountUsageSnapshot, UsageError> {
+        // MC-604: an empty folder, as agy reads what the one it starts in holds.
+        let neutral = reading::Neutral::new().map_err(|_| network())?;
         let mut request =
-            processes.cli_request(Path::new(&start.binary), &start.arguments, &std::env::temp_dir(), quiet).map_err(|_| network())?;
+            processes.cli_request(Path::new(&start.binary), &start.arguments, neutral.path(), quiet).map_err(|_| network())?;
         request.process_limit = start.process_limit;
         let mut child = processes.spawn(request).await.map_err(|_| network())?;
         let control = child.control();

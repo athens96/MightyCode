@@ -9,17 +9,41 @@
 //! MC-600: OpenCode's reads are the same (`opencode models` and `opencode auth list` start the MCP servers, 2.7.0). On Windows the read's
 //! job holds no more processes than the CLI itself needs ([`own_processes`]), so a server never runs and shows no window. Where a read
 //! held so fails, [`read`] asks once more as before.
+//!
+//! MC-604: no answer of agy's here depends on the folder it is asked in, so it is asked in an empty one of its own ([`Neutral`]), never in
+//! a workspace.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::sandbox::{SANDBOX_EXEC, profile};
 
 /// The keychain's command line tool, which agy may read its own sign-in with.
 const KEYCHAIN_TOOL: &str = "/usr/bin/security";
+
+/// A new, empty folder a read runs in, removed with it.
+pub struct Neutral(PathBuf);
+
+impl Neutral {
+    pub fn new() -> std::io::Result<Neutral> {
+        let folder = std::env::temp_dir().join(format!("mighty-read-{}", mighty_core::wire::new_id()));
+        std::fs::create_dir(&folder)?;
+        Ok(Neutral(folder))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Neutral {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// How a read starts its CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]

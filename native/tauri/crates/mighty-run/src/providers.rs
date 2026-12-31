@@ -1278,7 +1278,13 @@ impl ProviderCatalog {
         let Some(arguments) = model_list_arguments(provider) else {
             return fallback(provider).with_failure(read_failure(provider, &strings::get("provider.catalog.failure.noModels"), ""));
         };
-        let cwd = working_directory.map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        // MC-604: agy's models are the same everywhere; the others' may be the folder's own.
+        let neutral = (provider == "gemini").then(reading::Neutral::new).transpose();
+        let cwd = match &neutral {
+            Ok(Some(neutral)) => neutral.path().to_path_buf(),
+            Ok(None) => working_directory.map(PathBuf::from).unwrap_or_else(std::env::temp_dir),
+            Err(error) => return fallback(provider).with_failure(read_failure(provider, &error.to_string(), "")),
+        };
         let mut all = command.prefix.clone();
         all.extend(arguments);
         reading::read(
