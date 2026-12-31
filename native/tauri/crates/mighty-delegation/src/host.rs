@@ -95,6 +95,12 @@ pub trait DelegationHost: Send + Sync {
         let _ = session_id;
         Box::pin(async { None })
     }
+    /// MC-604: why the last run of the pane `session_id` ended in an error, as its transcript says; None when it did not. A host that keeps
+    /// no transcript keeps this.
+    fn run_error(&self, session_id: String) -> BoxFuture<'_, Option<String>> {
+        let _ = session_id;
+        Box::pin(async { None })
+    }
     /// Whether the `provider` agent's CLI can run a child, as the app last learnt it (the app never asks a CLI for this); a host that
     /// knows nothing against any agent keeps this.
     fn agent_availability(&self, provider: String) -> BoxFuture<'_, DelegationAgentAvailability> {

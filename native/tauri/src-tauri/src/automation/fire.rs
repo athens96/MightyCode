@@ -36,6 +36,9 @@ use mighty_delegation::compare::{budget_warning, estimate_run_cost};
 use super::{Job, awaiting_start, publish, with_history};
 use crate::host::Host;
 
+/// The characters of a failed run's reason its record keeps.
+const ERROR_CHARS: usize = 400;
+
 /// What fires.
 pub struct FireRequest {
     pub job: Job,
@@ -630,8 +633,16 @@ pub fn on_event(host: &Arc<Host>, event: &ControlEvent) {
                 // MC-179: finalize any non-Git folder snapshot captured before this turn started.
                 let snapshot = crate::bot_snapshot::finalize_for_record(&host, &pane, &record_id).await;
                 let words = last_words(&host, &pane).await;
+                // MC-604: a run that failed says why in its record, and so in the bot's report.
+                let why = (status == "error").then(|| last_error(&host, &pane)).flatten();
                 let settled = with_history(&host, |h| {
                     let mut rec = engine::finish_record(h, &record_id, &status, cost, &words, Utc::now())?;
+                    if rec.error.is_none() && why.is_some() {
+                        rec.error = why.clone();
+                        if let Some(saved) = h.get_mut(&record_id) {
+                            saved.error = why;
+                        }
+                    }
                     if let Some(snap) = snapshot {
                         rec.snapshot = Some(snap.clone());
                         if let Some(saved) = h.get_mut(&record_id) {
@@ -729,6 +740,14 @@ async fn last_words(host: &Arc<Host>, pane: &str) -> String {
     let logs = session.logs();
     let from = logs.len().saturating_sub(40);
     logs[from..].iter().map(|e| e.text()).collect::<Vec<_>>().join("\n")
+}
+
+/// The app's last error line in `pane` since its newest request (its body loaded by [`last_words`]).
+fn last_error(host: &Host, pane: &str) -> Option<String> {
+    let view = host.view();
+    let logs = view.snapshot.session(pane)?.logs();
+    let said = logs.iter().rev().take_while(|e| e.kind() != "user").find(|e| e.kind() == "error")?.text().trim();
+    (!said.is_empty()).then(|| said.chars().take(ERROR_CHARS).collect())
 }
 
 #[cfg(test)]

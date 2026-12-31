@@ -35,10 +35,12 @@ impl Coordinator {
     }
 
     /// child_status as the tool answers it: [`Coordinator::child_status`], and for a child whose last run ended on refused actions
-    /// (MC-120) what was refused, whether its card is still open, and the pane's mode then and now — read from the pane as it is.
+    /// (MC-120) what was refused, whether its card is still open, and the pane's mode then and now — read from the pane as it is. MC-604: with
+    /// why its last run ended in an error.
     pub(crate) async fn child_status_now(&self, id: &str, caller: &DelegationCaller) -> DelegationResponse {
         let mut response = self.child_status(id, caller);
         let Some(status) = response.status.as_mut() else { return response };
+        status.run_error = self.host_run_error(&status.id).await;
         if matches!(
             status.state,
             mighty_core::shell::ChildState::Closed | mighty_core::shell::ChildState::Discarded | mighty_core::shell::ChildState::Failed

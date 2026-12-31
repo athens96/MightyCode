@@ -520,6 +520,11 @@ impl Coordinator {
         host_task(async move { host.permission_wait(id).await }).await.flatten()
     }
 
+    pub(crate) async fn host_run_error(&self, session_id: &str) -> Option<String> {
+        let (host, id) = (self.inner.host.clone(), session_id.to_string());
+        host_task(async move { host.run_error(id).await }).await.flatten()
+    }
+
     pub(crate) async fn host_agent_availability(&self, provider: &str) -> crate::host::DelegationAgentAvailability {
         let (host, provider) = (self.inner.host.clone(), provider.to_string());
         host_task(async move { host.agent_availability(provider).await }).await.unwrap_or_default()

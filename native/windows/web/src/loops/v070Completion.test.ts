@@ -328,6 +328,9 @@ describe('v0.7.0 loop completion — usability, release handoff, security & perf
     // MC-489: a loop paused for the pane's account-switch card says why and what to do.
     expect(pauseGuideKey({ pauseReason: 'accountSwitch' }, true)).toBe('loop.ui.pause.guide.accountSwitch');
     expect(pauseReasonWords({ state: 'paused', pauseReason: 'accountSwitch' }, tEn)).toBe(tEn('loop.ui.pause.accountSwitch'));
+    // MC-604: so does one whose agent was not started for want of the person's yes.
+    expect(pauseGuideKey({ pauseReason: 'repoConfig' }, true)).toBe('loop.ui.pause.guide.repoConfig');
+    expect(pauseReasonWords({ state: 'paused', pauseReason: 'repoConfig' }, tEn)).toBe(tEn('loop.ui.pause.repoConfig'));
 
     const pausedHtml = render(createElement(LoopDetail, { loop: paused }), tEn, makeStoreWithWorkspace(true));
     expect(pausedHtml).not.toContain('data-testid="loop-detail-fallback-toggle"');

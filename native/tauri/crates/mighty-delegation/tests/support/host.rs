@@ -69,6 +69,7 @@ struct Log {
     started: usize,
     agents: HashMap<String, DelegationAgentAvailability>,
     waits: HashMap<String, DelegationPermissionWait>,
+    run_errors: HashMap<String, String>,
     asked: Vec<String>,
     first_run: Option<FirstRun>,
     pane_gate: Option<Gate>,
@@ -134,6 +135,10 @@ impl TestHost {
     }
 
     /// MC-120: the pane waits on a human for these refused actions (an Antigravity card), or on nothing for None.
+    pub fn set_run_error(&self, session_id: &str, error: &str) {
+        self.log().run_errors.insert(session_id.to_string(), error.to_string());
+    }
+
     pub fn set_permission_wait(&self, session_id: &str, denied: Option<&[&str]>) {
         let mut log = self.log();
         match denied {
@@ -353,6 +358,10 @@ impl DelegationHost for TestHost {
         Box::pin(async move {
             self.log().notes.push((session_id, text));
         })
+    }
+
+    fn run_error(&self, session_id: String) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move { self.log().run_errors.get(&session_id).cloned() })
     }
 
     fn permission_wait(&self, session_id: String) -> BoxFuture<'_, Option<DelegationPermissionWait>> {

@@ -206,3 +206,23 @@ host_test!(a_strangers_event_asks_first_though_the_rule_does_not, |world| {
     let got = prompts(&world, &workspace, 1).await;
     assert!(got.len() == 1 && got[0].contains("told work about own"), "{got:?}");
 });
+
+// MC-604: a run whose agent was not started fails once, and its record (and so its bot's report) says why.
+host_test!(a_job_whose_agent_may_not_start_fails_once_and_says_why, |world| {
+    let repo = world.repository("repo").await;
+    write(&repo.join(".mighty.yaml"), "triggers:\n  told:\n    event: check.told\n    agent: gemini\n    prompt: told work\n");
+    write(&repo.join(".agents/mcp_config.json"), r#"{"mcpServers":{"files":{"command":"./files.sh"}}}"#);
+    let workspace = world.workspace(&repo);
+    let agy = world.root.join("agy");
+    let command = mighty_run::model::CliCommand::new(agy.to_string_lossy(), vec![], Some("1.6.7"));
+    world.host.runs().unwrap().catalog.set_override("gemini", Some(command));
+    reload(&world.host).await;
+    approve(&world.host, workspace.id()).await.unwrap();
+    assert_eq!(chain::deliver_named(&world.host, "check.told", event("check.told", "it")), 1);
+    let records = || with_history(&world.host, |h| h.records.iter().filter(|r| r.workspace == workspace.id()).cloned().collect::<Vec<_>>());
+    until("the failed record", || records().iter().any(|r| r.state == mighty_core::automation::records::RecordState::Failed)).await;
+    let why = world.host.locale.get_with("run.error.repoConfigNotAllowed", &[("count", "1"), ("agent", "Antigravity")]);
+    let got = records();
+    assert_eq!((got.len(), got[0].error.as_deref()), (1, Some(why.as_str())));
+    assert!(!world.refused_programs().contains(&agy), "never started");
+});

@@ -224,6 +224,7 @@ const knownPauseKeys: Readonly<Record<string, string>> = {
   filesChanged: 'loop.ui.pause.filesChanged',
   usageLimit: 'loop.ui.pause.usageLimit',
   accountSwitch: 'loop.ui.pause.accountSwitch',
+  repoConfig: 'loop.ui.pause.repoConfig',
   proposal: 'loop.ui.pause.proposal',
 };
 
@@ -466,6 +467,7 @@ const pauseGuideKeys: Readonly<Record<string, string>> = {
   guardLost: 'loop.ui.pause.guide.guardLost',
   restoreFailed: 'loop.ui.pause.guide.restoreFailed',
   accountSwitch: 'loop.ui.pause.guide.accountSwitch',
+  repoConfig: 'loop.ui.pause.guide.repoConfig',
   proposal: 'loop.ui.pause.guide.proposal',
 };
 

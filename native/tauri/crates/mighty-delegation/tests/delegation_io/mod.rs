@@ -160,6 +160,7 @@ impl Canned {
                         report_truncated: false,
                         agent: "claude".into(),
                         permission: None,
+                        run_error: None,
                     }),
                     ..Default::default()
                 },

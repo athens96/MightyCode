@@ -257,6 +257,9 @@ pub struct DelegationChildStatus {
     /// failed.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub permission: Option<DelegationPermissionStatus>,
+    /// MC-604: why the child's last run ended in an error (its agent was not started, say).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub run_error: Option<String>,
 }
 
 /// MC-120: where a child that stopped on refused actions stands. `state` is `waitingForPermission` while its card is open and
@@ -421,6 +424,7 @@ mod tests {
                 report_truncated: false,
                 agent: "claude".into(),
                 permission: None,
+                run_error: None,
             }),
             ..DelegationResponse::default()
         };

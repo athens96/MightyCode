@@ -50,6 +50,8 @@ use crate::tools::delegate::{HumanChildFirstRun, HumanChildStart, HumanChildStar
 use crate::{sidebar, text};
 
 /// How long a stop waits for the pane's run to end (C# `StopAndWait`).
+/// The characters of a child's error its parent reads.
+const RUN_ERROR_CHARS: usize = 600;
 const STOP_WAIT: Duration = Duration::from_secs(10);
 /// C# `MergeRetryInterval`'s default.
 pub const MERGE_RETRY: Duration = Duration::from_secs(10);
@@ -181,6 +183,10 @@ impl DelegationHost for HostLink {
     fn permission_wait(&self, session_id: String) -> BoxFuture<'_, Option<crate::host::DelegationPermissionWait>> {
         let wait = self.0.upgrade().and_then(|app| app.permission_wait_now(&session_id));
         Box::pin(async move { wait })
+    }
+    fn run_error(&self, session_id: String) -> BoxFuture<'_, Option<String>> {
+        let error = self.0.upgrade().and_then(|app| app.run_error_now(&session_id));
+        Box::pin(async move { error })
     }
     fn low_disk(&self, session_id: String) {
         if let Some(app) = self.0.upgrade() {
@@ -562,6 +568,14 @@ impl DelegationApp {
             })
             .collect();
         Some(crate::host::DelegationPermissionWait { denied })
+    }
+
+    /// MC-604: the last error line of the pane's newest request, when its run ended in an error.
+    fn run_error_now(&self, session_id: &str) -> Option<String> {
+        let snapshot = self.service()?.snapshot();
+        let pane = snapshot.session(session_id).filter(|pane| pane.status() == "error")?;
+        let said = pane.logs().iter().rev().take_while(|e| e.kind() != "user").find(|e| e.kind() == "error")?;
+        Some(said.text().trim().chars().take(RUN_ERROR_CHARS).collect()).filter(|text: &String| !text.is_empty())
     }
 
     /// C# `IDelegationHost.Note`: the app's note in the pane's transcript, as a system line. Nothing for a closed pane.

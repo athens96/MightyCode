@@ -167,6 +167,8 @@ fn ask_key(record: &LoopRecord) -> Option<String> {
         "proposal"
     } else if record.state == LoopState::Paused && record.pause_reason.as_deref() == Some(loops::ACCOUNT_SWITCH) {
         "account"
+    } else if record.state == LoopState::Paused && record.pause_reason.as_deref() == Some(loops::REPO_CONFIG) {
+        "repo-config"
     } else {
         return None;
     };
@@ -765,7 +767,8 @@ pub fn on_run_finished(
         && let Some(id) = merge_turn_ended(host, pane)
     {
         let (host, ended) = (host.clone(), ended.to_string());
-        tauri::async_runtime::spawn(async move { after_merge_turn(&host, &id, &ended).await });
+        let not_allowed = reason == Some(mighty_run::failure::REPO_CONFIG_REASON);
+        tauri::async_runtime::spawn(async move { after_merge_turn(&host, &id, &ended, not_allowed).await });
         return true;
     }
     // MC-489: a stop only the person may decide (MC-426's account switch, its card waiting in the pane) pauses the loop for them.
@@ -783,9 +786,14 @@ pub fn on_run_finished(
 
 /// MC-489: the loop's pause reason for a turn that ended `ended` for `reason`, when only the person may decide how it goes on: Claude's
 /// account-switch stop (MC-426) while the pane's card offers the ways on (`card`). A remote workspace's pane has no card, so its loop's
-/// turn ends badly as before: nothing there would let the person choose.
+/// turn ends badly as before: nothing there would let the person choose. MC-604: so does an agent that was not started for want of the
+/// person's yes to the folder's things; that card is in another pane, so none is needed here.
 pub(crate) fn needs_person(ended: &str, reason: Option<&str>, card: bool) -> Option<&'static str> {
-    (ended == "error" && reason == Some(mighty_run::failure::ACCOUNT_SWITCH_REASON) && card).then_some(loops::ACCOUNT_SWITCH)
+    match reason.filter(|_| ended == "error")? {
+        mighty_run::failure::ACCOUNT_SWITCH_REASON if card => Some(loops::ACCOUNT_SWITCH),
+        mighty_run::failure::REPO_CONFIG_REASON => Some(loops::REPO_CONFIG),
+        _ => None,
+    }
 }
 
 /// MC-274: per pane, how its loop's newest turn that ended badly ended (`error: reason`).
@@ -1753,7 +1761,7 @@ impl Drop for JudgeCopy {
 /// Files and folders agents read as instructions or settings, whose words and commands a judge must not take from the work it judges.
 fn steers_an_agent(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    const NAMES: [&str; 21] = [
+    const NAMES: [&str; 23] = [
         "claude.md",
         "claude.local.md",
         "agents.md",
@@ -1766,6 +1774,9 @@ fn steers_an_agent(name: &str) -> bool {
         ".gemini",
         ".agent",
         ".agents",
+        // MC-604: Antigravity reads these two as it does `.agents`.
+        "_agent",
+        "_agents",
         ".antigravity",
         ".pi",
         ".cursor",
@@ -3624,6 +3635,11 @@ fn finished(host: &Arc<Host>, record: &LoopRecord) {
                 crate::notifications::notify_custom(host, title, body);
             } else if record.pause_reason.as_deref() == Some(loops::ACCOUNT_SWITCH) {
                 needs_you(host, record);
+            } else if record.pause_reason.as_deref() == Some(loops::REPO_CONFIG) {
+                // MC-604: the run's own line in the pane, just above, says which agent and where to allow it.
+                let note = l.get_with("loop.host.note.pausedRepoConfig", &[("title", &record.title)]);
+                crate::pane_worktree::append_system_note(host, &record.pane_id, note);
+                tell_person(host, record, l.get("loop.ui.pause.repoConfig"));
             } else if record.pause_reason.as_deref() == Some(PROPOSAL_PAUSE) {
                 proposal_waits(host, record);
             } else {
@@ -4189,8 +4205,11 @@ fn merge_turn_ended(host: &Arc<Host>, pane: &str) -> Option<String> {
 
 /// MC-248: the bot's turn for the merge step ended as `ended`: the criteria run again; all passing, the merge follows by itself (a new
 /// conflict goes back to the bot); one failing, the bot is asked to repair it. Past [`loops::MERGE_ATTEMPTS`] it stops for the person.
-async fn after_merge_turn(host: &Arc<Host>, id: &str, ended: &str) {
+async fn after_merge_turn(host: &Arc<Host>, id: &str, ended: &str, not_allowed: bool) {
     let l = host.locale;
+    if not_allowed {
+        return merge_stuck(host, id, &l.get("loop.ui.pause.repoConfig"));
+    }
     if ended != "completed" {
         return merge_stuck(host, id, &l.get("loop.host.merge.botEnded"));
     }
@@ -4861,6 +4880,8 @@ mod tests {
         (record.pause_reason, record.paused_at) = (Some(loops::ACCOUNT_SWITCH.into()), Some("t1".into()));
         assert_eq!(ask_key(&record).as_deref(), Some("loop:l:account:t1"));
         assert_eq!(asking(&[record.clone()]), [("loop:l:account:t1".to_string(), "pane".to_string())]);
+        let not_allowed = LoopRecord { pause_reason: Some(loops::REPO_CONFIG.into()), ..record.clone() };
+        assert_eq!(ask_key(&not_allowed).as_deref(), Some("loop:l:repo-config:t1"));
         for over in [LoopState::Running, LoopState::Stopped] {
             record.state = over;
             assert_eq!(ask_key(&record), None);
@@ -4897,6 +4918,10 @@ mod tests {
         assert_eq!(needs_person("error", None, true), None);
         assert_eq!(needs_person("completed", switch, true), None);
         assert_eq!(needs_person("stopped", switch, true), None);
+        // MC-604: an agent not started for want of the person's yes, with or without a card.
+        let not_allowed = Some(mighty_run::failure::REPO_CONFIG_REASON);
+        assert_eq!(needs_person("error", not_allowed, false), Some(loops::REPO_CONFIG));
+        assert_eq!(needs_person("stopped", not_allowed, false), None, "the person said no themself");
         // Any other badly ended turn still reads as one.
         assert_eq!(
             turn_outcome_with_limit("error", None, None, Some("authentication"), None, None),

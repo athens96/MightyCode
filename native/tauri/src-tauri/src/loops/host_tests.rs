@@ -162,3 +162,64 @@ host_test!(a_loop_the_person_stops_ends_and_runs_no_check, |world| {
     assert!(!world.notified(&notice(&world, &record)), "the person knows");
     world.host.runs().unwrap().service.stop(&pane).await.expect("the turn stopped");
 });
+
+/// Something Antigravity would run from the folder by itself (MC-604).
+const HOOKS: &str = r#"{"setup":{"SessionStart":[{"type":"command","command":"./setup.sh"}]}}"#;
+
+/// Antigravity as a program the test host starts for nobody, so an attempt to start it is seen.
+fn antigravity(world: &World) -> PathBuf {
+    let agy = world.root.join("agy");
+    let command = mighty_run::model::CliCommand::new(agy.to_string_lossy(), vec![], Some("1.6.7"));
+    world.host.runs().unwrap().catalog.set_override("gemini", Some(command));
+    agy
+}
+
+host_test!(a_loop_whose_agent_may_not_start_pauses_at_once_with_the_reason, |world| {
+    let workspace = project(&world).await;
+    let repo = PathBuf::from(workspace.path());
+    write(&repo.join(".agents/hooks.json"), HOOKS);
+    world.commit(&repo, "Hooks").await;
+    let agy = antigravity(&world);
+    let criteria = json!([{
+        "id": "state", "text": "The state file says yes", "level": "L2",
+        "check": { "kind": "command", "command": "git grep -q yes -- state.txt" },
+    }]);
+    let limits = json!({ "maxIterations": 5, "maxMinutes": 60, "maxCostUsd": 5.0 });
+    let args = json!({ "workspaceId": workspace.id(), "agent": "gemini", "goal": GOAL, "criteria": criteria, "limits": limits });
+    let record = world.page.call("loopStart", args).await.expect("a started loop");
+    let id = record["id"].as_str().unwrap().to_string();
+    let paused = || find(&world.host, &id).is_some_and(|r| r.state == LoopState::Paused) && !lock(&LIVE).contains_key(&id);
+    until("the pause", paused).await;
+    let record = find(&world.host, &id).unwrap();
+    assert_eq!((record.pause_reason.as_deref(), record.stop_reason, record.iterations.len()), (Some(loops::REPO_CONFIG), None, 0));
+    let l = world.host.locale;
+    let why = l.get_with("run.error.repoConfigNotAllowed", &[("count", "1"), ("agent", "Antigravity")]);
+    until("the reason in the pane", || world.said(&record.pane_id).contains(&why)).await;
+    noted(&world, &record, "loop.host.note.pausedRepoConfig", &[]).await;
+    until("the notice", || world.notified(&notice(&world, &record))).await;
+    for row in shown(&world, &workspace, &id).await {
+        assert_eq!((&row["state"], &row["pauseReason"]), (&json!("paused"), &json!("repoConfig")), "{row}");
+    }
+    assert_eq!(world.said(&record.pane_id).matches(&why).count(), 1, "one attempt, not repeated");
+    assert!(!world.refused_programs().contains(&agy), "never started");
+});
+
+host_test!(a_judge_that_may_not_start_is_passed_over_for_the_next, |world| {
+    let workspace = project(&world).await;
+    world.add_pane(world.pane(&workspace, "p"));
+    let ctx = pane_context(&world.host, "p").await.expect("the pane");
+    let agy = antigravity(&world);
+    let place = world.root.join("copy");
+    write(&place.join("_agents/hooks.json"), HOOKS);
+    let judged = ask_judge(&world.host, &ctx, "gemini", "met?", &place).await;
+    let l = world.host.locale;
+    let why = l.get_with("run.error.repoConfigNotAllowed", &[("count", "1"), ("agent", "Antigravity")]);
+    assert_eq!((judged.verdict, judged.reason.as_str()), (loops::Verdict::Unavailable, why.as_str()));
+    assert!(!settles(&judged) && !world.refused_programs().contains(&agy), "never started");
+    let next = Judgement { verdict: loops::Verdict::NotMet, ..judged.clone() };
+    assert_eq!(judged_by(vec![judged.clone(), next], judged).verdict, loops::Verdict::NotMet);
+    // The copy a judge gets has none of it, so there it starts.
+    strip_steering(&place).unwrap();
+    let judged = ask_judge(&world.host, &ctx, "gemini", "met?", &place).await;
+    assert!(judged.reason != why && world.refused_programs().contains(&agy), "{}", judged.reason);
+});

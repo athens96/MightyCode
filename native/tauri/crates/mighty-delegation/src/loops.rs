@@ -3612,6 +3612,10 @@ pub const APP_CLOSED: &str = "appClosed";
 /// would change, so only the person's choice on the pane's card goes on.
 pub const ACCOUNT_SWITCH: &str = "accountSwitch";
 
+/// MC-604: `pauseReason` of a loop whose agent was not started, as it cannot run without the hooks, servers and plugins of the folder and
+/// the person did not allow them.
+pub const REPO_CONFIG: &str = "repoConfig";
+
 /// [`Baseline`] of the criteria's first run.
 pub fn baseline_of(results: &[CheckResult], at: String) -> Baseline {
     Baseline {

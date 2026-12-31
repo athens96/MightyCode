@@ -2759,6 +2759,13 @@ mod checks {
             fixture.coordinator.child_run_ended(&id, "follow-2", ChildRunEnd::Finished).await.map(|n| n.kind),
             Some(NoticeKind::EndedWithoutReport)
         );
+        // MC-604: a run that failed (its agent was not started, say) tells the parent why.
+        assert!(fixture.call("child_status", &[("child", &id)]).await.status.unwrap().run_error.is_none());
+        fixture.host.set_run_error(&id, "Antigravity was not started: why");
+        let failed = fixture.call("child_status", &[("child", &id)]).await;
+        let rendered = mighty_delegation::mcp::delegation::result(&failed);
+        assert_eq!(rendered["structuredContent"]["runError"], "Antigravity was not started: why", "{rendered}");
+        assert!(rendered["content"].to_string().contains("ended in an error: Antigravity was not started: why"), "{rendered}");
         drop(fixture);
     }
 

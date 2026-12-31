@@ -524,6 +524,7 @@ impl DelegationChildStatus {
             report_truncated: current.is_some_and(|copy| copy.truncated),
             agent: agent_name(child.agent()),
             permission: None,
+            run_error: None,
         }
     }
 }

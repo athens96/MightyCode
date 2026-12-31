@@ -391,6 +391,10 @@ pub fn result(response: &DelegationResponse) -> Value {
             "id": status.id, "agent": status.agent, "state": status.state.name(), "revision": status.revision,
             "head": status.head, "report": status.report, "reportTruncated": status.report_truncated,
         });
+        if let Some(error) = &status.run_error {
+            text.push_str(&format!("\n\nIts last run ended in an error: {error}"));
+            structured["runError"] = json!(error);
+        }
         if let Some(permission) = &status.permission {
             let mut said = if permission.state == "waitingForPermission" {
                 "\n\nIt is waiting for permission, not failed: its agent refused actions it was not allowed to run".to_string()
