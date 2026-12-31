@@ -196,9 +196,9 @@ export interface AccountSwitchCard {
   note?: string;
 }
 
-export type RepoConfigKind = 'hook' | 'server' | 'helper' | 'env' | 'plugin' | 'marketplace' | 'skill' | 'unreadable';
+export type RepoConfigKind = 'hook' | 'server' | 'helper' | 'env' | 'plugin' | 'marketplace' | 'skill' | 'rules' | 'setting' | 'unreadable';
 
-/** One thing a folder makes Claude Code run by itself; `hidden` names what has a value the card holds back. */
+/** One thing a folder makes an agent run by itself; `hidden` names what has a value the card holds back. */
 export interface RepoConfigItem {
   kind: RepoConfigKind;
   name: string;
@@ -216,6 +216,11 @@ export interface RepoConfigSource {
 export interface RepoConfigCard {
   kind: 'repoConfig';
   id: string;
+  /** The agent that would run it: its id, and its name. */
+  provider: string;
+  agent: string;
+  /** The SSH machine it would run on; null: this computer. */
+  host: string | null;
   folder: string;
   changed: boolean;
   canAllow: boolean;

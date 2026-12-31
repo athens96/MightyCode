@@ -59,7 +59,7 @@ use crate::plan_mode::{BackgroundTaskTracker, PlanDecision, TodoProgressTracker,
 use crate::presentation::strings as copy;
 use crate::providers::{self, ProviderCatalog};
 use crate::questionnaire::UserQuestionAnswer;
-use crate::repo_config::{self, Found, LeaveOut, RepoAsk, RepoGate};
+use crate::repo_config::{self, Agent, CodexTrust, Found, LeaveOut, RepoAsk, RepoGate};
 use crate::stream;
 use crate::strings;
 use crate::{Result, RunError, lock};
@@ -155,7 +155,7 @@ pub struct RunManagerOptions {
     pub ssh: Option<crate::ssh::SshResolver>,
     /// MC-34: the app's side of the OS sandbox (which runs are sandboxed, where refusals go, the reviewer). None: nothing is.
     pub sandbox: Option<Arc<dyn crate::sandbox::SandboxHost>>,
-    /// MC-592: whether a person allowed what a folder makes Claude Code run by itself. None: nobody did, so every run leaves it out.
+    /// MC-592: whether a person allowed what a folder makes an agent run by itself. None: nobody did, so every run leaves it out.
     pub repo_gate: Option<RepoGate>,
 }
 
@@ -1098,6 +1098,32 @@ impl From<RunError> for Failure {
             other => Failure::Error(other.message().to_string()),
         }
     }
+}
+
+/// Where a run's own hooks and servers are looked for ([`Exec::repo_gate`]).
+struct RepoPlace<'a> {
+    agent: Agent,
+    folder: &'a str,
+    /// This computer's; an SSH machine says its own.
+    own: repo_config::Own,
+    ssh: Option<&'a crate::ssh::SshLaunch>,
+    environment: &'a BTreeMap<String, String>,
+}
+
+/// What [`Exec::repo_gate`] decided.
+#[derive(Default)]
+struct RepoGated {
+    leave_out: Option<LeaveOut>,
+    /// What Codex is told of the folder; None when it is left to itself, or its paths are not known.
+    trust: Option<CodexTrust>,
+    /// What the folder held when the run was allowed to use it.
+    seen: Option<Found>,
+}
+
+/// MC-599: Codex drops a folder's `AGENTS.md` with the rest: the prompt says where it is.
+fn left_out_instructions(request: &StartRunRequest) -> Option<String> {
+    let out = request.leave_out.as_ref().filter(|_| request.provider == "codex" && !request.input.starts_with('/'))?;
+    repo_config::others::read_instructions(&out.instructions)
 }
 
 impl Exec {
@@ -2148,6 +2174,9 @@ impl Exec {
             }
             *input = ProviderInput::pi_startup(input, &[]);
         }
+        if let Some(words) = left_out_instructions(request) {
+            *input = format!("{input}\n\n{words}");
+        }
         let mut arguments = match staged {
             Some(staged) => staged.arguments_for(&launch, "")?,
             None => providers::arguments(&launch, "", None)?,
@@ -2169,7 +2198,12 @@ impl Exec {
         if provider != "claude" {
             environment.remove(crate::code_mode::ENV);
         }
-        let program = providers::executable(provider);
+        let mut program = providers::executable(provider);
+        // MC-599: a Codex whose folder could not be read is told on the far side, by its real path there, not to trust it.
+        if provider == "codex" && request.leave_out.is_some() && request.codex_trust.is_none() {
+            arguments.splice(0..0, ["-c".into(), mighty_core::ssh::repo_config::UNTRUSTED_CODEX.into(), "codex".into()]);
+            program = "sh";
+        }
         let script = match request.resume_id.as_deref().filter(|_| provider == "claude") {
             Some(session) => ssh.continuing_script(program, &arguments, environment, session),
             None => ssh.run_script(program, &arguments, environment),
@@ -2247,34 +2281,56 @@ impl Exec {
         }
     }
 
-    async fn scan(folder: &str, own: &repo_config::Own) -> Found {
+    async fn scan(agent: Agent, folder: &str, own: &repo_config::Own) -> Found {
         let (path, own) = (PathBuf::from(folder), own.clone());
         // A read that failed half-way is no "nothing there".
-        tokio::task::spawn_blocking(move || repo_config::scan(&path, &own)).await.unwrap_or_else(|_| Found::unknown(Path::new(folder)))
+        let scan = tokio::task::spawn_blocking(move || repo_config::scan(agent, &path, &own));
+        scan.await.unwrap_or_else(|_| Found::unknown(Path::new(folder)))
     }
 
-    /// MC-592: what the folder makes Claude Code run by itself, and whether this run may use it: `(Some(left out), None)` when it may
-    /// not, else what was seen, to be looked at again as the process starts. The person may take their time over the card; a stop ends
-    /// the wait.
+    /// What the run's folder holds: here, or on its SSH machine (None: the machine did not say).
+    async fn look(&self, place: &RepoPlace<'_>) -> std::result::Result<Option<Found>, Failure> {
+        match place.ssh {
+            None => Ok(Some(Self::scan(place.agent, place.folder, &place.own).await)),
+            Some(ssh) => {
+                let processes = self.inner.providers.processes();
+                tokio::select! {
+                    found = repo_config::remote::scan(processes.as_ref(), ssh, place.agent, place.environment) => Ok(found),
+                    _ = self.run.cancel.cancelled() => Err(Failure::Cancelled),
+                }
+            }
+        }
+    }
+
+    /// MC-592: what the folder makes the agent run by itself, and whether this run may use it: `leave_out` when it may not, else what
+    /// was seen, to be looked at again as the process starts. The person may take their time over the card; a stop ends the wait.
     async fn repo_gate(
         &self,
         request: &StartRunRequest,
         workspace: &Workspace,
-        folder: &str,
-        own: &repo_config::Own,
-    ) -> std::result::Result<(Option<LeaveOut>, Option<(repo_config::Own, Found)>), Failure> {
+        place: &RepoPlace<'_>,
+    ) -> std::result::Result<RepoGated, Failure> {
         let desktop = request.source.as_ref().is_some_and(|source| source.kind == mighty_core::model::RequestSourceKind::Desktop);
         let attended = desktop && !request.unattended && request.delegation_worktree_root.is_none();
-        let mut found = Self::scan(folder, own).await;
+        let host = place.ssh.map(|ssh| ssh.target.to_string());
+        let trust =
+            |found: &Found, trusted: bool| (place.agent == Agent::Codex).then(|| CodexTrust { trusted, projects: found.projects.clone() });
+        let mut looked = self.look(place).await?;
         // Content that changes under the card is asked about again, a few times.
         for _ in 0..5 {
-            if found.is_empty() {
-                return Ok((None, Some((own.clone(), found))));
-            }
+            let Some(found) = &looked else { break };
+            // An SSH machine's folder is told of even when it holds nothing: what it held before the app asked is allowed once.
             let allowed = match &self.inner.options.repo_gate {
+                _ if found.is_empty() && host.is_none() => true,
                 Some(gate) => {
-                    let ask =
-                        RepoAsk { session_id: request.session_id.clone(), workspace: workspace.clone(), found: found.clone(), attended };
+                    let ask = RepoAsk {
+                        agent: place.agent,
+                        host: host.clone(),
+                        session_id: request.session_id.clone(),
+                        workspace: workspace.clone(),
+                        found: found.clone(),
+                        attended,
+                    };
                     tokio::select! {
                         allowed = gate(ask) => allowed,
                         _ = self.run.cancel.cancelled() => return Err(Failure::Cancelled),
@@ -2283,18 +2339,37 @@ impl Exec {
                 None => false,
             };
             self.cancelled()?;
+            if found.is_empty() {
+                return Ok(RepoGated { seen: Some(found.clone()), ..RepoGated::default() });
+            }
             if !allowed {
                 break;
             }
-            let now = Self::scan(folder, own).await;
-            if now.sources == found.sources {
-                return Ok((None, Some((own.clone(), found))));
+            let now = self.look(place).await?;
+            if now.as_ref().is_some_and(|now| now.sources == found.sources) {
+                return Ok(RepoGated { leave_out: None, trust: trust(found, true), seen: now });
             }
-            found = now;
+            looked = now;
         }
+        let name = providers::name(&request.provider);
+        let Some(found) = looked else {
+            let host = host.unwrap_or_default();
+            Self::log(
+                &self.run,
+                &self.emit,
+                "system",
+                &strings::get_with("run.notice.repoConfigNotChecked", &[("host", &host), ("agent", name)]),
+            );
+            return Ok(RepoGated { leave_out: Some(LeaveOut::unread()), ..RepoGated::default() });
+        };
         let count = found.sources.iter().map(|source| source.items.len()).sum::<usize>().to_string();
-        Self::log(&self.run, &self.emit, "system", &strings::get_with("run.notice.repoConfigLeftOut", &[("count", &count)]));
-        Ok((Some(LeaveOut::new(folder, &found)), None))
+        let words = match place.agent {
+            Agent::Claude => strings::get_with("run.notice.repoConfigLeftOut", &[("count", &count)]),
+            _ => strings::get_with("run.notice.repoConfigLeftOutAgent", &[("count", &count), ("agent", name)]),
+        };
+        Self::log(&self.run, &self.emit, "system", &words);
+        let folder = place.ssh.map_or_else(|| place.folder.to_string(), |_| found.folder.to_string_lossy().into_owned());
+        Ok(RepoGated { leave_out: Some(LeaveOut::new(&folder, &found)), trust: trust(&found, false), seen: None })
     }
 
     async fn execute(
@@ -2470,7 +2545,7 @@ impl Exec {
         }
         let mut interactive = false;
         // MC-592: what the folder held when this run was allowed to use it.
-        let mut repo_seen: Option<(repo_config::Own, Found)> = None;
+        let mut repo_seen: Option<(Agent, repo_config::Own, Found)> = None;
         let mut agent_io_socket = None;
         let mut held: Option<String> = None;
         let mut held_attachments: Option<String> = None;
@@ -2511,6 +2586,13 @@ impl Exec {
                     held_attachments = Some(tag);
                     uploaded = Some(copies);
                 }
+                // MC-599: last before the start, as the machine is not asked again.
+                if let Some(agent) = Agent::of(&provider).filter(|_| crate::ssh::supported_provider(&provider) && !request.adopted) {
+                    let own = repo_config::Own::default();
+                    let place = RepoPlace { agent, folder: &ssh.dir, own, ssh: Some(ssh), environment: &environment };
+                    let gated = self.repo_gate(&request, &registered, &place).await?;
+                    (request.leave_out, request.codex_trust) = (gated.leave_out, gated.trust);
+                }
                 let launch =
                     self.ssh_launch(ssh, &request, &mut environment, &mut input, &mut interactive, &mut held, uploaded.as_ref())?;
                 if uploaded.is_some() {
@@ -2536,9 +2618,12 @@ impl Exec {
                 run.code_mode_starting.store(true, Ordering::SeqCst);
             }
             // MC-592: a run taken back from the daemon was started, and decided on, by an earlier app.
-            if provider == "claude" && !request.adopted {
+            if let Some(agent) = Agent::of(&provider).filter(|_| !request.adopted) {
                 let own = repo_config::Own::of(&environment);
-                (request.leave_out, repo_seen) = self.repo_gate(&request, &registered, &workspace_path, &own).await?;
+                let place = RepoPlace { agent, folder: &workspace_path, own: own.clone(), ssh: None, environment: &environment };
+                let gated = self.repo_gate(&request, &registered, &place).await?;
+                (request.leave_out, request.codex_trust) = (gated.leave_out, gated.trust);
+                repo_seen = gated.seen.map(|seen| (agent, own, seen));
             }
             if codex_approvals && !providers::supports_codex_approvals(command.version.as_deref()) {
                 return Err(Failure::Error("Codex approval requests require stable Codex CLI 0.153.4 or later.".into()));
@@ -2667,6 +2752,9 @@ impl Exec {
                 input = format!("{input}\n\n{mem}");
                 launch.memory_context = None;
             }
+            if let Some(words) = left_out_instructions(&request) {
+                input = format!("{input}\n\n{words}");
+            }
             if provider == "pi"
                 && let (Some(resume), Some(sessions)) = (&request.resume_id, &inner.options.pi_sessions)
                 && !sessions(resume, &workspace_path, &environment)
@@ -2698,8 +2786,13 @@ impl Exec {
                 // OpenCode 2's rules for this run only, read after the user's own config; Hermes's `--yolo` for a session this run
                 // creates.
                 if provider == "opencode" {
-                    let instructions = providers::agent_file(agents::OPENCODE_QUESTION_INSTRUCTIONS);
-                    environment.insert("OPENCODE_CONFIG_CONTENT".into(), agents::opencode_config_content(&mode, instructions.as_deref()));
+                    let mut instructions: Vec<String> = providers::agent_file(agents::OPENCODE_QUESTION_INSTRUCTIONS).into_iter().collect();
+                    // MC-599: not allowed here: the folder's own configuration stays out, its `AGENTS.md` does not.
+                    if let Some(out) = &request.leave_out {
+                        environment.insert(repo_config::others::OPENCODE_WITHOUT_FOLDER.into(), "1".into());
+                        instructions.extend(out.instructions.iter().map(|path| path.to_string_lossy().into_owned()));
+                    }
+                    environment.insert("OPENCODE_CONFIG_CONTENT".into(), agents::opencode_config_content(&mode, &instructions));
                 } else {
                     agents::hermes_apply(&mode, &mut environment);
                 }
@@ -2777,8 +2870,9 @@ impl Exec {
         };
         self.cancelled()?;
         // MC-592: the CLI reads the folder again by itself, so what was decided on must still be what is there.
-        if let Some((own, seen)) = repo_seen
-            && Self::scan(&workspace_path, &own).await.sources != seen.sources
+        // An SSH machine's folder was looked at a moment ago, with nothing but this computer's own work since.
+        if let Some((agent, own, seen)) = repo_seen
+            && Self::scan(agent, &workspace_path, &own).await.sources != seen.sources
         {
             return Err(Failure::Error(strings::get("run.error.repoConfigChanged")));
         }

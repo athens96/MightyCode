@@ -612,13 +612,13 @@ fn opencodes_permission_modes_are_its_rules_for_the_run() {
     assert!(effect("plan", "edit").is_none() && effect("plan", "webfetch") == Some("ask"), "plan leaves the plan agent's own edit rule");
     assert_eq!(agents::opencode_permission_rules("fullAccess"), [("*", "allow")], "full access allows all");
     let path = r"C:\Program Files\Mighty Code\Agents\opencode-questions.md";
-    let content = common::json(&agents::opencode_config_content("manual", Some(path)));
+    let content = common::json(&agents::opencode_config_content("manual", &[path.to_string()]));
     assert!(
         compact(&content["permissions"][0]) == "{\"action\":\"edit\",\"effect\":\"ask\",\"resource\":\"*\"}"
             && content["instructions"][0] == path,
         "the run's config: {content}"
     );
-    assert!(common::json(&agents::opencode_config_content("plan", None)).get("instructions").is_none(), "no instructions file, none");
+    assert!(common::json(&agents::opencode_config_content("plan", &[])).get("instructions").is_none(), "no instructions file, none");
     let values = agents::opencode_config_values(&request("opencode", "hi there", "anthropic/x", settings("high", "plan"), None));
     assert!(
         values == [("model".to_string(), "anthropic/x".to_string()), ("effort".into(), "high".into()), ("mode".into(), "plan".into())],

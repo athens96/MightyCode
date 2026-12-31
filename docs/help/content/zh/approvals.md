@@ -19,21 +19,35 @@ section: approvals
 > 批准卡片会在 Claude 窗格（{{ui:permission.label.claude.default}} 等）、Codex 的{{ui:permission.label.onRequest}}权限以及 opencode 窗格中除{{ui:permission.label.fullAccess}}外的所有权限下弹出。在 Hermes 窗格中，文件修改和危险命令会弹出卡片。在其他权限下，是允许还是阻止取决于 CLI 设置。Antigravity 的工作方式不同，会[用自己的方式询问](#antigravity-permission)。
 
 ## 确认文件夹要运行的内容 {#folder-config}
-Claude Code 会直接运行或应用文件夹中的钩子（`.claude/settings.json`）、MCP 服务器（`.mcp.json`）、辅助命令和环境变量，不会询问。如果他人创建的仓库中有这类设置，您从桌面端向 Claude 发送第一个请求时，输入框上方会出现 {{ui:repoConfig.title}} 卡片，运行会等待。没有这类设置的文件夹不会显示卡片。
+Claude Code 会直接运行或应用文件夹中的钩子（`.claude/settings.json`）、MCP 服务器（`.mcp.json`）、辅助命令和环境变量，不会询问。Codex 和 OpenCode 也可能不经询问就运行文件夹中的 MCP 服务器或插件。如果他人创建的仓库中有这类设置，您从桌面端向这三个代理之一发送第一个请求时，输入框上方会出现 {{ui:repoConfig.title}} 卡片，运行会等待。没有这类设置的文件夹不会显示卡片。卡片会显示代理名称，在 SSH 工作区中还会显示远程计算机的名称。
 
 1. 逐个文件查看将运行什么。环境变量和请求头只显示名称，值会隐藏。会隐藏文字或改变文字方向的字符以编号显示，例如 `\u{202E}`。
 2. 选择按钮。
-   - {{ui:repoConfig.allow}}：在此工作区允许这些内容并运行。以后不再询问，同一工作区的 worktree 窗格也适用。
-   - {{ui:repoConfig.leaveOut}}：排除文件夹的设置后运行。在重新打开应用之前，该窗格不会再询问相同内容。如需以后允许，请从新的 Claude 窗格发送请求。
+   - {{ui:repoConfig.allow}}：在此工作区允许这些内容并运行。以后不再询问，同一工作区的 worktree 窗格也适用。每个代理、每台计算机需分别允许。
+   - {{ui:repoConfig.leaveOut}}：排除文件夹的设置后运行。在重新打开应用之前，该窗格不会再询问相同内容。如需以后允许，请从该代理的新窗格发送请求。
 
-允许之后内容发生变化时，会通过 {{ui:repoConfig.titleChanged}} 卡片再次询问。钩子所调用的脚本文件内容变化无法察觉。
+允许之后内容发生变化时，会通过 {{ui:repoConfig.titleChanged}} 卡片再次询问。钩子或插件所调用的脚本文件内容变化无法察觉。
 
 来自机器人、循环、定时任务、触发器、子窗格、手机和网页的请求不会等待。它们会排除未获允许的设置后运行，并在对话中留下一行说明。
 
-排除后运行时，也不会使用仓库的技能、命令和代理、`CLAUDE.local.md` 以及上级文件夹的 `CLAUDE.md`。此文件夹的 `CLAUDE.md`、拒绝和询问权限规则、您自己的全局设置以及应用添加的工具照常使用。
+对于 Claude，排除后运行时也不会使用仓库的技能、命令和代理、`CLAUDE.local.md` 以及上级文件夹的 `CLAUDE.md`。此文件夹的 `CLAUDE.md`、拒绝和询问权限规则、您自己的全局设置以及应用添加的工具照常使用。对于 Codex 和 OpenCode，文件夹的其他设置也会一并排除，`AGENTS.md` 和您自己的全局设置照常使用。
+
+### 各代理的确认内容 {#folder-config-agents}
+| 代理 | 确认的内容 | SSH 工作区 |
+| --- | --- | --- |
+| Claude Code | 钩子、MCP 服务器、辅助命令、环境变量、插件、技能中的钩子 | 会确认 |
+| Codex | `.codex` 文件夹中的 MCP 服务器、钩子、命令规则以及一并生效的设置。钩子还需在 Codex 中单独审核（`/hooks`）后才会运行 | 会确认 |
+| OpenCode | `opencode.json` 和 `.opencode` 文件夹中的 MCP 服务器、插件、模型提供商、辅助命令，包括上级文件夹中的 | 无法运行 |
+| pi、Hermes | 应用不会询问。在您于其中允许之前，它们不会自行使用文件夹的设置 | 应用不会询问 |
+| Antigravity | **无法确认。** 请参阅下方的注意事项 | 无法确认 |
+
+在 SSH 工作区中，会在运行前读取远程计算机上的文件夹。如果因连接中断或耗时过长而无法读取，即使您以前允许过，也会排除文件夹的设置后运行，并在对话中说明。
+
+> [!warning]
+> Antigravity 会不经询问就运行文件夹 `.agents` 中的钩子、MCP 服务器和插件，并且没有提供关闭的方法。请勿在不信任的仓库中运行 Antigravity。
 
 > [!note]
-> 对于在此功能出现之前已运行过 Claude 的工作区，首次打开新版本时已有的内容视为已允许。此功能不适用于 SSH 工作区、其他代理以及您在终端中自行启动的 `claude`。
+> 对于在此功能出现之前已运行过代理的工作区，首次打开新版本时已有的内容视为已允许。对于 SSH 工作区，则以打开新版本后 30 天内首次运行时已有的内容为准。对于 Codex，仅限已在 Codex 自身设置中信任的文件夹。此功能不适用于您在终端中自行启动的代理。
 
 ## Antigravity 的权限卡片 {#antigravity-permission}
 Antigravity 在工作过程中无法向应用提问。遇到必须询问的操作（运行命令、写入文件等）时，它只跳过该操作，先结束这一轮，再把所有被拒绝的操作汇总到一张卡片里询问。{{ui:permission.label.default}}权限下也会弹出，手机上会出现同样的卡片。

@@ -114,9 +114,11 @@ pub struct StartRunRequest {
     pub source: Option<mighty_core::model::RequestSource>,
     /// MC-166: appends computer-use safety guidance to system/developer instructions when computer-use skills are installed.
     pub computer_use_guidance: bool,
-    /// MC-592: the folder's own hooks, servers and commands are left out of this Claude run, not being allowed on this computer
+    /// MC-592: the folder's own hooks, servers and commands are left out of this run, not being allowed on this computer
     /// ([`crate::repo_config`]). Set by the runner as the run starts; never saved, never read from a remote's JSON.
     pub leave_out: Option<crate::repo_config::LeaveOut>,
+    /// MC-599: what this Codex run is told of its folder; None: Codex goes by its own settings. Set as `leave_out` is.
+    pub codex_trust: Option<crate::repo_config::CodexTrust>,
 }
 
 /// MC-38: what an app that let go of a run (the background daemon keeps it) left for the app that takes it back: its protocol's state
@@ -189,6 +191,7 @@ impl StartRunRequest {
             local_computer_actions: None,
             computer_use_guidance: false,
             leave_out: None,
+            codex_trust: None,
         }
     }
 

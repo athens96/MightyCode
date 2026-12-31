@@ -754,17 +754,23 @@ export const AccountSwitch = memo(function AccountSwitch({ card, call }: { card:
 
 const repoConfigKinds: Record<RepoConfigKind, string> = {
   hook: 'repoConfig.kind.hook', server: 'repoConfig.kind.server', helper: 'repoConfig.kind.helper', env: 'repoConfig.kind.env',
-  plugin: 'repoConfig.kind.plugin', marketplace: 'repoConfig.kind.marketplace', skill: 'repoConfig.kind.skill', unreadable: 'repoConfig.kind.unreadable',
+  plugin: 'repoConfig.kind.plugin', marketplace: 'repoConfig.kind.marketplace', skill: 'repoConfig.kind.skill', rules: 'repoConfig.kind.rules',
+  setting: 'repoConfig.kind.setting', unreadable: 'repoConfig.kind.unreadable',
 };
 
 /**
- * MC-592: the run waits here until the person says whether the folder's own hooks, servers and commands may run. The card never takes
+ * MC-592: the run waits here until the person says whether the folder's own hooks, servers and commands may run, by which
+ * agent and on which machine (MC-599). The card never takes
  * the keyboard, and the answer that runs them is neither first nor the marked one, so Enter alone never allows them.
  */
 export const RepoConfig = memo(function RepoConfig({ card, call }: { card: RepoConfigCard; call: Call }) {
   const { t } = useServices();
   const [sending, setSending] = useState(false);
   const title = t(card.changed ? 'repoConfig.titleChanged' : 'repoConfig.title');
+  const { agent, host } = card;
+  const claude = card.provider === 'claude';
+  const detail = host ? t('repoConfig.detailRemote', { agent, host }) : claude ? t('repoConfig.detail') : t('repoConfig.detailAgent', { agent });
+  const note = claude ? t('repoConfig.leaveOutNote') : t('repoConfig.leaveOutNoteAgent', { agent });
   const answer = (allow: boolean) => {
     setSending(true);
     void call('repoConfigAnswer', { id: card.id, allow }).finally(() => setSending(false));
@@ -773,8 +779,12 @@ export const RepoConfig = memo(function RepoConfig({ card, call }: { card: RepoC
     <section className="repo-card" data-card="repoConfig" aria-label={title}>
       <div role="status">
         <div className="login-title">{title}</div>
-        <div className="card-path card-rule">{card.folder}</div>
-        <div className="login-line">{t('repoConfig.detail')}</div>
+        <div className="repo-card-place">
+          <span className="repo-card-chip">{card.agent}</span>
+          {card.host && <span className="repo-card-chip" dir="ltr">{card.host}</span>}
+          <span className="card-path card-rule">{card.folder}</span>
+        </div>
+        <div className="login-line">{detail}</div>
       </div>
       <div className="repo-card-list" tabIndex={0} role="group" aria-label={title}>
         {card.sources.map((source, index) => (
@@ -795,7 +805,7 @@ export const RepoConfig = memo(function RepoConfig({ card, call }: { card: RepoC
           </div>
         ))}
       </div>
-      <div className="card-note">{t(card.canAllow ? 'repoConfig.leaveOutNote' : 'repoConfig.cannotAllow')}</div>
+      <div className="card-note">{card.canAllow ? note : t('repoConfig.cannotAllow')}</div>
       <div className="login-buttons">
         <button type="button" className="card-button" disabled={sending} onClick={() => answer(false)}>{t('repoConfig.leaveOut')}</button>
         <button type="button" className="card-button" disabled={sending || !card.canAllow} onClick={() => answer(true)}>{t('repoConfig.allow')}</button>
