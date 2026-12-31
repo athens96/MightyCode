@@ -593,8 +593,8 @@ impl Open {
         let now = Now::read();
         let in_a_run = |time: SystemTime| now.at.checked_sub(now.since(time)).is_some_and(|at| bot_was_active_at(bot_key, at));
         for file in files_in(&self.root, None, if kept.recursive { MAX_SEED_DEPTH } else { 0 }) {
-            let of_a_run =
-                file.changed.is_some_and(in_a_run) || file.came.is_some_and(in_a_run) || left_by_run(bot_key, &file.path).is_some();
+            let left_by_a_run = || left_by_run(bot_key, &file.path).is_some_and(|at| bot_was_active_at(bot_key, at));
+            let of_a_run = file.changed.is_some_and(in_a_run) || file.came.is_some_and(in_a_run) || left_by_a_run();
             if !of_a_run {
                 continue;
             }
