@@ -181,6 +181,8 @@ host_test!(what_ran_before_is_allowed_once, |world| {
     assert_eq!(earlier, [Earlier { agent: Agent::Claude, key: key.clone(), folder: Some(folder.clone()) }]);
 
     // As a start of the app finds the profile: first without the file, then with it.
+    // The host's own first read, begun as it started, writes the file too: it ends before the file is touched here.
+    loaded(&host).await;
     let _ = std::fs::remove_file(host.data_dir.join(FILE_NAME));
     let trust =
         Trust { earlier, loaded: OnceCell::new(), allowed: Mutex::default(), waiting: Mutex::default(), left_out: Mutex::default() };
@@ -282,6 +284,8 @@ host_test!(a_file_of_the_version_before_is_moved_on_once, |world| {
         waiting: Mutex::default(),
         left_out: Mutex::default(),
     };
+    // After the host's own first read, which writes the file too.
+    loaded(&host).await;
     std::fs::write(host.data_dir.join(FILE_NAME), r#"{"version":1,"approved":{"/kept":["h"]}}"#).unwrap();
     let (count, saved) = read_first(&trust, &host.data_dir, true);
     saved.unwrap();
@@ -310,6 +314,8 @@ host_test!(antigravitys_earlier_folders_are_moved_over_from_every_version, |worl
     let there = |agent| Earlier { agent, key: of_agent(agent, "ssh:devbox:/srv/app".into()), folder: None };
     let file = host.data_dir.join(FILE_NAME);
     let claude_there = "ssh:devbox:/srv/other";
+    // After the host's own first read, which writes the file too.
+    loaded(&host).await;
     for (version, moved) in [(None, vec![true, true, true]), (Some(1), vec![false, true, true]), (Some(2), vec![false, false, true])] {
         let trust = Trust {
             earlier: agents.into_iter().flat_map(|agent| [here(agent), there(agent)]).collect(),
