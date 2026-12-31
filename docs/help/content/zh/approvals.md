@@ -37,7 +37,7 @@ Claude Code 会直接运行或应用文件夹中的钩子（`.claude/settings.js
 | --- | --- | --- |
 | Claude Code | 钩子、MCP 服务器、辅助命令、环境变量、插件、技能中的钩子 | 会确认 |
 | Codex | `.codex` 文件夹中的 MCP 服务器、钩子、命令规则以及一并生效的设置。钩子还需在 Codex 中单独审核（`/hooks`）后才会运行 | 会确认 |
-| OpenCode | `opencode.json` 和 `.opencode` 文件夹中的 MCP 服务器、插件，包括上级文件夹中的 | 无法运行 |
+| OpenCode | `opencode.json` 和 `.opencode` 文件夹中的 MCP 服务器、插件、模型提供商、辅助命令，包括上级文件夹中的 | 无法运行 |
 | pi、Hermes | 应用不会询问。在您于其中允许之前，它们不会自行使用文件夹的设置 | 应用不会询问 |
 | Antigravity | **无法确认。** 请参阅下方的注意事项 | 无法确认 |
 

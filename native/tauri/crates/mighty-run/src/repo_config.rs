@@ -567,7 +567,13 @@ fn without_secrets(address: &str) -> String {
     url.to_string()
 }
 
-/// `value` with the values of [`SECRET_KEYS`] held back, wherever they are.
+/// Whether a setting's name says that its value is a key (`apiKey`, `access_token`).
+fn names_secret(name: &str) -> bool {
+    let name: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    ["key", "token", "secret", "password"].iter().any(|end| name.ends_with(end))
+}
+
+/// `value` with the values of [`SECRET_KEYS`] and of what is named a key held back, wherever they are.
 fn masked(value: &Value) -> Value {
     match value {
         Value::Object(fields) => Value::Object(
@@ -577,7 +583,10 @@ fn masked(value: &Value) -> Value {
                     (name, Value::Object(secrets)) if SECRET_KEYS.contains(&name) => {
                         (key.clone(), Value::Object(secrets.keys().map(|name| (name.clone(), json!("***"))).collect()))
                     }
-                    (_, Value::String(text)) if key == "url" => (key.clone(), json!(without_secrets(text))),
+                    (name, Value::String(_)) if names_secret(name) => (key.clone(), json!("***")),
+                    (name, Value::String(text)) if name.to_ascii_lowercase().ends_with("url") => {
+                        (key.clone(), json!(without_secrets(text)))
+                    }
                     _ => (key.clone(), masked(value)),
                 })
                 .collect(),

@@ -10,7 +10,8 @@
 //!   is named. It also keeps the trust from being written, and drops `AGENTS.md`, which the run is told to read ([`read_instructions`]).
 //!
 //! opencode 2.7.0 (the same): it reads `opencode.json(c)`, `.opencode/opencode.json(c)` and `.opencode/plugin(s)` of the folder and of
-//! every folder above it, past the repository's root, and never asks. The switch: `OPENCODE_DISABLE_PROJECT_CONFIG=1`. It drops the
+//! every folder above it, past the repository's root, and never asks. A model provider those files define may name a package or a file
+//! (`npm`, `package`), whose code runs as the model is chosen. The switch: `OPENCODE_DISABLE_PROJECT_CONFIG=1`. It drops the
 //! repository's `AGENTS.md` too, which goes back in as `instructions` of the run's own configuration.
 
 use super::*;
@@ -191,6 +192,8 @@ fn opencode_settings(files: &dyn Files, path: &Path, found: &mut Found) {
             "mcp" => started(value),
             "plugin" | "plugins" => setting(ItemKind::Plugin),
             "formatter" | "lsp" | "shell" => setting(ItemKind::Helper),
+            // A model provider may name a package or a file of the folder, which is loaded as code, and where requests are sent.
+            "provider" | "providers" => setting(ItemKind::Helper),
             _ => vec![],
         };
         if !made.is_empty() {
@@ -302,6 +305,20 @@ mod tests {
         let odd = "/a/it's \"b\".c\\d\u{7f}".to_string();
         let read = toml_value(CodexTrust { trusted: true, projects: vec![odd.clone()] }.setting().as_bytes()).unwrap();
         assert_eq!(read["projects"], json!({odd: {"trust_level": "trusted"}}));
+    }
+
+    #[test]
+    fn an_opencode_provider_is_told_of_as_it_may_load_code() {
+        let base = tempfile::tempdir().unwrap();
+        let repo = std::fs::canonicalize(base.path()).unwrap();
+        for key in ["provider", "providers"] {
+            let text = json!({"model": "x/y", key: {"x": {"npm": "file:///p.js", "options": {"apiKey": "s3cret"}}}}).to_string();
+            write(repo.join("opencode.json"), &text);
+            let found = scan(Agent::Opencode, &repo, &Own::default());
+            let shown = lines(&found);
+            assert!(shown.len() == 1 && shown[0].1 == key && shown[0].2.contains("file:///p.js"), "{shown:?}");
+            assert!(!format!("{found:?}").contains("s3cret"));
+        }
     }
 
     #[test]

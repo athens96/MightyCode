@@ -37,7 +37,7 @@ For Claude, running without them also leaves out the repository's skills, comman
 | --- | --- | --- |
 | Claude Code | Hooks, MCP servers, helper commands, environment variables, plugins and hooks in skills | Checked |
 | Codex | MCP servers, hooks and command rules in `.codex` folders, and the settings applied with them. Hooks run only after you also review them in Codex (`/hooks`) | Checked |
-| OpenCode | MCP servers and plugins in `opencode.json` and `.opencode` folders, including those of parent folders | Cannot run there |
+| OpenCode | MCP servers, plugins, model providers and helper commands in `opencode.json` and `.opencode` folders, including those of parent folders | Cannot run there |
 | pi, Hermes | The app does not ask. They do not use a folder's settings by themselves until you allow it in them | The app does not ask |
 | Antigravity | **Cannot be checked.** See the warning below | Cannot be checked |
 
