@@ -1,5 +1,13 @@
 import { t } from '@/lib/i18n';
-import { PUSH_BUTTONS, PUSH_KINDS, type PushAsk, type PushButtons, type PushKind, type PushMessage } from '@/lib/push/message';
+import {
+  PUSH_BUTTONS,
+  PUSH_KINDS,
+  waitKeyOf,
+  type PushAsk,
+  type PushButtons,
+  type PushKind,
+  type PushMessage,
+} from '@/lib/push/message';
 
 export const CHANNEL_ATTENTION = 'attention';
 export const CHANNEL_WORK = 'work';
@@ -156,6 +164,8 @@ export function notificationFor(message: PushMessage, storageId: string, handle:
     data['requestId'] = message.ask.requestId;
     data['runId'] = message.ask.runId;
   }
+  // MC-582: when the computer asked, to tell whether its list of what waits is newer (`clearAnsweredNotifications`).
+  if (waitKeyOf(message.id) !== undefined) data['at'] = message.at;
   return {
     id: attention ? `${handle}:${message.id}` : `${handle}:${message.sessionId}:status`,
     title: t(TITLE[message.kind], { title: message.title }),

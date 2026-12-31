@@ -66,6 +66,7 @@ import {
   PUSH_RESOLVED_KIND,
   REQUEST_PREFIX,
   requestOf,
+  waitKeyOf,
   waitsForAnswer,
   type LivePushMessage,
   type PushMessage,
@@ -477,12 +478,30 @@ async function settleAskingCard(storageId: string, sessionId: string, requestId:
 const CHECK_TIMEOUT_MS = 10_000;
 
 /**
+ * MC-582: whether the computer's list of what waits says the question of the notification `id` (`<handle>:<push id>`), asked at `at`
+ * (the computer's time too), does not wait any more. No list (an older computer), one that may have been made before the question, a
+ * notification that does not say when it was asked, or one about something else: false.
+ */
+function isOverByList(waits: MobileState['waits'], id: string, at: unknown): boolean {
+  const key = waitKeyOf(id.slice(id.indexOf(':') + 1));
+  if (key === undefined || typeof at !== 'string') return false;
+  if (typeof waits?.at !== 'number' || !Array.isArray(waits.keys)) return false;
+  const asked = pushTime(at);
+  // A push says whole seconds: one of the list's own second may be the newer of the two.
+  return asked > 0 && asked + 1_000 <= waits.at && !waits.keys.includes(key);
+}
+
+/**
  * MC-566: request notifications still up for a computer this phone just heard from, whose `resolved` push never came (the phone
  * was off, iOS held it back, or the computer's app is older). Only a pane that waits for fewer answers than there are
  * notifications is asked about, and only what the computer then says is no longer waiting goes: `state` alone may be older than
- * the notification.
+ * the notification. MC-582: a bot's or loop's question is no pane's request, so the state itself lists the ones that wait; only this
+ * computer's notifications are held against it.
  */
-export async function clearAnsweredNotifications(storageId: string, state: Pick<MobileState, 'sessions'>): Promise<void> {
+export async function clearAnsweredNotifications(
+  storageId: string,
+  state: Pick<MobileState, 'sessions' | 'waits'>,
+): Promise<void> {
   const listed = (notifee as unknown as { getDisplayedNotifications?: typeof notifee.getDisplayedNotifications })
     .getDisplayedNotifications;
   /** By pane: what ends each one's id (`:request:<runId>:<requestId>`), and how it is taken down. */
@@ -499,7 +518,12 @@ export async function clearAnsweredNotifications(storageId: string, state: Pick<
   for (const { id: displayedId, notification } of typeof listed === 'function' ? await listed.call(notifee) : []) {
     const id = notification.id ?? displayedId;
     const data = notificationData(notification.data);
-    if (id === undefined || data === null || data.storageId !== storageId || !id.includes(`:${REQUEST_PREFIX}`)) continue;
+    if (id === undefined || data === null || data.storageId !== storageId) continue;
+    if (isOverByList(state.waits, id, notification.data?.['at'])) {
+      await clearRequestNotification(id, state.waits?.at);
+      continue;
+    }
+    if (!id.includes(`:${REQUEST_PREFIX}`)) continue;
     add(data.sessionId, id, () => clearRequestNotification(id));
   }
   for (const [sessionId, asking] of shown) {

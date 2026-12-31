@@ -630,6 +630,84 @@ describe('a request answered elsewhere (MC-566)', () => {
     expect(session.mock.calls.map((call) => call[0])).toEqual(['pane-1', 'pane-gone', 'pane-unreachable']);
   });
 
+  describe('what a bot or a loop asked, answered while the phone was off (MC-582)', () => {
+    const handles: Record<string, string> = { 'pair-b': seal.handle, 'pair-c': 'c'.repeat(43) };
+    const waitId = (key: string, host = 'pair-b') => `${handles[host]}:host:wait:${key}`;
+    const note = (key: string, at: string | undefined, host = 'pair-b') => {
+      const id = waitId(key, host);
+      const data = { storageId: host, sessionId: 'pane-1', kind: 'question', ...(at !== undefined && { at }) };
+      return { id, notification: { id, data } };
+    };
+    const listed = (at: string, ...keys: string[]) => ({ sessions: [], waits: { at: Date.parse(at), keys } });
+
+    it.each(['android', 'ios'] as const)('takes down only what the list leaves out (%s)', async (os) => {
+      const { runtime, m } = load(os);
+      m.notifee.getDisplayedNotifications.mockResolvedValueOnce([
+        note('report:1', '2026-07-24T00:00:00Z'),
+        note('loop:l:proposal:t', '2026-07-24T00:00:00Z'),
+        note('report:still', '2026-07-24T00:00:00Z'),
+        // Not a waiting alert: a budget's.
+        { id: `${seal.handle}:host:budget:1`, notification: { id: `${seal.handle}:host:budget:1`, data: { storageId: 'pair-b', sessionId: 'budget', kind: 'budget', at: '2026-07-24T00:00:00Z' } } },
+      ]);
+      await runtime.clearAnsweredNotifications('pair-b', listed('2026-07-24T02:00:00Z', 'report:still'));
+      expect(cancelled(m)).toEqual([waitId('report:1'), waitId('loop:l:proposal:t')]);
+    });
+
+    it('takes an empty list as nothing waiting, and no list as not known', async () => {
+      const { runtime, m } = load();
+      const shown = [note('report:1', '2026-07-24T00:00:00Z')];
+      const broken = { sessions: [], waits: { at: 'now' } } as unknown as MobileState;
+      for (const older of [{ sessions: [] }, broken]) {
+        m.notifee.getDisplayedNotifications.mockResolvedValueOnce(shown);
+        await runtime.clearAnsweredNotifications('pair-b', older);
+      }
+      expect(cancelled(m)).toEqual([]);
+      m.notifee.getDisplayedNotifications.mockResolvedValueOnce(shown);
+      await runtime.clearAnsweredNotifications('pair-b', listed('2026-07-24T02:00:00Z'));
+      expect(cancelled(m)).toEqual([waitId('report:1')]);
+    });
+
+    it("leaves another computer's notifications, and one that names no computer", async () => {
+      const { runtime, m } = load();
+      const nameless = note('report:1', '2026-07-24T00:00:00Z');
+      delete (nameless.notification.data as { storageId?: string }).storageId;
+      m.notifee.getDisplayedNotifications.mockResolvedValueOnce([note('report:1', '2026-07-24T00:00:00Z', 'pair-c'), nameless]);
+      await runtime.clearAnsweredNotifications('pair-b', listed('2026-07-24T02:00:00Z'));
+      expect(cancelled(m)).toEqual([]);
+    });
+
+    it('leaves a question the list may be older than', async () => {
+      const { runtime, m } = load();
+      m.notifee.getDisplayedNotifications.mockResolvedValueOnce([
+        note('report:later', '2026-07-24T00:00:06Z'),
+        // Asked in the second the list was made: either may be the newer.
+        note('report:same', '2026-07-24T00:00:05Z'),
+        note('report:unknown', undefined),
+        note('report:before', '2026-07-24T00:00:04Z'),
+      ]);
+      await runtime.clearAnsweredNotifications('pair-b', listed('2026-07-24T00:00:05.900Z'));
+      expect(cancelled(m)).toEqual([waitId('report:before')]);
+    });
+
+    it('holds what a push showed against the list, and a late copy of it stays away', async () => {
+      const { runtime, m } = load();
+      pair(m, 'pair-b', true);
+      const asked = (key: string, at: string) =>
+        push({ id: `host:wait:${key}`, kind: 'question', permission: undefined, workspace: '', at });
+      await runtime.showPush(asked('report:1', '2026-07-24T00:00:00Z'));
+      // Comes while the app opens, after the computer made its list.
+      await runtime.showPush(asked('report:2', '2026-07-24T00:00:09Z'));
+      const shown = m.notifee.displayNotification.mock.calls.map((call) => ({ id: call[0].id, notification: call[0] }));
+      expect(shown.map((one) => one.id)).toEqual([waitId('report:1'), waitId('report:2')]);
+      m.notifee.getDisplayedNotifications.mockResolvedValueOnce(shown);
+      m.notifee.cancelNotification.mockClear();
+      await runtime.clearAnsweredNotifications('pair-b', listed('2026-07-24T00:00:05Z'));
+      expect(cancelled(m)).toEqual([waitId('report:1')]);
+      await runtime.showPush(asked('report:1', '2026-07-24T00:00:01Z'));
+      expect(m.notifee.displayNotification).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('asks to be told only while it is told of requests', async () => {
     const { runtime } = load();
     expect(runtime.registerKinds()).toContain('resolved');

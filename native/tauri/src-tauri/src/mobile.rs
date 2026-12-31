@@ -59,6 +59,8 @@ pub struct MobileState {
     /// One settings change at a time (C#'s `writing`).
     writing: tokio::sync::Mutex<()>,
     notifying: AtomicBool,
+    /// MC-582: the keys of the phones' alerts about browsers waiting now ([`PhoneCall`]).
+    browsers: Mutex<Vec<String>>,
     /// Bumped when a push note arrives or remote settings/devices change so the 250 ms tick skips idle `push.observe` passes.
     note_epoch: AtomicU64,
     pub ui: Mutex<BoxState>,
@@ -101,6 +103,16 @@ pub fn answered(host: &Host, key: &str, session: &str) -> bool {
         let _ = push.resolve_custom(&key, &session);
     });
     true
+}
+
+/// MC-582: the keys of everything [`ask_phones`] asked that still waits, read where each is kept, so it holds after a restart too. A
+/// phone takes down its alerts that are not among them: what starts to wait is kept there before the phones are asked.
+pub fn waiting(host: &Arc<Host>) -> Vec<String> {
+    let mut keys = crate::loops::waiting_alerts(host);
+    keys.extend(crate::bot_report::waiting_alerts(host));
+    keys.extend(crate::automation::policy::approvals(host).iter().map(|approval| format!("approval:{}", approval.id)));
+    keys.extend(lock(&state(host).browsers).iter().cloned());
+    keys
 }
 
 /// Whether the relay was left off because the app may not reach it (the box says verification mode).
@@ -365,7 +377,7 @@ fn call_phones(host: &Arc<Host>, approval: &mighty_remote::web::Approval, calls:
     if !lock(calls).allow(std::time::Instant::now()) {
         return None;
     }
-    let call = PhoneCall { host: host.clone(), key: format!("browser:{}", uuid::Uuid::new_v4().simple()) };
+    let call = PhoneCall::new(host);
     let (title, body) = (host.locale.get("phone.webApproval.title"), host.locale.get("phone.webApproval.push.body"));
     ask_phones(host, mighty_remote::push::message::PERMISSION, &call.key, &title, &body, WEB_APPROVAL_PUSH);
     Some(call)
@@ -377,8 +389,18 @@ struct PhoneCall {
     key: String,
 }
 
+impl PhoneCall {
+    /// Named among what waits before the phones are asked ([`waiting`]).
+    fn new(host: &Arc<Host>) -> PhoneCall {
+        let key = format!("browser:{}", uuid::Uuid::new_v4().simple());
+        lock(&state(host).browsers).push(key.clone());
+        PhoneCall { host: host.clone(), key }
+    }
+}
+
 impl Drop for PhoneCall {
     fn drop(&mut self) {
+        lock(&state(&self.host).browsers).retain(|key| *key != self.key);
         answered(&self.host, &self.key, WEB_APPROVAL_PUSH);
     }
 }
