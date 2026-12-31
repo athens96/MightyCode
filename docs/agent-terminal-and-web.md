@@ -77,9 +77,11 @@ Since 0.5.1 there is no in-app browser. `open_url` opens the page in the user's 
 
 ### Terminal pane
 
-One PTY-backed terminal pane is created for an agent pane on the **first use** of `run_in_terminal` and reused for every later command from the same agent pane. It opens to the right of the agent pane (or as a tab when the layout has no room for a split) **without taking focus** — the agent pane stays selected. The terminal uses the app's existing Ghostty-based terminal view, the same one manual terminal panes use.
+One PTY-backed terminal pane is created for an agent pane on the **first use** of `run_in_terminal` and reused for every later command from the same agent pane. It joins the workspace's terminals as a tab, behind the one shown there, or opens to the right of the agent pane when the workspace has no terminal (MC-579). Either way it opens **without taking focus**: the pane in use, the tabs shown and the screen the person is on stay. The terminal uses the app's existing Ghostty-based terminal view, the same one manual terminal panes use.
 
 **Typing:** the user can type into the terminal pane. Keystrokes go to the most recently launched command that is still running; if none is running, keystrokes are dropped. What is typed reaches the agent's `read_latest_output` through the tty's echo (see §2).
+
+**Closing by itself (MC-579):** a pane that opened by itself closes once no command runs in it: 5 seconds later when the agent is done, 30 seconds later while it still works (its next command would open the pane again). It stays while the person uses it, and a pane the person opened (the header's terminal button, a code block's run) never closes by itself. Only the pane goes; the output stays.
 
 **Closing:** closing the terminal pane leaves the running processes and the pane's scrollback alone — nothing is torn down. While the agent pane is still open, its header's terminal button, or the agent's next `run_in_terminal` command, reopens the same terminal pane with its history intact. A closed agent pane cannot be reopened; once it is closed, its processes keep running until the app quits and can only be reached by typing in its terminal pane (if that is still open).
 

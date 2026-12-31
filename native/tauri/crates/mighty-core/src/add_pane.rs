@@ -10,7 +10,7 @@ use crate::layout::{self, MAXIMUM_SESSIONS};
 use crate::locale::Locale;
 use crate::model::{PaneLayoutNode, RunSession, Workspace};
 use crate::shell::effective_layout;
-use crate::{AppSnapshot, model_label, shell, time, wire};
+use crate::{AppSnapshot, model_label, normalize, shell, time, wire};
 
 pub const SEPARATOR: &str = "-";
 pub const AGENT_PREFIX: &str = "agent:";
@@ -214,8 +214,38 @@ fn active_group(state: &AppSnapshot, workspace: &str, defaults: &mut HashMap<Str
     layout::groups(&tree).into_iter().find(|g| g.session_ids().any(|s| s == active)).map(|g| g.id().to_string())
 }
 
-/// The window's `AddToLayout`: the state with a new pane in it, in `group`, else in the active pane's group, shown there and made the
-/// active pane. It joins the tree before it becomes the active pane (as the active pane it would first show in the first group).
+/// MC-579: a pane that is a terminal: the person's own shell, or an agent's terminal.
+pub fn is_terminal(kind: &str) -> bool {
+    kind == SHELL || normalize::is_agent_io(kind)
+}
+
+/// MC-579: the tab group of `tree` a new terminal joins, so the terminals of a workspace gather in one place and do not split it once
+/// more each time: a group that shows a terminal (the one holding `near` first), else one with a terminal behind another tab (the
+/// one holding `near` last: that is where the person reads or types). None while the workspace has no terminal.
+pub fn terminal_group<'a>(state: &AppSnapshot, tree: &'a PaneLayoutNode, near: Option<&str>) -> Option<&'a PaneLayoutNode> {
+    let terminal = |id: &str| state.session(id).is_some_and(|pane| is_terminal(pane.kind()));
+    let mut best: Option<(u8, &PaneLayoutNode)> = None;
+    for group in layout::groups(tree) {
+        if !group.session_ids().any(terminal) {
+            continue;
+        }
+        let holds_near = near.is_some_and(|near| group.session_ids().any(|id| id == near));
+        let rank = match (group.selected_session_id.as_deref().is_some_and(terminal), holds_near) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, false) => 1,
+            (false, true) => 0,
+        };
+        if best.is_none_or(|(most, _)| rank > most) {
+            best = Some((rank, group));
+        }
+    }
+    best.map(|(_, group)| group)
+}
+
+/// The window's `AddToLayout`: the state with a new pane in it, in `group`, else in the active pane's group (a terminal: where the
+/// workspace's terminals are, [`terminal_group`]), shown there and made the active pane. It joins the tree before it becomes the active
+/// pane (as the active pane it would first show in the first group).
 pub fn add_to_layout(
     state: &AppSnapshot,
     workspace: &str,
@@ -223,7 +253,13 @@ pub fn add_to_layout(
     group: Option<&str>,
     defaults: &mut HashMap<String, PaneLayoutNode>,
 ) -> AppSnapshot {
-    let home = group.map(str::to_string).or_else(|| active_group(state, workspace, defaults));
+    let home = group
+        .map(str::to_string)
+        .or_else(|| {
+            let tree = is_terminal(pane.kind()).then(|| effective_layout(state, workspace, defaults)).flatten()?;
+            terminal_group(state, &tree, state.active_session_id.as_deref()).map(|group| group.id().to_string())
+        })
+        .or_else(|| active_group(state, workspace, defaults));
     let id = pane.id().to_string();
     let mut joined = state.clone();
     joined.sessions_mut().push(Arc::new(pane));
@@ -421,5 +457,85 @@ mod tests {
         assert_eq!(groups[1].session_ids().collect::<Vec<_>>(), ["b", "c"], "beside the active pane, in its group");
         assert_eq!(groups[1].selected_session_id.as_deref(), Some("c"));
         assert_eq!(next.pane_layout_active_session_ids.as_ref().unwrap()["w"].as_deref(), Some("c"));
+    }
+
+    /// A workspace of panes `(id, kind)`, one column each, `active` the active one.
+    fn columns(panes: &[(&str, &str)], active: &str) -> AppSnapshot {
+        let mut state = AppSnapshot::default();
+        state.workspaces_mut().push(Workspace { id: Some("w".into()), ..Workspace::default() });
+        for (id, kind) in panes {
+            state.sessions_mut().push(Arc::new(RunSession {
+                id: Some((*id).into()),
+                workspace_id: Some("w".into()),
+                kind: Some((*kind).into()),
+                ..RunSession::default()
+            }));
+        }
+        state.active_workspace_id = Some("w".into());
+        state.active_session_id = Some(active.into());
+        state.layout = Some("columns".into());
+        state
+    }
+
+    fn shown_groups(state: &AppSnapshot) -> Vec<(Vec<String>, String)> {
+        let tree = state.pane_layouts.as_ref().unwrap()["w"].clone().unwrap();
+        layout::groups(&tree)
+            .iter()
+            .map(|g| (g.session_ids().map(str::to_string).collect(), g.selected_session_id.clone().unwrap_or_default()))
+            .collect()
+    }
+
+    /// MC-579: with a terminal on the screen, another one becomes a tab beside it, not beside the agent the person works in; a group
+    /// the person named still wins, and an agent pane goes where it always went.
+    #[test]
+    fn a_new_terminal_joins_the_workspaces_terminal() {
+        let state = columns(&[("agent", "claude"), ("shell", "shell")], "agent");
+        let mut defaults = HashMap::new();
+        let new = |id: &str, kind: &str| RunSession {
+            id: Some(id.into()),
+            workspace_id: Some("w".into()),
+            kind: Some(kind.into()),
+            ..RunSession::default()
+        };
+        let next = add_to_layout(&state, "w", new("second", "shell"), None, &mut defaults);
+        assert_eq!(shown_groups(&next), [(vec!["agent".into()], "agent".into()), (vec!["shell".into(), "second".into()], "second".into())]);
+        assert_eq!(next.active_session_id.as_deref(), Some("second"), "the person asked for it: it is the pane in use");
+        let agents = effective_layout(&state, "w", &mut defaults).map(|t| layout::groups(&t)[0].id().to_string()).unwrap();
+        let named = add_to_layout(&state, "w", new("second", "shell"), Some(&agents), &mut defaults);
+        assert_eq!(shown_groups(&named)[0].0, ["agent", "second"], "the group the person added it in");
+        let agent = add_to_layout(&state, "w", new("other", "claude"), None, &mut defaults);
+        assert_eq!(shown_groups(&agent)[0].0, ["agent", "other"]);
+        let alone = columns(&[("agent", "claude"), ("files", "files")], "agent");
+        let first = add_to_layout(&alone, "w", new("shell", "shell"), None, &mut HashMap::new());
+        assert_eq!(shown_groups(&first)[0].0, ["agent", "shell"], "the first terminal joins the active pane's group, as before");
+    }
+
+    /// MC-579: a group showing a terminal before one that only holds it, and the person's own group last while its terminal is hidden.
+    #[test]
+    fn terminals_gather_where_one_is_shown() {
+        let state = columns(&[("agent", "claude"), ("hidden", "shell"), ("files", "files"), ("shown", "agent-terminal")], "agent");
+        let group = |ids: &[&str], selected: &str| PaneLayoutNode {
+            id: Some(format!("g-{selected}")),
+            kind: Some("tabs".into()),
+            session_ids: Some(ids.iter().map(|id| Some(id.to_string())).collect()),
+            selected_session_id: Some(selected.into()),
+            ..PaneLayoutNode::default()
+        };
+        let split = |a: PaneLayoutNode, b: PaneLayoutNode| PaneLayoutNode {
+            id: Some(wire::new_id()),
+            kind: Some("split".into()),
+            axis: Some("horizontal".into()),
+            children: Some(vec![Some(a), Some(b)]),
+            ..PaneLayoutNode::default()
+        };
+        let home = |tree: &PaneLayoutNode, near: &str| terminal_group(&state, tree, Some(near)).map(|g| g.id().to_string());
+        let tree = split(group(&["agent", "hidden"], "agent"), group(&["files", "shown"], "shown"));
+        assert_eq!(home(&tree, "agent").as_deref(), Some("g-shown"));
+        let behind = split(group(&["agent", "hidden"], "agent"), group(&["files", "shown"], "files"));
+        assert_eq!(home(&behind, "agent").as_deref(), Some("g-files"), "not over what the person reads");
+        assert_eq!(home(&group(&["agent", "hidden"], "agent"), "agent").as_deref(), Some("g-agent"), "the only one there is");
+        assert_eq!(home(&split(group(&["agent"], "agent"), group(&["files"], "files")), "agent"), None);
+        let two = split(group(&["hidden"], "hidden"), group(&["shown"], "shown"));
+        assert_eq!(home(&two, "shown").as_deref(), Some("g-shown"), "of two, the one the person is in");
     }
 }

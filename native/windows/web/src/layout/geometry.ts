@@ -43,5 +43,10 @@ export function layoutMinimum(node: PaneLayoutNode): { width: number; height: nu
 /** PaneLayout.Groups: every tab group, in order. */
 export function layoutGroups(node: PaneLayoutNode | undefined): PaneLayoutNode[] {
   if (!node) return [];
-  return node.kind === 'tabs' ? [node] : node.children.flatMap(layoutGroups);
+  return node.kind === 'tabs' || node.children.length < 2 ? [node] : node.children.flatMap(layoutGroups);
+}
+
+/** MC-579: the groups of `now`, those already in `before` first and in its order, the new ones after them. */
+export function arrivalOrder(before: readonly string[], now: readonly string[]): string[] {
+  return [...before.filter((id) => now.includes(id)), ...now.filter((id) => !before.includes(id))];
 }

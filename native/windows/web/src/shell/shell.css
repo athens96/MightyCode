@@ -250,8 +250,10 @@ button { font: inherit; color: inherit; }
 
 /* Layout */
 .dock { height: 100%; overflow: auto; padding: var(--inset-dock); }
-.dock-content { width: 100%; height: 100%; display: flex; }
-.dock-content > * { flex: 1; min-width: 0; min-height: 0; }
+.dock-content { position: relative; width: 100%; height: 100%; }
+/* The splits, an empty place in them for each tab group; the groups lie over their places (Layout.tsx placeGroups). */
+.dock-places { position: absolute; inset: 0; display: flex; }
+.dock-places > * { flex: 1; min-width: 0; min-height: 0; }
 .split { display: grid; min-width: 0; min-height: 0; }
 .split > * { min-width: 0; min-height: 0; }
 .split-divider { display: grid; place-items: center; touch-action: none; }
@@ -262,7 +264,7 @@ button { font: inherit; color: inherit; }
 .split.vertical > .split-divider > .split-handle { width: 30px; height: 3px; }
 .split-divider:focus-visible { outline: none; }
 .split-divider:hover > .split-handle, .split-divider:focus-visible > .split-handle, .split-divider.dragging > .split-handle { background: var(--accent); }
-.tab-group { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--card); border-radius: var(--radius-pane); overflow: hidden; border: var(--stroke-line) solid var(--line); }
+.tab-group { position: absolute; display: flex; flex-direction: column; background: var(--card); border-radius: var(--radius-pane); overflow: hidden; border: var(--stroke-line) solid var(--line); }
 .tab-strip {
   display: flex; gap: var(--space-xxs); flex: none; height: 28px; align-items: center; padding: 0 var(--space-xs);
   background: var(--card-raised); overflow-x: auto; scrollbar-width: none; box-shadow: inset 0 -1px 0 var(--line);

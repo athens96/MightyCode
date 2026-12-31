@@ -1,6 +1,8 @@
 // The active workspace's layout (spec section 4; MainWindow.Layout.cs): the PaneLayoutNode tree the host resolved
 // (EffectiveLayout, focus showing one group) as splits with draggable dividers and tab groups with their strips. A group keeps
-// every pane it has shown mounted, hidden behind the selected one, so a tab switch draws no pane again. Every change of the
+// every pane it has shown mounted, hidden behind the selected one, so a tab switch draws no pane again. The splits hold an empty
+// place for each group, and the groups lie over their places as a flat list (MC-579): a split that comes or goes beside a group
+// leaves the group's own elements alone, so the keyboard stays where the person types. Every change of the
 // tree is the host's: SelectLayoutSession, ActivatePane, ResizeSplit / ResetSplit, DockSession, CloseSession.
 import { memo, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { useServices, useStoreSelector } from '../app/context';
@@ -16,7 +18,7 @@ import { activeSessionId } from '../store/store';
 import { chooseKeyboard } from '../panes/terminal/focus';
 import type { PaneLayoutNode } from '../store/models';
 import { usePageOverlay } from '../shell/overlay';
-import { clampRatio, dragSlack, layoutMetrics, layoutMinimum, type DropEdge } from './geometry';
+import { arrivalOrder, clampRatio, dragSlack, layoutGroups, layoutMetrics, layoutMinimum, type DropEdge } from './geometry';
 import { dockArguments, resolveTabDrop, startTabPress, stepTabPress, stripScroll, type TabDragHit, type TabDragTarget, type TabPress } from './tabDrag';
 
 /** The tab being moved (tabDrag.ts): its press, and the pointer's spot and target once past the slack. One at a time. */
@@ -316,7 +318,7 @@ const TabGroup = memo(function TabGroup({ node, workspaceId, activeId }: { node:
   );
 });
 
-const Split = memo(function Split({ node, workspaceId, activeId }: { node: PaneLayoutNode; workspaceId: string; activeId?: string }) {
+const Split = memo(function Split({ node, workspaceId }: { node: PaneLayoutNode; workspaceId: string }) {
   const { t } = useServices();
   const call = useCall();
   const horizontal = node.axis === 'horizontal';
@@ -358,7 +360,7 @@ const Split = memo(function Split({ node, workspaceId, activeId }: { node: PaneL
     : { gridTemplateRows: `minmax(${first.height}px, ${ratio}fr) ${layoutMetrics.splitDivider}px minmax(${second.height}px, ${1 - ratio}fr)` };
   return (
     <div ref={element} className={'split ' + (horizontal ? 'horizontal' : 'vertical')} style={style} data-split-id={node.id} data-testid="split">
-      <LayoutNode node={node.children[0]!} workspaceId={workspaceId} activeId={activeId} />
+      <LayoutNode node={node.children[0]!} workspaceId={workspaceId} />
       <div className={'split-divider' + (live !== null ? ' dragging' : '')} role="separator" aria-orientation={horizontal ? 'vertical' : 'horizontal'}
         tabIndex={0} aria-valuenow={Math.round(ratio * 100)} aria-valuemin={10} aria-valuemax={90}
         aria-label={t(horizontal ? 'layout.divider.horizontal' : 'layout.divider.vertical')} title={t('layout.divider.tooltip')}
@@ -366,24 +368,62 @@ const Split = memo(function Split({ node, workspaceId, activeId }: { node: PaneL
         onDoubleClick={() => call('resetSplit', { workspaceId, splitId: node.id })}>
         <span className="split-handle" />
       </div>
-      <LayoutNode node={node.children[1]!} workspaceId={workspaceId} activeId={activeId} />
+      <LayoutNode node={node.children[1]!} workspaceId={workspaceId} />
     </div>
   );
 });
 
-const LayoutNode = memo(function LayoutNode(props: { node: PaneLayoutNode; workspaceId: string; activeId?: string }) {
-  if (props.node.kind === 'tabs' || props.node.children.length < 2) return <TabGroup key={props.node.id} {...props} />;
+/** A split, or the empty place a tab group lies over (`placeGroups`). */
+const LayoutNode = memo(function LayoutNode(props: { node: PaneLayoutNode; workspaceId: string }) {
+  if (props.node.kind === 'tabs' || props.node.children.length < 2) return <div className="group-place" data-place-id={props.node.id} />;
   return <Split key={props.node.id} {...props} />;
 });
+
+/** Lays each tab group over its place in the splits. */
+function placeGroups(places: HTMLElement) {
+  const dock = places.parentElement;
+  if (!dock) return;
+  const from = dock.getBoundingClientRect();
+  const boxes = new Map([...places.querySelectorAll<HTMLElement>('.group-place')].map((place) => [place.dataset.placeId, place.getBoundingClientRect()]));
+  for (const group of dock.querySelectorAll<HTMLElement>(':scope > .tab-group')) {
+    const box = boxes.get(group.dataset.groupId);
+    if (!box) continue;
+    group.style.left = `${box.left - from.left}px`;
+    group.style.top = `${box.top - from.top}px`;
+    group.style.width = `${box.width}px`;
+    group.style.height = `${box.height}px`;
+  }
+}
+
+/** The splits, under the tab groups. It comes before them in the dock, so a group is in its place when its own layout effects run. */
+function Places({ root, workspaceId }: { root: PaneLayoutNode; workspaceId: string }) {
+  const element = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const places = element.current;
+    if (!places) return undefined;
+    placeGroups(places);
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    // Nothing moves a place without a change of the tree but a change of some place's size: the window's, a divider's.
+    const observer = new ResizeObserver(() => placeGroups(places));
+    for (const place of places.querySelectorAll('.group-place')) observer.observe(place);
+    return () => observer.disconnect();
+  }, [root]);
+  return <div ref={element} className="dock-places"><LayoutNode node={root} workspaceId={workspaceId} /></div>;
+}
 
 /** The dock: the tree in a scroll area at least as large as its panes' minimums (RenderPaneLayout). */
 export const Layout = memo(function Layout({ layout }: { layout: LayoutModel }) {
   const activeId = useStoreSelector(activeSessionId);
   const minimum = layoutMinimum(layout.root);
+  const groups = new Map(layoutGroups(layout.root).map((group) => [group.id, group]));
+  // In the order they came, not the tree's: an element moved in the page would lose the keyboard as well.
+  const order = useRef<string[]>([]);
+  order.current = arrivalOrder(order.current, [...groups.keys()]);
   return (
     <div className="dock" data-testid="layout" data-mode={layout.mode}>
       <div className="dock-content" style={{ minWidth: minimum.width, minHeight: minimum.height }}>
-        <LayoutNode node={layout.root} workspaceId={layout.workspaceId} activeId={activeId} />
+        <Places root={layout.root} workspaceId={layout.workspaceId} />
+        {order.current.map((id) => <TabGroup key={id} node={groups.get(id)!} workspaceId={layout.workspaceId} activeId={activeId} />)}
       </div>
       <TabDragGhost />
     </div>

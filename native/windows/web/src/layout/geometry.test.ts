@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ServicesContext, type AppServices } from '../app/context';
 import { translator } from '../i18n/locale';
 import { Store } from '../store/store';
-import { clampRatio, dropZone, layoutGroups, layoutMinimum } from './geometry';
+import { arrivalOrder, clampRatio, dropZone, layoutGroups, layoutMinimum } from './geometry';
 import { Layout, nextTablistIndex, splitKeyAction } from './Layout';
 import type { PaneLayoutNode } from '../store/models';
 
@@ -78,4 +78,10 @@ describe('layout geometry (PaneLayout.cs)', () => {
     expect(html).toContain('aria-valuemin="10"');
     expect(html).toContain('aria-valuemax="90"');
   });
+});
+
+it('keeps the groups already there in their order and adds the new ones after them (MC-579)', () => {
+  expect(arrivalOrder([], ['a', 'b'])).toEqual(['a', 'b']);
+  expect(arrivalOrder(['a', 'b'], ['c', 'b', 'a'])).toEqual(['a', 'b', 'c']);
+  expect(arrivalOrder(['a', 'b', 'c'], ['c', 'a'])).toEqual(['a', 'c']);
 });

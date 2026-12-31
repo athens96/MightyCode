@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use tauri::Manager;
 
 use crate::host::Host;
-use crate::terminal::{AGENT_TERMINAL, show_agent_io_pane, terminals};
+use crate::terminal::terminals;
 
 pub(crate) mod computer;
 
@@ -263,9 +263,9 @@ async fn handle_tool(host: &Arc<Host>, call: &TerminalCall) -> Result<Value, Str
     };
     if call.tool == "run_in_terminal" {
         terminals.watch_prompts();
-        show_agent_io_pane(host, &call.pane_id, &call.workspace_id, AGENT_TERMINAL)?;
+        // MC-579: the pane opens by itself, so the person keeps the pane, the tabs and the screen they are on.
+        terminals.show_for_agent(host, &call.pane_id, &call.workspace_id)?;
         require_active(host, &call.binding)?;
-        host.view().shows_dashboard = false;
         host.schedule();
     }
     require_active(host, &call.binding)?;

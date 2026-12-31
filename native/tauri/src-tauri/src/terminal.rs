@@ -18,13 +18,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mighty_composer::cards::TerminalPromptInput;
 use mighty_core::add_pane::{save_layout, save_mode};
 use mighty_core::layout;
 use mighty_core::model::{AppSnapshot, PaneLayoutNode, RunSession};
-use mighty_core::shell::effective_layout;
+use mighty_core::shell::{effective_layout, layout_mode};
 use mighty_core::wire;
 use mighty_platform::{Os, Platform};
 use mighty_run::service::PaneSave;
@@ -224,6 +224,10 @@ pub struct Terminals {
     agents: Agents,
     prompts: Mutex<Prompts>,
     blocks: Mutex<HashMap<String, Arc<BlockRun>>>,
+    /// MC-579: the agents whose terminal pane opened by itself: it closes by itself too. Taken before the view's lock.
+    own_panes: Mutex<HashMap<String, OwnPane>>,
+    /// The agents whose terminal ran a command at the clock's last look, for their tabs' running mark ([`mark_agent_terminals`]).
+    running: Mutex<HashSet<String>>,
     /// The smoke's own terminal panes: in a smoke no other pane starts a shell (C# `smokeTerminalEnabled`).
     smoke_allowed: Mutex<HashSet<String>>,
     /// Closes started when a pane or an agent pane went (each on its own task): the quit waits for them too.
@@ -403,21 +407,46 @@ fn update_block_record(
 /// `AgentIOPaneKind.Terminal` (C#'s `Browser`, `agent-browser`, is gone: 0.5 opens an agent's page in the default browser).
 pub(crate) const AGENT_TERMINAL: &str = "agent-terminal";
 
-/// C# `WithAgentIOPane`: the state with the agent pane's terminal pane to its right, titled as on the Mac; unchanged
-/// while that pane is already open.
+/// MC-579: who opens an agent's terminal pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opener {
+    /// The agent (a bot, a loop): its command's terminal opens by itself, and nothing the person looks at or types in changes.
+    Agent,
+    /// The person: the terminal button of the agent's header, a code block's run.
+    Person,
+}
+
+/// C# `WithAgentIOPane`: the state with the agent pane's terminal pane, titled as on the Mac. MC-579: it joins the workspace's
+/// terminals as a tab when there are any (`add_pane::terminal_group`), else it opens to the agent's right. One that opens by itself
+/// stays behind the tab its group shows and leaves a workspace showing one group at a time (focus) so; one the person opens comes to the
+/// front, unless the pane they are in is what it would cover. A pane already open changes nothing for the agent.
 fn with_agent_io_pane(
     state: &mut AppSnapshot,
     defaults: &mut HashMap<String, PaneLayoutNode>,
     agent: &str,
     workspace: &str,
     kind: &str,
+    opener: Opener,
     locale: mighty_core::locale::Locale,
 ) -> Result<(), String> {
     let pane_id = format!("{kind}:{agent}");
     let Some(parent) = state.sessions().iter().find(|p| p.id() == agent && p.workspace_id() == workspace).cloned() else {
         return Err("Agent pane closed.".into());
     };
-    if state.session(&pane_id).is_some() {
+    let open = state.session(&pane_id).is_some();
+    if open && opener == Opener::Agent {
+        return Ok(());
+    }
+    let holding = |tree: &PaneLayoutNode, id: &str| {
+        layout::groups(tree).into_iter().find(|g| g.session_ids().any(|s| s == id)).map(|g| (g.id().to_string(), shown_tab(g)))
+    };
+    let active = state.active_session_id.clone();
+    // The tab a terminal of its group stays behind: whatever is shown for the agent's own, the pane in use for the person's.
+    let kept = |shown: Option<String>| shown.filter(|id| opener == Opener::Agent || active.as_ref() == Some(id));
+    if open {
+        let Some(tree) = effective_layout(state, workspace, defaults) else { return Ok(()) };
+        let shown = kept(holding(&tree, &pane_id).and_then(|(_, shown)| shown));
+        save_layout(state, workspace, Some(layout::select(&tree, shown.as_deref().unwrap_or(&pane_id))));
         return Ok(());
     }
     // The remote mirror's panes are the host's and never count (`PaneLayout.HasRoom`).
@@ -425,9 +454,11 @@ fn with_agent_io_pane(
         return Err("Close a pane before opening another.".into());
     }
     let before = effective_layout(state, workspace, defaults);
-    let target = before
+    let terminals = before
         .as_ref()
-        .and_then(|tree| layout::groups(tree).into_iter().find(|g| g.session_ids().any(|id| id == agent)).map(|g| g.id().to_string()));
+        .and_then(|tree| mighty_core::add_pane::terminal_group(state, tree, Some(agent)))
+        .map(|group| (group.id().to_string(), shown_tab(group)));
+    let beside = before.as_ref().and_then(|tree| holding(tree, agent)).map(|(group, _)| group);
     let title = "agentTerminal.terminalPane.title";
     let pane = RunSession {
         id: Some(pane_id.clone()),
@@ -441,26 +472,95 @@ fn with_agent_io_pane(
     };
     state.sessions_mut().push(Arc::new(pane));
     let mut tree = effective_layout(state, workspace, defaults);
-    if let (Some(node), Some(target)) = (&tree, &target) {
-        tree = Some(layout::move_tab(node, &pane_id, target, "right", None));
+    match (&tree, terminals, beside) {
+        (Some(node), Some((group, shown)), _) => {
+            let joined = layout::move_tab(node, &pane_id, &group, "center", None);
+            tree = Some(layout::select(&joined, kept(shown).as_deref().unwrap_or(&pane_id)));
+        }
+        (Some(node), None, Some(group)) => {
+            tree = Some(layout::move_tab(node, &pane_id, &group, "right", None));
+            if opener == Opener::Person || layout_mode(state, workspace) != "focus" {
+                save_mode(state, workspace, "custom");
+            }
+        }
+        _ => {}
     }
     save_layout(state, workspace, tree);
-    save_mode(state, workspace, "custom");
     Ok(())
 }
 
-/// [`with_agent_io_pane`] as a change of the state.
-pub(crate) fn show_agent_io_pane(host: &Host, agent: &str, workspace: &str, kind: &str) -> Result<(), String> {
+/// The tab a group shows.
+fn shown_tab(group: &PaneLayoutNode) -> Option<String> {
+    group.selected_session_id.clone().or_else(|| group.session_ids().next().map(str::to_string))
+}
+
+/// MC-579: the state without an agent's terminal pane that closes by itself. Its group shows the tab beside it when it was the one
+/// shown; a group it was alone in goes, and the workspace comes back to the agent's pane when the terminal was its last one in use.
+fn without_agent_io_pane(state: &mut AppSnapshot, defaults: &mut HashMap<String, PaneLayoutNode>, pane_id: &str) {
+    let Some(pane) = state.session(pane_id).cloned() else { return };
+    let workspace = pane.workspace_id().to_string();
+    let tree = effective_layout(state, &workspace, defaults);
+    let beside = tree.as_ref().and_then(|tree| {
+        let group = layout::groups(tree).into_iter().find(|g| g.session_ids().any(|id| id == pane_id))?;
+        if group.selected_session_id.as_deref() != Some(pane_id) {
+            return None;
+        }
+        let tabs: Vec<&str> = group.session_ids().collect();
+        let at = tabs.iter().position(|id| *id == pane_id)?;
+        tabs.get(at + 1).or_else(|| at.checked_sub(1).and_then(|before| tabs.get(before))).map(|id| id.to_string())
+    });
+    let left = tree.and_then(|tree| layout::remove(&tree, pane_id));
+    let left = match (left, &beside) {
+        (Some(tree), Some(beside)) => Some(layout::select(&tree, beside)),
+        (left, _) => left,
+    };
+    state.sessions_mut().retain(|session| session.id() != pane_id);
+    save_layout(state, &workspace, left);
+    let last = state.pane_layout_active_session_ids.as_ref().and_then(|ids| ids.get(&workspace)).cloned().flatten();
+    if last.as_deref() == Some(pane_id)
+        && let Some(next) = beside.or_else(|| pane.owner_session_id.clone())
+    {
+        mighty_core::add_pane::save_selection(state, &workspace, &next);
+    }
+}
+
+/// [`with_agent_io_pane`] as a change of the state; whether the pane was not open before.
+pub(crate) fn show_agent_io_pane(host: &Host, agent: &str, workspace: &str, kind: &str, opener: Opener) -> Result<bool, String> {
     let mut view = host.view();
+    let open = view.snapshot.session(&format!("{kind}:{agent}")).is_some();
     let mut defaults = view.layout_defaults.clone();
     let mut failure = None;
     view.update(|state| {
-        if let Err(error) = with_agent_io_pane(state, &mut defaults, agent, workspace, kind, host.locale) {
+        if let Err(error) = with_agent_io_pane(state, &mut defaults, agent, workspace, kind, opener, host.locale) {
             failure = Some(error);
         }
     })?;
     view.layout_defaults = defaults;
-    failure.map_or(Ok(()), Err)
+    failure.map_or(Ok(!open), Err)
+}
+
+/// MC-579: how long an agent's terminal pane that opened by itself stays once nothing runs in it: a moment when the agent is done, longer
+/// while it works, since its next command would open the pane again.
+const ENDED_STAY: Duration = Duration::from_secs(5);
+const WORKING_STAY: Duration = Duration::from_secs(30);
+
+/// MC-579: an agent's terminal pane that opened by itself, and since when nothing has run in it.
+#[derive(Debug, Default)]
+struct OwnPane {
+    idle_since: Option<Instant>,
+}
+
+impl OwnPane {
+    /// Whether the pane closes now. It never does while a command runs in it (one waiting for the person's answer runs) or while it is the
+    /// pane the person is in; its time starts anew after either.
+    fn ended(&mut self, now: Instant, running: bool, in_use: bool, agent_works: bool) -> bool {
+        if running || in_use {
+            self.idle_since = None;
+            return false;
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        now.saturating_duration_since(since) >= if agent_works { WORKING_STAY } else { ENDED_STAY }
+    }
 }
 
 /// C# `LocalPath(workspace)`: the workspace's folder on this computer, None for a remote one.
@@ -529,6 +629,8 @@ impl Terminals {
             agents,
             prompts: Mutex::default(),
             blocks: Mutex::default(),
+            own_panes: Mutex::default(),
+            running: Mutex::default(),
             smoke_allowed: Mutex::default(),
             closes: Mutex::default(),
             wake: wake.clone(),
@@ -567,6 +669,7 @@ impl Terminals {
                         ticks += 1;
                         if ticks.is_multiple_of(8) {
                             terminals.reconcile();
+                            terminals.look_at_agents();
                         }
                         // MC-328: while the page is hidden or the window cannot be seen, an eighth as often (nobody reads it).
                         let hidden = terminals.host.upgrade().is_some_and(|host| host.is_page_hidden());
@@ -576,6 +679,7 @@ impl Terminals {
                         }
                     } else {
                         terminals.reconcile();
+                        terminals.look_at_agents();
                         drop(terminals);
                         if !clock_wake.sleep_or_close(FLUSH_INTERVAL * 8, true) {
                             return;
@@ -897,6 +1001,84 @@ impl Terminals {
         })
     }
 
+    /// MC-579: the agent's command shows in its terminal pane: opened by itself when it is not open, and then closed by itself
+    /// ([`Terminals::close_ended`]). Only the layout may change: the pane in use, the tabs shown and the screen the person is on stay.
+    pub(crate) fn show_for_agent(&self, host: &Host, agent: &str, workspace: &str) -> Result<(), String> {
+        let mut own = lock(&self.own_panes);
+        if show_agent_io_pane(host, agent, workspace, AGENT_TERMINAL, Opener::Agent)? {
+            own.insert(agent.to_string(), OwnPane::default());
+        } else if let Some(pane) = own.get_mut(agent) {
+            // The command about to start is not a moment of nothing running.
+            pane.idle_since = None;
+        }
+        Ok(())
+    }
+
+    /// MC-579: the terminal pane the person opens (or comes back to) is theirs: it no longer closes by itself.
+    fn show_for_person(&self, host: &Host, agent: &str, workspace: &str) -> Result<(), String> {
+        let mut own = lock(&self.own_panes);
+        show_agent_io_pane(host, agent, workspace, AGENT_TERMINAL, Opener::Person)?;
+        own.remove(agent);
+        Ok(())
+    }
+
+    /// The clock's look at the agents' terminals: a command that began or ended changes its tab's mark, and a pane that opened by itself
+    /// closes once nothing runs in it.
+    fn look_at_agents(&self) {
+        let running: HashSet<String> =
+            lock(&self.agents).iter().filter(|(_, terminal)| terminal.is_running()).map(|(id, _)| id.clone()).collect();
+        let before = std::mem::replace(&mut *lock(&self.running), running.clone());
+        if before != running
+            && let Some(host) = self.host.upgrade()
+        {
+            host.shell_dirty();
+            host.schedule();
+        }
+        self.close_ended(&running);
+    }
+
+    /// MC-579: closes the terminal panes that opened by themselves and have nothing left to show ([`OwnPane::ended`]). Only the pane goes:
+    /// the agent's terminal keeps its output, and the header's terminal button shows it again.
+    fn close_ended(&self, running: &HashSet<String>) {
+        let mut own = lock(&self.own_panes);
+        if own.is_empty() {
+            return;
+        }
+        let Some(host) = self.host.upgrade() else { return };
+        let now = Instant::now();
+        let mut view = host.view();
+        let mut ended = Vec::new();
+        own.retain(|agent, pane| {
+            let id = format!("{AGENT_TERMINAL}:{agent}");
+            // Closed by the person, or gone with its agent.
+            if view.snapshot.session(&id).is_none() {
+                return false;
+            }
+            let in_use = view.snapshot.active_session_id.as_ref() == Some(&id);
+            let works = view.snapshot.session(agent).is_some_and(|agent| agent.status() == "running");
+            let closes = pane.ended(now, running.contains(agent), in_use, works);
+            if closes {
+                ended.push(id);
+            }
+            !closes
+        });
+        if ended.is_empty() {
+            return;
+        }
+        let mut defaults = view.layout_defaults.clone();
+        let result = view.update(|state| {
+            for id in &ended {
+                without_agent_io_pane(state, &mut defaults, id);
+            }
+        });
+        view.layout_defaults = defaults;
+        drop(view);
+        if let Err(error) = result {
+            host.log.line(&format!("terminal pane: {error}"));
+        }
+        host.schedule();
+    }
+
     /// C# `OpenAgentTerminalPane`: the agent's terminal pane put back beside it when it was closed, and selected. The terminal kept
     /// running, so the pane shows its output again.
     fn open_agent_terminal_pane(&self, host: &Host, agent: &str) -> Result<(), String> {
@@ -907,7 +1089,7 @@ impl Terminals {
                 _ => return Ok(()),
             }
         };
-        show_agent_io_pane(host, agent, &workspace, AGENT_TERMINAL)?;
+        self.show_for_person(host, agent, &workspace)?;
         select_session(&mut host.view(), &format!("{AGENT_TERMINAL}:{agent}"))
     }
 
@@ -949,7 +1131,7 @@ impl Terminals {
             (pane.workspace_id().to_string(), directory)
         };
         let terminal = self.agent(pane_id, &directory);
-        show_agent_io_pane(host, pane_id, &workspace, AGENT_TERMINAL)?;
+        self.show_for_person(host, pane_id, &workspace)?;
         host.view().shows_dashboard = false;
         let running = {
             let mut blocks = lock(&self.blocks);
@@ -1113,6 +1295,11 @@ pub fn mark_agent_terminals(host: &Host, model: &mut mighty_core::shell::ShellMo
     let agents = lock(&terminals.agents);
     for pane in &mut model.panes {
         pane.agent_terminal = agents.contains_key(&pane.id);
+        // MC-579: its terminal's pane may stand behind another tab, so the tab says that a command runs in it.
+        let of = pane.id.strip_prefix(AGENT_TERMINAL).and_then(|id| id.strip_prefix(':'));
+        if of.and_then(|agent| agents.get(agent)).is_some_and(|terminal| terminal.is_running()) {
+            (pane.tone, pane.tab_mark) = ("run", true);
+        }
     }
 }
 
@@ -1237,7 +1424,7 @@ mod tests {
     fn the_agents_terminal_pane_opens_beside_it() {
         let mut snapshot = state();
         let mut defaults = HashMap::new();
-        with_agent_io_pane(&mut snapshot, &mut defaults, "agent", "w", AGENT_TERMINAL, Locale::new("en")).unwrap();
+        with_agent_io_pane(&mut snapshot, &mut defaults, "agent", "w", AGENT_TERMINAL, Opener::Agent, Locale::new("en")).unwrap();
         let pane = snapshot.session("agent-terminal:agent").expect("the terminal pane");
         assert_eq!(
             (pane.kind(), pane.title(), pane.owner_session_id.as_deref(), pane.provider()),
@@ -1250,13 +1437,231 @@ mod tests {
         let groups = layout::groups(&tree);
         assert!(groups.len() >= 2, "a group of its own to the right: {tree:?}");
         let again = snapshot.clone();
-        with_agent_io_pane(&mut snapshot, &mut defaults, "agent", "w", AGENT_TERMINAL, Locale::new("en")).unwrap();
+        with_agent_io_pane(&mut snapshot, &mut defaults, "agent", "w", AGENT_TERMINAL, Opener::Agent, Locale::new("en")).unwrap();
         assert_eq!(snapshot, again, "already open: unchanged");
         assert_eq!(
-            with_agent_io_pane(&mut snapshot, &mut defaults, "gone", "w", AGENT_TERMINAL, Locale::new("en")),
+            with_agent_io_pane(&mut snapshot, &mut defaults, "gone", "w", AGENT_TERMINAL, Opener::Agent, Locale::new("en")),
             Err("Agent pane closed.".into())
         );
     }
+
+    /// Workspace "w" with the agents "agent" (in use) and "other", then `shells`, each pane in a column of its own.
+    fn with_shells(shells: &[&str]) -> AppSnapshot {
+        let mut snapshot = state();
+        for id in shells {
+            let shell = RunSession {
+                id: Some(id.to_string()),
+                kind: Some("shell".into()),
+                workspace_id: Some("w".into()),
+                ..RunSession::default()
+            };
+            snapshot.sessions_mut().push(Arc::new(shell));
+        }
+        let column = |id: &str| PaneLayoutNode {
+            id: Some(format!("column-{id}")),
+            kind: Some("tabs".into()),
+            session_ids: Some(vec![Some(id.to_string())]),
+            selected_session_id: Some(id.to_string()),
+            ..PaneLayoutNode::default()
+        };
+        let ids: Vec<String> = snapshot.sessions().iter().map(|pane| pane.id().to_string()).collect();
+        let mut tree = column(&ids[0]);
+        for pair in ids.windows(2) {
+            let joined = PaneLayoutNode { session_ids: Some(vec![Some(pair[0].clone()), Some(pair[1].clone())]), ..column(&pair[0]) };
+            tree = layout::replace(&tree, joined.id(), &joined);
+            tree = layout::move_tab(&tree, &pair[1], joined.id(), "right", None);
+            let right =
+                layout::groups(&tree).into_iter().find(|g| g.session_ids().any(|id| *id == pair[1])).expect("its column").id().to_string();
+            tree = layout::replace(&tree, &right, &column(&pair[1]));
+        }
+        save_layout(&mut snapshot, "w", Some(tree));
+        save_mode(&mut snapshot, "w", "custom");
+        snapshot
+    }
+
+    /// The groups of workspace "w": their tabs, the shown one marked.
+    fn shown(snapshot: &AppSnapshot) -> Vec<String> {
+        let tree = effective_layout(snapshot, "w", &mut HashMap::new()).expect("a layout");
+        let tab =
+            |group: &PaneLayoutNode, id: &str| if shown_tab(group).as_deref() == Some(id) { format!("[{id}]") } else { id.to_string() };
+        layout::groups(&tree).into_iter().map(|g| g.session_ids().map(|id| tab(g, id)).collect::<Vec<_>>().join(" ")).collect()
+    }
+
+    fn open(snapshot: &mut AppSnapshot, agent: &str, opener: Opener) {
+        with_agent_io_pane(snapshot, &mut HashMap::new(), agent, "w", AGENT_TERMINAL, opener, Locale::new("en")).unwrap();
+    }
+
+    /// MC-579: a workspace with a terminal gets the agent's as a tab of it, not as one more column, behind what that group shows; the pane
+    /// in use, the mode and the columns stay. The next agent's joins them.
+    #[test]
+    fn the_agents_terminal_joins_the_workspaces_terminal_and_stays_behind_it() {
+        let mut snapshot = with_shells(&["shell"]);
+        open(&mut snapshot, "agent", Opener::Agent);
+        assert_eq!(shown(&snapshot), ["[agent]", "[other]", "[shell] agent-terminal:agent"]);
+        open(&mut snapshot, "other", Opener::Agent);
+        assert_eq!(shown(&snapshot), ["[agent]", "[other]", "[shell] agent-terminal:agent agent-terminal:other"]);
+        assert_eq!(snapshot.active_session_id.as_deref(), Some("agent"));
+
+        // The first of them opened its own column; the second joins it there.
+        let mut snapshot = with_shells(&[]);
+        open(&mut snapshot, "other", Opener::Agent);
+        open(&mut snapshot, "agent", Opener::Agent);
+        assert_eq!(shown(&snapshot), ["[agent]", "[other]", "[agent-terminal:other] agent-terminal:agent"]);
+    }
+
+    /// MC-579: the terminal the person opens comes to the front of its group, one already open too, but never over the pane they are in.
+    #[test]
+    fn a_terminal_the_person_opens_comes_to_the_front() {
+        let mut snapshot = with_shells(&["shell"]);
+        open(&mut snapshot, "agent", Opener::Person);
+        assert_eq!(shown(&snapshot), ["[agent]", "[other]", "shell [agent-terminal:agent]"]);
+
+        let mut snapshot = with_shells(&["shell"]);
+        open(&mut snapshot, "agent", Opener::Agent);
+        open(&mut snapshot, "agent", Opener::Person);
+        assert_eq!(shown(&snapshot), ["[agent]", "[other]", "shell [agent-terminal:agent]"], "opened by itself before");
+
+        let mut snapshot = with_shells(&["shell"]);
+        snapshot.active_session_id = Some("shell".into());
+        open(&mut snapshot, "agent", Opener::Person);
+        assert_eq!(shown(&snapshot), ["[agent]", "[other]", "[shell] agent-terminal:agent"], "the person types in the shell");
+    }
+
+    /// MC-579: a workspace showing one group at a time (focus) keeps showing the one the person looks at.
+    #[test]
+    fn the_agents_terminal_leaves_a_focused_pane_alone() {
+        for shells in [&[][..], &["shell"][..]] {
+            let mut snapshot = with_shells(shells);
+            save_mode(&mut snapshot, "w", "focus");
+            open(&mut snapshot, "agent", Opener::Agent);
+            assert_eq!(layout_mode(&snapshot, "w"), "focus");
+            assert_eq!(snapshot.active_session_id.as_deref(), Some("agent"));
+        }
+    }
+
+    /// MC-579: a terminal pane that closes by itself leaves the columns, the tabs shown and the pane in use as they were before it opened.
+    #[test]
+    fn a_terminal_that_closes_by_itself_leaves_the_rest_as_it_was() {
+        for shells in [&[][..], &["shell"][..]] {
+            let mut snapshot = with_shells(shells);
+            let before = shown(&snapshot);
+            open(&mut snapshot, "agent", Opener::Agent);
+            without_agent_io_pane(&mut snapshot, &mut HashMap::new(), "agent-terminal:agent");
+            assert_eq!(shown(&snapshot), before);
+            assert!(snapshot.session("agent-terminal:agent").is_none());
+            assert_eq!(snapshot.active_session_id.as_deref(), Some("agent"));
+        }
+        // Shown when it closes: the tab beside it is shown, and the workspace no longer comes back to it.
+        let mut snapshot = with_shells(&["first", "shell"]);
+        open(&mut snapshot, "agent", Opener::Person);
+        assert_eq!(shown(&snapshot), ["[agent]", "[other]", "first [agent-terminal:agent]", "[shell]"]);
+        mighty_core::add_pane::save_selection(&mut snapshot, "w", "agent-terminal:agent");
+        without_agent_io_pane(&mut snapshot, &mut HashMap::new(), "agent-terminal:agent");
+        assert_eq!(shown(&snapshot), ["[agent]", "[other]", "[first]", "[shell]"]);
+        let last = snapshot.pane_layout_active_session_ids.as_ref().and_then(|ids| ids.get("w")).cloned().flatten();
+        assert_eq!(last.as_deref(), Some("first"));
+    }
+
+    /// MC-579: when a pane that opened by itself closes: a moment after its last command once the agent is done, later while the agent
+    /// works; never while a command runs or the person is in it, whose end starts the time anew.
+    #[test]
+    fn a_terminal_that_opened_by_itself_closes_once_nothing_runs() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut pane = OwnPane::default();
+        assert!(!pane.ended(at(0), true, false, false) && !pane.ended(at(100), true, false, false), "a command runs");
+        assert!(!pane.ended(at(101), false, false, false) && !pane.ended(at(105), false, false, false));
+        assert!(pane.ended(at(106), false, false, false));
+
+        let mut pane = OwnPane::default();
+        assert!(!pane.ended(at(0), false, false, true) && !pane.ended(at(29), false, false, true), "the agent works");
+        assert!(pane.ended(at(30), false, false, true));
+
+        let mut pane = OwnPane::default();
+        assert!(!pane.ended(at(0), false, false, false) && !pane.ended(at(60), false, true, false), "the person is in it");
+        assert!(!pane.ended(at(61), false, false, false) && !pane.ended(at(64), false, false, false), "and has just left it");
+        assert!(pane.ended(at(66), false, false, false));
+    }
+
+    crate::test_host::host_test!(
+        /// MC-579, the whole way: an agent's command opens its terminal as a tab of the workspace's terminal and leaves the person where
+        /// they are; the pane closes once the command ended, its output kept; the person's own click brings it back for good.
+        an_agents_terminal_opens_quietly_and_closes_by_itself,
+        |world| {
+            let repo = world.repository("repo").await;
+            let workspace = world.workspace(&repo);
+            let id = workspace.id.clone().expect("its id");
+            world.add_pane(world.pane(&workspace, "agent"));
+            world.add_pane(RunSession { kind: Some("shell".into()), ..world.pane(&workspace, "shell") });
+            let ptys = Arc::new(mighty_platform::fake::FakePtyHost::default());
+            let platform = Platform { ptys: ptys.clone(), ..world.platform.clone() };
+            let terminals = Terminals::start(&world.host, &platform);
+            let shows = |pane: &str| world.host.view().snapshot.session(pane).is_some();
+            {
+                let mut view = world.host.view();
+                view.shows_dashboard = true;
+                view.update(|state| state.active_session_id = Some("shell".into())).expect("the shell in use");
+            }
+
+            let terminal = terminals.agent("agent", &repo);
+            terminals.show_for_agent(&world.host, "agent", &id).expect("its pane");
+            let running = tauri::async_runtime::spawn({
+                let terminal = terminal.clone();
+                async move { terminal.run("npm test").await }
+            });
+            crate::test_host::until("the command", || ptys.opened().len() == 1 && terminal.is_running()).await;
+            {
+                let mut view = world.host.view();
+                assert_eq!(view.snapshot.active_session_id.as_deref(), Some("shell"), "the person types on where they were");
+                assert!(view.shows_dashboard, "and sees the screen they were on");
+                let mut defaults = view.layout_defaults.clone();
+                let tree = effective_layout(&view.snapshot, &id, &mut defaults).expect("a layout");
+                view.layout_defaults = defaults;
+                let group = layout::groups(&tree).into_iter().find(|g| g.session_ids().any(|pane| pane == "shell")).expect("its group");
+                assert!(group.session_ids().any(|pane| pane == "agent-terminal:agent"), "a tab of the shell's group: {tree:?}");
+                assert_eq!(shown_tab(group).as_deref(), Some("shell"));
+            }
+            let marked = || {
+                let model = world.host.shell_model(&mut world.host.view());
+                model.panes.iter().any(|pane| pane.id == "agent-terminal:agent" && pane.tab_mark && pane.tone == "run")
+            };
+            assert!(marked(), "its tab says that a command runs");
+
+            // The time a pane stays, let pass at once.
+            let long_ago = Instant::now().checked_sub(WORKING_STAY * 2).expect("a machine up for a minute");
+            let pass = || {
+                if let Some(pane) = lock(&terminals.own_panes).get_mut("agent")
+                    && pane.idle_since.is_some()
+                {
+                    pane.idle_since = Some(long_ago);
+                }
+            };
+            for _ in 0..3 {
+                terminals.look_at_agents();
+                pass();
+            }
+            assert!(shows("agent-terminal:agent"), "a command runs in it");
+            ptys.exit(0, 1);
+            running.await.expect("the command").expect("its end");
+            crate::test_host::until("the pane closed", || {
+                pass();
+                !shows("agent-terminal:agent")
+            })
+            .await;
+            assert_eq!(world.host.view().snapshot.active_session_id.as_deref(), Some("shell"));
+            assert!(terminal.replay().contains("npm test"), "what it printed stays");
+
+            terminals.open_agent_terminal_pane(&world.host, "agent").expect("the header's terminal button");
+            assert_eq!(world.host.view().snapshot.active_session_id.as_deref(), Some("agent-terminal:agent"));
+            world.host.view().update(|state| state.active_session_id = Some("shell".into())).expect("the person leaves it");
+            terminals.show_for_agent(&world.host, "agent", &id).expect("its pane");
+            for _ in 0..3 {
+                terminals.look_at_agents();
+                pass();
+            }
+            assert!(shows("agent-terminal:agent") && lock(&terminals.own_panes).is_empty(), "theirs: it stays");
+        }
+    );
 
     /// W9-J review L1: the remote mirror's panes are the host's and never count toward this PC's 128 (`PaneLayout.HasRoom`); this PC's
     /// own 128th pane still refuses the agent's terminal.
@@ -1278,7 +1683,7 @@ mod tests {
             }));
         }
         let mut defaults = HashMap::new();
-        with_agent_io_pane(&mut snapshot, &mut defaults, "agent", "w", AGENT_TERMINAL, Locale::new("en")).unwrap();
+        with_agent_io_pane(&mut snapshot, &mut defaults, "agent", "w", AGENT_TERMINAL, Opener::Agent, Locale::new("en")).unwrap();
         assert!(snapshot.session("agent-terminal:agent").is_some(), "the mirrored panes leave room");
         let mut full = state();
         for i in 0..layout::MAXIMUM_SESSIONS - 2 {
@@ -1289,7 +1694,7 @@ mod tests {
             }));
         }
         assert_eq!(
-            with_agent_io_pane(&mut full, &mut defaults, "agent", "w", AGENT_TERMINAL, Locale::new("en")),
+            with_agent_io_pane(&mut full, &mut defaults, "agent", "w", AGENT_TERMINAL, Opener::Agent, Locale::new("en")),
             Err("Close a pane before opening another.".into()),
             "this PC's 128 panes leave none"
         );

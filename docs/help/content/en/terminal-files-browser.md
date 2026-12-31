@@ -10,6 +10,8 @@ A real terminal that opens in the workspace folder.
 1. Use {{ui:menu.addTerminalPane}} ({{kbd:⌘T}}), or {{ui:workspace.addPane}} → {{ui:workspace.newTerminal}}.
 2. Type commands as usual.
 
+When the workspace already has a terminal pane, a new terminal opens as a tab there instead of splitting the screen again.
+
 If the shell exits, click {{ui:terminal.restart}}. Earlier command history is under {{ui:pane.menu.terminalHistory}} in the pane header's … menu, and under {{ui:terminal.history.title}} when you right-click the pane header. Terminals are not reopened after the app quits.
 
 ![[terminal-pane]]
@@ -36,7 +38,12 @@ Every 10 seconds the TCP ports opened by a pane's shell, agent and run actions, 
 A worktree pane also shows its branch's pull request: its number, state (open, draft, merged, closed) and checks (passed, failed, running). It is read again every 2 minutes; click it to open the pull request. When the sidebar is narrow, the ports and pull request show as icons only.
 
 ### Agent terminals {#agent-terminal}
-When Claude or Codex runs a command you should see (a dev server, a sign-in and so on), a terminal pane of its own opens to the right of the agent pane. You can type into the running command. Closing the pane leaves the command running until the app quits; reopen it with {{ui:agentTerminal.terminalPane.open}} in the pane header.
+When Claude or Codex runs a command you should see (a dev server, a sign-in and so on), a terminal pane of its own opens by itself. You can type into the running command.
+- Place: it opens as a tab where the workspace already has a terminal pane, or to the right of the agent pane when there is none.
+- The pane you are typing in and the screen you are on stay as they are. When it opens behind another tab, its tab shows that a command is running.
+- A pane that opened by itself closes about 5 seconds after its last command ends, or about 30 seconds while the agent is still working. It does not close while you are using it.
+- The output is kept. Reopen it with {{ui:agentTerminal.terminalPane.open}} in the agent pane's header; a pane you open this way does not close by itself.
+- If you close the pane yourself, the command keeps running until the app quits.
 
 ## Files pane {#files}
 A read-only pane for browsing the workspace's files. It never changes them.
