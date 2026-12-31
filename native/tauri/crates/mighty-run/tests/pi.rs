@@ -448,11 +448,12 @@ mod runs {
         common::until(|| timed("cancelled").is_some(), 10000, "the card goes when the deadline passes").await;
         let waited = timed("cancelled").unwrap() - timed("pending").unwrap();
         let told = mighty_run::strings::get_with("run.notice.piDialogTimedOut", &[("title", "Pick a color")]);
-        let warned = events.all().iter().any(|e| e.entry.as_ref().is_some_and(|l| l.text.as_deref() == Some(told.as_str())));
+        // The note follows the card's going.
+        let warned = || events.all().iter().any(|e| e.entry.as_ref().is_some_and(|l| l.text.as_deref() == Some(told.as_str())));
+        common::until(warned, 10000, "the pane is told").await;
         manager.stop("pane").await.unwrap();
         manager.dispose().await;
         assert!(waited >= Duration::from_millis(1300) && waited < Duration::from_secs(5), "after its 1.5 s: {waited:?}");
-        assert!(warned, "the pane is told");
         common::remove_when_free(&directory).await;
     }
 }
