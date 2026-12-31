@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { describeError } from '@/api/client';
@@ -148,6 +148,12 @@ export default function BotScreen() {
   const reports = useMemo(() => (bot ? reportsOf(entry?.data?.reports ?? [], bot.handle) : []), [bot, entry?.data?.reports]);
   const now = useNow(60_000);
   const hostName = state?.hostName || host?.name || '';
+  // MC-601: the spinner is for the person's pull, not for the read every few seconds.
+  const [pulling, setPulling] = useState(false);
+  const loading = entry?.loading === true;
+  useEffect(() => {
+    if (pulling && !loading) setPulling(false);
+  }, [loading, pulling]);
 
   if (!hostId || !host) {
     return <EmptyState title={t('phone.workspaces.hostNotFound.title')} icon="hosts" />;
@@ -162,7 +168,15 @@ export default function BotScreen() {
       <ScrollView
         style={styles.screen}
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={entry?.loading === true} onRefresh={() => refreshBots(hostId)} />}
+        refreshControl={
+          <RefreshControl
+            refreshing={pulling}
+            onRefresh={() => {
+              setPulling(true);
+              refreshBots(hostId);
+            }}
+          />
+        }
       >
         {entry?.unsupported ? (
           <Text style={styles.note}>{t('phone.bots.update', { host: hostName })}</Text>

@@ -132,7 +132,12 @@ export default function BotsTab() {
   );
   const { approvals } = useHostWork();
   const unread = useMemo(() => hosts.reduce((total, host) => total + (byHost[host.id]?.data?.unread ?? 0), 0), [byHost, hosts]);
-  const refreshing = hosts.some((host) => byHost[host.id]?.loading === true);
+  // MC-601: the spinner is for the person's pull, not for the reads a computer's change brings.
+  const [pulling, setPulling] = useState(false);
+  const loading = hosts.some((host) => byHost[host.id]?.loading === true);
+  useEffect(() => {
+    if (pulling && !loading) setPulling(false);
+  }, [loading, pulling]);
   const several = hosts.length > 1;
 
   return (
@@ -143,9 +148,12 @@ export default function BotsTab() {
         keyboardDismissMode="on-drag"
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={pulling}
             tintColor={palette.accent}
-            onRefresh={() => hosts.forEach((host) => refreshBots(host.id))}
+            onRefresh={() => {
+              setPulling(true);
+              hosts.forEach((host) => refreshBots(host.id));
+            }}
           />
         }
       >
