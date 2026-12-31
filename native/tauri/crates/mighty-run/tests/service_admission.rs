@@ -354,7 +354,22 @@ fn rules(folder: &Path, replace: leases::Replace) -> AntigravityRuleLeases {
     std::fs::write(&settings, "{}").unwrap();
     let probe: Arc<dyn mighty_platform::PathProbe> = Arc::new(mighty_platform::unsupported::Unsupported);
     let ledger = folder.join("app").join("antigravity-temporary-rules.json");
-    AntigravityRuleLeases::with_ports(&settings, Some(&ledger), Some(vec![]), Some(Duration::ZERO), replace, probe)
+    // A removal is tried again: on Windows another process may hold the settings just written for a second or so.
+    let retries = [1, 2].map(Duration::from_secs).to_vec();
+    AntigravityRuleLeases::with_ports(&settings, Some(&ledger), Some(retries), Some(Duration::ZERO), replace, probe)
+}
+
+/// Waits until the ended run's `rule` is out of agy's settings: another thread takes it out, and the ledger lets go of it only once the
+/// settings are seen without it. The last look may still write the settings after that, so it is waited for too.
+async fn rule_gone(service: &RunService, rule: &str) {
+    let rules = service.antigravity_rules().clone();
+    let ledger = rules.ledger_path().expect("a ledger").to_path_buf();
+    let recorded = || match std::fs::read_to_string(&ledger) {
+        Ok(text) => text.contains(rule),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    };
+    common::until(|| !recorded(), 20_000, "the ended run's rule gone").await;
+    tokio::task::spawn_blocking(move || rules.settled()).await.unwrap();
 }
 
 fn with_rules(rules: AntigravityRuleLeases) -> Option<Configure> {
@@ -456,6 +471,7 @@ fn held_swap(temporary: &Path, target: &Path) -> std::io::Result<()> {
 /// back what the request had taken, and one with attachments says it was cancelled, so the composer keeps them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_before_the_runner_has_the_request_gives_back_what_it_took() {
+    const RULE: &str = "command(echo hi)";
     let desk = Desk::new("before-admission");
     let finder: Finder = Arc::new(|_: String| Box::pin(async { None }));
     let before = first_time(&desk, "gemini");
@@ -465,7 +481,7 @@ async fn a_stop_before_the_runner_has_the_request_gives_back_what_it_took() {
         SWAPPING.store(false, Ordering::SeqCst);
         *OPEN.0.lock().unwrap() = false;
         let mut request = first_request(&desk);
-        request.antigravity_grant = Some(AllowGrant::new("agy-1", &["command(echo hi)"], true));
+        request.antigravity_grant = Some(AllowGrant::new("agy-1", &[RULE], true));
         if attached {
             request.attachments = Some(vec![RunAttachment {
                 id: "note".into(),
@@ -493,6 +509,8 @@ async fn a_stop_before_the_runner_has_the_request_gives_back_what_it_took() {
         assert!(!service.has_route(PANE) && !service.is_session_running(PANE), "the runner never had it");
         assert!(pane_of(&service).logs().iter().all(|l| l.kind() != "error"));
         given_back(&service, &before);
+        // Taking the rule out is a swap as well: a late one would be seen as the next start's, which finds its rule still there.
+        rule_gone(&service, RULE).await;
     }
     desk.close(&service).await;
 }
