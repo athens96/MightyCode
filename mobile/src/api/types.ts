@@ -569,6 +569,11 @@ export interface MobileState {
   glanceRevision?: number;
   /** MC-393: moves when a browser starts or stops waiting to be allowed; absent on a host whose web is off. */
   webApprovalsRevision?: number;
+  /**
+   * MC-582: the questions of bots and loops (and other alerts no pane's request is) that wait for an answer now, by the key in
+   * their push's id (`host:wait:<key>`), and the host's time (epoch ms) just before it read them. Absent on an older host: not known.
+   */
+  waits?: { at: number; keys: string[] };
 }
 
 /** MC-107: where a bot stands, as the desktop's 봇 tab says it. */

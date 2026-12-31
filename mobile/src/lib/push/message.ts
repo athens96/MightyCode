@@ -31,6 +31,11 @@ export const REQUEST_PREFIX = 'request:';
  */
 const WAIT_PREFIX = 'host:wait:';
 
+/** MC-582: the key of a waiting alert's push id, as the computer's list of what waits (`MobileState.waits`) names it. */
+export function waitKeyOf(id: string): string | undefined {
+  return id.startsWith(WAIT_PREFIX) ? id.slice(WAIT_PREFIX.length) : undefined;
+}
+
 /** Whether a push's id is one a `resolved` push may take down. */
 export function waitsForAnswer(id: string): boolean {
   return id.startsWith(REQUEST_PREFIX) || id.startsWith(WAIT_PREFIX);
