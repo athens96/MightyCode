@@ -810,6 +810,7 @@ mod tests {
             seconds,
             event_url: None,
             read: false,
+            answered: false,
             thumb: None,
             thumb_reason: None,
             repeat: 1,

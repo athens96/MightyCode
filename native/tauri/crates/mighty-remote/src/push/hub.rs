@@ -200,9 +200,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The id of an alert that waits under `key`, short enough for the phone's limit (300) with `resolved:` before it.
+/// `key` as the id of its alert carries it: short enough for the phone's limit (300) with `resolved:` before it. `/m1/state`'s `waits`
+/// (MC-582) names what waits by the same words.
+pub fn wait_key(key: &str) -> String {
+    key.chars().take(200).collect()
+}
+
+/// The id of an alert that waits under `key`.
 fn wait_id(key: &str) -> String {
-    format!("{}{}", message::WAIT_PREFIX, key.chars().take(200).collect::<String>())
+    format!("{}{}", message::WAIT_PREFIX, wait_key(key))
 }
 
 /// `ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")` of a UTC time in milliseconds since the epoch.

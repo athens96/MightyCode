@@ -43,6 +43,76 @@ def make_mac_zip(path, version, marker="", key=None, url=None, engine="", app_en
             z.writestr(engine, b"engine")
 
 
+@unittest.skipIf(os.name == "nt", "the scripts are the Mac's")
+class ReleaseDoneTests(unittest.TestCase):
+    """MC-587: the event is said to be sent only when the app answered, and an old `mighty` script is never run."""
+
+    ANSWER = '{\n  "event": "release.done",\n  "fired": 2\n}'
+    WRITTEN = Path(__file__).resolve().parents[2] / "native/tauri/src-tauri/src/shell_command/written.rs"
+
+    def emit(self, script):
+        """What release.py says with `script` as the installed command, and whether the script ran."""
+        with tempfile.TemporaryDirectory() as folder:
+            mighty, ran = os.path.join(folder, "mighty"), os.path.join(folder, "ran")
+            with open(mighty, "w", encoding="utf-8") as f:
+                f.write(script.replace("@RAN@", ran))
+            os.chmod(mighty, 0o755)
+            said = []
+            with patch.object(release.shutil, "which", return_value=mighty), patch.object(release, "say", side_effect=said.append):
+                release.emit_release_done("0.9.1")
+            return "\n".join(said), os.path.exists(ran)
+
+    def current(self, body):
+        return f'#!/bin/sh\n# Mighty Code: test\ncase "$1" in status|bot|event|loop)\n  echo "$@" > "@RAN@"\n{body} ;;\nesac\n'
+
+    def test_it_is_sent_when_the_app_answers(self):
+        said, ran = self.emit(self.current(f"printf '%s' '{self.ANSWER}'"))
+        self.assertTrue(ran)
+        self.assertIn("앱이 받았습니다 (실행한 트리거 2개)", said)
+
+    def test_an_exit_code_alone_is_no_answer(self):
+        for body in ["true", "echo opened", "echo '{}'", "echo '[]'", """echo '{"event": "other", "fired": 1}'""",
+                     """echo '{"event": "release.done"}'""", f"printf '%s' '{self.ANSWER}'; exit 1"]:
+            said, ran = self.emit(self.current(body))
+            self.assertTrue(ran)
+            self.assertIn("보내지 못했습니다", said, body)
+            self.assertNotIn("받았습니다", said, body)
+
+    def test_the_apps_reason_is_told(self):
+        said, _ = self.emit(self.current("echo 'mighty: Mighty Code is not running for this profile' >&2; exit 1"))
+        self.assertIn("보내지 못했습니다: mighty: Mighty Code is not running", said)
+
+    def test_a_script_that_does_not_know_events_is_never_run(self):
+        """Every script the app has written, each made to leave a mark if it runs."""
+        scripts = re.findall(r'r#"(.*?)"#', self.WRITTEN.read_text(encoding="utf-8"), re.S)
+        self.assertGreaterEqual(len(scripts), 9)
+        knows = ["|event|" in script for script in scripts]
+        self.assertEqual(knows, [False] * 6 + [True] * (len(scripts) - 6))
+        for script, known in zip(scripts, knows):
+            if known:
+                continue
+            head, rest = script.split("\n", 1)
+            said, ran = self.emit(f'{head}\necho ran > "@RAN@"; exit 0\n{rest}\n')
+            self.assertFalse(ran, script)
+            self.assertIn("보내지 않았습니다", said)
+        with tempfile.TemporaryDirectory() as folder:
+            for script, known in zip(scripts, knows):
+                path = Path(folder, "mighty")
+                path.write_text(script + "\n", encoding="utf-8")
+                self.assertEqual(release.takes_events(str(path)), known)
+
+    def test_another_programs_script_is_never_run(self):
+        said, ran = self.emit('#!/bin/sh\necho x > "@RAN@"\n')
+        self.assertFalse(ran)
+        self.assertIn("보내지 않았습니다", said)
+
+    def test_no_command_says_nothing(self):
+        said = []
+        with patch.object(release.shutil, "which", return_value=None), patch.object(release, "say", side_effect=said.append):
+            release.emit_release_done("0.9.1")
+        self.assertEqual(said, [])
+
+
 class MacPackageTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

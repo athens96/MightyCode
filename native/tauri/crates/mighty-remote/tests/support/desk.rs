@@ -101,6 +101,8 @@ pub struct Calls {
     pub bots: Option<Value>,
     pub bots_digest: Option<String>,
     pub bot_requests: Vec<mighty_remote::phone::desk::MobileBotRequest>,
+    /// MC-582: the keys of the alerts waiting for an answer (None: a desk that does not know them).
+    pub waiting: Option<Vec<String>>,
     /// MC-503: the desk draws a pane's diagram for the browser ([`project_flow`]); the projections asked, by how many runs they left out.
     pub web_flow: bool,
     pub web_mighty: Vec<(usize, Option<String>)>,
@@ -466,6 +468,9 @@ impl PhoneDesk for Desk {
     }
     fn bots_digest(&self, _allowed: Option<&[String]>) -> Option<String> {
         self.calls().bots_digest.clone()
+    }
+    fn waiting_alerts(&self) -> Option<Vec<String>> {
+        self.calls().waiting.clone()
     }
     fn bot_action(&self, request: mighty_remote::phone::desk::MobileBotRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
         let mut calls = self.calls();

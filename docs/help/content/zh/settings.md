@@ -142,7 +142,7 @@ hooks:
 ```
 
 ### mighty 命令 {#cli}
-在 Mac 上，用 {{ui:menu.workspace}} 菜单中的 {{ui:shellCommand.install}} 安装 `~/.local/bin/mighty`。`mighty`、`mighty 文件夹`、`mighty "请求"` 仍像以前一样打开文件夹；与命令同名的文件夹用 `mighty ./status` 打开。下面的命令连接正在运行的应用，并以 JSON 回答。如果在 0.6.0 之前安装过，请重新安装一次。
+在 Mac 上，用 {{ui:menu.workspace}} 菜单中的 {{ui:shellCommand.install}} 安装 `~/.local/bin/mighty`。`mighty`、`mighty 文件夹`、`mighty "请求"` 仍像以前一样打开文件夹；与命令同名的文件夹用 `mighty ./status` 打开。下面的命令连接正在运行的应用，并以 JSON 回答。更新应用后，下次启动时已安装的 `mighty` 也会换成新版本。你修改过的脚本、符号链接和其他程序的 `mighty` 保持不变；如果这样的 `mighty` 不认识新命令，请从菜单重新安装。
 
 在 Windows 上，`mighty` 命令是安装文件夹中的 `bin\mighty.exe`。安装程序的“将 mighty 命令添加到 PATH”（默认开启）会把该文件夹加入你的用户 PATH。如果应用只通过自动更新获得，请在 {{ui:settings.nav.companion}} 标签页的 {{ui:automation.api.title}} 中按 {{ui:shellCommand.windows.addPath}}。之后在新打开的 cmd、PowerShell、Windows Terminal 中使用与 Mac 相同的命令：参数、管道（`| jq`、`> out.json`、用 `-` 读取标准输入）、退出码和 Ctrl+C 都会原样传递。打开文件夹（`mighty 文件夹`）目前只在 Mac 上可用。像 `MightyCode.exe --cli status` 这样直接调用应用也会在控制台显示输出，但 shell 不会等待它，输出可能出现在提示符之后，所以请使用 `mighty`。
 

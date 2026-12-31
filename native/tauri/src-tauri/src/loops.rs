@@ -178,6 +178,11 @@ fn asking(loops: &[LoopRecord]) -> Vec<(String, String)> {
     loops.iter().filter_map(|record| Some((ask_key(record)?, record.pane_id.clone()))).collect()
 }
 
+/// MC-582: the keys of the alerts the loops' questions wait under.
+pub(crate) fn waiting_alerts(host: &Host) -> Vec<String> {
+    with_store(host, |s| (asking(&s.loops).into_iter().map(|(key, _)| key).collect(), false))
+}
+
 pub fn enabled(host: &Host) -> bool {
     with_store(host, |s| (s.enabled, false))
 }

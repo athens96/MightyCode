@@ -3423,6 +3423,7 @@
   "projectTasks.tasks": "프로젝트 명령",
   "projectTasks.noTasks": "package.json, Makefile, justfile, Package.swift, Cargo.toml, go.mod 에서 찾은 명령이 없습니다.",
   "deepLink.error.noFolder": "링크의 폴더가 없습니다: {path}",
+  "deepLink.error.oldCommand": "오래된 'mighty'가 이 명령을 요청으로 넘겼습니다. 실행하지 않았고 입력창에도 넣지 않았습니다.\n{command}\n{menu} 항목을 다시 선택해 명령을 새로 설치하세요.",
   "deepLink.confirm.title": "이 폴더를 워크스페이스로 열까요?",
   "deepLink.confirm.message": "링크가 아직 워크스페이스가 아닌 폴더를 열려고 합니다.\n{path}\n요청 글이 있으면 입력창에 넣기만 하고 보내지 않습니다.",
   "deepLink.confirm.open": "열기",
