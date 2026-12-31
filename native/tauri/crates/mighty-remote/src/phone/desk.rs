@@ -440,6 +440,13 @@ pub trait PhoneDesk: Send + Sync {
         Box::pin(async { Err(MobileError::request(404, "Mobile route not found.", None)) })
     }
 
+    /// MC-582: the keys of the alerts that wait for an answer now and are no pane's request (`PushHub::ask_custom`'s): a bot's
+    /// question, a loop's, an approval, a new browser. Every one, whatever workspaces the phone sees, as every phone is told of
+    /// them; keys only. None: not known here, so `/m1/state` carries no `waits` and a phone takes nothing down.
+    fn waiting_alerts(&self) -> Option<Vec<String>> {
+        None
+    }
+
     // ── MC-158: the loops ──
 
     /// The phone's 루프 tab (`GET /m1/loops`): `{ enabled, loops }` held to the workspaces the phone sees (`allowed`, None: every

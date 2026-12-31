@@ -147,6 +147,38 @@ pub fn cleaned(prompt: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// MC-587: whether a link's text is a `mighty` command an old installed script passed on as a request, its words joined by spaces. Narrow,
+/// so a person's request never is one: all of it must read as a command the CLI takes, and be `event emit` or carry an option (`bot list`
+/// or `loop status page` may be someone's words); `agent send` is not one (its text is a request).
+pub fn is_command(prompt: &str) -> bool {
+    use mighty_core::control::cli::{self, Invocation};
+    use mighty_core::control::protocol::Command;
+    // `--data`'s JSON lost its quotes and may hold spaces: the rest of the text is its value.
+    let (words, data) = match prompt.split_once(" --data") {
+        Some((words, rest)) => match rest.strip_prefix(|c: char| c == '=' || c.is_whitespace()) {
+            Some(data) => (words, Some(data.trim())),
+            None => (prompt, None),
+        },
+        None => (prompt, None),
+    };
+    let mut args: Vec<String> = words.split_whitespace().map(str::to_string).collect();
+    let option = data.is_some() || args.iter().any(|word| word.len() > 2 && word.starts_with("--"));
+    args.extend(data.into_iter().flat_map(|data| ["--data".to_string(), data.to_string()]));
+    match cli::parse(&args) {
+        Ok(Invocation::Run { command: Command::EventEmit { .. }, .. }) => true,
+        Ok(Invocation::Run { command: Command::AgentSend { .. }, .. }) => false,
+        Ok(Invocation::Run { .. }) => option,
+        _ => false,
+    }
+}
+
+/// A command as the banner shows it: one line, without control or bidirectional formatting characters, not longer than a line or two.
+fn shown(command: &str) -> String {
+    const LONGEST: usize = 160;
+    let line: String = command.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !deceptive(*c)).collect();
+    if line.chars().count() <= LONGEST { line } else { line.chars().take(LONGEST).chain(['…']).collect() }
+}
+
 /// Whether the link's text needs the person's yes before it joins `draft`: when the draft already holds words.
 pub fn asks(draft: &str) -> bool {
     !draft.trim().is_empty()
@@ -253,6 +285,14 @@ pub async fn open(host: &Arc<Host>, link: &DeepLink, activate: bool) -> Result<O
         (view.ready, view.dialog_open)
     };
     if !ready || dialog || crate::dialogs::of(host).open_count() > 0 {
+        return Ok(None);
+    }
+    // MC-587: never run (any web page can open a link) and never typed; the person is told instead, with the words.
+    if let Some(command) = link.prompt.as_deref().filter(|prompt| is_command(prompt)) {
+        let l = &host.locale;
+        let menu = format!("{} › {}", l.get("menu.workspace"), l.get("shellCommand.install"));
+        host.log.line("deep link: a mighty command from an old script, not put in a composer");
+        host.view().error = Some(l.get_with("deepLink.error.oldCommand", &[("command", &shown(command)), ("menu", &menu)]));
         return Ok(None);
     }
     if !std::path::Path::new(&link.path).is_dir() {
@@ -433,6 +473,74 @@ mod tests {
             assert!(!question.is_empty() && message.contains("{pane}") && message.contains("{text}") && !add.is_empty());
         }
     }
+
+    /// MC-587: what an old script passes on is known as a command; a person's words are not, however they begin.
+    #[test]
+    fn only_a_whole_command_is_a_command() {
+        for command in [
+            r#"event emit release.done --data {"version": "0.9.1", "tag": "v0.9.1"}"#,
+            r#"event emit release.done --data={"version": "0.9.1"}"#,
+            "event emit release.done",
+            "status --json",
+            "agent wait p1 --until done",
+            "bot run @biscuit --job morning",
+            "server stop --stop-all",
+        ] {
+            assert!(is_command(command), "{command}");
+        }
+        for request in [
+            "event emit release.done --data {broken",
+            r#"event emit release.done --data {"version": "1"} and then tell me"#,
+            "event emit is never called, find out why",
+            "event emit",
+            "event handling is broken",
+            "status",
+            "bot list",
+            "loop status page",
+            "loop through the files --quickly",
+            "agent send button is broken",
+            "agent send p1 fix --data it",
+            "server start",
+            "help",
+            "help me --now",
+            "--",
+            "-e",
+            "fix the tests --data {}",
+            "status --",
+            "",
+        ] {
+            assert!(!is_command(request), "{request}");
+        }
+        assert_eq!(shown("event  emit\n x\u{202E}y"), "event emit xy");
+        assert_eq!(shown(&"가".repeat(500)).chars().count(), 161);
+    }
+
+    // MC-587: the release's event through an old script leaves the draft as it is, asks nothing and says so; a request still goes in.
+    crate::test_host::host_test!(an_old_scripts_command_never_reaches_a_draft, |world| {
+        let folder = std::fs::canonicalize(&world.root).unwrap().join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let workspace = world.workspace(&folder);
+        world.add_pane(world.pane(&workspace, "p1"));
+        crate::panes::ensure(&mut world.host.view(), Some("p1")).unwrap();
+        let draft = || world.host.view().panes.get("p1").expect("the pane's view").view.draft.clone();
+        let emit = r#"event emit release.done --data {"version": "0.9.1", "tag": "v0.9.1"}"#;
+
+        // Also from a folder that is no workspace: nothing asks to add it.
+        for path in [&folder, &world.root] {
+            let link = parse(&url(&path.to_string_lossy(), Some(emit))).unwrap();
+            assert_eq!(open(&world.host, &link, false).await, Ok(None));
+            assert_eq!(draft(), "");
+            let banner = world.banner().expect("the person is told");
+            assert!(banner.contains(emit) && banner.contains("Install shell command 'mighty'"), "{banner}");
+            world.host.view().error = None;
+        }
+        assert_eq!(world.page.dialogs(), 0);
+
+        let link = parse(&url(&folder.to_string_lossy(), Some("event handling is broken"))).unwrap();
+        assert_eq!(open(&world.host, &link, false).await, Ok(Some("p1".into())));
+        assert_eq!(draft(), "event handling is broken");
+        assert_eq!(world.banner(), None);
+    });
 
     #[test]
     fn a_prompt_follows_the_draft_after_a_blank_line() {

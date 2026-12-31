@@ -3421,6 +3421,7 @@
   "projectTasks.tasks": "プロジェクトのコマンド",
   "projectTasks.noTasks": "package.json・Makefile・justfile・Package.swift・Cargo.toml・go.mod にコマンドが見つかりません。",
   "deepLink.error.noFolder": "リンクのフォルダがありません: {path}",
+  "deepLink.error.oldCommand": "古い 'mighty' がこのコマンドをリクエストとして渡しました。実行も入力欄への入力もしていません。\n{command}\n{menu} をもう一度選んで、新しいコマンドをインストールしてください。",
   "deepLink.confirm.title": "このフォルダをワークスペースとして開きますか？",
   "deepLink.confirm.message": "リンクがまだワークスペースではないフォルダを開こうとしています。\n{path}\nリクエストがあれば入力欄に入れるだけで送信しません。",
   "deepLink.confirm.open": "開く",

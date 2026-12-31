@@ -10,6 +10,13 @@ use serde_json::json;
 
 use crate::host::Host;
 
+#[cfg(target_os = "macos")]
+mod refresh;
+#[cfg(target_os = "macos")]
+mod written;
+#[cfg(target_os = "macos")]
+pub use refresh::start;
+
 /// The command's name.
 pub const NAME: &str = "mighty";
 
@@ -17,7 +24,8 @@ pub const NAME: &str = "mighty";
 /// cannot be read as flags or injected into `osascript`; its file ends with one more newline). MC-9: its control commands (`status`,
 /// `workspace`, `pane`, `agent`, `events`, and `--profile`/`--help` before them) run the app's exe as `<exe> --cli …` ([`APP`] is
 /// replaced by the exe's path as it installs, `MIGHTY_CODE_APP` overrides it); anything else opens a folder as before (a folder named
-/// like a command opens as `mighty ./status`). MC-3 adds `server` (start, status, show, stop the app without a window).
+/// like a command opens as `mighty ./status`). MC-3 adds `server` (start, status, show, stop the app without a window). MC-587: a changed
+/// script is also added to written.rs, by which a later version knows this one as its own.
 pub const SCRIPT: &str = r#"#!/bin/sh
 # Mighty Code: open a folder (default: the current one) as a workspace,
 # with an optional request put in the composer (never sent).
@@ -91,14 +99,24 @@ pub fn install(home: &Path, replace: bool) -> Result<Installed, String> {
     if !replace && std::fs::symlink_metadata(&path).is_ok() && !ours(&path) {
         return Ok(Installed::Foreign(path));
     }
+    put(&folder, &format!("{}\n", script(&app_path())), None, || true).map_err(|e| e.to_string())?;
+    Ok(Installed::Written(path))
+}
+
+/// `text` moved in place as `folder`'s command, with `mode` instead of 0755 when given; not moved, and false, unless `still` holds once
+/// it is staged.
+fn put(folder: &Path, text: &str, mode: Option<std::fs::Permissions>, still: impl FnOnce() -> bool) -> std::io::Result<bool> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let staged = folder.join(format!(".{NAME}.{}.{stamp}.tmp", std::process::id()));
-    crate::platform::write_new_executable(&staged, format!("{}\n", script(&app_path())).as_bytes()).map_err(|e| e.to_string())?;
-    if let Err(error) = std::fs::rename(&staged, &path) {
+    crate::platform::write_new_executable(&staged, text.as_bytes())?;
+    let moved = mode.map_or(Ok(()), |mode| std::fs::set_permissions(&staged, mode)).and_then(|()| {
+        let go = still();
+        if go { std::fs::rename(&staged, folder.join(NAME)).map(|()| true) } else { Ok(false) }
+    });
+    if !matches!(moved, Ok(true)) {
         let _ = std::fs::remove_file(&staged);
-        return Err(error.to_string());
     }
-    Ok(Installed::Written(path))
+    moved
 }
 
 /// Swift `ShellCommand.onPath`: whether `folder` is one of `path`'s entries, compared standardized.

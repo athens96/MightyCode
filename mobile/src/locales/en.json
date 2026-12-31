@@ -3421,6 +3421,7 @@
   "projectTasks.tasks": "Project commands",
   "projectTasks.noTasks": "No commands found in package.json, Makefile, justfile, Package.swift, Cargo.toml or go.mod.",
   "deepLink.error.noFolder": "The link's folder does not exist: {path}",
+  "deepLink.error.oldCommand": "An old 'mighty' passed this command on as a request. It was not run and not put in a composer.\n{command}\nChoose {menu} again to install the current command.",
   "deepLink.confirm.title": "Open this folder as a workspace?",
   "deepLink.confirm.message": "A link wants to open a folder that is not a workspace yet.\n{path}\nAny request in it goes into the composer and is not sent.",
   "deepLink.confirm.open": "Open",

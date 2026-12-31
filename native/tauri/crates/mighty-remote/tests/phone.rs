@@ -2190,6 +2190,41 @@ async fn body_delta_falls_back_to_the_whole_window() {
     assert!(plain.get("body").is_none() && plain["entries"].as_array().unwrap().len() == logs.len(), "no bodySince: as before");
 }
 
+/// MC-582: the list says which alerts wait for an answer, with a time from before it read them; a desk that does not know says nothing,
+/// which is not the same as nothing waiting. A question that comes or goes wakes a phone's poll. A browser is told of none.
+#[tokio::test]
+async fn mc582_the_list_names_the_alerts_that_wait() {
+    let world = World::new("mobile-waits");
+    let state = async || world.route("GET", "/m1/state", None).await.1;
+    assert!(state().await.get("waits").is_none(), "not known");
+
+    world.desk.calls().waiting = Some(vec![]);
+    world.router.changed();
+    let none = state().await;
+    assert_eq!(none["waits"]["keys"], json!([]), "nothing waits");
+
+    let long = "k".repeat(250);
+    world.desk.calls().waiting = Some(vec!["report:b".into(), long, "loop:a:proposal:t".into()]);
+    world.router.changed();
+    let before = chrono::Utc::now().timestamp_millis();
+    let some = state().await;
+    assert_eq!(some["waits"]["keys"], json!(["k".repeat(200), "loop:a:proposal:t", "report:b"]), "as their pushes' ids name them");
+    assert!((before..=chrono::Utc::now().timestamp_millis()).contains(&some["waits"]["at"].as_i64().unwrap()), "{some}");
+    assert!(some["revision"].as_i64() > none["revision"].as_i64(), "a waiting poll wakes");
+
+    world.router.changed();
+    assert_eq!(state().await["revision"], some["revision"], "the same questions move nothing");
+    world.desk.calls().waiting = Some(vec!["report:b".into()]);
+    world.router.changed();
+    assert!(state().await["revision"].as_i64() > some["revision"].as_i64(), "one answered");
+
+    let scope =
+        mighty_remote::web::Scope { workspaces: vec!["w".into()], bots: vec![], read: true, execute: true, respond: true, settings: true };
+    let browser = mighty_remote::phone::router::WebRouter::new(&world.router, scope);
+    let web = browser.request("b", "GET", "/m1/state", Default::default()).await;
+    assert!(web.status == 200 && !web.body.contains("\"waits\""), "{}", web.body);
+}
+
 /// MC-107: the bot routes. A desk without bots answers them as unknown routes and its list carries no `botsRevision`; one with
 /// bots answers `GET /m1/bots` with its payload, moves `botsRevision` (and the list's revision) when its digest moves, and hands each
 /// action to the desk with the route, the body and the authenticated device, never a query.

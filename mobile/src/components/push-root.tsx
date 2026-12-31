@@ -92,7 +92,7 @@ export function PushRoot() {
       if (state !== 'active') setLiveSyncHosts([]);
     });
 
-    // MC-566: a computer's newest state may say a request was answered whose push never reached this phone.
+    // MC-566, MC-582: a computer's newest state may say a request or a bot's question was answered whose push never reached this phone.
     let checkedStates = useLiveStore.getState().states;
     const movedHosts = new Set<string>();
     let answeredTimer: ReturnType<typeof setTimeout> | undefined;

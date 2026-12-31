@@ -142,7 +142,7 @@ hooks:
 ```
 
 ### The mighty command {#cli}
-On the Mac, {{ui:shellCommand.install}} in the {{ui:menu.workspace}} menu installs `~/.local/bin/mighty`. `mighty`, `mighty folder` and `mighty "request"` open a folder as before; a folder named like a command opens as `mighty ./status`. The commands below talk to the running app and answer in JSON. If you installed it before 0.6.0, install it once more.
+On the Mac, {{ui:shellCommand.install}} in the {{ui:menu.workspace}} menu installs `~/.local/bin/mighty`. `mighty`, `mighty folder` and `mighty "request"` open a folder as before; a folder named like a command opens as `mighty ./status`. The commands below talk to the running app and answer in JSON. After an app update, the installed `mighty` becomes the new version the next time the app starts. A script you edited, a symbolic link and another program's `mighty` are left as they are; if such a `mighty` does not know a new command, install it again from the menu.
 
 On Windows the `mighty` command is `bin\mighty.exe` in the install folder. The setup program's "Add the mighty command to PATH" (on by default) puts that folder on your user PATH. If the app only ever updated itself, press {{ui:shellCommand.windows.addPath}} under {{ui:automation.api.title}} in the {{ui:settings.nav.companion}} tab. Then use the same commands as on the Mac in a newly opened cmd, PowerShell or Windows Terminal: arguments, pipes (`| jq`, `> out.json`, standard input with `-`), exit codes and Ctrl+C pass through as they are. Opening a folder (`mighty folder`) is Mac-only for now. Calling the app directly, as in `MightyCode.exe --cli status`, also shows its output in the console, but the shell does not wait for it and it can land after the prompt, so use `mighty`.
 
