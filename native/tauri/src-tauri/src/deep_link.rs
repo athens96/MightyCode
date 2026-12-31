@@ -147,27 +147,35 @@ pub fn cleaned(prompt: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// MC-587: whether a link's text is a `mighty` command an old installed script passed on as a request, its words joined by spaces. Narrow,
-/// so a person's request never is one: all of it must read as a command the CLI takes, and be `event emit` or carry an option (`bot list`
-/// or `loop status page` may be someone's words); `agent send` is not one (its text is a request).
+/// MC-587: whether a link's text is a `mighty` command an old installed script passed on as a request, its words joined by spaces.
+/// Narrow, so a person's request is hardly ever one. Either all of it reads as a command the CLI takes, and is `event emit` or carries an
+/// option (`bot list` or `loop status page` may be someone's words); or it begins with a command and one of that command's own options
+/// follows (MC-607: the shell took the quotes, so `--goal Fix the tests` no longer reads as one value). `agent send` is not one (its text
+/// is a request).
 pub fn is_command(prompt: &str) -> bool {
     use mighty_core::control::cli::{self, Invocation};
     use mighty_core::control::protocol::Command;
-    // `--data`'s JSON lost its quotes and may hold spaces: the rest of the text is its value.
-    let (words, data) = match prompt.split_once(" --data") {
-        Some((words, rest)) => match rest.strip_prefix(|c: char| c == '=' || c.is_whitespace()) {
-            Some(data) => (words, Some(data.trim())),
-            None => (prompt, None),
-        },
-        None => (prompt, None),
-    };
-    let mut args: Vec<String> = words.split_whitespace().map(str::to_string).collect();
-    let option = data.is_some() || args.iter().any(|word| word.len() > 2 && word.starts_with("--"));
-    args.extend(data.into_iter().flat_map(|data| ["--data".to_string(), data.to_string()]));
+    let words: Vec<&str> = prompt.split_whitespace().collect();
+    if words.starts_with(&["agent", "send"]) {
+        return false;
+    }
+    if let Some(options) = cli::options_of(&words) {
+        // `status` and `events` are commands of one word: an option comes right after, or they are someone's words.
+        let after = if matches!(words[0], "status" | "events") { &words[1..words.len().min(2)] } else { &words[2..] };
+        let known = |word: &&str| {
+            let name = word.split_once('=').map_or(*word, |(name, _)| name);
+            name == "--json" || name == "--profile" || options.contains(&name)
+        };
+        if after.iter().any(known) {
+            return true;
+        }
+    }
+    let args: Vec<String> = words.iter().map(ToString::to_string).collect();
     match cli::parse(&args) {
         Ok(Invocation::Run { command: Command::EventEmit { .. }, .. }) => true,
         Ok(Invocation::Run { command: Command::AgentSend { .. }, .. }) => false,
-        Ok(Invocation::Run { .. }) => option,
+        // Options before the command.
+        Ok(Invocation::Run { .. }) => words.iter().any(|word| word.len() > 2 && word.starts_with("--")),
         _ => false,
     }
 }
@@ -485,12 +493,20 @@ mod tests {
             "agent wait p1 --until done",
             "bot run @biscuit --job morning",
             "server stop --stop-all",
+            // MC-607: the shell took the quotes, so a value's later words stand alone and the whole no longer reads as a command.
+            "loop start p1 --goal Fix the failing tests --check test=npm test",
+            "loop start p1 --goal=Fix the failing tests --check=test=npm test --max-iterations 5",
+            r#"event emit release.done --data {"version": "0.9.1"} --json"#,
+            "event emit release.done --data {broken",
+            "pane wait-output p1 --regex build done",
+            "bot run @biscuit --job morning check",
+            "server status --json",
+            "server start --json",
+            "events --pane p1 and more",
         ] {
             assert!(is_command(command), "{command}");
         }
         for request in [
-            "event emit release.done --data {broken",
-            r#"event emit release.done --data {"version": "1"} and then tell me"#,
             "event emit is never called, find out why",
             "event emit",
             "event handling is broken",
@@ -501,6 +517,14 @@ mod tests {
             "agent send button is broken",
             "agent send p1 fix --data it",
             "server start",
+            "server status",
+            "loop status",
+            "loop stop l1",
+            "bot pause @biscuit",
+            "loop start again --quickly",
+            "loop start again with --goals",
+            "loop --goal",
+            "events are late, see --pane",
             "help",
             "help me --now",
             "--",
