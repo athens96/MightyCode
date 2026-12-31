@@ -126,9 +126,10 @@ impl Coordinator {
     /// 1. a child that is not the caller's: an error; 2. human_started; 3. merge_human_only, by the merge tool's own rule;
     /// 4. child_closed (closed, failed or discarded); 5. not_reported (no report standing, a run going, or a follow-up waiting);
     /// 6. worktree_missing, branch_not_checked_out, head_moved (not on its own branch), tracked_changes; 7. discard_human_only: commits
-    ///    the parent's branch does not have, untracked files or a nested worktree; 8. git_timed_out: git did not answer a check.
+    ///    the parent's branch does not have, untracked files, a nested worktree, its branch checked out in another worktree, or files in
+    ///    a folder git no longer knows as its worktree; 8. git_timed_out: git did not answer a check.
     ///
-    /// Should git not finish the removal, the answer is an error saying what stays.
+    /// Should git not finish the removal, the answer is an error saying what stays; another call goes on with it.
     pub(crate) async fn discard_now(&self, id: &str, caller: &DelegationCaller) -> DelegationResponse {
         use DelegationReasonCode as Code;
         let id = id.trim();
@@ -158,10 +159,14 @@ impl Coordinator {
                     trim_message(&why)
                 ));
             }
-            FinishedDiscardOutcome::BranchKept(why) => {
+            FinishedDiscardOutcome::Partly(left) => {
+                let stays = match &left.folder {
+                    Some(folder) => format!("files in its folder {folder} and its branch {} stay", left.branch),
+                    None => format!("its worktree is gone, but its branch {} stays", left.branch),
+                };
                 return DelegationResponse::failure(format!(
-                    "The child is not discarded: its worktree is gone, but git kept its branch: {}. A human can discard it, from its card.",
-                    trim_message(&why)
+                    "The child is only partly discarded: {stays}: {}. Call discard again to go on, or a human can discard it, from its card.",
+                    trim_message(&left.reason)
                 ));
             }
             FinishedDiscardOutcome::Kept(hold) => hold,
@@ -181,6 +186,12 @@ impl Coordinator {
                 ChildCleanupHold::UntrackedFiles => (Code::DiscardHumanOnly, Some("its worktree holds files that are not committed")),
                 ChildCleanupHold::NestedWorktree => (Code::DiscardHumanOnly, Some("another worktree lies inside its worktree")),
                 ChildCleanupHold::NotInParent => (Code::DiscardHumanOnly, None),
+                ChildCleanupHold::BranchElsewhere => {
+                    (Code::DiscardHumanOnly, Some("another worktree has its branch checked out, which must let go of it first"))
+                }
+                ChildCleanupHold::FolderLeft => {
+                    (Code::DiscardHumanOnly, Some("git no longer knows its worktree, but files are left in the folder"))
+                }
             },
         };
         match detail {

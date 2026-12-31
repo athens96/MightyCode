@@ -178,6 +178,10 @@ pub(crate) struct Flags {
     pub(crate) starting: HashSet<String>,
     /// The panes whose checkout a card's merge or undo is changing: delivery starts no run in them until it is over.
     pub(crate) card_panes: HashSet<String>,
+    /// MC-607: the children whose removal began and left files in the worktree's folder, and those files
+    /// ([`crate::git::cleanup::CleanupStop::Partly`]): a later discard goes on with them. Forgotten with the app; a human's discard
+    /// needs none.
+    pub(crate) leftovers: HashMap<String, HashSet<u64>>,
 }
 
 /// The state's lock: what the hold changed in the file is published to the rows' watchers after the lock is let go, so a watcher that

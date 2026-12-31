@@ -105,6 +105,10 @@ pub trait DelegationWindow: Send + Sync {
     fn tool_discarded(&self, child_id: &str) {
         let _ = child_id;
     }
+    /// MC-607: a child's cleanup began and left something; `words` name the child and what stays, for the person.
+    fn cleanup_left(&self, words: String) {
+        let _ = words;
+    }
     /// GitHub #101: a child of the pane `session_id` was refused with low_disk; the window offers to free space.
     fn low_disk(&self, session_id: &str) {
         let _ = session_id;
@@ -205,6 +209,15 @@ impl DelegationHost for HostLink {
             app.window.tool_discarded(&session_id);
         });
     }
+    fn cleanup_left(&self, session_id: String, left: crate::git::cleanup::CleanupLeft) {
+        let Some(app) = self.0.upgrade() else { return };
+        let words = text::cleanup_left(&left, &app.locale());
+        let row = app.rows().into_iter().find(|row| row.id == session_id);
+        app.window.cleanup_left(match row {
+            Some(row) => format!("{}: {words}", app.child_title(&session_id, &row)),
+            None => words,
+        });
+    }
     fn agent_availability(&self, provider: String) -> BoxFuture<'_, DelegationAgentAvailability> {
         let availability = self.0.upgrade().map_or(DelegationAgentAvailability::Ready, |app| app.window.agent_availability(&provider));
         Box::pin(async move { availability })
@@ -228,7 +241,7 @@ pub struct HumanChildExtras {
 pub enum MergedCleanup {
     /// The child is discarded and its pane closed.
     Discarded,
-    /// The child went on, or has something the parent's branch does not: it keeps its worktree, branch and card.
+    /// The child went on, or has something the parent's branch does not, or its removal could not finish: it keeps its card.
     Kept,
     /// Git would not do it without force: the human is asked.
     Ask,
@@ -1366,7 +1379,8 @@ impl DelegationApp {
                 self.window.changed();
                 MergedCleanup::Ask
             }
-            FinishedDiscardOutcome::Kept(_) | FinishedDiscardOutcome::BranchKept(_) => {
+            // What stays of one that went partly the person was told already.
+            FinishedDiscardOutcome::Kept(_) | FinishedDiscardOutcome::Partly(_) => {
                 self.window.changed();
                 MergedCleanup::Kept
             }

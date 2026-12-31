@@ -72,7 +72,7 @@ pub const FOLLOW_UP: Tool = Tool {
 
 pub const DISCARD: Tool = Tool {
     name: "discard",
-    description: "Discard one of your finished children: its pane, worktree and branch. Only a child that loses nothing by it: it has reported or is merged, no run or follow-up is going or waiting, its head is already in your recorded branch (as when it only looked something up and committed nothing) and its worktree holds no uncommitted files and no other worktree. Otherwise refused, changing nothing; unmerged work is refused with discard_human_only, and only the human discards it, from the child's card in the app. A merged child is discarded by itself, so call this for one you do not merge. Follows your permission mode as merge does. child_status still reads its report afterwards.",
+    description: "Discard one of your finished children: its pane, worktree and branch. Only a child that loses nothing by it: it has reported or is merged, no run or follow-up is going or waiting, its head is already in your recorded branch (as when it only looked something up and committed nothing) and its worktree holds no uncommitted files and no other worktree. Otherwise refused, changing nothing; unmerged work is refused with discard_human_only, and only the human discards it, from the child's card in the app. Should the removal stop partway, the error says what stays and another call goes on with it. A merged child is discarded by itself, so call this for one you do not merge. Follows your permission mode as merge does. child_status still reads its report afterwards.",
     arguments: &[CHILD],
 };
 

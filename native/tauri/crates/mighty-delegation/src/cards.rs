@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use crate::coordinator::Coordinator;
 use crate::copy::{DelegationCopy, DelegationCopyKind};
-use crate::git::cleanup::{self, ChildCleanupHold, ChildCleanupOutcome, ChildDiscardOutcome, CleanupStop};
+use crate::git::cleanup::{self, ChildCleanupHold, ChildCleanupOutcome, ChildDiscardOutcome, CleanupLeft, CleanupStop};
 use crate::git::merge::{self, ChildMergeOutcome, ChildUndoOutcome};
 use crate::git::paths;
 use crate::git::worktree::{report_file_in, task_file_in};
@@ -88,8 +88,8 @@ pub enum FinishedDiscardOutcome {
     Unread(String),
     /// Git would not remove the worktree, or the report's copy could not be saved: the worktree and branch stay.
     Failed(String),
-    /// The worktree is gone but git kept the branch, which holds what the parent's branch does not; the child keeps its card.
-    BranchKept(String),
+    /// The removal began and this stays; the child keeps its state and card, the person was told, and a later discard goes on from here.
+    Partly(CleanupLeft),
 }
 
 /// Why [`Coordinator::discard_finished`] kept a child.
@@ -494,13 +494,19 @@ impl Coordinator {
         };
         let Some(merge_record) = merge_record else { return ChildCleanupOutcome::Kept(ChildCleanupHold::NotMerged) };
         let Some(checkout) = checkout else { return ChildCleanupOutcome::Kept(ChildCleanupHold::BranchNotCheckedOut) };
-        Box::pin(cleanup::clean_up(self.inner.worktrees.git(), &self.inner.paths, &child.git(), &merge_record, &checkout, activity)).await
+        let git = self.inner.worktrees.git();
+        let outcome = Box::pin(cleanup::clean_up(git, &self.inner.paths, &child.git(), &merge_record, &checkout, activity)).await;
+        if let ChildCleanupOutcome::Partly(left) = &outcome {
+            self.inner.host.cleanup_left(id.to_string(), left.clone());
+        }
+        outcome
     }
 
     /// MC-590: the discard of a finished child that loses nothing, with no human's confirmation: the discard tool's, and the cleanup
     /// after a merge. The child must be reported or merged and open, with no run going in its pane and no follow-up waiting for it, and
     /// [`cleanup::check_finished`] must hold: its head is in its parent's branch and nothing in its worktree is uncommitted. Its state is
-    /// looked at again right before the removal, which never forces, so a run that starts meanwhile loses nothing either. It takes its
+    /// looked at again right before the removal, which never forces, so a run that starts meanwhile loses nothing either. What an earlier
+    /// removal could not take (MC-607) it goes on with ([`cleanup::remove_rest`]). It takes its
     /// turn with the merges, and meanwhile delivery starts no run in the child's pane. The child is discarded once its worktree and
     /// branch are gone; otherwise it keeps its state and card.
     pub async fn discard_finished(&self, id: &str) -> FinishedDiscardOutcome {
@@ -529,22 +535,29 @@ impl Coordinator {
             CleanupStop::Held(hold) => Kept(FinishedDiscardHold::Rule(hold)),
             CleanupStop::Unread(text) => FinishedDiscardOutcome::Unread(text),
             CleanupStop::Failed(text) => Failed(text),
-            CleanupStop::BranchKept(text) => FinishedDiscardOutcome::BranchKept(text),
+            CleanupStop::Partly { left, files } => {
+                self.flags().leftovers.insert(id.to_string(), files);
+                self.inner.host.cleanup_left(id.to_string(), left.clone());
+                FinishedDiscardOutcome::Partly(left)
+            }
         };
         if let Some(hold) = self.finished_hold(id).await {
             return Kept(hold);
         }
         let Some(child) = self.file().child(id).cloned() else { return Kept(FinishedDiscardHold::NotFinished) };
-        if !cleanup::worktree_exists(&child.worktree_path) {
-            return Kept(FinishedDiscardHold::Rule(ChildCleanupHold::WorktreeMissing));
-        }
+        let there = cleanup::worktree_exists(&child.worktree_path);
         let git = self.inner.worktrees.git();
-        let not_checked_out = Kept(FinishedDiscardHold::Rule(ChildCleanupHold::BranchNotCheckedOut));
+        let not_checked_out =
+            Kept(FinishedDiscardHold::Rule(if there { ChildCleanupHold::BranchNotCheckedOut } else { ChildCleanupHold::WorktreeMissing }));
         let Some(checkout) = self.parent_checkout(&child).await else { return not_checked_out };
         let Some(parent_branch) = merge::merge_branch(git, &child.git(), &checkout).await else { return not_checked_out };
-        if let Err(stop) = Box::pin(cleanup::check_finished(git, &self.inner.paths, &child.git(), &parent_branch, &checkout)).await {
-            return stopped(stop);
-        }
+        let paths = &self.inner.paths;
+        // The worktree is no more, or not known to git: the rest of an earlier removal, if it is that.
+        let rest = match Box::pin(cleanup::check_finished(git, paths, &child.git(), &parent_branch, &checkout)).await {
+            Ok(()) => false,
+            Err(CleanupStop::Held(ChildCleanupHold::WorktreeMissing)) => true,
+            Err(stop) => return stopped(stop),
+        };
         let context = self.prune_context().await;
         let Some(child) = self.keep_report(id, &context) else {
             return Failed("The delegation file could not be saved.".into());
@@ -553,9 +566,16 @@ impl Coordinator {
         if let Some(hold) = self.finished_hold(id).await {
             return Kept(hold);
         }
-        if let Err(stop) = Box::pin(cleanup::remove_finished(git, &child.git(), &checkout)).await {
+        let removed = if rest {
+            let known = self.flags().leftovers.get(id).cloned();
+            Box::pin(cleanup::remove_rest(git, paths, &child.git(), &parent_branch, &checkout, known.as_ref())).await
+        } else {
+            Box::pin(cleanup::remove_finished(git, paths, &child.git(), &parent_branch, &checkout)).await
+        };
+        if let Err(stop) = removed {
             return stopped(stop);
         }
+        self.flags().leftovers.remove(id);
         self.mark_discarded(id).await;
         Discarded { parent_branch }
     }

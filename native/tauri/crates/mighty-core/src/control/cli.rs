@@ -76,6 +76,35 @@ fn seconds(text: &str) -> Result<Duration, UsageError> {
     Ok(Duration::from_secs_f64(value.min(MAX_WAIT.as_secs_f64())))
 }
 
+/// The options of the command `words` begin with, besides `--json` and `--profile`, which go with every one; None when they begin with
+/// no command.
+pub fn options_of(words: &[&str]) -> Option<&'static [&'static str]> {
+    Some(match words {
+        ["status", ..] => &[],
+        ["events", ..] => &["--pane", "--type"],
+        ["workspace", "list" | "ls", ..] => &[],
+        ["pane", "list" | "ls", ..] => &["--workspace"],
+        ["pane", "read", ..] => &["--lines"],
+        ["pane", "wait-output", ..] => &["--regex", "--timeout"],
+        ["agent", "send", ..] => &[],
+        ["agent", "new", ..] => &["--workspace", "--agent", "--worktree"],
+        ["agent", "wait", ..] => &["--until", "--timeout"],
+        ["bot", "list" | "ls" | "pause" | "resume" | "sleep" | "wake", ..] => &[],
+        ["bot", "new" | "update", ..] => &["--spec"],
+        ["bot", "run", ..] => &["--job"],
+        ["bot", "doctor", ..] => &["--fix"],
+        ["event", "emit", ..] => &["--data"],
+        ["loop", "start", ..] => {
+            &["--goal", "--check", "--max-iterations", "--warn-minutes", "--max-minutes", "--max-cost", "--fresh-context"]
+        }
+        ["loop", "status" | "list" | "stop", ..] => &[],
+        ["loop", "note", ..] => &["--from"],
+        ["server", "start" | "status" | "show" | "ssh-pair", ..] => &[],
+        ["server", "stop", ..] => &["--stop-all"],
+        _ => return None,
+    })
+}
+
 /// Reads the CLI's arguments (after the program's own name and its `--cli`).
 pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     let mut profile = None;
@@ -152,7 +181,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     let all = |name: &str| options.iter().filter(|(n, _)| *n == name).filter_map(|(_, v)| *v).collect::<Vec<_>>();
     let timeout = || option("--timeout").map(seconds).transpose();
     let pane_at = |index: usize| words.get(index).map(|w| w.to_string()).ok_or_else(|| usage("which pane? give its id (mighty pane list)"));
-    let allowed = |names: &[&str]| -> Result<(), UsageError> {
+    let allowed = || -> Result<(), UsageError> {
+        let names = options_of(&words).unwrap_or(&[]);
         match options.iter().find(|(n, _)| !names.contains(n)) {
             Some((name, _)) => Err(usage(format!("{name} does not go with this command"))),
             None => Ok(()),
@@ -165,22 +195,22 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     let command = match words.as_slice() {
         [] => return Ok(Invocation::Help),
         ["status", ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(1)?;
             Command::Status
         }
         ["workspace", "list", ..] | ["workspace", "ls", ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(2)?;
             Command::WorkspaceList
         }
         ["pane", "list", ..] | ["pane", "ls", ..] => {
-            allowed(&["--workspace"])?;
+            allowed()?;
             extra(2)?;
             Command::PaneList { workspace: option("--workspace").map(str::to_string) }
         }
         ["pane", "read", ..] => {
-            allowed(&["--lines"])?;
+            allowed()?;
             extra(3)?;
             let lines = match option("--lines") {
                 Some(text) => text.parse::<usize>().map_err(|_| usage(format!("--lines takes a number, not '{text}'")))?,
@@ -189,13 +219,13 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             Command::PaneRead { pane: pane_at(2)?, lines: lines.clamp(1, MAX_READ_LINES) }
         }
         ["pane", "wait-output", ..] => {
-            allowed(&["--regex", "--timeout"])?;
+            allowed()?;
             extra(3)?;
             let regex = option("--regex").ok_or_else(|| usage("--regex is needed"))?.to_string();
             Command::PaneWaitOutput { pane: pane_at(2)?, regex, timeout: timeout()? }
         }
         ["agent", "send", ..] => {
-            allowed(&[])?;
+            allowed()?;
             let pane = pane_at(2)?;
             let text = words[3.min(words.len())..].join(" ");
             if text.trim().is_empty() {
@@ -205,21 +235,21 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             Command::AgentSend { pane, text }
         }
         ["agent", "new", ..] => {
-            allowed(&["--workspace", "--agent", "--worktree"])?;
+            allowed()?;
             extra(2)?;
             let workspace = option("--workspace").ok_or_else(|| usage("--workspace is needed (mighty workspace list)"))?.to_string();
             let agent = option("--agent").unwrap_or("claude").to_string();
             Command::AgentNew { workspace, agent, worktree: flag("--worktree") }
         }
         ["agent", "wait", ..] => {
-            allowed(&["--until", "--timeout"])?;
+            allowed()?;
             extra(3)?;
             let until = option("--until").ok_or_else(|| usage("--until idle|blocked|done is needed"))?;
             let until = WaitUntil::parse(until).ok_or_else(|| usage("--until takes idle, blocked or done"))?;
             Command::AgentWait { pane: pane_at(2)?, until, timeout: timeout()? }
         }
         ["events", ..] => {
-            allowed(&["--pane", "--type"])?;
+            allowed()?;
             extra(1)?;
             let types: Vec<String> = all("--type").iter().flat_map(|t| t.split(',')).map(str::to_string).collect();
             if let Some(unknown) = types.iter().find(|t| !ControlEvent::TYPES.contains(&t.as_str())) {
@@ -229,25 +259,25 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         }
         // MC-65: bots; `--spec`'s file is read by the caller (its path, or `-` for standard input, is in `spec` until then).
         ["bot", "list", ..] | ["bot", "ls", ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(2)?;
             Command::BotList
         }
         ["bot", verb @ ("new" | "update"), ..] => {
-            allowed(&["--spec"])?;
+            allowed()?;
             extra(2)?;
             let spec = option("--spec").ok_or_else(|| usage("--spec <file> is needed (or - to read it from standard input)"))?;
             Command::BotNew { spec: spec.to_string(), update: *verb == "update" }
         }
         ["bot", verb @ ("pause" | "resume" | "sleep" | "wake"), ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(3)?;
             let bot = words.get(2).ok_or_else(|| usage("which bot? give its @name (mighty bot list)"))?;
             let bot = crate::model::PaneBot::handle_of(bot).ok_or_else(|| usage(format!("'{bot}' is not a bot's name")))?;
             Command::BotSleep { bot: format!("@{bot}"), asleep: matches!(*verb, "pause" | "sleep") }
         }
         ["bot", "run", ..] => {
-            allowed(&["--job"])?;
+            allowed()?;
             extra(3)?;
             let bot = words.get(2).ok_or_else(|| usage("which bot? give its @name (mighty bot list)"))?;
             let bot = crate::model::PaneBot::handle_of(bot).ok_or_else(|| usage(format!("'{bot}' is not a bot's name")))?;
@@ -255,13 +285,13 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         }
         // MC-185
         ["bot", "doctor", ..] => {
-            allowed(&["--fix"])?;
+            allowed()?;
             extra(2)?;
             Command::BotDoctor { fix: flag("--fix") }
         }
         // MC-66
         ["event", "emit", ..] => {
-            allowed(&["--data"])?;
+            allowed()?;
             extra(3)?;
             let name = words.get(2).ok_or_else(|| usage("which event? e.g. mighty event emit release.done"))?;
             if !crate::automation::spec::valid_event_name(name, false) {
@@ -277,7 +307,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         }
         // MC-118
         ["loop", "start", ..] => {
-            allowed(&["--goal", "--check", "--max-iterations", "--warn-minutes", "--max-minutes", "--max-cost", "--fresh-context"])?;
+            allowed()?;
             extra(3)?;
             let pane = pane_at(2)?;
             let goal = option("--goal").filter(|g| !g.trim().is_empty()).ok_or_else(|| usage("--goal <text> is needed"))?;
@@ -316,19 +346,19 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             }
         }
         ["loop", "status", ..] | ["loop", "list", ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(3)?;
             Command::LoopStatus { id: words.get(2).map(|w| w.to_string()) }
         }
         ["loop", "stop", ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(3)?;
             Command::LoopStop {
                 id: words.get(2).map(|w| w.to_string()).ok_or_else(|| usage("which loop? give its id (mighty loop status)"))?,
             }
         }
         ["loop", "note", ..] => {
-            allowed(&["--from"])?;
+            allowed()?;
             let id = words.get(2).map(|w| w.to_string()).ok_or_else(|| usage("which loop? give its id or @bot"))?;
             let text = words.get(3..).filter(|rest| !rest.is_empty()).map(|rest| rest.join(" ")).unwrap_or_default();
             if text.trim().is_empty() {
@@ -337,27 +367,27 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             Command::LoopNote { id, text, from: option("--from").map(str::to_string) }
         }
         ["server", "start", ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(2)?;
             return Ok(Invocation::ServerStart { profile });
         }
         ["server", "status", ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(2)?;
             Command::ServerStatus
         }
         ["server", "show", ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(2)?;
             Command::AppShow
         }
         ["server", "stop", ..] => {
-            allowed(&["--stop-all"])?;
+            allowed()?;
             extra(2)?;
             Command::ServerStop { stop_all: flag("--stop-all") }
         }
         ["server", "ssh-pair", ..] => {
-            allowed(&[])?;
+            allowed()?;
             extra(2)?;
             Command::ServerSshPair
         }
