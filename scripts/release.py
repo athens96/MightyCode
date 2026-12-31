@@ -1315,19 +1315,47 @@ def step_verify(state, a):
         "node scripts/help/build.mjs --shots <폴더> → scripts/help/upload.sh --dry-run → scripts/help/upload.sh")
 
 
+def takes_events(mighty):
+    """MC-587: whether the installed `mighty` hands `event` to the app. An old script does not know the word: it opens Mighty Code with
+    the command as a request and exits 0, so it is read, never run to find out. A program (mighty.exe) says itself what it cannot do."""
+    try:
+        with open(mighty, "rb") as file:
+            text = file.read(65536).decode("utf-8", "replace")
+    except OSError:
+        return False
+    if not text.startswith("#!"):
+        return True
+    words = re.search(r'^case "\$1" in ([^)\n]*)\)', text, re.M)
+    return "# Mighty Code:" in text and words is not None and "event" in words.group(1).split("|")
+
+
 def emit_release_done(version):
     """MC-66: tells this computer's Mighty Code the release is out (`mighty event emit release.done`), so a bot listening for it
-    (the 릴리스 뒤 점검 template) goes on. Nothing happens when the command or the app is missing."""
+    (the 릴리스 뒤 점검 template) goes on. Nothing happens when the command or the app is missing. Sent only when the app's own answer
+    says so ({"event": "release.done", "fired": n}); a failure never fails the release."""
     mighty = shutil.which("mighty")
     if not mighty:
+        return
+    if not takes_events(mighty):
+        say(f"  release.done 이벤트를 보내지 않았습니다: {mighty}가 event 명령을 모릅니다 (오래된 스크립트). "
+            "앱의 워크스페이스 메뉴에서 셸 명령 'mighty'를 다시 설치하세요.")
         return
     data = json.dumps({"version": version, "tag": f"v{version}"})
     try:
         done = subprocess.run([mighty, "event", "emit", "release.done", "--data", data], capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        say(f"  release.done 이벤트를 보내지 못했습니다: {error}")
         return
-    if done.returncode == 0:
-        say("  release.done 이벤트를 보냈습니다 (mighty event emit).")
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError:
+        answer = None
+    fired = answer.get("fired") if isinstance(answer, dict) and answer.get("event") == "release.done" else None
+    if done.returncode == 0 and type(fired) is int:
+        say(f"  release.done 이벤트를 앱이 받았습니다 (실행한 트리거 {fired}개).")
+    else:
+        reason = (done.stderr.strip().splitlines() or ["앱의 답이 없습니다"])[0]
+        say(f"  release.done 이벤트를 보내지 못했습니다: {reason}")
 
 
 def phone_update_module():
