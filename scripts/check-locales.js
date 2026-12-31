@@ -15,7 +15,8 @@
 //       Keys they still miss are counted, not failed (stage 2 of the four-language plan makes it strict).
 //   3. each client copy is byte-identical to the original
 //   4. no unused keys: every key is called from at least one client source
-//   5. no missing keys: every key a client source calls is in the original
+//   5. no missing keys: every key a client source calls is in the original, and a key put together
+//      in a call (`t('plan.outcome.' + outcome)`) breaks after a dot, under a prefix some key has
 //   6. the Korean-literal ratchet: the hard-coded Korean literals left in each client
 //      (area) must equal that area's count in scripts/korean-literal-budget.json. More is a
 //      new literal; fewer means the budget is stale and --write-budget must lower it, so the
@@ -744,6 +745,42 @@ function familyPattern(template) {
   return new RegExp('^' + parts.join('[A-Za-z0-9_]+') + '$');
 }
 
+/// The fixed parts a key is concatenated from in a `t(` call: `t('plan.outcome.' + outcome)`, also in one branch of
+/// `t(narrow ? 'a.b' : 'a.c.' + kind)`. Only the first argument is read (the others are substitutions), and only a literal
+/// that begins the key: in `t('a.' + x + '.b.' + y)` that is `a.`.
+const TRANSLATE_CALL = /\bt\(/g;
+const KEY_PART = /^[A-Za-z][A-Za-z0-9_.]*$/;
+
+function concatenatedKeyParts(stripped) {
+  const parts = [];
+  for (const call of stripped.matchAll(TRANSLATE_CALL)) {
+    let depth = 0;
+    let before = '('; // the last character of code before the cursor
+    let index = call.index + call[0].length;
+    while (index < stripped.length) {
+      const character = stripped[index];
+      if (character === '"' || character === "'" || character === '`') {
+        let end = index + 1;
+        while (end < stripped.length && stripped[end] !== character) end += stripped[end] === '\\' ? 2 : 1;
+        const text = stripped.slice(index + 1, end);
+        // `+` but not `++`, and not a literal compared with something (`kind === 'a' + b`).
+        if (!'+=<>'.includes(before) && KEY_PART.test(text) && /^\s*\+(?!\+)/.test(stripped.slice(end + 1, end + 200))) parts.push(text);
+        before = character;
+        index = end + 1;
+        continue;
+      }
+      if ('([{'.includes(character)) depth += 1;
+      else if (')]}'.includes(character)) {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (character === ',' && depth === 0) break;
+      if (!/\s/.test(character)) before = character;
+      index += 1;
+    }
+  }
+  return parts;
+}
+
 const knownKeys = new Set(koKeys);
 const referenced = new Map(); // key -> Set<client label>
 const report = [];
@@ -771,6 +808,17 @@ for (const client of CLIENTS) {
       for (const match of stripped.matchAll(client.reference ?? REFERENCE)) {
         keys.add(match[1]);
         if (!calledFrom.has(match[1])) calledFrom.set(match[1], relative);
+      }
+      // A key put together from parts is checked by its fixed part: one that stops inside a segment hides which keys are
+      // meant (MC-591: `t('layout.welcome.body' + mac)` read as layout.welcome.body), and one no key starts with is a missing key.
+      if (/\.tsx?$/.test(relative)) {
+        for (const part of new Set(concatenatedKeyParts(client.referencesOnly ? stripSource(relative, source) : stripped))) {
+          if (!part.endsWith('.')) {
+            fail(`${client.label}: ${relative}에서 t('${part}' + …)처럼 키 이름 중간에 이어 붙였습니다. 키를 온전히 적거나 점(.) 뒤에서 이어 붙이세요.`);
+          } else if (!koKeys.some((key) => key.startsWith(part))) {
+            fail(`${client.label}: ${relative}에서 t('${part}' + …)로 부르지만 ${part}으로 시작하는 키가 locales/ko.json에 없습니다.`);
+          }
+        }
       }
       if (client.referencesOnly) continue;
       // A key kept in a table and looked up indirectly is a reference too: a string

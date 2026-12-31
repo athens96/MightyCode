@@ -205,14 +205,15 @@ export function Welcome({ setupNeeded }: { setupNeeded: boolean }) {
   const call = useCall();
   const addChoices = useWorkspaceAddChoices();
   // The Mac's own words and keys (⌘O, "macOS 앱"), as the Swift welcome has them; Windows keeps Ctrl+O.
-  const mac = macHost() ? 'Mac' : '';
+  // Each key is written whole, so check-locales.js sees both.
+  const mac = macHost();
   return (
     <div className="welcome" data-testid="welcome">
       <div className="welcome-toggle"><SidebarToggle /></div>
       <span className="welcome-spacer" />
       <Icon name="columns-2" size={58} weight={0.9} className="welcome-mark" />
       <h1 className="welcome-title">{t('layout.welcome.title')}</h1>
-      <p className="welcome-body">{t('layout.welcome.body' + mac)}</p>
+      <p className="welcome-body">{t(mac ? 'layout.welcome.bodyMac' : 'layout.welcome.body')}</p>
       {/* The three ways to add a workspace (the existing folder first), then the other ways in (M/WorkspaceView.swift:587-608). */}
       <div className="welcome-choices">
         <div className="welcome-buttons">
@@ -225,9 +226,9 @@ export function Welcome({ setupNeeded }: { setupNeeded: boolean }) {
           {setupNeeded && <button type="button" className="plain-button" title={t('tooltip.welcome.openSetup')} onClick={() => call('openSetup')}>{t('setup.title')}</button>}
         </div>
       </div>
-      <div className="welcome-note welcome-shortcuts">{t('layout.welcome.shortcuts' + mac)}</div>
+      <div className="welcome-note welcome-shortcuts">{t(mac ? 'layout.welcome.shortcutsMac' : 'layout.welcome.shortcuts')}</div>
       <span className="welcome-spacer" />
-      <div className="welcome-note welcome-footer">{t('layout.welcome.footer' + mac)}</div>
+      <div className="welcome-note welcome-footer">{t(mac ? 'layout.welcome.footerMac' : 'layout.welcome.footer')}</div>
     </div>
   );
 }

@@ -893,6 +893,60 @@ test('a TS key prefix concatenated with a variable is a use of the keys under it
   }
 });
 
+// MC-591: the Mac's welcome showed `layout.welcome.bodyMac`, a key no language had, and the check read only `layout.welcome.body`.
+test('a key concatenated inside a segment fails, in every client that calls t()', () => {
+  const ko = { 'a.one': '하나 {n}', 'a.two': '둘', 'mode.grid': '격자', 'mode.gridMac': '맥 격자' };
+  const en = { 'a.one': 'One {n}', 'a.two': 'Two', 'mode.grid': 'Grid', 'mode.gridMac': 'Mac grid' };
+  // The keys are all used and all exist, so nothing but the concatenation can fail.
+  const whole = "t('mode.grid'); t('mode.gridMac');\n";
+  for (const [label, file] of [
+    ['phone', 'mobile/src/concat.ts'], ['Windows web', 'native/windows/web/src/concat.tsx'], ['web client', 'web/src/concat.ts'],
+  ]) {
+    for (const call of ["t('mode.grid' + mac)", 't("mode.grid"\n  + mac, { n: 1 })', "t(narrow ? 'mode.grid' : 'mode.grid' + mac)", "t('mode' + rest)"]) {
+      const dir = tmpDir();
+      try {
+        setup(dir, { koJson: ko, enJson: en, files: { ...USED, 'native/windows/web/src/whole.ts': whole, [file]: `const label = ${call};\n` } });
+        const r = run(['--root', dir]);
+        assert.notEqual(r.status, 0, `${label}: ${call} must fail`);
+        assert.ok(r.stderr.includes(`${label}: ${file}에서 t('mode`), r.stderr);
+        assert.match(r.stderr, /키 이름 중간에 이어 붙였습니다/);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('a concatenated prefix fails only when no key starts with it', () => {
+  const ko = { 'a.one': '하나 {n}', 'a.two': '둘', 'mode.grid': '격자' };
+  const en = { 'a.one': 'One {n}', 'a.two': 'Two', 'mode.grid': 'Grid' };
+  const check = (source) => {
+    const dir = tmpDir();
+    try {
+      setup(dir, { koJson: ko, enJson: en, files: { ...USED, 'native/windows/web/src/concat.tsx': source } });
+      return run(['--root', dir]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const missing = check("t('mode.' + preset);\nt(flag ? 'a.two' : 'gone.' + preset);\n");
+  assert.notEqual(missing.status, 0, 'no key starts with gone.');
+  assert.match(missing.stderr, /t\('gone\.' \+ …\)로 부르지만 gone\.으로 시작하는 키가 locales\/ko\.json에 없습니다/);
+  assert.doesNotMatch(missing.stderr, /t\('mode\./);
+
+  // Text around a call, substitutions, later parts of the key and comments are not the start of a key.
+  const passing = check([
+    "t('mode.' + preset);",
+    "const css = 'dot' + (on ? ' on' : '') + t('a.two') + 'px' + size;",
+    "t('a.one', { n: 'gone.' + count });",
+    "t('mode.' + (on ? 'grid' : 'list') + 'er' + rest);",
+    "// t('gone.' + preset)",
+    "set('gone' + preset);",
+    '',
+  ].join('\n'));
+  assert.equal(passing.status, 0, passing.stderr);
+});
+
 test("a Rust character literal such as '\"' does not hide the keys after it", () => {
   const dir = tmpDir();
   try {
