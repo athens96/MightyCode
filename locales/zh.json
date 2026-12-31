@@ -3421,6 +3421,7 @@
   "projectTasks.tasks": "项目命令",
   "projectTasks.noTasks": "在 package.json、Makefile、justfile、Package.swift、Cargo.toml、go.mod 中未找到命令。",
   "deepLink.error.noFolder": "链接中的文件夹不存在：{path}",
+  "deepLink.error.oldCommand": "旧的 'mighty' 把这条命令当作请求传了过来。没有运行，也没有放入输入框。\n{command}\n请再次选择 {menu}，安装新的命令。",
   "deepLink.confirm.title": "将此文件夹作为工作区打开？",
   "deepLink.confirm.message": "链接想要打开一个尚不是工作区的文件夹。\n{path}\n其中的请求只会放入输入框，不会发送。",
   "deepLink.confirm.open": "打开",
