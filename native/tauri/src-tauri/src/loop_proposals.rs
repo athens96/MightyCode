@@ -219,7 +219,7 @@ pub(crate) async fn answer(host: &Arc<Host>, id: &str, answer: Answer, web: bool
 }
 
 /// Whether the loop is paused for the person's word on a proposal.
-fn waits(record: &LoopRecord) -> bool {
+pub(crate) fn waits(record: &LoopRecord) -> bool {
     record.state == LoopState::Paused
         && record.pause_reason.as_deref() == Some(PROPOSAL_PAUSE)
         && record.proposals.as_ref().is_some_and(|p| p.waiting() > 0)

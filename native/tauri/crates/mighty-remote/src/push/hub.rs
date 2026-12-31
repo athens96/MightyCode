@@ -200,6 +200,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The id of an alert that waits under `key`, short enough for the phone's limit (300) with `resolved:` before it.
+fn wait_id(key: &str) -> String {
+    format!("{}{}", message::WAIT_PREFIX, key.chars().take(200).collect::<String>())
+}
+
 /// `ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")` of a UTC time in milliseconds since the epoch.
 pub fn at_text(ms: i64) -> String {
     let seconds = ms.div_euclid(1000);
@@ -589,7 +594,25 @@ impl PushHub {
     }
 
     /// Sends a standalone host-level encrypted push alert (e.g. `kind = "budget"`, `session_id = "budget"`) to subscribed devices.
+    /// Nothing takes it down but the person: one that waits for an answer is [`PushHub::ask_custom`]'s.
     pub fn send_custom(self: &Arc<Self>, kind: &str, title: &str, summary: &str, session_id: &str) -> Option<JoinHandle<()>> {
+        self.send_host(kind, None, title, summary, session_id)
+    }
+
+    /// MC-580: a [`PushHub::send_custom`] alert that waits for an answer. `key` names what waits; [`PushHub::resolve_custom`] with
+    /// the same key takes the alert down.
+    pub fn ask_custom(self: &Arc<Self>, kind: &str, key: &str, title: &str, summary: &str, session_id: &str) -> Option<JoinHandle<()>> {
+        self.send_host(kind, Some(wait_id(key)), title, summary, session_id)
+    }
+
+    /// MC-580: what [`PushHub::ask_custom`] asked under `key` no longer waits: answered here, on a phone or anywhere else, or gone.
+    /// The hub remembers no keys, so this works after a restart too; a phone that shows no such alert does nothing.
+    pub fn resolve_custom(self: &Arc<Self>, key: &str, session_id: &str) -> Option<JoinHandle<()>> {
+        self.send_host(message::RESOLVED, Some(format!("{}:{}", message::RESOLVED, wait_id(key))), "", "", session_id)
+    }
+
+    /// `id` None: one of its own, from its kind and time.
+    fn send_host(self: &Arc<Self>, kind: &str, id: Option<String>, title: &str, summary: &str, session_id: &str) -> Option<JoinHandle<()>> {
         let seams = self.seams();
         if self.stopped() || !(seams.remote_on)() {
             return None;
@@ -603,7 +626,7 @@ impl PushHub {
         });
         let msg = PushMessage {
             v: 1,
-            id: format!("host:{kind}:{now}"),
+            id: id.unwrap_or_else(|| format!("host:{kind}:{now}")),
             kind: kind.to_string(),
             host_id: self.identity.host_id(),
             host_name: clip(&self.host_name, 80),

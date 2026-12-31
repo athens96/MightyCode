@@ -46,6 +46,7 @@ fn snap(id: &str, phase: &str) -> LiveProgressSnapshot {
         title: "Claude".into(),
         status: "running".into(),
         summary: String::new(),
+        asking: false,
         progress: Some(LiveProgress {
             percent: 50,
             phase: phase.into(),

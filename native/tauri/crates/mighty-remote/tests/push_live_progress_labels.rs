@@ -181,6 +181,7 @@ fn the_planner_redacts_names_a_snapshot_hands_it() {
         title: "Claude 1".into(),
         status: "running".into(),
         summary: String::new(),
+        asking: false,
         progress: Some(live(1, 7, labels(0, &[&format!("use {secret}"), "b", "c", "d", "e", "f", "g"]))),
     };
     let mut planner = LiveProgressPlanner::new();
@@ -256,6 +257,7 @@ fn running(texts: &[&str], step: u32) -> LiveProgressSnapshot {
         title: "Claude 1".into(),
         status: "running".into(),
         summary: String::new(),
+        asking: false,
         progress: Some(LiveProgress { label: None, ..live(step, 6, labels(0, texts)) }),
     }
 }

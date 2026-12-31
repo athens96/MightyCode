@@ -141,8 +141,40 @@ pub(crate) fn guard_path(host: &Host, id: &str) -> Option<PathBuf> {
 /// Runs `edit` over the store (read from disk the first time, a running loop read back paused) and saves it when it says so.
 /// Releases `STORE.state` before blocking atomic disk writes so status/progress readers are never stalled by disk fsync, while
 /// `StoreCell::flush` re-reads the latest revision under `STORE.write` so concurrent saves can never overwrite newer state with older bytes.
+///
+/// MC-580: a loop that stops waiting for the person here (answered, continued, stopped, removed) takes its alert off the phones.
 pub(crate) fn with_store<T>(host: &Host, edit: impl FnOnce(&mut Store) -> (T, bool)) -> T {
-    STORE.with_state(&path(host), host.writes(), edit)
+    let mut over = Vec::new();
+    let made = STORE.with_state(&path(host), host.writes(), |s| {
+        let asked = asking(&s.loops);
+        let made = edit(s);
+        if !asked.is_empty() {
+            let still = asking(&s.loops);
+            over = asked.into_iter().filter(|one| !still.contains(one)).collect();
+        }
+        made
+    });
+    for (key, pane) in over {
+        crate::mobile::answered(host, &key, &pane);
+    }
+    made
+}
+
+/// The key of what a paused loop waits for the person's word on ([`tell_person`]'s alert); None while it waits for nothing.
+fn ask_key(record: &LoopRecord) -> Option<String> {
+    let waits_for = if crate::loop_proposals::waits(record) {
+        "proposal"
+    } else if record.state == LoopState::Paused && record.pause_reason.as_deref() == Some(loops::ACCOUNT_SWITCH) {
+        "account"
+    } else {
+        return None;
+    };
+    Some(format!("loop:{}:{waits_for}", record.id))
+}
+
+/// What the loops wait for the person's word on: each one's [`ask_key`] and pane.
+fn asking(loops: &[LoopRecord]) -> Vec<(String, String)> {
+    loops.iter().filter_map(|record| Some((ask_key(record)?, record.pane_id.clone()))).collect()
 }
 
 pub fn enabled(host: &Host) -> bool {
@@ -3640,8 +3672,9 @@ fn needs_you(host: &Arc<Host>, record: &LoopRecord) {
 fn tell_person(host: &Arc<Host>, record: &LoopRecord, body: String) {
     let title = host.locale.get_with("loop.host.notify.title", &[("title", &record.title)]);
     crate::notifications::notify_custom(host, title.clone(), body.clone());
-    if let Some(push) = crate::mobile::push(host) {
-        let _ = push.send_custom(mighty_remote::push::message::QUESTION, &title, &body, &record.pane_id);
+    // Not when it was answered already, while the pause was being noted.
+    if let Some(key) = find(host, &record.id).as_ref().and_then(ask_key) {
+        crate::mobile::ask_phones(host, mighty_remote::push::message::QUESTION, &key, &title, &body, &record.pane_id);
     }
 }
 
@@ -4798,6 +4831,34 @@ pub async fn set_usage_limit_fallback(host: &Arc<Host>, id: &str, fallback: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MC-580: a loop's alert is taken off the phones once it does not wait for the person any more, whatever ended the wait.
+    #[test]
+    fn a_loop_asks_under_one_key_until_it_waits_for_the_person_no_more() {
+        use mighty_delegation::loop_proposals::ProposalDraft;
+        let mut record = LoopRecord::draft("l".into(), "pane", "w", "goal", Vec::new());
+        assert_eq!(ask_key(&record), None);
+        record.state = LoopState::Paused;
+        assert_eq!(ask_key(&record), None, "the person paused it");
+        record.pause_reason = Some("usageLimit".into());
+        assert_eq!(ask_key(&record), None, "it goes on by itself");
+        record.pause_reason = Some(loops::ACCOUNT_SWITCH.into());
+        assert_eq!(ask_key(&record).as_deref(), Some("loop:l:account"));
+        assert_eq!(asking(&[record.clone()]), [("loop:l:account".to_string(), "pane".to_string())]);
+        for over in [LoopState::Running, LoopState::Stopped] {
+            record.state = over;
+            assert_eq!(ask_key(&record), None);
+        }
+
+        let mut proposals = Proposals::default();
+        let draft = ProposalDraft { title: "t".into(), why: "w".into(), change: "c".into(), ..ProposalDraft::default() };
+        proposals.take_in(ProposalStage::Direction, 0, Proposed { drafts: Some(vec![draft]), ..Proposed::unavailable("now".into(), "") });
+        record.proposals = Some(proposals);
+        (record.state, record.pause_reason) = (LoopState::Paused, Some(PROPOSAL_PAUSE.into()));
+        assert_eq!(ask_key(&record).as_deref(), Some("loop:l:proposal"));
+        record.proposals.as_mut().unwrap().answer(None, true, false, "now");
+        assert_eq!(ask_key(&record), None, "answered, though the loop has not gone on yet");
+    }
 
     /// MC-489: a loop's turn stopped on the account switch, its card waiting, pauses the loop for the person; any other end does not.
     #[test]

@@ -273,6 +273,7 @@ fn snapshot_in(session: &str, status: &str, percent: u8, phase: &str) -> LivePro
         title: "Claude 1".into(),
         status: status.into(),
         summary: String::new(),
+        asking: false,
         progress: (status == "running").then(|| LiveProgress {
             percent,
             phase: phase.into(),

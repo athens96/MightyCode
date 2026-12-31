@@ -66,6 +66,8 @@ import {
   PUSH_RESOLVED_KIND,
   REQUEST_PREFIX,
   requestOf,
+  waitsForAnswer,
+  type LivePushMessage,
   type PushMessage,
   type RegisterKind,
 } from '@/lib/push/message';
@@ -428,10 +430,6 @@ async function clearRequestNotification(id: string, at?: number): Promise<void> 
   await cancelNotifeeSafe(id);
 }
 
-/**
- * MC-569: a card still asking about an answered request says so and drops its buttons; the run's next update draws it running
- * again. A card this phone answered already says what it sent.
- */
 /** MC-571: whether this card asks about a request (Android), so nothing but its answer or its run's later news may take it. */
 export function isAskingCard(slot: string, exceptRequestId?: string): boolean {
   return nativeAskingCards().some((card) => card.id === slot && card.requestId !== exceptRequestId);
@@ -446,13 +444,32 @@ function cameBeforeQuestion(slot: string, at: string): boolean {
   return asked !== undefined && Date.parse(at) <= asked && isAskingCard(slot);
 }
 
-async function settleAskingCard(storageId: string, sessionId: string, requestId: string): Promise<void> {
+/** By card: the computer's time of the last answer to a question on it. */
+const answeredAt = new Map<string, number>();
+
+/** MC-580: a `waiting` update from before the answer (the relay held it, or it came late) must not draw the wait again. */
+function waitIsOver(slot: string, message: LivePushMessage): boolean {
+  const answered = answeredAt.get(slot);
+  return message.progress.phase === 'waiting' && answered !== undefined && Date.parse(message.at) <= answered;
+}
+
+/**
+ * MC-580: the card of an answered request goes, also one this phone answered: a card that says "answered" where it asked reads as
+ * a question still open. The run's next update draws the card running again. On an iPhone the task stays in the one Live
+ * Activity, which says it was answered.
+ */
+async function settleAskingCard(storageId: string, sessionId: string, requestId: string, at?: number): Promise<void> {
   const slot = liveSlotId(storageId, sessionId);
+  if (at !== undefined) boundedSet(answeredAt, slot, at);
   const note = t('phone.push.outcome.resolved');
   if (Platform.OS === 'ios') {
     await noteLiveActivityTask(slot, note, 'resolved', requestId);
-  } else if (nativeAskingCards().some((card) => card.id === slot && card.requestId === requestId)) {
-    showNativeLiveOutcome(slot, LIVE_NOTIFICATION_TAG, note, false, requestId);
+  } else if (
+    nativeAskingCards().some((card) => card.id === slot && card.requestId === requestId) ||
+    // A card this phone answered is not listed any more; the outcome lands only on a card about this request.
+    showNativeLiveOutcome(slot, LIVE_NOTIFICATION_TAG, note, false, requestId)
+  ) {
+    cancelNativeLiveProgress(slot, LIVE_NOTIFICATION_TAG);
   }
 }
 
@@ -552,20 +569,22 @@ export async function showPush(
     // Live updates are ordered by `seq` instead of the replay cache, so their stream never pushes alert ids out of it.
     const ordered = message.kind === PUSH_PROGRESS_KIND && message.progress.seq !== undefined;
     // A request that waits again has the id it had, and so has its answer: their time tells them from the same push twice.
-    const request = requestOf({ id: message.kind === PUSH_RESOLVED_KIND ? message.requestPushId : message.id });
-    if (!ordered && !seenPushIds.add(`${storageId}:${message.id}${request ? `:${message.at}` : ''}`)) return;
+    const askId = message.kind === PUSH_RESOLVED_KIND ? message.requestPushId : message.id;
+    const waits = waitsForAnswer(askId);
+    const request = requestOf({ id: askId });
+    if (!ordered && !seenPushIds.add(`${storageId}:${message.id}${waits ? `:${message.at}` : ''}`)) return;
 
     // MC-566: taken down whatever is muted or switched off meanwhile.
     if (message.kind === PUSH_RESOLVED_KIND) {
       const answeredId = `${handle}:${message.requestPushId}`;
-      const answeredAt = pushTime(message.at);
-      if ((requestNews.get(answeredId)?.asked ?? 0) > answeredAt) return;
-      await clearRequestNotification(answeredId, answeredAt);
-      if (request) await settleAskingCard(storageId, message.sessionId, request.requestId);
+      const at = pushTime(message.at);
+      if ((requestNews.get(answeredId)?.asked ?? 0) > at) return;
+      await clearRequestNotification(answeredId, at);
+      if (request) await settleAskingCard(storageId, message.sessionId, request.requestId, at);
       return;
     }
     const notificationId = `${handle}:${message.id}`;
-    if (request && !acceptRequest(notificationId, pushTime(message.at))) return;
+    if (waits && !acceptRequest(notificationId, pushTime(message.at))) return;
 
     // A workspace muted on this phone drops every kind; one the phone cannot place is shown.
     if (!(await workspaceMute.shouldShow(storageId, message))) return;
@@ -580,7 +599,7 @@ export async function showPush(
       // In the foreground the live sync draws this host's cards from its own state: one writer per card.
       if (liveSyncHosts.has(storageId)) return;
       const slot = liveSlotId(storageId, message.sessionId);
-      if (cameBeforeQuestion(slot, message.at)) return;
+      if (cameBeforeQuestion(slot, message.at) || waitIsOver(slot, message)) return;
       if (message.progress.phase === 'stopped') {
         if (settledLiveCards.has(slot)) return;
         await dismissSessionLiveProgress(storageId, message.sessionId);
@@ -631,15 +650,17 @@ export async function showPush(
       } else if (Platform.OS === 'android' || previousLive !== undefined) {
         await cancelLiveProgress(liveSlotId(storageId, message.sessionId), LIVE_NOTIFICATION_TAG);
       }
-    } else if (liveEnabled && (await askOnCard(message, storageId, previousLive))) {
+    } else if (request && liveEnabled && (await askOnCard(message, storageId, previousLive))) {
       // MC-569: the task's own card asks, with a sound, so there is no second notification.
       settledLiveCards.delete(liveSlotId(storageId, message.sessionId));
       // Answered while it was being drawn.
-      if (request && isResolved(notificationId)) {
+      if (isResolved(notificationId)) {
         await settleAskingCard(storageId, message.sessionId, request.requestId);
       }
       return;
     } else if (
+      // Only a pane's own request: nothing would take the wait of another alert off the card (MC-580).
+      request &&
       (message.kind === 'permission' || message.kind === 'question' || message.kind === 'plan') &&
       previousLive !== undefined &&
       (Platform.OS === 'android' || iosLiveActivities()) &&

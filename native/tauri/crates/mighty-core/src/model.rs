@@ -3185,6 +3185,15 @@ impl RequestSourceKind {
         }
     }
 
+    /// Whether a person wrote the request, wherever they were; the others are work the app started on its own.
+    pub fn by_person(self) -> bool {
+        use RequestSourceKind::*;
+        match self {
+            Desktop | Phone | Web | Computer | Cli | Messenger => true,
+            Bot | Automation | Loop | Agent => false,
+        }
+    }
+
     /// None for a kind this build does not know.
     pub fn parse(name: &str) -> Option<RequestSourceKind> {
         RequestSourceKind::ALL.into_iter().find(|kind| kind.name() == name)
@@ -4029,6 +4038,13 @@ mod tests {
             assert_eq!(MessagePhase::parse(name), Some(phase));
             assert_eq!(MessagePhase::parse(phase.name()), Some(phase));
         }
+    }
+
+    /// MC-580: only a person's request answers what a bot asked in its pane.
+    #[test]
+    fn work_the_app_starts_on_its_own_is_no_persons_request() {
+        let own: Vec<_> = RequestSourceKind::ALL.into_iter().filter(|kind| !kind.by_person()).map(RequestSourceKind::name).collect();
+        assert_eq!(own, ["bot", "automation", "loop", "agent"]);
     }
 
     /// MC-523: a request keeps where it was sent from; an entry without one, or of a kind this build does not know, reads as None.

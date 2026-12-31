@@ -72,6 +72,7 @@ fn snap(session_id: &str, status: &str, phase: Option<&str>, percent: u8, summar
         title: "Claude 1".into(),
         status: status.into(),
         summary: summary.into(),
+        asking: false,
         progress: phase.map(|p| LiveProgress {
             percent,
             phase: p.into(),
@@ -261,6 +262,33 @@ fn a_full_budget_holds_updates_back_and_sends_them_when_there_is_room() {
     let stop = planner.observe_within(&ended, "h", "Mac", 4_000, "t", 0);
     assert_eq!(stop.len(), 1);
     assert_eq!(stop[0].progress.phase, PHASE_STOPPED);
+}
+
+/// MC-580: the phone takes the question's card down once it is answered, so the run's card comes back at once.
+#[test]
+fn a_run_that_goes_on_after_an_answer_is_told_at_once() {
+    let asking = LiveProgressSnapshot { asking: true, ..snap("pane-1", "running", Some(PHASE_WAITING), 40, "") };
+    let working = [snap("pane-1", "running", Some(PHASE_WORKING), 40, "")];
+    let mut planner = LiveProgressPlanner::new();
+    assert!(planner.observe(&[], "h", "Mac", 0, "t").is_empty());
+    assert_eq!(planner.observe(&working, "h", "Mac", 1_000, "t").len(), 1);
+    // The question comes within the interval, so its own waiting update is held back (the question's push says it), and is
+    // answered within it too: the phase is what the phone was last told, and still the update goes.
+    assert!(planner.observe(std::slice::from_ref(&asking), "h", "Mac", 2_000, "t").is_empty());
+    let resumed = planner.observe(&working, "h", "Mac", 3_000, "t");
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].progress.phase, PHASE_WORKING);
+    assert!(planner.observe(&working, "h", "Mac", 4_000, "t").is_empty(), "told once");
+
+    // With no room in the budget it waits, and goes first when there is some.
+    assert!(planner.observe(std::slice::from_ref(&asking), "h", "Mac", 5_000, "t").is_empty());
+    assert!(planner.observe_within(&working, "h", "Mac", 6_000, "t", 0).is_empty());
+    assert_eq!(planner.observe_within(&working, "h", "Mac", 7_000, "t", 1).len(), 1);
+
+    // A wait nobody was asked about (a request its style answers) keeps to the interval.
+    let quiet = [snap("pane-1", "running", Some(PHASE_WAITING), 40, "")];
+    assert!(planner.observe(&quiet, "h", "Mac", 8_000, "t").is_empty());
+    assert!(planner.observe(&working, "h", "Mac", 9_000, "t").is_empty());
 }
 
 #[test]

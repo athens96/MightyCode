@@ -290,6 +290,7 @@ fn snap(steps: &str, step: u32) -> LiveProgressSnapshot {
         title: "Claude 1".into(),
         status: "running".into(),
         summary: String::new(),
+        asking: false,
         progress: Some(LiveProgress { label: None, ..live(step, steps.len() as u32, Some(steps)) }),
     }
 }

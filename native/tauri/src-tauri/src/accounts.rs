@@ -407,7 +407,12 @@ pub fn on_request_starting(host: &Arc<Host>, request: &StartRunRequest) {
     accounts.bump_retry_epoch();
     lock(&accounts.notes).remove(&request.session_id);
     lock(&accounts.awaiting_update).remove(&request.session_id);
-    crate::account_switch::forget(&request.session_id);
+    // MC-580: the choice a stopped pane waited for was made, or the person wrote in the pane themselves: what its bot asked there is
+    // answered, so the phones stop asking. A schedule's, a loop's or another agent's request answers nothing.
+    let chosen = crate::account_switch::forget(&request.session_id);
+    if chosen || request.source.as_ref().is_some_and(|source| source.kind.by_person()) {
+        crate::bot_report::went_on(host, &request.session_id);
+    }
     cancel_unused_login(host, &request.provider);
     redraw(host);
 }

@@ -26,6 +26,17 @@ const RESOLVED_PREFIX = `${PUSH_RESOLVED_KIND}:`;
 /** What the id of a request's push (a permission, a question, a plan) starts with: `request:<runId>:<requestId>`. */
 export const REQUEST_PREFIX = 'request:';
 /**
+ * MC-580: what the id of an alert that waits for an answer but is no pane's request starts with (a loop's question, a bot's
+ * approval): `host:wait:<key>`. The computer takes it down like a request's.
+ */
+const WAIT_PREFIX = 'host:wait:';
+
+/** Whether a push's id is one a `resolved` push may take down. */
+export function waitsForAnswer(id: string): boolean {
+  return id.startsWith(REQUEST_PREFIX) || id.startsWith(WAIT_PREFIX);
+}
+
+/**
  * What `/m1/push/register` may ask for: the alert kinds, `progress` while the live card is on, `liveActivity`, and `resolved`.
  */
 export type RegisterKind = PushKind | PushProgressKind | PushLiveActivityKind | PushResolvedKind;
@@ -142,7 +153,7 @@ export interface LivePushMessage {
   at: string;
 }
 
-/** MC-566: which request's notification to take down. */
+/** MC-566: which request's (or, MC-580, which waiting alert's) notification to take down. */
 export interface ResolvedPushMessage {
   v: 1;
   id: string;
@@ -330,12 +341,9 @@ export function parseAnyPushMessage(bytes: Uint8Array): AnyPushMessage | null {
   }
 
   if (m['kind'] === PUSH_RESOLVED_KIND) {
-    if (!common.id.startsWith(RESOLVED_PREFIX + REQUEST_PREFIX)) return null;
-    const resolved: ResolvedPushMessage = {
-      ...common,
-      kind: PUSH_RESOLVED_KIND,
-      requestPushId: common.id.slice(RESOLVED_PREFIX.length),
-    };
+    const requestPushId = common.id.slice(RESOLVED_PREFIX.length);
+    if (!common.id.startsWith(RESOLVED_PREFIX) || !waitsForAnswer(requestPushId)) return null;
+    const resolved: ResolvedPushMessage = { ...common, kind: PUSH_RESOLVED_KIND, requestPushId };
     const widget = record(m['widget']);
     if (widget) resolved.widget = widget;
     return resolved;

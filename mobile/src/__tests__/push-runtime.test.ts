@@ -559,6 +559,31 @@ describe('a request answered elsewhere (MC-566)', () => {
     expect(cancelled(m)).toEqual([noteId('q-1')]);
   });
 
+  it('takes down what a loop or a bot asked once it is answered on the computer (MC-580)', async () => {
+    for (const os of ['android', 'ios'] as const) {
+      const { runtime, m } = load(os);
+      pair(m, 'pair-b', true);
+      const key = 'loop:l-1:proposal:1';
+      const asked = (at: string) => push({ id: `host:wait:${key}`, kind: 'question', permission: undefined, workspace: '', at });
+      const answered = (at: string, of = key) =>
+        push({ id: `resolved:host:wait:${of}`, kind: 'resolved', permission: undefined, title: '', summary: '', workspace: '', at });
+      const id = `${seal.handle}:host:wait:${key}`;
+      await runtime.showPush(asked('2026-07-24T00:00:00Z'));
+      expect(m.notifee.displayNotification.mock.calls.map((call) => call[0].id)).toEqual([id]);
+      m.notifee.cancelNotification.mockClear();
+      await runtime.showPush(answered('2026-07-24T00:00:05Z', 'loop:l-2:proposal:1'));
+      expect(cancelled(m)).not.toContain(id);
+      await runtime.showPush(answered('2026-07-24T00:00:05Z'));
+      expect(cancelled(m)).toContain(id);
+
+      // The same push late or twice does not bring it back; one that asks again does.
+      await runtime.showPush(asked('2026-07-24T00:00:00Z'));
+      expect(m.notifee.displayNotification).toHaveBeenCalledTimes(1);
+      await runtime.showPush(asked('2026-07-24T00:00:09Z'));
+      expect(m.notifee.displayNotification).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it('leaves no answer note behind when the host was faster than the reply', async () => {
     const { runtime, m } = load();
     pair(m, 'pair-b', true);

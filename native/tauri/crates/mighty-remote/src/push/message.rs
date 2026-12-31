@@ -30,6 +30,9 @@ pub const BUDGET: &str = "budget";
 /// MC-566: a pushed request no longer waits: shows nothing, and takes that request's notification down. Its id is
 /// `resolved:` before the request's own push id.
 pub const RESOLVED: &str = "resolved";
+/// MC-580: what the id of an alert that waits for an answer but is no pane's request starts with: `host:wait:<key>`
+/// (`PushHub::ask_custom`). The phone takes it down like a request's (`waitsForAnswer` in its `message.ts`).
+pub const WAIT_PREFIX: &str = "host:wait:";
 
 pub const BUTTONS_CLAUDE: &str = "claude";
 pub const BUTTONS_ANTIGRAVITY: &str = "antigravity";

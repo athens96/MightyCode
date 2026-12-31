@@ -81,6 +81,8 @@ pub struct LiveProgressSnapshot {
     pub title: String,
     pub status: String,
     pub summary: String,
+    /// The person is asked something (a waiting phase alone may be a request a style answers on its own).
+    pub asking: bool,
     pub progress: Option<LiveProgress>,
 }
 
@@ -589,6 +591,7 @@ pub fn extract_progress_snapshots(
                     title,
                     status: status.to_string(),
                     summary: String::new(),
+                    asking: false,
                     progress: None,
                 };
             }
@@ -635,6 +638,7 @@ pub fn extract_progress_snapshots(
                 title,
                 status: status.to_string(),
                 summary,
+                asking: waiting,
                 progress: Some(LiveProgress {
                     percent,
                     phase: phase.to_string(),
@@ -659,6 +663,8 @@ struct ActiveRunState {
     last_sent_ms: i64,
     last_percent: u8,
     last_phase: String,
+    /// The run was seen asking the person and no update after it went out: the phone took the question's card down (MC-580).
+    asked: bool,
     last_step: Option<u32>,
     last_total: Option<u32>,
     /// The last steps code sent: a step that finished or began out of order changes it without moving `step`.
@@ -679,7 +685,8 @@ struct RunCounter {
 /// What one observation would send for a running session, before the budget picks.
 struct Candidate {
     index: usize,
-    /// 0: a run the phone has not heard of, 1: its phase or step moved, 2: steady progress or a heartbeat.
+    /// 0: a run the phone has not heard of, or one that went on after an answer, 1: its phase or step moved, 2: steady progress or a
+    /// heartbeat.
     rank: u8,
     last_sent_ms: i64,
 }
@@ -833,7 +840,7 @@ impl LiveProgressPlanner {
     }
 
     /// Evaluates the current panes and returns the updates to send: every `stopped`, and at most `capacity` running updates
-    /// (new runs first, then phase or step changes, then steady ones, the longest unsent first). A held-back update stays
+    /// (new and answered runs first, then phase or step changes, then steady ones, the longest unsent first). A held-back update stays
     /// pending and goes out at a later observation.
     pub fn observe_within(
         &mut self,
@@ -864,6 +871,7 @@ impl LiveProgressPlanner {
                             last_sent_ms: now_ms,
                             last_percent: progress.percent,
                             last_phase: progress.phase.clone(),
+                            asked: snap.asking,
                             last_step: progress.step,
                             last_total: progress.total,
                             last_steps: progress.steps.clone(),
@@ -915,11 +923,18 @@ impl LiveProgressPlanner {
                 continue;
             };
 
-            let Some(prev) = self.active.get(&snap.session_id) else {
+            let Some(prev) = self.active.get_mut(&snap.session_id) else {
                 candidates.push(Candidate { index, rank: 0, last_sent_ms: i64::MIN });
                 continue;
             };
             if !prev.announced {
+                candidates.push(Candidate { index, rank: 0, last_sent_ms: prev.last_sent_ms });
+                continue;
+            }
+            if snap.asking {
+                prev.asked = true;
+            } else if prev.asked {
+                // MC-580: answered. The phone has no card of this run now, so its next one does not wait for the interval.
                 candidates.push(Candidate { index, rank: 0, last_sent_ms: prev.last_sent_ms });
                 continue;
             }
@@ -978,6 +993,7 @@ impl LiveProgressPlanner {
                     last_sent_ms: now_ms,
                     last_percent: progress.percent.min(98),
                     last_phase: progress.phase.clone(),
+                    asked: snap.asking,
                     last_step: progress.step,
                     last_total: progress.total,
                     last_steps: progress.steps.clone(),
@@ -1018,6 +1034,7 @@ impl LiveProgressPlanner {
                     last_sent_ms: now_ms,
                     last_percent: 0,
                     last_phase: String::new(),
+                    asked: false,
                     last_step: None,
                     last_total: None,
                     last_steps: None,
@@ -1039,6 +1056,7 @@ impl LiveProgressPlanner {
         prev.last_sent_ms = now_ms;
         prev.last_percent = percent;
         prev.last_phase = raw_progress.phase.clone();
+        prev.asked = snap.asking;
         prev.last_step = raw_progress.step;
         prev.last_total = raw_progress.total;
         prev.last_steps = raw_progress.steps.clone();

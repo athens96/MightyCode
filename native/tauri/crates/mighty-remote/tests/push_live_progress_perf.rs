@@ -70,6 +70,7 @@ fn snap(session_id: &str, status: &str, phase: Option<&str>, percent: u8, summar
         title: "Claude".into(),
         status: status.into(),
         summary: summary.into(),
+        asking: false,
         progress: phase.map(|p| LiveProgress {
             percent,
             phase: p.into(),

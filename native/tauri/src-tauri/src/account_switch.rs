@@ -67,9 +67,9 @@ pub fn waiting(pane: &str) -> bool {
     lock(stopped_panes()).contains_key(pane)
 }
 
-/// A new request of the pane started: the stop it had is over.
-pub fn forget(id: &str) {
-    lock(stopped_panes()).remove(id);
+/// A new request of the pane started: the stop it had is over. Whether it had one.
+pub fn forget(id: &str) -> bool {
+    lock(stopped_panes()).remove(id).is_some()
 }
 
 /// What the pane's card shows, while its request waits for the person's choice.
@@ -111,6 +111,8 @@ pub async fn action(host: Arc<Host>, args: Value) -> Reply {
     let Some(id) = text(&args, "paneId").map(str::to_string) else { return Ok(Value::Null) };
     let Some(choice) = text(&args, "action").and_then(Choice::parse) else { return Ok(Value::Null) };
     let Some(entry) = lock(stopped_panes()).remove(&id) else { return Ok(Value::Null) };
+    // MC-580: chosen here, it is not asked on the phones any more.
+    crate::bot_report::went_on(&host, &id);
     if choice == Choice::Dismiss {
         crate::panes::mark_all(&host);
         return Ok(Value::Null);

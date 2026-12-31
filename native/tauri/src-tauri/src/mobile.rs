@@ -85,6 +85,22 @@ pub fn push(host: &Host) -> Option<Arc<PushHub>> {
     lock(&state(host).push).clone()
 }
 
+/// MC-580: the phones told of something that waits for an answer under `key`, until [`answered`] takes the alert down.
+pub fn ask_phones(host: &Host, kind: &str, key: &str, title: &str, body: &str, session: &str) {
+    if let Some(push) = push(host) {
+        let _ = push.ask_custom(kind, key, title, body, session);
+    }
+}
+
+/// MC-580: what [`ask_phones`] asked under `key` does not wait any more, wherever it was answered. Callable from any thread.
+pub fn answered(host: &Host, key: &str, session: &str) {
+    let Some(push) = push(host) else { return };
+    let (key, session) = (key.to_string(), session.to_string());
+    tauri::async_runtime::spawn(async move {
+        let _ = push.resolve_custom(&key, &session);
+    });
+}
+
 /// Whether the relay was left off because the app may not reach it (the box says verification mode).
 pub fn verification(host: &Host) -> bool {
     state(host).verification.load(Ordering::SeqCst)
@@ -247,7 +263,8 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
                     Box::pin(async move {
                         let Some(host) = weak.upgrade().filter(|h| !h.closing() && h.smoke.is_none()) else { return false };
                         let (title, text) = crate::settings::web::approval_text(&host, &approval);
-                        call_phones(&host, &approval, &calls);
+                        // MC-580: taken down however the question ends (answered, or dropped when its time ran out).
+                        let _called = call_phones(&host, &approval, &calls);
                         crate::server::bring_forward(&host);
                         confirm_device(&host, title, text).await
                     })
@@ -337,17 +354,30 @@ fn os_notify(host: &Arc<Host>, title: String, body: String) {
 /// MC-393: the paired phones told that a new browser waits. Only for a browser with a key (a one-time code was copied at this
 /// computer) and a grant the phones may see. The words do not name the browser: its own name can carry the start of its device id,
 /// and a push is no place to decide from.
-fn call_phones(host: &Arc<Host>, approval: &mighty_remote::web::Approval, calls: &Mutex<PhoneCalls>) {
+fn call_phones(host: &Arc<Host>, approval: &mighty_remote::web::Approval, calls: &Mutex<PhoneCalls>) -> Option<PhoneCall> {
     if approval.device.is_none() || !crate::phone::router(host).offers_web_approval(&approval.scope) {
-        return;
+        return None;
     }
     // The phones' list is read again now, not at the next tick.
     crate::phone::changed(host);
-    if lock(calls).allow(std::time::Instant::now())
-        && let Some(push) = push(host)
-    {
-        let (title, body) = (host.locale.get("phone.webApproval.title"), host.locale.get("phone.webApproval.push.body"));
-        let _ = push.send_custom(mighty_remote::push::message::PERMISSION, &title, &body, WEB_APPROVAL_PUSH);
+    if !lock(calls).allow(std::time::Instant::now()) {
+        return None;
+    }
+    let call = PhoneCall { host: host.clone(), key: format!("browser:{}", uuid::Uuid::new_v4().simple()) };
+    let (title, body) = (host.locale.get("phone.webApproval.title"), host.locale.get("phone.webApproval.push.body"));
+    ask_phones(host, mighty_remote::push::message::PERMISSION, &call.key, &title, &body, WEB_APPROVAL_PUSH);
+    Some(call)
+}
+
+/// The phones' alert of one waiting browser, taken down when this goes.
+struct PhoneCall {
+    host: Arc<Host>,
+    key: String,
+}
+
+impl Drop for PhoneCall {
+    fn drop(&mut self) {
+        answered(&self.host, &self.key, WEB_APPROVAL_PUSH);
     }
 }
 

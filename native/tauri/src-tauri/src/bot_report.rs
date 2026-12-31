@@ -7,7 +7,7 @@
 //! what the last one of the same bot said is counted on that one (`repeat`) instead. ⚠️ and ❌ notify the person (the OS and the
 //! phone); 📝 and ✅ wait in the box.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -309,11 +309,50 @@ fn notify(host: &Arc<Host>, report: &Report) {
         l.get_with("bot.report.notify.failed", &handle)
     };
     crate::notifications::notify_custom(host, title.clone(), report.summary.clone());
-    if let Some(push) = crate::mobile::push(host) {
-        let kind = if report.status == "needs" { mighty_remote::push::message::QUESTION } else { mighty_remote::push::message::FAILED };
-        // MC-107: a report with no pane (a skipped run) opens the phone's 봇 tab instead (a push without a session is dropped).
-        let _ = push.send_custom(kind, &title, &report.summary, report.pane.as_deref().unwrap_or(crate::phone_bots::REPORT_PUSH));
+    if report.status == "needs" {
+        let question = mighty_remote::push::message::QUESTION;
+        crate::mobile::ask_phones(host, question, &push_key(&report.id), &title, &report.summary, push_session(report));
+    } else if let Some(push) = crate::mobile::push(host) {
+        let _ = push.send_custom(mighty_remote::push::message::FAILED, &title, &report.summary, push_session(report));
     }
+}
+
+/// MC-107: a report with no pane (a skipped run) opens the phone's 봇 tab instead (a push without a session is dropped).
+fn push_session(report: &Report) -> &str {
+    report.pane.as_deref().unwrap_or(crate::phone_bots::REPORT_PUSH)
+}
+
+/// MC-580: names the phones' alert of the ⚠️ report `id`, taken down once the person read or answered it.
+fn push_key(id: &str) -> String {
+    format!("report:{id}")
+}
+
+/// The ⚠️ reports whose alert was taken down since the app started, so each new request in a bot's pane does not do it again.
+static ANSWERED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Taking an alert down costs a push, so only the newest ones are: at most this many at once, none older than [`ANSWERED_DAYS`].
+const MAX_ANSWERED: usize = 20;
+const ANSWERED_DAYS: i64 = 7;
+
+/// The unread ⚠️ reports `which` takes, the newest first: those whose alert may still be on a phone.
+fn waiting(reports: &[Report], now: DateTime<Utc>, which: impl Fn(&Report) -> bool) -> Vec<Report> {
+    let since = (now - chrono::Duration::days(ANSWERED_DAYS)).timestamp_millis();
+    let asks = |r: &&Report| r.status == "needs" && !r.read && activity(r) >= since && which(r);
+    reports.iter().rev().filter(asks).take(MAX_ANSWERED).cloned().collect()
+}
+
+fn answered(host: &Host, reports: &[Report]) {
+    for report in reports {
+        if lock(&ANSWERED).insert(report.id.clone()) {
+            crate::mobile::answered(host, &push_key(&report.id), push_session(report));
+        }
+    }
+}
+
+/// MC-580: the person went on in the bot's pane, which answers what the bot asked there. Its reports stay unread in the box.
+pub fn went_on(host: &Arc<Host>, pane: &str) {
+    let reports = with_store(host, |store| (waiting(&store.reports, Utc::now(), |r| r.pane.as_deref() == Some(pane)), false));
+    answered(host, &reports);
 }
 
 /// `<data>/bots/<handle>/reports/<date>.md`: one section a report.
@@ -771,12 +810,14 @@ pub fn find(host: &Host, id: &str) -> Option<Report> {
 
 /// Read: one report (`id`), or every one when None.
 pub fn mark_read(host: &Arc<Host>, id: Option<&str>) {
-    with_store(host, |store| {
+    let read = with_store(host, |store| {
+        let read = waiting(&store.reports, Utc::now(), |r| id.is_none_or(|id| r.id == id));
         for report in store.reports.iter_mut().filter(|r| id.is_none_or(|id| r.id == id)) {
             report.read = true;
         }
-        ((), true)
+        (read, true)
     });
+    answered(host, &read);
     host.schedule();
 }
 
@@ -1087,6 +1128,36 @@ mod tests {
         assert_eq!(summary, "今天检查了三个打开的拉取请求并且没有发现问题。");
         let (_, summary, _) = from_answer("本日のレビューでは三つのプルリクエストを確認しました。詳細は以下です。");
         assert_eq!(summary, "本日のレビューでは三つのプルリクエストを確認しました。");
+    }
+
+    /// MC-580: the alerts taken down when the person reads or answers: only what still asks, the newest, and not what is long past.
+    #[test]
+    fn only_an_unread_question_of_the_last_days_is_taken_off_the_phones() {
+        let now = Utc::now();
+        let report = |id: &str, status: &str, pane: Option<&str>, days: i64| -> Report {
+            let at = (now - chrono::Duration::days(days)).to_rfc3339();
+            serde_json::from_value(
+                json!({ "id": id, "handle": "콩이", "pane": pane, "status": status, "summary": id, "items": [], "at": at,
+                "read": false, "repeat": 1 }),
+            )
+            .unwrap()
+        };
+        let ids = |found: Vec<Report>| found.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let mut reports = vec![
+            report("old", "needs", Some("p"), 8),
+            report("first", "needs", Some("p"), 2),
+            report("elsewhere", "needs", Some("q"), 1),
+            report("failed", "failed", Some("p"), 1),
+            report("read", "needs", Some("p"), 1),
+            report("last", "needs", Some("p"), 0),
+        ];
+        reports[4].read = true;
+        assert_eq!(ids(waiting(&reports, now, |r| r.pane.as_deref() == Some("p"))), ["last", "first"]);
+        assert_eq!(ids(waiting(&reports, now, |_| true)), ["last", "elsewhere", "first"]);
+        let many: Vec<Report> = (0..30).map(|n| report(&n.to_string(), "needs", None, 0)).collect();
+        assert_eq!(waiting(&many, now, |_| true).len(), MAX_ANSWERED);
+        assert_eq!(push_session(&many[0]), crate::phone_bots::REPORT_PUSH, "no pane: the 봇 tab");
+        assert_eq!(push_session(&reports[0]), "p");
     }
 
     #[test]

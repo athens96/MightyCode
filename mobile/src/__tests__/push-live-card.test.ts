@@ -539,11 +539,11 @@ describe('the buttons\' headless task', () => {
 
   it('says what happened on the card, keeping the buttons only when locked', async () => {
     await runLiveCardAction(event('stopConfirm'), deps());
-    expect(showOutcome).toHaveBeenLastCalledWith('live:host-a:pane-1', 'mighty-live', '멈췄습니다.', false);
+    expect(showOutcome).toHaveBeenLastCalledWith('live:host-a:pane-1', 'mighty-live', '멈췄습니다.', false, undefined);
     await runLiveCardAction(event('retry'), deps({ isDeviceLocked: jest.fn(() => true) }));
-    expect(showOutcome).toHaveBeenLastCalledWith('live:host-a:pane-1', 'mighty-live', t('phone.push.outcome.locked'), true);
+    expect(showOutcome).toHaveBeenLastCalledWith('live:host-a:pane-1', 'mighty-live', t('phone.push.outcome.locked'), true, undefined);
     await runLiveCardAction(event('retry'), deps({ submit: jest.fn(async () => { throw new Error('x'); }) }));
-    expect(showOutcome).toHaveBeenLastCalledWith('live:host-a:pane-1', 'mighty-live', '보내지 못했습니다. 눌러서 여세요.', false);
+    expect(showOutcome).toHaveBeenLastCalledWith('live:host-a:pane-1', 'mighty-live', '보내지 못했습니다. 눌러서 여세요.', false, undefined);
     expect(liveOutcomeUpdate('retrySent').body).toBe(t('phone.push.outcome.retrySent'));
   });
 
@@ -565,7 +565,7 @@ describe('the buttons\' headless task', () => {
 
   it('never throws, even when the host call itself blows up', async () => {
     await expect(runLiveCardAction(event('allow', answer), deps({ isDeviceLocked: () => { throw new Error('bridge'); } }))).resolves.toBeUndefined();
-    expect(showOutcome).toHaveBeenLastCalledWith('live:host-a:pane-1', 'mighty-live', '보내지 못했습니다. 눌러서 여세요.', false);
+    expect(showOutcome).toHaveBeenLastCalledWith('live:host-a:pane-1', 'mighty-live', '보내지 못했습니다. 눌러서 여세요.', false, answer.requestId);
     await expect(runLiveCardAction({ nonsense: true })).resolves.toBeUndefined();
   });
 });

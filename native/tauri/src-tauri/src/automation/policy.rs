@@ -426,6 +426,7 @@ fn ask(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
         preview: Some(preview(&l, job.action().effective_kind(), !job.action().steps.is_empty())),
         at: Utc::now().to_rfc3339(),
     };
+    let key = push_key(&approval.id);
     with_pending(host, |p| p.approvals.push(approval));
     host.log.line(&format!("automation: '{}' waits for approval of {}", job.name(), event.subject));
     let words = l.get_with("automation.policy.awaiting", &[("what", &what)]);
@@ -433,12 +434,15 @@ fn ask(host: &Arc<Host>, job: &Job, event: TriggerEvent, inbox: String) {
     let title = l.get_with("automation.notify.approveTitle", &[("name", job.name())]);
     let body = format!("{} · {}", [event.kind.as_str(), event.subject.as_str()].join(" "), what);
     crate::notifications::notify_custom(host, title.clone(), body.clone());
-    if let Some(push) = crate::mobile::push(host) {
-        // MC-107: the phone opens its 봇 tab's 승인 대기 on it (a push without a session is dropped); no buttons, so it is never
-        // approved from the lock screen.
-        let _ = push.send_custom(mighty_remote::push::message::PERMISSION, &title, &body, crate::phone_bots::APPROVAL_PUSH);
-    }
+    // MC-107: the phone opens its 봇 tab's 승인 대기 on it (a push without a session is dropped); no buttons, so it is never
+    // approved from the lock screen.
+    crate::mobile::ask_phones(host, mighty_remote::push::message::PERMISSION, &key, &title, &body, crate::phone_bots::APPROVAL_PUSH);
     host.schedule();
+}
+
+/// MC-580: names the phones' alert of the approval `id`, taken down once it is decided or expired.
+fn push_key(id: &str) -> String {
+    format!("approval:{id}")
 }
 
 /// The approvals waiting, the oldest first (the ones past [`APPROVAL_DAYS`] noted as expired and dropped first).
@@ -461,6 +465,7 @@ fn expire(host: &Arc<Host>) {
         gone
     });
     for approval in gone {
+        crate::mobile::answered(host, &push_key(&approval.id), crate::phone_bots::APPROVAL_PUSH);
         note_of(host, &approval, Outcome::Skipped, host.locale.get("automation.policy.expired"));
     }
 }
@@ -497,6 +502,7 @@ pub fn decide(host: &Arc<Host>, id: &str, run: bool) -> Result<String, String> {
         Some(p.approvals.remove(found))
     })
     .ok_or_else(|| l.get("automation.policy.approvalGone"))?;
+    crate::mobile::answered(host, &push_key(&approval.id), crate::phone_bots::APPROVAL_PUSH);
     host.schedule();
     if !run {
         host.log.line(&format!("automation: '{}' skipped by the person ({})", approval.name, approval.event.subject));

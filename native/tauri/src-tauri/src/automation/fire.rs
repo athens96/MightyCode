@@ -582,17 +582,19 @@ async fn develop(host: &Arc<Host>, job: &super::Job, id: &str, event: Option<&Tr
     send(host, id, &pane, &prompt).await
 }
 
-/// The OS notification and the phone push of a fire that needs the person.
+/// The OS notification and the phone push of a fire that needs the person. MC-580: the request that waits in its pane reaches the
+/// phones by itself, with its buttons, and goes when it is answered; a second alert beside it stayed.
 fn needs_you(host: &Arc<Host>, record: &RunRecord, reason: Option<BlockReason>) {
     let l = host.locale;
     let title = l.get_with("automation.notify.title", &[("name", &record.name)]);
     let question = reason == Some(BlockReason::Question);
     let body = l.get(if question { "automation.notify.question" } else { "automation.notify.approval" });
     crate::notifications::notify_custom(host, title.clone(), body.clone());
-    if let Some(push) = crate::mobile::push(host) {
+    if record.pane.as_deref().is_none_or(str::is_empty)
+        && let Some(push) = crate::mobile::push(host)
+    {
         let kind = if question { mighty_remote::push::message::QUESTION } else { mighty_remote::push::message::PERMISSION };
-        let session = record.pane.as_deref().filter(|p| !p.is_empty()).unwrap_or(crate::phone_bots::APPROVAL_PUSH);
-        let _ = push.send_custom(kind, &title, &body, session);
+        let _ = push.send_custom(kind, &title, &body, crate::phone_bots::APPROVAL_PUSH);
     }
 }
 

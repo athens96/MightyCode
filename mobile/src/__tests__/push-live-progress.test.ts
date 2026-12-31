@@ -661,7 +661,7 @@ describe('runtime end-to-end live progress flow', () => {
     );
   const push = (envelope: string) => ({ data: { v: '1', h: seal.handle, p: envelope } });
 
-  it('asks a question on the task\'s card, and says so on it once it is answered elsewhere (MC-569)', async () => {
+  it('asks a question on the task\'s card, and takes that card down once it is answered elsewhere (MC-569, MC-580)', async () => {
     const { runtime, notifeeMock, nativeMock } = loadRuntime(true);
     const asking: Array<Record<string, string>> = [];
     const showOutcome = jest.fn(() => true);
@@ -683,7 +683,84 @@ describe('runtime end-to-end live progress flow', () => {
     expect(actions.map((a) => [a.title, a.input === true])).toEqual([['파랑', false], ['빨강', false], ['직접 쓰기', true]]);
 
     await runtime.showPush(push(resolved('q1', 0x63)));
-    expect(showOutcome).toHaveBeenCalledWith(card.id, card.tag, '답했어요 · 이어서 진행해요', false, 'q1');
+    expect(nativeMock!.cancelled).toEqual([{ id: card.id, tag: card.tag }]);
+    expect(showOutcome).not.toHaveBeenCalled();
+  });
+
+  it('takes down a card this phone answered too, and leaves one that moved on (MC-580)', async () => {
+    const { runtime, nativeMock } = loadRuntime(true);
+    // The card no longer asks (it says what was sent), so the module does not list it; the outcome finds it by its request.
+    const showOutcome = jest.fn((_id: string, _tag: string, _text: string, _keep: boolean, requestId: string | null) => requestId === 'q1');
+    Object.assign(nativeMock!.mod, { askingCards: () => [], showOutcome });
+    await runtime.showPush(push(question('q1', 0x67)));
+    const card = nativeMock!.shown[0]!;
+    await runtime.showPush(push(resolved('q-other', 0x68)));
+    expect(nativeMock!.cancelled).toEqual([]);
+    await runtime.showPush(push(resolved('q1', 0x69)));
+    expect(nativeMock!.cancelled).toEqual([{ id: card.id, tag: card.tag }]);
+  });
+
+  it('takes down a card whose question was answered while it was being drawn (MC-580)', async () => {
+    const { runtime, nativeMock } = loadRuntime(true);
+    const draw = nativeMock!.mod.showProgress as jest.Mock;
+    let answered: Promise<void> | undefined;
+    draw.mockImplementationOnce((payload) => {
+      nativeMock!.shown.push(payload);
+      answered = runtime.showPush(push(resolved('q1', 0x6a)));
+      return true;
+    });
+    // The system does not list the card yet when the answer comes.
+    Object.assign(nativeMock!.mod, { askingCards: () => [], showOutcome: () => false });
+    const { workspaceMute } = require('@/lib/push/workspace-mute') as typeof import('@/lib/push/workspace-mute');
+    jest.spyOn(workspaceMute, 'shouldShow').mockResolvedValue(true);
+    await runtime.showPush(push(question('q1', 0x6b)));
+    await answered;
+    await runtime.showPush(push(question('q1', 0x6c)));
+    expect(nativeMock!.shown).toHaveLength(1);
+  });
+
+  it('does not bring the waiting card back with an update sent before the answer (MC-580)', async () => {
+    const { runtime, nativeMock } = loadRuntime(true);
+    Object.assign(nativeMock!.mod, { askingCards: () => [], showOutcome: () => true });
+    const update = (phase: string, seq: number, at: string) =>
+      push(
+        sealMessage(
+          {
+            v: 1, id: `progress:pane-1:1:${seq}`, kind: 'progress', hostId: 'host-1', hostName: 'Mac Studio', workspace: 'mightycode',
+            title: 'Claude 1', summary: '', sessionId: 'pane-1', progress: { percent: 40, phase, step: 2, total: 5, seq }, at,
+          },
+          0x70 + seq,
+        ),
+      );
+    await runtime.showPush(push(question('q1', 0x6d)));
+    await runtime.showPush(push(resolved('q1', 0x6e)));
+    await runtime.showPush(update('waiting', 1, '2026-12-02T03:01:01Z'));
+    expect(nativeMock!.shown).toHaveLength(1);
+    // What the run says next draws its card again, as does a later wait.
+    await runtime.showPush(update('working', 2, '2026-12-02T03:02:01Z'));
+    await runtime.showPush(update('waiting', 3, '2026-12-02T03:05:00Z'));
+    expect(nativeMock!.shown.map((shown) => shown.phase)).toEqual(['waiting', 'working', 'waiting']);
+  });
+
+  it('keeps an alert that is no pane\'s request off the card (MC-580)', async () => {
+    const { runtime, notifeeMock, nativeMock } = loadRuntime(true);
+    await runtime.showPush(
+      push(
+        sealMessage(
+          {
+            v: 1, id: 'progress:pane-1:1:1', kind: 'progress', hostId: 'host-1', hostName: 'Mac Studio', workspace: 'mightycode', title: 'Claude 1',
+            summary: '', sessionId: 'pane-1', progress: { percent: 40, phase: 'working', step: 2, total: 5 }, at: '2026-12-02T03:00:00Z',
+          },
+          0x7a,
+        ),
+      ),
+    );
+    await runtime.showPush(push(question('q1', 0x7b, { id: 'host:wait:loop:l1:proposal:1', ask: undefined, workspace: '' })));
+    await runtime.showPush(
+      push(question('q1', 0x7c, { id: 'host:permission:1', kind: 'permission', ask: undefined, permission: { requestId: '', runId: '', buttons: 'none' } })),
+    );
+    expect(nativeMock!.shown).toHaveLength(1);
+    expect(notifeeMock.displayNotification).toHaveBeenCalledTimes(2);
   });
 
   it('never asks a question that was answered before its push came', async () => {

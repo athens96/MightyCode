@@ -153,6 +153,8 @@ impl Planner {
 
     /// `Reset`: starts over from the next observation, which only sets the baseline: what changed while nothing was watched is not
     /// pushed. Run and sign-in numbers and the sent ids are kept, so an id already pushed is never reused.
+    /// MC-580: a request found waiting then may have been pushed before (by the app before it restarted), so it counts as pushed:
+    /// its answer is told.
     pub fn reset(&mut self) {
         self.baseline = false;
         self.memory.clear();
@@ -204,6 +206,11 @@ impl Planner {
                 if pane.sign_in_lost && !previous.is_some_and(|p| p.sign_in_lost) {
                     count.signins += 1;
                     emits.push((SIGNIN.into(), format!("signin:{}:{}", pane.session_id, count.signins), String::new(), None, None));
+                }
+            }
+            if !self.baseline {
+                for request in &pane.requests {
+                    self.remember(request_id(request));
                 }
             }
             for (kind, id, summary, permission, ask) in emits {
@@ -270,6 +277,20 @@ impl Planner {
         }
     }
 
+    /// Counts `id` as pushed; false when it already was.
+    fn remember(&mut self, id: String) -> bool {
+        if !self.sent_set.insert(id.clone()) {
+            return false;
+        }
+        self.sent.push_back(id);
+        if self.sent.len() > SENT_MEMORY
+            && let Some(old) = self.sent.pop_front()
+        {
+            self.sent_set.remove(&old);
+        }
+        true
+    }
+
     #[allow(clippy::too_many_arguments, reason = "C#'s Emit, argument for argument")]
     fn emit(
         &mut self,
@@ -284,14 +305,8 @@ impl Planner {
         host_name: &str,
         at: &str,
     ) {
-        if !self.sent_set.insert(id.clone()) {
+        if !self.remember(id.clone()) {
             return;
-        }
-        self.sent.push_back(id.clone());
-        if self.sent.len() > SENT_MEMORY
-            && let Some(old) = self.sent.pop_front()
-        {
-            self.sent_set.remove(&old);
         }
         messages.push(PushMessage {
             v: 1,

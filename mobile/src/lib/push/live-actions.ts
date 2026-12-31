@@ -217,7 +217,8 @@ export async function runLiveCardAction(data: unknown, deps: LiveActionDeps = ho
   }
   if (outcome === null) return;
   const update = liveOutcomeUpdate(outcome);
-  showNativeLiveOutcome(event.cardId, event.tag, update.body, update.keepActions);
+  // An answer is said only on the card that asked: the computer may have taken it down by now, and the run drawn a new one.
+  showNativeLiveOutcome(event.cardId, event.tag, update.body, update.keepActions, ANSWERS.includes(event.action) ? event.requestId : undefined);
   if (ANSWERS.includes(event.action) && outcome !== 'locked') {
     try {
       await settleAttentionNotifications(event, update.body);

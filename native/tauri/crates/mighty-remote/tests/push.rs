@@ -1413,12 +1413,15 @@ async fn mobile_push_an_answered_request_takes_its_notification_down() {
     let question = |id: &str| PushRequest::new(id, "run-1", message::QUESTION, "Which one?", message::BUTTONS_NONE);
     let waiting = |requests: Vec<PushRequest>| PushPane { requests, ..pane("pane-1", "running", &[]) };
 
-    // A request already waiting at the baseline was never pushed: its answer is not told either.
+    // A request already waiting at the baseline is not pushed again, but the app may have pushed it before it restarted: its answer
+    // is told (MC-580).
     source.set(vec![waiting(vec![question("old")])]);
     assert!(observed(&push, &source, &transport, t, c).await.is_empty(), "the baseline");
     source.set(vec![waiting(vec![question("q-1"), question("q-2")])]);
     push.changed();
-    assert_eq!(observe(&push, &source, &transport, t, c).await.len(), 2, "two questions, nothing for the old one");
+    let mut ids = observe(&push, &source, &transport, t, c).await;
+    ids.sort();
+    assert_eq!(ids, vec!["request:run-1:q-1", "request:run-1:q-2", "resolved:request:run-1:old"]);
 
     // One of two answered, with the phone looking at that pane: told all the same, without any of the pane's words.
     push.viewing(&client, Some("pane-1".into()));
