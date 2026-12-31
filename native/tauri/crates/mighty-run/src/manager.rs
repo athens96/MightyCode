@@ -59,6 +59,7 @@ use crate::plan_mode::{BackgroundTaskTracker, PlanDecision, TodoProgressTracker,
 use crate::presentation::strings as copy;
 use crate::providers::{self, ProviderCatalog};
 use crate::questionnaire::UserQuestionAnswer;
+use crate::repo_config::{self, Found, LeaveOut, RepoAsk, RepoGate};
 use crate::stream;
 use crate::strings;
 use crate::{Result, RunError, lock};
@@ -154,6 +155,8 @@ pub struct RunManagerOptions {
     pub ssh: Option<crate::ssh::SshResolver>,
     /// MC-34: the app's side of the OS sandbox (which runs are sandboxed, where refusals go, the reviewer). None: nothing is.
     pub sandbox: Option<Arc<dyn crate::sandbox::SandboxHost>>,
+    /// MC-592: whether a person allowed what a folder makes Claude Code run by itself. None: nobody did, so every run leaves it out.
+    pub repo_gate: Option<RepoGate>,
 }
 
 impl RunManagerOptions {
@@ -180,6 +183,7 @@ impl RunManagerOptions {
             chrome_for_testing: None,
             ssh: None,
             sandbox: None,
+            repo_gate: None,
         }
     }
 }
@@ -2243,6 +2247,56 @@ impl Exec {
         }
     }
 
+    async fn scan(folder: &str, own: &repo_config::Own) -> Found {
+        let (path, own) = (PathBuf::from(folder), own.clone());
+        // A read that failed half-way is no "nothing there".
+        tokio::task::spawn_blocking(move || repo_config::scan(&path, &own)).await.unwrap_or_else(|_| Found::unknown(Path::new(folder)))
+    }
+
+    /// MC-592: what the folder makes Claude Code run by itself, and whether this run may use it: `(Some(left out), None)` when it may
+    /// not, else what was seen, to be looked at again as the process starts. The person may take their time over the card; a stop ends
+    /// the wait.
+    async fn repo_gate(
+        &self,
+        request: &StartRunRequest,
+        workspace: &Workspace,
+        folder: &str,
+        own: &repo_config::Own,
+    ) -> std::result::Result<(Option<LeaveOut>, Option<(repo_config::Own, Found)>), Failure> {
+        let desktop = request.source.as_ref().is_some_and(|source| source.kind == mighty_core::model::RequestSourceKind::Desktop);
+        let attended = desktop && !request.unattended && request.delegation_worktree_root.is_none();
+        let mut found = Self::scan(folder, own).await;
+        // Content that changes under the card is asked about again, a few times.
+        for _ in 0..5 {
+            if found.is_empty() {
+                return Ok((None, Some((own.clone(), found))));
+            }
+            let allowed = match &self.inner.options.repo_gate {
+                Some(gate) => {
+                    let ask =
+                        RepoAsk { session_id: request.session_id.clone(), workspace: workspace.clone(), found: found.clone(), attended };
+                    tokio::select! {
+                        allowed = gate(ask) => allowed,
+                        _ = self.run.cancel.cancelled() => return Err(Failure::Cancelled),
+                    }
+                }
+                None => false,
+            };
+            self.cancelled()?;
+            if !allowed {
+                break;
+            }
+            let now = Self::scan(folder, own).await;
+            if now.sources == found.sources {
+                return Ok((None, Some((own.clone(), found))));
+            }
+            found = now;
+        }
+        let count = found.sources.iter().map(|source| source.items.len()).sum::<usize>().to_string();
+        Self::log(&self.run, &self.emit, "system", &strings::get_with("run.notice.repoConfigLeftOut", &[("count", &count)]));
+        Ok((Some(LeaveOut::new(folder, &found)), None))
+    }
+
     async fn execute(
         self: &Arc<Self>,
         mod_connection: &mut Option<Arc<Connection>>,
@@ -2260,6 +2314,7 @@ impl Exec {
             self.publish_graph();
         }
         let mut workspace = (inner.options.resolve_workspace)(request.workspace_id.clone()).await?;
+        let registered = workspace.clone();
         self.cancelled()?;
         if workspace.remote.is_some() {
             return Err(Failure::Error(strings::get("run.error.approvedWorkspaceOnly")));
@@ -2414,6 +2469,8 @@ impl Exec {
             }));
         }
         let mut interactive = false;
+        // MC-592: what the folder held when this run was allowed to use it.
+        let mut repo_seen: Option<(repo_config::Own, Found)> = None;
         let mut agent_io_socket = None;
         let mut held: Option<String> = None;
         let mut held_attachments: Option<String> = None;
@@ -2477,6 +2534,11 @@ impl Exec {
                 providers::version_triple(command.version.as_deref()).is_some_and(|version| version >= crate::code_mode::MINIMUM_VERSION);
             if starts_in_code_mode && has_code_mode && !request.adopted {
                 run.code_mode_starting.store(true, Ordering::SeqCst);
+            }
+            // MC-592: a run taken back from the daemon was started, and decided on, by an earlier app.
+            if provider == "claude" && !request.adopted {
+                let own = repo_config::Own::of(&environment);
+                (request.leave_out, repo_seen) = self.repo_gate(&request, &registered, &workspace_path, &own).await?;
             }
             if codex_approvals && !providers::supports_codex_approvals(command.version.as_deref()) {
                 return Err(Failure::Error("Codex approval requests require stable Codex CLI 0.153.4 or later.".into()));
@@ -2714,6 +2776,12 @@ impl Exec {
             false
         };
         self.cancelled()?;
+        // MC-592: the CLI reads the folder again by itself, so what was decided on must still be what is there.
+        if let Some((own, seen)) = repo_seen
+            && Self::scan(&workspace_path, &own).await.sources != seen.sources
+        {
+            return Err(Failure::Error(strings::get("run.error.repoConfigChanged")));
+        }
         // MC-3: keyed by its pane, so the app's process host can hand it to the background daemon (where the person keeps work running
         // after the app closes). MC-38: every agent's run can be taken back by a later app (a delegated child's too), so each is kept
         // then; a shell pane's command is not, nor a sandboxed run: its proxy and gate are this app's (it ends with the app).

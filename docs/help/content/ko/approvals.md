@@ -18,6 +18,23 @@ section: approvals
 > [!note]
 > 승인 카드는 Claude 창({{ui:permission.label.claude.default}} 등)과 Codex의 {{ui:permission.label.onRequest}} 권한, {{ui:permission.label.fullAccess}}을 뺀 opencode 창의 모든 권한에서 뜹니다. Hermes 창에서는 파일 수정과 위험한 명령에 뜹니다. 다른 권한에서는 CLI 설정에 따라 허용되거나 막힙니다. Antigravity는 일하는 방식이 달라 [따로 묻습니다](#antigravity-permission).
 
+## 폴더가 실행하려는 것 확인 {#folder-config}
+Claude Code는 폴더에 든 훅(`.claude/settings.json`), MCP 서버(`.mcp.json`), 도우미 명령, 환경 변수를 묻지 않고 실행하거나 적용합니다. 남이 만든 저장소에 그런 설정이 있으면, 데스크톱에서 Claude에게 첫 요청을 보낼 때 입력창 위에 {{ui:repoConfig.title}} 카드가 뜨고 실행이 기다립니다. 그런 설정이 없는 폴더에서는 카드가 뜨지 않습니다.
+
+1. 파일마다 무엇이 실행되는지 읽습니다. 환경 변수와 헤더는 이름만 보이고 값은 가립니다. 글자를 숨기거나 방향을 바꾸는 문자는 `\u{202E}`처럼 번호로 보입니다.
+2. 단추를 고릅니다.
+   - {{ui:repoConfig.allow}}: 이 내용을 이 워크스페이스에서 허용하고 실행합니다. 다음부터 묻지 않습니다. 같은 워크스페이스의 worktree 창에도 적용됩니다.
+   - {{ui:repoConfig.leaveOut}}: 폴더의 설정을 빼고 실행합니다. 그 창에서는 앱을 다시 열 때까지 같은 내용을 묻지 않습니다. 나중에 허용하려면 새 Claude 창에서 요청을 보내세요.
+
+허용한 뒤에 내용이 바뀌면 {{ui:repoConfig.titleChanged}} 카드로 다시 묻습니다. 훅이 부르는 스크립트 파일의 내용이 바뀐 것은 알아채지 못합니다.
+
+봇, 루프, 예약, 트리거, 하위 창, 휴대폰과 웹에서 보낸 요청은 기다리지 않습니다. 허용하지 않은 설정을 빼고 실행하고, 대화에 그 사실을 한 줄로 남깁니다.
+
+빼고 실행하면 저장소의 스킬, 명령, 에이전트와 `CLAUDE.local.md`, 상위 폴더의 `CLAUDE.md`도 쓰지 않습니다. 이 폴더의 `CLAUDE.md`와 거부·확인 권한 규칙, 내 전역 설정, 앱이 넣는 도구는 그대로 씁니다.
+
+> [!note]
+> 이 기능이 생기기 전에 Claude를 실행한 적이 있는 워크스페이스는, 새 버전을 처음 열 때 있던 내용을 허용한 것으로 봅니다. SSH 워크스페이스, 다른 에이전트, 터미널에서 직접 실행한 `claude`에는 적용되지 않습니다.
+
 ## Antigravity의 권한 카드 {#antigravity-permission}
 Antigravity는 일하는 도중에 앱에 물어볼 수 없습니다. 물어봐야 하는 작업(명령 실행, 파일 쓰기 등)을 만나면 그 작업만 건너뛰고 턴을 끝낸 뒤, 거절한 작업을 모두 모아 카드로 묻습니다. 권한이 {{ui:permission.label.default}}일 때도 뜹니다. 휴대폰에도 같은 카드가 뜹니다.
 

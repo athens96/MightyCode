@@ -623,9 +623,18 @@ pub fn arguments(
             if request.code_mode {
                 env.insert(crate::code_mode::ENV.into(), Value::String("1".into()));
             }
+            // MC-592: not allowed on this computer: the folder's own hooks, servers and commands stay out of the run.
+            let rules = request.leave_out.as_ref().and_then(|out| {
+                args.extend(out.arguments());
+                out.settings(&mut env)
+            });
             if !env.is_empty() {
+                let mut settings = json!({"env": Value::Object(env)});
+                if let Some(rules) = rules {
+                    settings["permissions"] = rules;
+                }
                 args.push("--settings".into());
-                args.push(text_json::wire(&json!({"env": Value::Object(env)})));
+                args.push(text_json::wire(&settings));
             }
             let claude_main = phase.as_ref().map(|p| model_or_default(&p.claude_main));
             if request.model == "default" && (claude_main.as_deref().is_some_and(|m| m != "default") || request.resume_id.is_some()) {

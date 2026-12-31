@@ -419,6 +419,7 @@ impl CardWorld {
             login: self.login.as_ref(),
             status_line: self.status.as_ref(),
             account_switch: self.switch.as_ref(),
+            repo_config: None,
         }
     }
 }
@@ -1048,6 +1049,22 @@ fn the_cards_have_the_pages_field_names() {
         "AccountSwitchCard",
         &cards::AccountSwitchCard { title: "t".into(), lines: vec![], note: Some("n".into()), kind: "accountSwitch" },
     );
+    let item = cards::RepoConfigItem { kind: "hook", name: "n".into(), detail: "d".into(), hidden: vec!["h".into()] };
+    let source = cards::RepoConfigSource { path: "p".into(), allowed: false, items: vec![item] };
+    same_keys(&types, "RepoConfigItem", &source.items[0]);
+    same_keys(&types, "RepoConfigSource", &source);
+    same_keys(
+        &types,
+        "RepoConfigCard",
+        &cards::RepoConfigCard {
+            id: "i".into(),
+            folder: "f".into(),
+            changed: false,
+            can_allow: true,
+            sources: vec![source],
+            kind: "repoConfig",
+        },
+    );
     // Every kind of the page's union is one this model makes.
     let kinds: BTreeSet<&str> =
         types.lines().filter_map(|line| line.trim().strip_prefix("kind: '")).map(|rest| rest.trim_end_matches("';")).collect();
@@ -1063,6 +1080,7 @@ fn the_cards_have_the_pages_field_names() {
         "login",
         "statusLine",
         "accountSwitch",
+        "repoConfig",
     ]
     .into();
     assert_eq!(kinds, made);

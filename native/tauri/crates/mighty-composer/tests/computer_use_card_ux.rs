@@ -37,6 +37,7 @@ fn card_inputs<'a>(pane: &'a RunSession, requests: &'a [PermissionRequest]) -> C
         login: None,
         status_line: None,
         account_switch: None,
+        repo_config: None,
     }
 }
 

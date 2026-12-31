@@ -296,6 +296,7 @@ pub fn registry() -> Registry {
     });
     methods.add("sessionInfo", |host: Arc<Host>, args| async move { crate::composer::session_info(&host, text(&args, "paneId")) });
     methods.add("loginAction", |host: Arc<Host>, args| async move { crate::accounts::login_action(host, args).await });
+    methods.add("repoConfigAnswer", |host: Arc<Host>, args| async move { crate::repo_trust::answer(host, args).await });
     methods.add("accountSwitchAction", |host: Arc<Host>, args| async move { crate::account_switch::action(host, args).await });
     methods.add("usageRefresh", |host: Arc<Host>, args| async move {
         crate::usage::refresh(&host, flag(&args, "force"));

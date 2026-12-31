@@ -67,6 +67,7 @@ pub mod plan_mode;
 pub mod presentation;
 pub mod providers;
 pub mod questionnaire;
+pub mod repo_config;
 pub mod resume;
 pub mod run_log;
 pub mod sandbox;

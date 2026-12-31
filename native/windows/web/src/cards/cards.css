@@ -172,6 +172,19 @@
 .login-card .card-icon-button { width: 28px; height: 28px; padding: 0; font-size: 15px; }
 .login-card .card-icon-button[aria-expanded] { font-size: 11px; }
 
+/* What a folder wants to run (MC-592): its files with their commands, in a list of its own height so the two answers stay in sight. */
+.repo-card {
+  display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-md); border: var(--stroke-line) solid var(--line);
+  border-radius: 12px; background: var(--card); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.repo-card-list { display: flex; flex-direction: column; gap: var(--space-md); max-height: min(240px, 26vh); overflow-y: auto; }
+.repo-card-list:focus-visible { outline: var(--stroke-focus) solid var(--accent); outline-offset: 1px; border-radius: var(--radius-row); }
+.repo-card-source { display: flex; flex-direction: column; gap: var(--space-xs); }
+.repo-card-file { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.repo-card-status { font-size: var(--type-small); color: var(--ink2); }
+.repo-card-status::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-inline-end: 5px; background: currentColor; vertical-align: 1px; }
+.repo-card-status.unseen { color: var(--wait-text); }
+
 /* The status line (StatusLine.cs): 11pt mono rows in the terminal's colours, under the toolbar. */
 .status-line { display: flex; flex-direction: column; gap: var(--space-xxs); padding: var(--space-xxs) 0 0; font-family: var(--font-mono); font-size: 11px; color: var(--ink); }
 .status-row { white-space: pre; overflow: hidden; text-overflow: ellipsis; user-select: text; }

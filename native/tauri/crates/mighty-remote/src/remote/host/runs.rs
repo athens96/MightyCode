@@ -781,6 +781,7 @@ pub fn host_runner(
     plugin_directory: &str,
     sinks: RunnerSinks,
     system_folder: Option<String>,
+    repo_gate: Option<mighty_run::repo_config::RepoGate>,
 ) -> Arc<dyn HostRunner> {
     let event = sinks.event.clone();
     let mut options =
@@ -791,5 +792,7 @@ pub fn host_runner(
     let graph = sinks.graph_node.clone();
     options.graph_nodes = Some(Arc::new(move |id: &str, node| graph(id, node)));
     options.powershell_commands = system_folder;
+    // MC-592: what this computer's person allowed a folder to run by itself; a client is never asked.
+    options.repo_gate = repo_gate;
     Arc::new(RunManager::new(catalog, options))
 }

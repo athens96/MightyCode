@@ -18,6 +18,23 @@ An approval applies to this one request only. No rule is made that keeps allowin
 > [!note]
 > Approval cards appear in Claude panes ({{ui:permission.label.claude.default}} and similar modes) with Codex's {{ui:permission.label.onRequest}} mode, and in opencode panes in every mode but {{ui:permission.label.fullAccess}}. In Hermes panes they appear for file edits and dangerous commands. In other modes the CLI's own settings allow or block the action. Antigravity works differently and [asks in its own way](#antigravity-permission).
 
+## Checking what a folder wants to run {#folder-config}
+Claude Code runs or applies the hooks (`.claude/settings.json`), MCP servers (`.mcp.json`), helper commands and environment variables in a folder without asking. When a repository someone else made has such settings, the {{ui:repoConfig.title}} card appears above the input box as you send Claude the first request from the desktop, and the run waits. A folder without them shows no card.
+
+1. Read what each file runs. Environment variables and headers show their names only; the values are hidden. Characters that hide text or change its direction show as a number, like `\u{202E}`.
+2. Choose a button.
+   - {{ui:repoConfig.allow}}: allows this content in this workspace and runs. You are not asked again, and the workspace's worktree panes are covered too.
+   - {{ui:repoConfig.leaveOut}}: runs without the folder's settings. That pane does not ask about the same content again until the app is reopened. To allow it later, send a request from a new Claude pane.
+
+If the content changes after you allowed it, the {{ui:repoConfig.titleChanged}} card asks again. A change inside a script file that a hook calls is not noticed.
+
+Requests from bots, loops, schedules, triggers, child panes, phones and the web do not wait. They run without the settings that were not allowed and leave one line about it in the conversation.
+
+Running without them also leaves out the repository's skills, commands and agents, `CLAUDE.local.md`, and any `CLAUDE.md` in parent folders. This folder's `CLAUDE.md`, its deny and ask permission rules, your own global settings and the tools the app adds still apply.
+
+> [!note]
+> For a workspace where Claude ran before this feature existed, what is there when you first open the new version counts as allowed. This does not apply to SSH workspaces, other agents, or a `claude` you start yourself in a terminal.
+
 ## Antigravity's permission card {#antigravity-permission}
 Antigravity cannot ask the app while it works. When it meets an action it would have to ask about (running a command, writing a file and so on), it skips just that action, finishes the turn, and then asks about everything it declined in one card. The card appears in {{ui:permission.label.default}} too, and the same card appears on your phone.
 
