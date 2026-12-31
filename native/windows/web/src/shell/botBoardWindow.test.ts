@@ -39,7 +39,7 @@ function fixture(shell: Partial<ShellModel> = {}): Store {
 const shellOf = (more: Partial<ShellModel> = {}): ShellModel => ({
   version: '1.0.0', dialogOpen: false, workspaces: [], panes: [], servers: [], bots, setupNeeded: false,
   entry: { running: 0, questions: 0, permissions: 0, errors: 0, done: 0, stopped: 0, idle: 0 },
-  status: { machine: 'local', panes: '1', running: '0', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' }, ...more,
+  status: { machine: 'local', panes: '1', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' }, ...more,
 }) as unknown as ShellModel;
 
 let root: Root | undefined;

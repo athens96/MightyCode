@@ -50,7 +50,7 @@ function makeShell(pane2Meta = 'idle'): ShellModel {
       mode: 'tabs',
       root: { id: 'g-1', kind: 'tabs', sessionIds: ['p-1', 'p-2'], selectedSessionId: 'p-1', ratio: 1, children: [] },
     },
-    status: { machine: 'local', panes: '3', running: '0', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' },
+    status: { machine: 'local', panes: '3', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' },
     setupNeeded: false,
   };
 }

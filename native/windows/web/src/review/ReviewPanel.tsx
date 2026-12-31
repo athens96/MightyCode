@@ -111,6 +111,7 @@ function ReviewDialog() {
   const dialogs = useStoreSelector((state) => state.dialogs.length);
   const queue = useReviewQueue();
   const { waiting, summary } = useStoreSelector((state) => desktopWork(state.shell));
+  const approvals = useStoreSelector((state) => state.shell?.automationApprovals ?? 0);
   const text = workText(t);
   const [refreshing, setRefreshing] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
@@ -143,7 +144,7 @@ function ReviewDialog() {
         <section className="review-waiting" aria-label={text.title}>
           <div className="work-heading">
             <strong>{text.title}</strong>
-            <span className="work-summary" role="status">{decisionLabel(summary, text) || text.empty}</span>
+            <span className="work-summary" role="status">{decisionLabel(summary, text) || (approvals > 0 ? '' : text.empty)}</span>
             <div className="work-links"><BotApprovals close={close} /></div>
           </div>
           <WaitingRows panes={waiting} close={close} onGone={() => {

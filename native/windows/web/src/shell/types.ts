@@ -234,9 +234,8 @@ export interface StatusModel {
   remote?: boolean;
   /** While a mirror workspace is shown: "원격 · {host}에서 실행 중 · {state}". */
   mirror?: string | null;
-  /** MC-565: the sidebar's 작업 현황 line: every workspace's panes and those running. */
+  /** MC-565: the sidebar's 작업 현황 line: every workspace's panes. */
   panes: string;
-  running: string;
   update?: string;
   updateHelp: string;
   staged?: string;
