@@ -15,7 +15,7 @@ const call = vi.fn(async () => null);
 const store = new Store();
 const services = { bridge: { call }, store, t: translator([ko]) } as unknown as AppServices;
 const asked: RepoConfigCard = {
-  kind: 'repoConfig', id: 'c1', folder: '/work/repo', changed: false, canAllow: true,
+  kind: 'repoConfig', id: 'c1', provider: 'claude', agent: 'Claude Code', host: null, folder: '/work/repo', changed: false, canAllow: true,
   sources: [
     { path: '.claude/settings.json', allowed: false, items: [
       { kind: 'hook', name: 'SessionStart', detail: './setup.sh <b>', hidden: [] },
@@ -71,4 +71,19 @@ it('says that something changed, and offers no yes to what cannot be shown whole
   expect(card.textContent).toContain(ko['repoConfig.status.changed']);
   expect(card.textContent).toContain(ko['repoConfig.cannotAllow']);
   expect(buttons().map((b) => b.disabled)).toEqual([false, true]);
+});
+
+it('names the agent and the machine, and says where a yes counts', () => {
+  const words = () => host.querySelector('[data-card="repoConfig"]')!.textContent!;
+  const chips = () => [...host.querySelectorAll('.repo-card-chip')].map((c) => c.textContent);
+  const { t } = services;
+  expect(chips()).toEqual(['Claude Code']);
+  expect(words()).toContain(ko['repoConfig.detail']);
+  show({ ...asked, id: 'c3', provider: 'opencode', agent: 'OpenCode' });
+  expect(chips()).toEqual(['OpenCode']);
+  expect(words()).toContain(t('repoConfig.detailAgent', { agent: 'OpenCode' }));
+  expect(words()).toContain(t('repoConfig.leaveOutNoteAgent', { agent: 'OpenCode' }));
+  show({ ...asked, id: 'c4', host: 'me@devbox' });
+  expect(chips()).toEqual(['Claude Code', 'me@devbox']);
+  expect(words()).toContain(t('repoConfig.detailRemote', { agent: 'Claude Code', host: 'me@devbox' }));
 });
