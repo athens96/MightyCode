@@ -17,6 +17,7 @@ import { VIRTUAL_LIST_THRESHOLD, useVirtualList } from '../conversation/virtualL
 import { safeExternalHttpUrl } from '../git/gitWorkbenchModel';
 import { Markdown } from '../conversation/MarkdownView';
 import { Icon } from '../icons/Icon';
+import { choosePane } from './choosePane';
 import { usePageOverlay } from './overlay';
 import { BetaBadge } from './parts';
 import {
@@ -584,10 +585,7 @@ function ReportBox({ tab: asked, handle: initial, onClose }: { tab?: NoticeTab; 
     setNotices((list) => list?.filter((n) => (id === undefined ? !n.read : n.id !== id)) ?? null);
     void bridge.call('noticeClear', id ? { id } : {}).catch(() => {});
   };
-  const select = (pane: string) => {
-    store.dispatch({ kind: 'choose', paneId: pane });
-    void bridge.call('selectSession', { id: pane }).catch(() => {});
-  };
+  const select = (pane: string) => choosePane({ bridge, store }, pane);
   // 이동: the pane chosen (its workspace with it) and its diagram opened on the run's request block; the box makes way.
   const go = (pane: string | null | undefined, run: string | null | undefined) => {
     if (!pane) return;

@@ -45,9 +45,14 @@ const shellOf = (more: Partial<ShellModel> = {}): ShellModel => ({
 let root: Root | undefined;
 let host: HTMLDivElement;
 const calls: [string, unknown][] = [];
+const home = {
+  pane: 'p-1', handle: 'kong', title: 'kong', agent: 'Claude Code', permission: 'Ask', wide: false, asleep: false, muted: false, paused: false, spent: 0, approvals: [], jobs: [],
+  runs: [{ id: 'r', name: 'k', state: 'blocked', word: 'Waiting for you', reason: 'Schedule', at: '2026-12-10T00:00:00Z', times: 1, pane: 'p-1' }],
+};
+const answers: Record<string, unknown> = { botBoard: board, botHome: home };
 const services = (store: Store): AppServices => ({
   store, t: translator([en]),
-  bridge: { call: (method: string, args?: unknown) => { calls.push([method, args]); return Promise.resolve(method === 'botBoard' ? board : null); } },
+  bridge: { call: (method: string, args?: unknown) => { calls.push([method, args]); return Promise.resolve(answers[method] ?? null); } },
 }) as unknown as AppServices;
 const by = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 const settle = () => act(async () => { for (let n = 0; n < 20; n += 1) await Promise.resolve(); });
@@ -92,6 +97,24 @@ describe('봇 현황 in the window', () => {
     act(() => store.dispatch({ kind: 'shell', shell: shellOf({ dashboard: { workspaces: [] } as unknown as ShellModel['dashboard'] }) }));
     expect(by('bot-board')).toBeNull();
     act(closeBotBoard);
+  });
+
+  it.each(['bot-home-edit-by-words', 'bot-home-now-answer'])('gives it back to the pane the bot home it opened goes to (%s)', async (button) => {
+    const store = fixture();
+    // The pane in use already: choosing it again changes nothing the board could follow.
+    const session = { id: 'p-1', workspaceId: 'w-1', kind: 'claude', provider: 'claude', title: 'kong', status: 'completed', logs: [], graphRuns: [], settings: {}, draft: '', createdAt: '2026-12-10T00:00:00Z' };
+    store.dispatch({ kind: 'snapshot', snapshot: { ...store.getState().snapshot!, sessions: [session] } as unknown as AppSnapshot });
+    await show(store);
+    act(openBotBoard);
+    await opened();
+    act(() => by('bot-board-home')!.click());
+    await vi.waitFor(async () => { await settle(); expect(by(button)).not.toBeNull(); });
+    expect(by('bot-board')).not.toBeNull();
+    act(() => by(button)!.click());
+    await settle();
+    expect(calls).toContainEqual(['selectSession', { id: 'p-1' }]);
+    expect(by('bot-home')).toBeNull();
+    expect(by('bot-board')).toBeNull();
   });
 
   it('covers the dashboard, whose entry then shows it again instead of hiding it', async () => {

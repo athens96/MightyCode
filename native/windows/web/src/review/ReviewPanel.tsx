@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
 import { Icon, type IconName } from '../icons/Icon';
+import { closeLoopDetail } from '../loops/events';
 import { usePageOverlay } from '../shell/overlay';
 import { warningLines } from '../git/checksModel';
 import {
@@ -124,6 +125,7 @@ function ReviewDialog() {
   useEffect(() => { refresh(); }, [refresh]);
   const act = (item: ReviewItem, action: ReviewAction) => {
     setWorking(item.key);
+    if (action === 'focus') closeLoopDetail();
     void runReviewAction(call, item, action, { openRunChanges: (paneId, runId) => setRunChanges({ paneId, runId }) })
       .then((again) => { if (again) refresh(); }, () => {})
       .finally(() => setWorking(null));

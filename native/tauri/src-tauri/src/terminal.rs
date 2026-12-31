@@ -489,6 +489,23 @@ fn with_agent_io_pane(
     Ok(())
 }
 
+/// MC-579: a workspace showing one group at a time (focus) shows the agent's terminal too once the person sent a command there. The pane
+/// they are in stays, so with the terminal in another group the columns are shown; behind their pane in its own group, nothing changes.
+fn terminal_in_sight(state: &mut AppSnapshot, defaults: &mut HashMap<String, PaneLayoutNode>, workspace: &str, terminal: &str) {
+    if layout_mode(state, workspace) != "focus" {
+        return;
+    }
+    let Some(tree) = effective_layout(state, workspace, defaults) else { return };
+    let active = state.active_session_id.as_deref();
+    let beside = layout::groups(&tree)
+        .into_iter()
+        .any(|group| group.session_ids().any(|id| id == terminal) && !group.session_ids().any(|id| Some(id) == active));
+    if beside {
+        save_layout(state, workspace, Some(tree));
+        save_mode(state, workspace, "custom");
+    }
+}
+
 /// The tab a group shows.
 fn shown_tab(group: &PaneLayoutNode) -> Option<String> {
     group.selected_session_id.clone().or_else(|| group.session_ids().next().map(str::to_string))
@@ -1132,7 +1149,14 @@ impl Terminals {
         };
         let terminal = self.agent(pane_id, &directory);
         self.show_for_person(host, pane_id, &workspace)?;
-        host.view().shows_dashboard = false;
+        {
+            let mut view = host.view();
+            view.shows_dashboard = false;
+            let mut defaults = view.layout_defaults.clone();
+            let terminal = format!("{AGENT_TERMINAL}:{pane_id}");
+            view.update(|state| terminal_in_sight(state, &mut defaults, &workspace, &terminal))?;
+            view.layout_defaults = defaults;
+        }
         let running = {
             let mut blocks = lock(&self.blocks);
             // The change above let another click in: still one block at a time.
@@ -1537,6 +1561,30 @@ mod tests {
             assert_eq!(layout_mode(&snapshot, "w"), "focus");
             assert_eq!(snapshot.active_session_id.as_deref(), Some("agent"));
         }
+    }
+
+    /// MC-579: a code block's command runs where the person sees it: in focus the terminal's group is another one than theirs, so the
+    /// columns are shown, for a terminal that just opened and for one open already. Behind their own pane it stays, and so does focus.
+    #[test]
+    fn a_command_the_person_sends_from_focus_shows_its_terminal() {
+        for before in [None, Some(Opener::Agent)] {
+            let mut snapshot = with_shells(&["shell"]);
+            save_mode(&mut snapshot, "w", "focus");
+            if let Some(opener) = before {
+                open(&mut snapshot, "agent", opener);
+            }
+            open(&mut snapshot, "agent", Opener::Person);
+            terminal_in_sight(&mut snapshot, &mut HashMap::new(), "w", "agent-terminal:agent");
+            assert_eq!(layout_mode(&snapshot, "w"), "custom");
+            assert_eq!(shown(&snapshot), ["[agent]", "[other]", "shell [agent-terminal:agent]"]);
+            assert_eq!(snapshot.active_session_id.as_deref(), Some("agent"), "the person stays where they are");
+        }
+        let mut snapshot = with_shells(&["shell"]);
+        snapshot.active_session_id = Some("shell".into());
+        save_mode(&mut snapshot, "w", "focus");
+        open(&mut snapshot, "agent", Opener::Person);
+        terminal_in_sight(&mut snapshot, &mut HashMap::new(), "w", "agent-terminal:agent");
+        assert_eq!(layout_mode(&snapshot, "w"), "focus");
     }
 
     /// MC-579: a terminal pane that closes by itself leaves the columns, the tabs shown and the pane in use as they were before it opened.

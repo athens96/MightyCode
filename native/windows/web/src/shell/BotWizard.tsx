@@ -15,6 +15,7 @@ import { insertDictatedText } from '../composer/voiceModel';
 import { DialogLoading, DialogShell } from '../dialogs/DialogShell';
 import { Icon } from '../icons/Icon';
 import { ProviderMark } from '../conversation/ProviderMark';
+import { choosePane } from './choosePane';
 import { usePageOverlay } from './overlay';
 import { BetaBadge } from './parts';
 import {
@@ -122,8 +123,7 @@ function BotWizard({ onClose }: { onClose: () => void }) {
       if (answer.error || !answer.paneId) { setError(answer.error ?? t('bot.wizard.notMade')); return; }
       onClose();
       // The new bot's pane, shown in the 봇 tab.
-      store.dispatch({ kind: 'choose', paneId: answer.paneId });
-      void bridge.call('selectSession', { id: answer.paneId }).catch(() => {});
+      choosePane({ bridge, store }, answer.paneId);
       window.dispatchEvent(new CustomEvent<string>('mighty:show-bot', { detail: answer.paneId }));
     } catch (reason) {
       setError(String(reason));
@@ -187,8 +187,7 @@ function BotWizard({ onClose }: { onClose: () => void }) {
       if (answer.error) { setError(answer.error); return; }
       onClose();
       if (answer.paneId) {
-        store.dispatch({ kind: 'choose', paneId: answer.paneId });
-        void bridge.call('selectSession', { id: answer.paneId }).catch(() => {});
+        choosePane({ bridge, store }, answer.paneId);
         window.dispatchEvent(new CustomEvent<string>('mighty:show-bot', { detail: answer.paneId }));
       }
     } catch (reason) {

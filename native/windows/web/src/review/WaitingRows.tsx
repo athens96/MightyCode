@@ -2,6 +2,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { workText } from '@mobile/api/my-work';
 import { useServices, useStoreSelector } from '../app/context';
+import { closeLoopDetail } from '../loops/events';
 import { Cards } from '../cards/Cards';
 import { Icon } from '../icons/Icon';
 import { openNotices } from '../shell/ReportBox';
@@ -55,7 +56,7 @@ export function WaitingRows({ panes, onGone, close }: { panes: readonly PaneInfo
             </button>
             {expanded && <Cards paneId={pane.id} requestOnly={{ id: pane.pendingRequestId, onGone: gone }} />}
             <button type="button" className="icon-button decision-open" title={open} aria-label={open}
-              onClick={() => { close?.(); call('hideDashboard'); call('selectSession', { id: pane.id }); }}>
+              onClick={() => { close?.(); closeLoopDetail(); call('hideDashboard'); call('selectSession', { id: pane.id }); }}>
               <Icon name="square-arrow-out-up-right" size={14} />
             </button>
           </div>

@@ -12,7 +12,7 @@ use chrono::{DateTime, Local, NaiveDate, Utc};
 use mighty_core::automation::records::{MAX_RECORDS, RecordState, RunRecord};
 use mighty_core::automation::spec::{Action, FireMode, TriggerSource};
 use mighty_core::locale::Locale;
-use mighty_core::model::AppSnapshot;
+use mighty_core::model::{AppSnapshot, PaneBot};
 use serde_json::{Value, json};
 
 use crate::automation::{Item, Job, Origin, wake};
@@ -84,6 +84,8 @@ fn row(
     reports: &HashMap<&str, &Report>,
 ) -> Value {
     let action = job.action();
+    // A bot that sleeps or is gone lets its times pass by.
+    let sleeps = action.bot().is_some_and(|handle| snapshot.bot_pane(&handle).and_then(|p| p.bot.as_ref()).is_none_or(PaneBot::is_asleep));
     let mut row = json!({
         "key": job.key,
         "name": job.name(),
@@ -94,7 +96,7 @@ fn row(
         "own": job.origin == Origin::App,
         "runnable": job.runnable(),
         "why": crate::automation::held_words(l, job, paused).or_else(|| crate::automation::triggers::problem_of(&job.key)),
-        "next": next.filter(|_| job.runnable() && !paused).map(|at| at.to_rfc3339()),
+        "next": next.filter(|_| job.runnable() && !paused && !sleeps).map(|at| at.to_rfc3339()),
         "target": target(snapshot, action),
         "do": action.effective_kind().name(),
         "with": action.with,
@@ -338,6 +340,23 @@ mod tests {
 
     fn drawn(snapshot: &AppSnapshot, job: &Job, records: &[RunRecord], reports: &[Report]) -> Value {
         row(&Locale::new("en"), snapshot, job, None, false, records, &by_record(reports))
+    }
+
+    /// A bot that sleeps or is gone lets its times pass by, so the board names no next one, as the sidebar does.
+    #[test]
+    fn a_bot_that_sleeps_or_is_gone_has_no_next_run() {
+        let next = |snapshot: &AppSnapshot, job: &Job| {
+            row(&Locale::new("en"), snapshot, job, Some(Utc::now()), false, &[], &HashMap::new())["next"].is_string()
+        };
+        assert!(next(&snapshot("kong"), &morning("look")));
+        assert!(!next(&snapshot("other"), &morning("look")), "no bot of that name");
+        let mut asleep = snapshot("kong");
+        let mut pane = (**asleep.session("p").unwrap()).clone();
+        pane.bot.as_mut().unwrap().asleep = Some(true);
+        asleep.sessions_mut()[0] = Arc::new(pane);
+        assert!(!next(&asleep, &morning("look")));
+        let own_pane = job('s', "n", json!({ "name": "n", "cron": "0 7 * * *", "prompt": "p", "agent": "codex" }));
+        assert!(next(&asleep, &own_pane), "one that opens a pane of its own needs no bot");
     }
 
     /// The bot is named as it calls itself, and one that is not there has no pane: the board says the job cannot reach it.

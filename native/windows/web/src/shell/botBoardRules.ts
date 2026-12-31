@@ -314,15 +314,19 @@ export const missing = (job: Pick<BoardJob, 'target'>): boolean => job.target.ki
 
 const eventTakes = (name: string, sent: string) => name === sent || (name.endsWith('*') && sent.startsWith(name.slice(0, -1)));
 
-/** The jobs its end starts: the ones waiting for this bot, and the ones waiting for the event it sends. */
+/** What two bots' names are compared by, as the host does (PaneBot::key). */
+const handleKey = (handle: string) => handle.trim().replace(/^@+/, '').normalize('NFC').toLowerCase();
+
+/** The jobs its end starts, as the host wakes them (chain.rs `wakes`): the ones waiting for this bot, unless they are its own, and the
+ * ones waiting for the event it sends. */
 export function followers(job: BoardJob, jobs: readonly BoardJob[]): BoardJob[] {
-  const handle = job.target.kind === 'bot' ? job.target.handle : null;
+  const source = job.target.kind === 'bot' ? handleKey(job.target.handle) : null;
   const sent = job.do === 'emit' ? job.with?.event?.trim() : undefined;
   return jobs.filter((other) => {
     if (other.key === job.key || !other.enabled) return false;
-    if (other.on?.type === 'bot' && handle !== null && job.do !== 'emit') {
-      const bot = (other.on.bot ?? '*').replace(/^@/, '');
-      return bot === '*' || bot === handle;
+    if (other.on?.type === 'bot' && source !== null && job.do !== 'emit') {
+      const bot = handleKey(other.on.bot ?? '*');
+      return (bot === '*' || bot === source) && !(other.target.kind === 'bot' && handleKey(other.target.handle) === source);
     }
     return other.on?.type === 'event' && sent !== undefined && eventTakes(other.on.name ?? '', sent);
   });

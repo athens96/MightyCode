@@ -109,12 +109,18 @@ describe('what it does', () => {
 
 describe('what follows', () => {
   const after = trigger({ type: 'bot', bot: '레이더' }, { key: 'after', name: '정리', target: { kind: 'bot', handle: '정찰병', pane: 'p-정찰병' } });
-  const any = trigger({ type: 'bot', bot: '*' }, { key: 'any', name: '무엇이든' });
+  const any = trigger({ type: 'bot', bot: '@*' }, { key: 'any', name: '무엇이든', target: { kind: 'bot', handle: '정찰병', pane: 'p-정찰병' } });
   const heard = trigger({ type: 'event', name: 'news.*' }, { key: 'heard', name: '들음' });
   it('names the jobs its end starts, not the turned-off ones or itself', () => {
     expect(followers(job('a'), [job('a'), after, any, heard]).map((j) => j.key)).toEqual(['after', 'any']);
     expect(followers(job('a'), [{ ...after, enabled: false }])).toEqual([]);
     expect(followers(job('a', { do: 'emit', with: { event: 'news.found' } }), [after, heard]).map((j) => j.key)).toEqual(['heard']);
+  });
+  it('goes by the rule the host wakes them by: names without case, and never the bot itself', () => {
+    const kong = job('a', { target: { kind: 'bot', handle: 'Kong', pane: 'p' } });
+    expect(followers(kong, [{ ...after, on: { type: 'bot', bot: '@kong' } }]).map((j) => j.key)).toEqual(['after']);
+    expect(followers(kong, [{ ...any, target: { kind: 'bot', handle: 'kong', pane: 'p' } }])).toEqual([]);
+    expect(followers(kong, [{ ...any, target: { kind: 'new', agent: 'Codex' } }]).map((j) => j.key)).toEqual(['any']);
   });
   it('says the report, the next bot and the last report', () => {
     const model = board({ jobs: [job('a', { runs: [run('done', 7, 'ok')] }), after] });

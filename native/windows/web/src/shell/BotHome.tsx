@@ -12,6 +12,7 @@ import {
 } from './botHomeRules';
 import { DryRunResultCard, SnapshotChangesBox } from './botSafetyParts';
 import { naturalWhen, scheduleWords } from './botTime';
+import { choosePane } from './choosePane';
 import { usePageOverlay } from './overlay';
 import './reportBox.css';
 import './botHome.css';
@@ -411,8 +412,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
       setNote(t('notice.paneGone'));
       return;
     }
-    store.dispatch({ kind: 'choose', paneId: id });
-    void bridge.call('selectSession', { id }).catch(() => {});
+    choosePane({ bridge, store }, id);
     onClose();
   };
   const runDryRun = (key: string) => {
@@ -453,8 +453,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
         onSettings: () => { onClose(); plain('paneBot', { paneId: pane }); },
         onEditByWords: () => {
           const prompt = t('bot.editByWords.prompt', { handle: home.handle });
-          store.dispatch({ kind: 'choose', paneId: pane });
-          void bridge.call('selectSession', { id: pane }).catch(() => {});
+          choosePane({ bridge, store }, pane);
           store.dispatch({ kind: 'fill', paneId: pane, text: prompt });
           onClose();
         },
@@ -464,8 +463,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
             .then((answer) => {
               if (answer?.error) { setNote(answer.error); return; }
               if (answer?.paneId) {
-                store.dispatch({ kind: 'choose', paneId: answer.paneId });
-                void bridge.call('selectSession', { id: answer.paneId }).catch(() => {});
+                choosePane({ bridge, store }, answer.paneId);
                 window.dispatchEvent(new CustomEvent<string>('mighty:show-bot', { detail: answer.paneId }));
                 onClose();
               }
@@ -505,8 +503,7 @@ function BotHome({ pane, onClose }: { pane: string; onClose: () => void }) {
         onUsage: () => { openUsageReport(); onClose(); },
         onOpenQuestion: (target, entry) => { openPane(target); revealEntry(target, entry); },
         onExample: (text) => {
-          store.dispatch({ kind: 'choose', paneId: pane });
-          void bridge.call('selectSession', { id: pane }).catch(() => {});
+          choosePane({ bridge, store }, pane);
           store.dispatch({ kind: 'fill', paneId: pane, text });
           onClose();
         },
