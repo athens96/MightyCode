@@ -16,7 +16,7 @@ import { Pending } from '../pending/Pending';
 import { usePendingAction, type ActionResult } from '../pending/usePending';
 import type {
   AccountSwitchCard, AntigravityCard, BackgroundCard, Card, LoginCard, NextActionsCard, PermissionCard, PlanCard, PlanHistoryCard, QuestionnaireCard,
-  StatusLineCard, TerminalPromptCard,
+  RepoConfigCard, RepoConfigKind, StatusLineCard, TerminalPromptCard,
 } from './types';
 
 type Call = (method: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -124,6 +124,7 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
           case 'planHistory': return <PlanHistory key="history" card={card} />;
           case 'background': return hideBackground ? null : <Background key="background" card={card} call={call} />;
           case 'terminalPrompt': return <TerminalPrompt key={card.promptId} card={card} reply={reply} />;
+          case 'repoConfig': return <RepoConfig key={card.id} card={card} call={call} />;
           case 'accountSwitch': return <AccountSwitch key="accountSwitch" card={card} call={call} />;
           default: return null;
         }
@@ -748,6 +749,58 @@ export const AccountSwitch = memo(function AccountSwitch({ card, call }: { card:
           aria-label={t('accountSwitch.dismiss')} onClick={() => act('dismiss')}>×</button>
       </div>
     </div>
+  );
+});
+
+const repoConfigKinds: Record<RepoConfigKind, string> = {
+  hook: 'repoConfig.kind.hook', server: 'repoConfig.kind.server', helper: 'repoConfig.kind.helper', env: 'repoConfig.kind.env',
+  plugin: 'repoConfig.kind.plugin', marketplace: 'repoConfig.kind.marketplace', skill: 'repoConfig.kind.skill', unreadable: 'repoConfig.kind.unreadable',
+};
+
+/**
+ * MC-592: the run waits here until the person says whether the folder's own hooks, servers and commands may run. The card never takes
+ * the keyboard, and the answer that runs them is neither first nor the marked one, so Enter alone never allows them.
+ */
+export const RepoConfig = memo(function RepoConfig({ card, call }: { card: RepoConfigCard; call: Call }) {
+  const { t } = useServices();
+  const [sending, setSending] = useState(false);
+  const title = t(card.changed ? 'repoConfig.titleChanged' : 'repoConfig.title');
+  const answer = (allow: boolean) => {
+    setSending(true);
+    void call('repoConfigAnswer', { id: card.id, allow }).finally(() => setSending(false));
+  };
+  return (
+    <section className="repo-card" data-card="repoConfig" aria-label={title}>
+      <div role="status">
+        <div className="login-title">{title}</div>
+        <div className="card-path card-rule">{card.folder}</div>
+        <div className="login-line">{t('repoConfig.detail')}</div>
+      </div>
+      <div className="repo-card-list" tabIndex={0} role="group" aria-label={title}>
+        {card.sources.map((source, index) => (
+          <div key={index} className="repo-card-source">
+            <div className="repo-card-file">
+              <span className="card-rule" dir="ltr">{source.path}</span>
+              <span className={source.allowed ? 'repo-card-status' : 'repo-card-status unseen'}>
+                {t(source.allowed ? 'repoConfig.status.allowed' : card.changed ? 'repoConfig.status.changed' : 'repoConfig.status.new')}
+              </span>
+            </div>
+            {source.items.map((item, at) => (
+              <div key={at} className="card-field">
+                <span className="card-field-label">{t(repoConfigKinds[item.kind])}{item.name && <> · <bdi>{item.name}</bdi></>}</span>
+                {item.detail && <pre className="card-field-code" dir="ltr">{item.detail}</pre>}
+                {item.hidden.length > 0 && <span className="card-note">{t('repoConfig.hidden', { names: item.hidden.join(', ') })}</span>}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      <div className="card-note">{t(card.canAllow ? 'repoConfig.leaveOutNote' : 'repoConfig.cannotAllow')}</div>
+      <div className="login-buttons">
+        <button type="button" className="card-button" disabled={sending} onClick={() => answer(false)}>{t('repoConfig.leaveOut')}</button>
+        <button type="button" className="card-button" disabled={sending || !card.canAllow} onClick={() => answer(true)}>{t('repoConfig.allow')}</button>
+      </div>
+    </section>
   );
 });
 

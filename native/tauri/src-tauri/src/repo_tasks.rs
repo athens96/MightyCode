@@ -257,44 +257,27 @@ fn is_valid_sha256_hex(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// Reads `<data_dir>/repo-config-trust.json`, ignoring symlinks or malformed entries.
-pub fn load_trust_map(data_dir: &Path) -> HashMap<String, String> {
-    let path = data_dir.join(TRUST_FILE_NAME);
-    let meta = match std::fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(_) => return HashMap::new(),
-    };
+/// A small file of the profile's own (never through a link, never a large one); None when it is not there or is not one.
+pub(crate) fn read_private(data_dir: &Path, name: &str) -> Option<Vec<u8>> {
+    let path = data_dir.join(name);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
     if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.is_file() || meta.len() > MAXIMUM_SCAN_FILE_BYTES {
-        return HashMap::new();
+        return None;
     }
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(_) => return HashMap::new(),
-    };
-    let parsed = match serde_json::from_slice::<TrustFile>(&bytes) {
-        Ok(parsed) => parsed,
-        Err(_) => return HashMap::new(),
-    };
-    parsed.approved.into_iter().filter(|(k, v)| !k.trim().is_empty() && is_valid_sha256_hex(v)).collect()
+    std::fs::read(&path).ok()
 }
 
-/// Atomically writes `<data_dir>/repo-config-trust.json` (`0600` on Unix) via `.tmp` + `rename`.
-pub fn save_trust_map(data_dir: &Path, map: &HashMap<String, String>) -> std::io::Result<()> {
+/// Atomically writes `<data_dir>/<name>` (`0600` on Unix) via `.tmp` + `rename`.
+pub(crate) fn write_private(data_dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     std::fs::create_dir_all(data_dir)?;
-    let target = data_dir.join(TRUST_FILE_NAME);
+    let target = data_dir.join(name);
     if let Ok(meta) = std::fs::symlink_metadata(&target)
         && (meta.file_type().is_symlink() || is_reparse_point(&meta))
     {
-        return Err(std::io::Error::other("repo-config-trust.json must not be a symbolic link"));
+        return Err(std::io::Error::other(format!("{name} must not be a symbolic link")));
     }
-    let ordered: BTreeMap<String, String> =
-        map.iter().filter(|(k, v)| !k.trim().is_empty() && is_valid_sha256_hex(v)).map(|(k, v)| (k.clone(), v.clone())).collect();
-    let payload = TrustFile { version: 1, approved: ordered };
-    let mut bytes = serde_json::to_vec_pretty(&payload).map_err(std::io::Error::other)?;
-    bytes.push(b'\n');
-
-    let temp = data_dir.join(format!("{TRUST_FILE_NAME}.{}.{}.tmp", std::process::id(), wire::new_id()));
+    let temp = data_dir.join(format!("{name}.{}.{}.tmp", std::process::id(), wire::new_id()));
     let write_result: std::io::Result<()> = (|| {
         #[cfg(unix)]
         let mut file = {
@@ -304,7 +287,7 @@ pub fn save_trust_map(data_dir: &Path, map: &HashMap<String, String>) -> std::io
         #[cfg(not(unix))]
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
 
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
 
@@ -321,6 +304,26 @@ pub fn save_trust_map(data_dir: &Path, map: &HashMap<String, String>) -> std::io
         return Err(err);
     }
     Ok(())
+}
+
+/// Reads `<data_dir>/repo-config-trust.json`, ignoring symlinks or malformed entries.
+pub fn load_trust_map(data_dir: &Path) -> HashMap<String, String> {
+    let Some(bytes) = read_private(data_dir, TRUST_FILE_NAME) else { return HashMap::new() };
+    let parsed = match serde_json::from_slice::<TrustFile>(&bytes) {
+        Ok(parsed) => parsed,
+        Err(_) => return HashMap::new(),
+    };
+    parsed.approved.into_iter().filter(|(k, v)| !k.trim().is_empty() && is_valid_sha256_hex(v)).collect()
+}
+
+/// Atomically writes `<data_dir>/repo-config-trust.json` ([`write_private`]).
+pub fn save_trust_map(data_dir: &Path, map: &HashMap<String, String>) -> std::io::Result<()> {
+    let ordered: BTreeMap<String, String> =
+        map.iter().filter(|(k, v)| !k.trim().is_empty() && is_valid_sha256_hex(v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let payload = TrustFile { version: 1, approved: ordered };
+    let mut bytes = serde_json::to_vec_pretty(&payload).map_err(std::io::Error::other)?;
+    bytes.push(b'\n');
+    write_private(data_dir, TRUST_FILE_NAME, &bytes)
 }
 
 fn with_trust<T>(host: &Host, f: impl FnOnce(&mut HashMap<String, String>) -> T) -> T {

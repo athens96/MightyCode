@@ -230,7 +230,7 @@ async fn the_sharing_host_runs_only_in_shared_folders_with_no_pane_tools() {
             ..sinks.clone()
         };
         let folder = format!("{}\\System32", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()));
-        let runner = host_runner(catalog, &plugin_text, recorded, Some(folder));
+        let runner = host_runner(catalog, &plugin_text, recorded, Some(folder), None);
         *keep.lock().unwrap() = Some((runner.clone(), sinks));
         runner
     });

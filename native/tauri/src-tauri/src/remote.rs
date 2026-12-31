@@ -367,6 +367,8 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
         let read: Addresses = Arc::new(move || app.upgrade().ok_or_else(|| "closing".to_string())?.tailscale());
         read
     });
+    // MC-592: a client's run in a shared folder uses only what was allowed here.
+    let repo_gate = crate::repo_trust::gate(host);
     let options = HostOptions {
         workspaces: Arc::new(move || workspaces.upgrade().map(|h| h.view().snapshot.workspaces().to_vec()).unwrap_or_default()),
         resolve_local: Arc::new(move |id: String| {
@@ -382,7 +384,7 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
             let reading = runtime.read();
             Box::pin(async move { reading.wait().await.unwrap_or_else(|_| empty_runtime()) })
         }),
-        create_runner: Arc::new(move |sinks| host_runner(catalog.clone(), &plugins, sinks, system.clone())),
+        create_runner: Arc::new(move |sinks| host_runner(catalog.clone(), &plugins, sinks, system.clone(), Some(repo_gate.clone()))),
         host_name: machine_name(platform),
         admission: Arc::new(move |request| match admitting.upgrade() {
             Some(host) => admission(&host, request),

@@ -264,6 +264,8 @@ pub fn cards_of(host: &Host, view: &mut View, id: &str) -> Option<(Vec<Card>, bo
     let status_line = crate::status_line::input(host, &pane);
     // MC-426: Claude Code stopped a conversation another sign-in began (account_switch.rs).
     let account_switch = crate::account_switch::input(&pane);
+    // MC-592: a run that waits for a yes to what its folder runs by itself (repo_trust.rs).
+    let repo_config = crate::repo_trust::input(host, id);
     let ui = view.panes.get_mut(id)?;
     let busy = pane.status() == "running" || ui.view.starting || ui.view.queue_starting || holds;
     // The plan card's draft follows the first waiting request (RenderPlan makes one for each new plan).
@@ -326,6 +328,7 @@ pub fn cards_of(host: &Host, view: &mut View, id: &str) -> Option<(Vec<Card>, bo
         login: login.as_ref(),
         status_line: status_line.as_ref(),
         account_switch: account_switch.as_ref(),
+        repo_config: repo_config.as_ref(),
     };
     Some(cards::cards(&inputs))
 }

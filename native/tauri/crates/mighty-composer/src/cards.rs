@@ -184,6 +184,8 @@ pub struct CardInputs<'a> {
     pub status_line: Option<&'a StatusLineInput>,
     /// MC-426.
     pub account_switch: Option<&'a AccountSwitchInput>,
+    /// MC-592.
+    pub repo_config: Option<&'a RepoConfigCard>,
 }
 
 // ── the page's cards ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -271,6 +273,7 @@ pub enum Card {
     Login(LoginCard),
     StatusLine(StatusLineCard),
     AccountSwitch(AccountSwitchCard),
+    RepoConfig(RepoConfigCard),
 }
 
 impl Card {
@@ -288,6 +291,7 @@ impl Card {
             Card::Login(c) => c.kind,
             Card::StatusLine(c) => c.kind,
             Card::AccountSwitch(c) => c.kind,
+            Card::RepoConfig(c) => c.kind,
         }
     }
 }
@@ -429,6 +433,39 @@ pub struct AccountSwitchCard {
     pub lines: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    pub kind: &'static str,
+}
+
+/// One thing a folder makes Claude Code run by itself: `hook`, `server`, `helper`, `env`, `plugin`, `marketplace`, `skill` or
+/// `unreadable`; `hidden` names the variables and headers whose values are not shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RepoConfigItem {
+    pub kind: &'static str,
+    pub name: String,
+    pub detail: String,
+    pub hidden: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RepoConfigSource {
+    pub path: String,
+    /// Allowed before, as it is now.
+    pub allowed: bool,
+    pub items: Vec<RepoConfigItem>,
+}
+
+/// MC-592: a run waits for the person's yes to what its folder makes Claude Code run by itself (`repo_trust.rs`). The page's buttons
+/// send `repoConfigAnswer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoConfigCard {
+    pub id: String,
+    pub folder: String,
+    /// Something of this workspace was allowed before.
+    pub changed: bool,
+    /// Not when a part of it could not be read or shown.
+    pub can_allow: bool,
+    pub sources: Vec<RepoConfigSource>,
     pub kind: &'static str,
 }
 
@@ -839,6 +876,9 @@ pub fn cards(i: &CardInputs) -> (Vec<Card>, bool) {
     }
     if let Some(login) = i.login {
         cards.push(Card::Login(login_card(login, &i.locale)));
+    }
+    if let Some(config) = i.repo_config {
+        cards.push(Card::RepoConfig(config.clone()));
     }
     if let Some(switch) = i.account_switch.filter(|_| !i.busy) {
         cards.push(Card::AccountSwitch(account_switch_card(switch, &i.locale)));

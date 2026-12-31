@@ -196,6 +196,32 @@ export interface AccountSwitchCard {
   note?: string;
 }
 
+export type RepoConfigKind = 'hook' | 'server' | 'helper' | 'env' | 'plugin' | 'marketplace' | 'skill' | 'unreadable';
+
+/** One thing a folder makes Claude Code run by itself; `hidden` names what has a value the card holds back. */
+export interface RepoConfigItem {
+  kind: RepoConfigKind;
+  name: string;
+  detail: string;
+  hidden: string[];
+}
+
+export interface RepoConfigSource {
+  path: string;
+  allowed: boolean;
+  items: RepoConfigItem[];
+}
+
+/** MC-592: a run waits for a yes to what its folder runs by itself; the buttons send `repoConfigAnswer`. */
+export interface RepoConfigCard {
+  kind: 'repoConfig';
+  id: string;
+  folder: string;
+  changed: boolean;
+  canAllow: boolean;
+  sources: RepoConfigSource[];
+}
+
 export type Card =
   | NextActionsCard
   | PlanHistoryCard
@@ -207,4 +233,5 @@ export type Card =
   | TerminalPromptCard
   | LoginCard
   | StatusLineCard
-  | AccountSwitchCard;
+  | AccountSwitchCard
+  | RepoConfigCard;

@@ -699,6 +699,12 @@ async fn run(host: &Arc<Host>, provider: &str, launch: Option<AdvisorLaunch>, fo
     };
     let mut args = command.prefix.clone();
     args.extend(launch.args.iter().cloned());
+    // MC-592: its tools only read, but the folder's own hooks and commands would run with it.
+    if provider == "claude"
+        && let Some(out) = crate::repo_trust::leave_out(host, folder).await
+    {
+        args.extend(out.whole());
+    }
     let request = host
         .processes
         .cli_request(Path::new(&command.binary), &args, Path::new(folder), &environment)
