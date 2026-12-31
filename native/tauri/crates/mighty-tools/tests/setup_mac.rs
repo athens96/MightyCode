@@ -235,6 +235,16 @@ fn the_mac_script_is_built_from_the_mac_entries_only() {
     assert_eq!(mac::terminal_app_arguments(&["claude".to_string()]), None);
 }
 
+/// MC-593: a sign-in's script is its command alone, in the home folder with the installers' folders on the PATH, and removes itself.
+#[test]
+fn the_sign_in_script_is_the_command_alone() {
+    let script = mac::sign_in_script("claude auth login", "/Users/it's me");
+    let lines: Vec<&str> = script.lines().collect();
+    assert_eq!(lines[..3], ["#!/bin/bash", "rm -f -- \"$0\"", "cd \"$HOME\" || exit 1"]);
+    assert!(lines[3].starts_with(r#"export PATH="$PATH":'/Users/it'\''s me/.local/bin'"#), "{script}");
+    assert_eq!(lines[4..], ["claude auth login"]);
+}
+
 /// The rendered script, every Mac step in it, parses as bash (`bash -n` through the Mac's process host: read, never run).
 #[cfg(target_os = "macos")]
 #[tokio::test]

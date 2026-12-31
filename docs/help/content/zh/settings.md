@@ -341,7 +341,7 @@ triggers:
 在每个智能体 CLI 的那一行登录。未登录的 CLI 会在行内直接显示{{ui:settings.cliAccounts.buttonLogin}}按钮，其他账户按钮在展开该行后显示。
 1. 点击{{ui:settings.cliAccounts.buttonLogin}}。Claude 需要在{{ui:settings.cliAccounts.buttonLoginClaude}}和{{ui:settings.cliAccounts.buttonLoginConsole}}之间选择。
 2. CLI 登录会在终端中开始。请在浏览器中完成授权。
-   - {{platform:mac}} 应用内会打开终端窗格。它在本地工作区中打开，因此需要至少打开一个工作区。
+   - {{platform:mac}} 应用内会打开终端窗格。没有打开本地工作区时（首次运行），会改在终端（Terminal.app）的新窗口中打开，当前界面不会关闭。
    - {{platform:windows}} 会打开单独的控制台窗口，不需要工作区。
 3. 登录完成后，该行的状态会随之更新。如果没有更新，请展开该行并点击{{ui:settings.cliAccounts.refreshTooltip}}。更换后的账户从下一个请求起生效。
 

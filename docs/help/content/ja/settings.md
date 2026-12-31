@@ -341,7 +341,7 @@ Chrome、Edge、Brave、Chromium で見ているタブをエージェントに�
 エージェントCLIごとに、その行でサインインします。サインインしていないCLIは行に{{ui:settings.cliAccounts.buttonLogin}}ボタンがそのまま表示され、そのほかのアカウントのボタンは行を開くと表示されます。
 1. {{ui:settings.cliAccounts.buttonLogin}}をクリックします。Claudeでは、{{ui:settings.cliAccounts.buttonLoginClaude}}と{{ui:settings.cliAccounts.buttonLoginConsole}}から選びます。
 2. CLIのサインインがターミナルで始まります。ブラウザで承認します。
-   - {{platform:mac}} アプリ内にターミナルペインが開きます。ローカルのワークスペースに開くため、ワークスペースが1つ以上開いている必要があります。
+   - {{platform:mac}} アプリ内にターミナルペインが開きます。ローカルのワークスペースが開いていないとき(初回起動時)はターミナル(Terminal.app)の新しいウインドウで開き、見ていた画面は閉じません。
    - {{platform:windows}} 別のコンソールウィンドウが開きます。ワークスペースがなくてもかまいません。
 3. サインインが完了すると行の状態が変わります。変わらないときは、その行を開いて{{ui:settings.cliAccounts.refreshTooltip}}をクリックします。変更したアカウントは次のリクエストから使われます。
 

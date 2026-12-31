@@ -171,12 +171,11 @@ fn coordinator(host: &Host) -> Option<Arc<CliAccountsCoordinator>> {
     }
     let catalog = host.runs()?.catalog.clone();
     // Made once the ports are managed too, so its sign-ins have their terminal window: the platform's, or on the Mac a pane of the
-    // window (`PlatformProfile::agent_sign_in`, sign_in_pane.rs).
+    // window, or Terminal.app without a local workspace (`PlatformProfile::agent_sign_in`, sign_in_pane.rs).
     let window = host.app.try_state::<crate::platform::Ports>()?.terminals.clone();
-    let app = host.app.clone();
-    let terminals = crate::sign_in_pane::sign_in_launcher(crate::platform::profile().agent_sign_in, host.smoke.is_some(), window, || {
-        Arc::new(crate::sign_in_pane::PaneSignIn { app })
-    });
+    let pane = crate::sign_in_pane::PaneSignIn { app: host.app.clone(), window: window.clone() };
+    let terminals =
+        crate::sign_in_pane::sign_in_launcher(crate::platform::profile().agent_sign_in, host.smoke.is_some(), window, || Arc::new(pane));
     let made = CliAccountsCoordinator::new(Arc::new(HostRunner::new(host.processes.clone())), catalog, home()).with_terminal(terminals);
     let _ = accounts.coordinator.set(Arc::new(made));
     accounts.coordinator.get().cloned()
@@ -190,11 +189,14 @@ async fn read_status(host: &Host, provider: &str) -> Option<CliAccountStatus> {
     Some(coordinator(host)?.status(provider).await)
 }
 
-/// The panes' cards and 구성 요소' account rows drawn again.
+/// The panes' cards, 구성 요소' account rows and the setup screen's sign-in buttons drawn again (MC-593: the setup screen stays open
+/// while a sign-in runs in Terminal.app).
 fn redraw(host: &Host) {
     crate::panes::mark_all(host);
-    if crate::native::is_open(host, crate::settings::SURFACE) {
-        crate::native::touch(host, crate::settings::SURFACE);
+    for surface in [crate::settings::SURFACE, mighty_tools::view::SETUP_SURFACE] {
+        if crate::native::is_open(host, surface) {
+            crate::native::touch(host, surface);
+        }
     }
 }
 
@@ -971,7 +973,8 @@ pub(crate) async fn start_cli_sign_in(host: &Arc<Host>, provider: &str, option: 
         Err(error) => {
             lock(&accounts.changes).remove(provider);
             refresh_cli_accounts(host).await;
-            // The Mac's sign-in pane refuses with a sentence for the user (no local workspace, too many panes: sign_in_pane.rs).
+            // The Mac's sign-in pane refuses with a sentence for the user (no local workspace and no Terminal.app, too many panes:
+            // sign_in_pane.rs).
             return Err(match error {
                 mighty_platform::PlatformError::Refused(sentence) => sentence,
                 other => other.to_string(),

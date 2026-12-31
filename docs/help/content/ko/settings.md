@@ -341,7 +341,7 @@ Chrome, Edge, Brave, Chromium에서 보고 있는 탭을 에이전트에게 보�
 에이전트 CLI마다 그 줄에서 로그인합니다. 로그인이 안 된 CLI는 줄에 {{ui:settings.cliAccounts.buttonLogin}} 단추가 바로 보이고, 그 밖의 계정 단추는 줄을 펼치면 보입니다.
 1. {{ui:settings.cliAccounts.buttonLogin}}을 누릅니다. Claude는 {{ui:settings.cliAccounts.buttonLoginClaude}}과 {{ui:settings.cliAccounts.buttonLoginConsole}} 중에서 고릅니다.
 2. CLI의 로그인이 터미널에서 시작됩니다. 브라우저에서 승인합니다.
-   - {{platform:mac}} 앱 안에 터미널 창이 열립니다. 이 창은 로컬 워크스페이스에 열리므로 워크스페이스가 하나 이상 열려 있어야 합니다.
+   - {{platform:mac}} 앱 안에 터미널 창이 열립니다. 열린 로컬 워크스페이스가 없으면(처음 실행할 때) 터미널(Terminal.app)의 새 창에서 열리고, 보던 화면은 닫히지 않습니다.
    - {{platform:windows}} 별도의 콘솔 창이 열립니다. 워크스페이스가 없어도 됩니다.
 3. 로그인이 끝나면 줄의 상태가 바뀝니다. 바뀌지 않으면 그 줄을 펼쳐 {{ui:settings.cliAccounts.refreshTooltip}}을 누릅니다. 바뀐 계정은 다음 요청부터 쓰입니다.
 
