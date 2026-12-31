@@ -152,6 +152,9 @@ describe('the bots store', () => {
     expect(state.h).toMatchObject({ revision: 3, loading: false, unsupported: false });
     const older = applyBots(state, 'h', payload(), 2);
     expect(older).toBe(state);
+    // The dropped answer still ended its read (MC-608).
+    const reading = applyBots({ h: { ...state.h!, loading: true } }, 'h', payload(), 2);
+    expect(reading.h).toMatchObject({ revision: 3, loading: false });
     state = applyBots(state, 'h', payload(), 4);
     expect(state.h!.data!.bots).toEqual([]);
   });

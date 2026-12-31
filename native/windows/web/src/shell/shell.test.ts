@@ -126,7 +126,7 @@ describe('usage reset link validation (Chrome.tsx)', () => {
 
   const renderStatus = (url: string) => {
     const shell = {
-      status: { machine: 'local', panes: '1', running: '0' },
+      status: { machine: 'local', panes: '1' },
       usage: {
         title: 'Usage',
         refreshLabel: 'Refresh',
@@ -245,7 +245,7 @@ describe('Sidebar remote server connect button', () => {
           { id: 'laptop', title: '원격 · laptop', line: '100.64.0.3:43137 · 연결됨', state: '연결됨', tone: 'done', connected: true, known: true, help: '' },
           { id: 'orphan', title: '원격 · orphan', line: '', state: '', tone: 'idle', connected: false, known: false, help: '' },
         ],
-        status: { machine: 'local', panes: '0', running: '0', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' },
+        status: { machine: 'local', panes: '0', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' },
         setupNeeded: false,
       },
     });

@@ -102,8 +102,8 @@ it('closes an answer when its shell ID changes even if the inactive pane sends n
   old.focus();
   await act(async () => shell({ ...live, pendingRequestId: 'req2', waiting: 2, pendingPermissions: 0 }));
   expect(find('.work-summary').textContent).toBe('창 1개 · 답할 요청 2건');
-  // MC-585: the figure counts the rows it leaves, not the requests in them.
-  expect(find('[data-testid="dashboard-stat-waiting"] .dashboard-tile-count').textContent).toBe('1');
+  // MC-585: the figure counts the rows it leaves, not the requests in them; MC-608: with the bot approval and the result beside them.
+  expect(find('[data-testid="dashboard-stat-waiting"] .dashboard-tile-count').textContent).toBe('3');
   expect(find('.decision-count').textContent).toBe('질문 2건');
   expect(button('.review-decision').getAttribute('aria-expanded')).toBe('false');
   expect(document.activeElement).toBe(find('.decision-list'));
@@ -155,7 +155,7 @@ it('withdraws an offline mirror’s open card, keeps local decisions, and does n
     servers: [{ id: 'mac', connected }],
     panes: [{ ...live, workspaceId: 'remote' }, ...(local ? [{ id: 'local', workspaceId: 'here', title: 'here', pendingQuestions: 1 }] : [])],
   } as unknown as ShellModel });
-  await act(async () => mirror(true, false));
+  await act(async () => { setReviewQueue({ items: [], count: 0 }); mirror(true, false); });
   await click('.review-decision');
   expect(find('[data-answer]')).not.toBeNull();
   await act(async () => mirror(false, false));
@@ -178,11 +178,12 @@ it('never reports an empty offline mirror as settled, but ignores unrelated save
     workspaces: mirror ? [{ id: 'remote', mirror, local: false, server: 'mac' }] : [],
     servers: [{ id: 'mac', connected: false }], panes: [],
   } as unknown as ShellModel });
-  await act(async () => render(true));
+  await act(async () => { setReviewQueue({ items: [], count: 0 }); render(true); });
   expect(find('.work-summary').textContent).toBe(ko['myWork.checking']);
   expect(find('[data-testid="sidebar-review"]').getAttribute('aria-label')).toContain(ko['myWork.checking']);
   expect(find('[data-testid="sidebar-answer-count"]')).toBeNull();
   await act(async () => render(false));
+  await click('[data-testid="dashboard-stat-waiting"]');
   expect(find('.work-summary').textContent).toBe(ko['myWork.empty']);
 });
 
@@ -197,7 +198,7 @@ it('removes three offline decisions from all badges and opens the local notifica
   ];
   const render = (connected: boolean) => store.dispatch({ kind: 'shell', shell: {
     workspaces, entry, dashboard: model, servers: [{ id: 'mac', connected, title: 'Mac' }],
-    status: { machine: '', panes: '5개 실행 창', running: '2개 실행 중' },
+    status: { machine: '', panes: '5개 실행 창' },
     panes: [
       { ...live, workspaceId: 'remote', attention: { kind: 'approval' } },
       { id: 'far-bell', workspaceId: 'remote', title: 'far', attention: { kind: 'bell' } },
@@ -226,8 +227,8 @@ it('removes three offline decisions from all badges and opens the local notifica
   expect(wait(remote)).toBeUndefined();
   expect(wait(here)).toBe('1');
   expect(wait('.workspace-header')).toBeUndefined();
-  // MC-565: the row says what runs in the host's words; they stay while the other computer is away.
-  expect(find(total + ' [data-testid="status-running"]').textContent).toBe('2개 실행 중');
+  // MC-608: the row says what 지금 lists as under way.
+  expect(find(total + ' [data-testid="status-running"]').textContent).toBe('0개 실행 중');
   expect(find('[data-testid="sidebar-answer-count"]').textContent).toBe('1');
   expect([...host.querySelectorAll<HTMLElement>('.dashboard-attention')].map((item) => item.dataset.paneId)).toEqual(['terminal', 'setup']);
   await click('.dashboard-attention[data-pane-id="setup"]');
