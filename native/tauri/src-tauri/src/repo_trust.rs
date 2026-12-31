@@ -1,15 +1,17 @@
 //! MC-592: what the person allowed a folder to make an agent run by itself, and the card that asks.
 //!
-//! The runner reads the folder before each run of Claude, Codex or opencode, here or on an SSH machine (MC-599), and asks here
+//! The runner reads the folder before each run of Claude, Codex, opencode or Antigravity, here or on an SSH machine (MC-599), and asks here
 //! ([`gate`]). What was allowed is kept by content under the workspace, in the profile alone (`claude-project-trust.json`), so no file
 //! of a repository can change the answer: one hash for every file that makes something run, so a worktree with fewer of them, or a file
 //! as it was once before, is not asked about again.
 //!
 //! - A person who sent the request in this window gets a card in front of the run ([`RepoConfigCard`]) and the run waits for it.
 //! - Every other run (a bot's, a loop's, a schedule's, a child's, a phone's, a browser's, another computer's) goes on without them.
+//! - MC-604: Antigravity has no switch to leave them out, so a run that is not allowed is not started at all: the card's no is for that
+//!   run alone (the next one asks again), and every run nobody is there for ends with the reason.
 //! - The first start of the app with this file missing allows what the workspaces used before already ran hold at that moment, once
-//!   ([`earlier_folders`]); a folder opened after that is asked about. For the agents and machines MC-599 added, the first start with
-//!   a file of the version before does it. An SSH machine is not asked as the app starts: what its folder holds the next time it is
+//!   ([`earlier_folders`]); a folder opened after that is asked about. For the agents and machines MC-599 and MC-604 added, the first
+//!   start with a file of a version before does it ([`asked_before`]). An SSH machine is not asked as the app starts: what its folder holds the next time it is
 //!   read ([`Allowed::carry`]), within [`CARRY_DAYS`], stands for it.
 //! - A yes on one machine says nothing about another: an SSH folder is kept under its host and path together.
 
@@ -31,9 +33,9 @@ use crate::methods::{flag, text};
 use crate::repo_tasks::canonical_workspace_key;
 
 const FILE_NAME: &str = "claude-project-trust.json";
-/// 1: Claude on this computer. 2: Codex, opencode and SSH machines too.
-const VERSION: u32 = 2;
-/// How long an SSH folder used before MC-599 may still be read for the first time and count as allowed.
+/// 1: Claude on this computer. 2: Codex, opencode and SSH machines too. 3: Antigravity too.
+const VERSION: u32 = 3;
+/// How long an SSH folder used before MC-599 (Antigravity's: MC-604) may still be read for the first time and count as allowed.
 const CARRY_DAYS: u64 = 30;
 /// The hashes kept for one workspace; the oldest go first.
 const MAXIMUM_HASHES: usize = 256;
@@ -50,6 +52,9 @@ struct Allowed {
     carry: BTreeSet<String>,
     #[serde(default)]
     carry_until: u64,
+    /// MC-604: the same for Antigravity's of them, which came later.
+    #[serde(default)]
+    antigravity_until: u64,
 }
 
 impl Allowed {
@@ -67,7 +72,8 @@ impl Allowed {
         if !self.carry.remove(key) {
             return false;
         }
-        if now() < self.carry_until && ran_before(agent, found) {
+        let until = if agent == Agent::Antigravity { self.antigravity_until } else { self.carry_until };
+        if now() < until && ran_before(agent, found) {
             self.add(key, found.sources.iter().filter_map(|source| source.hash.clone()).collect());
         }
         true
@@ -109,6 +115,15 @@ fn ran_before(agent: Agent, found: &Found) -> bool {
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+/// Whether a file of `version` (0: none) already asked about this agent there, so nothing of it is moved over.
+fn asked_before(version: u32, agent: Agent, ssh: bool) -> bool {
+    match version {
+        0 => false,
+        1 => agent == Agent::Claude && !ssh,
+        _ => agent != Agent::Antigravity,
+    }
 }
 
 /// A folder an agent ran in before this start.
@@ -216,14 +231,21 @@ fn read_first(trust: &Trust, data_dir: &Path, writes: bool) -> (Option<usize>, s
     }
     let (own, mut count) = (own(), 0);
     for earlier in &trust.earlier {
+        if asked_before(allowed.version, earlier.agent, earlier.folder.is_none()) {
+            continue;
+        }
         let Some(folder) = &earlier.folder else {
             allowed.carry.insert(earlier.key.clone());
-            allowed.carry_until = now() + CARRY_DAYS * 24 * 60 * 60;
+            let until = now() + CARRY_DAYS * 24 * 60 * 60;
+            if earlier.agent == Agent::Antigravity {
+                allowed.antigravity_until = until;
+            } else {
+                allowed.carry_until = until;
+            }
             count += 1;
             continue;
         };
-        // Version 1 asked about Claude on this computer already.
-        if allowed.version == 1 && earlier.agent == Agent::Claude || !folder.is_dir() {
+        if !folder.is_dir() {
             continue;
         }
         let found = repo_config::scan(earlier.agent, folder, &own);
@@ -369,6 +391,7 @@ fn card(allowed: &Allowed, key: &str, ask: &RepoAsk, folder: &str) -> RepoConfig
         folder: visible(folder),
         changed: allowed.approved.get(key).is_some_and(|kept| !kept.is_empty()),
         can_allow: whole && found.hashes().is_some(),
+        can_leave_out: ask.agent.can_leave_out(),
         sources,
         kind: "repoConfig",
     }
@@ -398,7 +421,7 @@ pub async fn answer(host: Arc<Host>, args: Value) -> Reply {
         let hashes = waiting.found.hashes().unwrap_or_default();
         lock(&trust.allowed).add(&waiting.key, hashes);
         keep(&host, &trust).await;
-    } else {
+    } else if waiting.card.can_leave_out {
         lock(&trust.left_out).entry(pane.to_string()).or_default().push(waiting.found);
     }
     let _ = waiting.answer.send(allow);
@@ -406,9 +429,10 @@ pub async fn answer(host: Arc<Host>, args: Value) -> Reply {
 }
 
 /// For a one-off run of the app's own in `folder` (an advisor): the arguments that leave out what the folder makes its agent run; none
-/// when nothing is there or all of it was allowed in the folder's workspace. Nobody is asked.
-pub async fn left_out_arguments(host: &Arc<Host>, provider: &str, folder: &str) -> Vec<String> {
-    let Some(agent) = Agent::of(provider) else { return vec![] };
+/// when nothing is there or all of it was allowed in the folder's workspace. Nobody is asked. An error: why the agent may not be started
+/// there at all, as it cannot leave it out (MC-604).
+pub async fn left_out_arguments(host: &Arc<Host>, provider: &str, folder: &str) -> Result<Vec<String>, String> {
+    let Some(agent) = Agent::of(provider) else { return Ok(vec![]) };
     let trust = loaded(host).await;
     let path = PathBuf::from(folder);
     let found = tauri::async_runtime::spawn_blocking(move || repo_config::scan(agent, &path, &own()))
@@ -421,14 +445,15 @@ pub async fn left_out_arguments(host: &Arc<Host>, provider: &str, folder: &str) 
     };
     let key = of_agent(agent, canonical_workspace_key(workspace.as_deref().unwrap_or(folder)));
     if lock(&trust.allowed).holds(&key, &found) {
-        return vec![];
+        return Ok(vec![]);
     }
-    match agent {
+    Ok(match agent {
         Agent::Claude => LeaveOut::new(folder, &found).whole(),
         Agent::Codex => vec!["-c".into(), CodexTrust { trusted: false, projects: found.projects }.setting()],
         // Never a one-off of the app's own (advisor.rs), and its switch is no argument.
         Agent::Opencode => vec![],
-    }
+        Agent::Antigravity => return Err(found.not_allowed(mighty_run::strings::provider_label(provider))),
+    })
 }
 
 #[cfg(test)]

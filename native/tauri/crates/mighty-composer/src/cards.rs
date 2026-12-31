@@ -470,6 +470,8 @@ pub struct RepoConfigCard {
     pub changed: bool,
     /// Not when a part of it could not be read or shown.
     pub can_allow: bool,
+    /// MC-604: whether its agent can run without them; if not, a no is that the run does not start.
+    pub can_leave_out: bool,
     pub sources: Vec<RepoConfigSource>,
     pub kind: &'static str,
 }

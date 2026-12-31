@@ -684,6 +684,22 @@ pub async fn search_within(host: &Arc<Host>, provider: &str, prompt: &str, folde
     run(host, provider, search_launch(provider, prompt), folder, limit).await
 }
 
+/// `launch`'s arguments after the CLI's own `prefix`, without what `folder` makes the agent run unless it was allowed.
+/// MC-592: its tools only read, but the folder's own hooks and commands would run with it. An error: the agent cannot leave them out, so
+/// it is not started (MC-604).
+pub(crate) async fn arguments(
+    host: &Arc<Host>,
+    provider: &str,
+    prefix: &[String],
+    launch: &[String],
+    folder: &str,
+) -> Result<Vec<String>, String> {
+    let left_out = crate::repo_trust::left_out_arguments(host, provider, folder).await?;
+    // Codex takes its settings before `exec`.
+    let first = if provider == "codex" { 0 } else { launch.len() };
+    Ok([prefix, &launch[..first], &left_out, &launch[first..]].concat())
+}
+
 /// One run of `provider` as `launch` says, to its end or `limit`.
 async fn run(host: &Arc<Host>, provider: &str, launch: Option<AdvisorLaunch>, folder: &str, limit: Duration) -> Result<Answer, String> {
     let locale = host.locale;
@@ -697,13 +713,7 @@ async fn run(host: &Arc<Host>, provider: &str, launch: Option<AdvisorLaunch>, fo
     } else {
         runs.catalog.quiet_environment()
     };
-    let mut args = command.prefix.clone();
-    // MC-592: its tools only read, but the folder's own hooks and commands would run with it. Codex takes its settings before `exec`.
-    let left_out = crate::repo_trust::left_out_arguments(host, provider, folder).await;
-    let first = if provider == "codex" { 0 } else { launch.args.len() };
-    args.extend(launch.args[..first].iter().cloned());
-    args.extend(left_out);
-    args.extend(launch.args[first..].iter().cloned());
+    let args = arguments(host, provider, &command.prefix, &launch.args, folder).await?;
     let request = host
         .processes
         .cli_request(Path::new(&command.binary), &args, Path::new(folder), &environment)

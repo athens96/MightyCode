@@ -103,7 +103,7 @@ host_test!(a_no_is_not_asked_about_again_in_its_pane, |world| {
     assert!(!run.await.unwrap());
     assert!(!decide(&host, ask(&folder, &workspace, true)).await, "answered at once");
     assert!(!lock(&of(&host).allowed).has(&canonical_workspace_key(workspace.path()), None));
-    let advisor = left_out_arguments(&host, "claude", folder.to_str().unwrap()).await;
+    let advisor = left_out_arguments(&host, "claude", folder.to_str().unwrap()).await.unwrap();
     assert_eq!(advisor[0], "--setting-sources", "an advisor leaves them out as well");
 });
 
@@ -295,4 +295,114 @@ host_test!(a_file_of_the_version_before_is_moved_on_once, |world| {
     let kept = load(&host.data_dir);
     assert!(kept.version == VERSION && kept.approved.contains_key("/kept") && kept.carry.contains("ssh:devbox:/srv/app"));
     assert_eq!(read_first(&trust, &host.data_dir, true).0, None, "only once");
+});
+
+// MC-604: every folder used before is moved over by what the file's version asked about already.
+host_test!(antigravitys_earlier_folders_are_moved_over_from_every_version, |world| {
+    let (folder, workspace) = repository(&world);
+    let host = world.host.clone();
+    write(&folder, "opencode.json", r#"{"mcp":{"files":{"type":"local","command":["./files.sh"]}}}"#);
+    write(&folder, ".agents/mcp_config.json", r#"{"mcpServers":{"files":{"command":"./files.sh"}}}"#);
+    let agents = [Agent::Claude, Agent::Opencode, Agent::Antigravity];
+    let here = |agent| Earlier { agent, key: folder_key(agent, None, &workspace), folder: Some(folder.clone()) };
+    let there = |agent| Earlier { agent, key: of_agent(agent, "ssh:devbox:/srv/app".into()), folder: None };
+    let file = host.data_dir.join(FILE_NAME);
+    let claude_there = "ssh:devbox:/srv/other";
+    for (version, moved) in [(None, vec![true, true, true]), (Some(1), vec![false, true, true]), (Some(2), vec![false, false, true])] {
+        let trust = Trust {
+            earlier: agents.into_iter().flat_map(|agent| [here(agent), there(agent)]).collect(),
+            loaded: OnceCell::new(),
+            allowed: Mutex::default(),
+            waiting: Mutex::default(),
+            left_out: Mutex::default(),
+        };
+        let _ = std::fs::remove_file(&file);
+        if let Some(version) = version {
+            let carry = if version == 2 { vec![claude_there] } else { vec![] };
+            let kept = json!({"version": version, "approved": {"/kept": ["h"]}, "carry": carry, "carry_until": 7});
+            std::fs::write(&file, kept.to_string()).unwrap();
+        }
+        assert!(read_first(&trust, &host.data_dir, true).0.is_some());
+        let kept = load(&host.data_dir);
+        for (agent, moved) in agents.into_iter().zip(moved) {
+            let found = repo_config::scan(agent, &folder, &Own::default());
+            assert!(!found.is_empty());
+            assert_eq!(kept.holds(&folder_key(agent, None, &workspace), &found), moved, "{version:?} {agent:?}");
+            let carried = version != Some(2) || agent == Agent::Antigravity;
+            assert_eq!(kept.carry.contains(&there(agent).key), carried, "{version:?} {agent:?}");
+        }
+        assert_eq!((kept.version, kept.approved.contains_key("/kept")), (3, version.is_some()));
+        let days = |until: u64| until.saturating_sub(now()).div_ceil(24 * 60 * 60);
+        assert_eq!(days(kept.antigravity_until), CARRY_DAYS);
+        // Version 2's own machines keep the time they had.
+        assert_eq!((kept.carry_until == 7, kept.carry.contains(claude_there)), (version == Some(2), version == Some(2)));
+        assert_eq!(read_first(&trust, &host.data_dir, true).0, None, "only once");
+    }
+    // A newer version's file moves nothing.
+    std::fs::write(&file, r#"{"version":4,"approved":{}}"#).unwrap();
+    let trust = Trust {
+        earlier: vec![here(Agent::Antigravity)],
+        loaded: OnceCell::new(),
+        allowed: Mutex::default(),
+        waiting: Mutex::default(),
+        left_out: Mutex::default(),
+    };
+    assert_eq!(read_first(&trust, &host.data_dir, true).0, None);
+    assert!(lock(&trust.allowed).approved.is_empty());
+});
+
+host_test!(antigravity_is_asked_about_again_after_a_no_and_starts_after_a_yes, |world| {
+    let folder = world.root.join("repo");
+    write(&folder, ".agents/mcp_config.json", r#"{"mcpServers":{"files":{"command":"./files.sh"}}}"#);
+    let workspace = world.workspace(&folder);
+    world.add_pane(mighty_core::model::RunSession { provider: Some("gemini".into()), ..world.pane(&workspace, "p") });
+    crate::panes::ensure(&mut world.host.view(), Some("p")).unwrap();
+    let host = world.host.clone();
+    // Started for nobody in a test: an attempt is seen.
+    let agy = world.root.join("agy");
+    let command = mighty_run::model::CliCommand::new(agy.to_string_lossy(), vec![], Some("1.6.7"));
+    host.runs().unwrap().catalog.set_override("gemini", Some(command));
+    let tried = || world.refused_programs().contains(&agy);
+    let send = |source: RequestSourceKind| {
+        let mut request = mighty_run::StartRunRequest::new("p", workspace.id(), "claude", "hello").with_provider("gemini");
+        request.source = Some(source.into());
+        let service = host.engine().unwrap().service.clone();
+        async move { service.start(request).await.unwrap() }
+    };
+    let ended = || !host.engine().unwrap().service.is_session_running("p");
+    let said = |key: &str| {
+        host.view().sync();
+        let words = host.locale.get_with(key, &[("count", "1"), ("agent", "Antigravity")]);
+        host.view().snapshot.session("p").unwrap().logs().iter().filter(|entry| entry.text() == words).count()
+    };
+    for times in 1..=2 {
+        send(RequestSourceKind::Desktop).await;
+        let card = shown(&world).await;
+        assert!(!card.can_leave_out && card.can_allow && card.provider == "gemini", "{card:?}");
+        answers(&world, &card, false).await;
+        until("the end of the run that was not wanted", ended).await;
+        until("its line", || said("run.notice.repoConfigDeclined") == times).await;
+        assert!(host.view().snapshot.session("p").unwrap().status() != "error");
+    }
+    // A phone's request asks nobody, and its answer says why.
+    send(RequestSourceKind::Phone).await;
+    until("the end of the phone's", ended).await;
+    until("its reason", || said("run.error.repoConfigNotAllowed") == 1).await;
+    let why = host.locale.get_with("run.error.repoConfigNotAllowed", &[("count", "1"), ("agent", "Antigravity")]);
+    assert_eq!(crate::bot::answer(&host, "p").await["answer"], json!(why));
+    // An app's own one-off run, and a bot's dry run, neither.
+    let path = folder.to_str().unwrap();
+    let limit = Duration::from_secs(5);
+    let asked = crate::advisor::ask_within(&host, "gemini", None, "hello", path, limit).await;
+    assert_eq!(asked.err(), Some(why.clone()));
+    let dry = crate::bot_dry_run::run_dry_run(&host, None, "gemini", None, "hello", &folder).await;
+    assert_eq!(dry.err(), Some(why));
+    assert!(!tried(), "never started");
+
+    send(RequestSourceKind::Desktop).await;
+    let card = shown(&world).await;
+    answers(&world, &card, true).await;
+    until("the allowed run's end", ended).await;
+    assert!(tried());
+    assert!(input(&host, "p").is_none());
 });

@@ -770,7 +770,7 @@ export const RepoConfig = memo(function RepoConfig({ card, call }: { card: RepoC
   const { agent, host } = card;
   const claude = card.provider === 'claude';
   const detail = host ? t('repoConfig.detailRemote', { agent, host }) : claude ? t('repoConfig.detail') : t('repoConfig.detailAgent', { agent });
-  const note = claude ? t('repoConfig.leaveOutNote') : t('repoConfig.leaveOutNoteAgent', { agent });
+  const note = !card.canLeaveOut ? t('repoConfig.cannotLeaveOut', { agent }) : claude ? t('repoConfig.leaveOutNote') : t('repoConfig.leaveOutNoteAgent', { agent });
   const answer = (allow: boolean) => {
     setSending(true);
     void call('repoConfigAnswer', { id: card.id, allow }).finally(() => setSending(false));
@@ -805,9 +805,11 @@ export const RepoConfig = memo(function RepoConfig({ card, call }: { card: RepoC
           </div>
         ))}
       </div>
-      <div className="card-note">{card.canAllow ? note : t('repoConfig.cannotAllow')}</div>
+      {!card.canAllow && <div className="card-note">{t('repoConfig.cannotAllow')}</div>}
+      {(card.canAllow || !card.canLeaveOut) && <div className="card-note">{note}</div>}
       <div className="login-buttons">
-        <button type="button" className="card-button" disabled={sending} onClick={() => answer(false)}>{t('repoConfig.leaveOut')}</button>
+        <button type="button" className="card-button" disabled={sending} onClick={() => answer(false)}>
+          {t(card.canLeaveOut ? 'repoConfig.leaveOut' : 'repoConfig.doNotRun')}</button>
         <button type="button" className="card-button" disabled={sending || !card.canAllow} onClick={() => answer(true)}>{t('repoConfig.allow')}</button>
       </div>
     </section>

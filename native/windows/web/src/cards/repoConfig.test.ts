@@ -15,7 +15,7 @@ const call = vi.fn(async () => null);
 const store = new Store();
 const services = { bridge: { call }, store, t: translator([ko]) } as unknown as AppServices;
 const asked: RepoConfigCard = {
-  kind: 'repoConfig', id: 'c1', provider: 'claude', agent: 'Claude Code', host: null, folder: '/work/repo', changed: false, canAllow: true,
+  kind: 'repoConfig', id: 'c1', provider: 'claude', agent: 'Claude Code', host: null, folder: '/work/repo', changed: false, canAllow: true, canLeaveOut: true,
   sources: [
     { path: '.claude/settings.json', allowed: false, items: [
       { kind: 'hook', name: 'SessionStart', detail: './setup.sh <b>', hidden: [] },
@@ -86,4 +86,20 @@ it('names the agent and the machine, and says where a yes counts', () => {
   show({ ...asked, id: 'c4', host: 'me@devbox' });
   expect(chips()).toEqual(['Claude Code', 'me@devbox']);
   expect(words()).toContain(t('repoConfig.detailRemote', { agent: 'Claude Code', host: 'me@devbox' }));
+});
+
+it('offers an agent that cannot leave them out no run without them', async () => {
+  const antigravity = { ...asked, id: 'c5', provider: 'gemini', agent: 'Antigravity', canLeaveOut: false };
+  const words = () => host.querySelector('[data-card="repoConfig"]')!.textContent!;
+  const { t } = services;
+  show(antigravity);
+  expect(buttons().map((b) => b.textContent)).toEqual([ko['repoConfig.doNotRun'], ko['repoConfig.allow']]);
+  expect(words()).toContain(t('repoConfig.cannotLeaveOut', { agent: 'Antigravity' }));
+  expect(words()).not.toContain(t('repoConfig.leaveOutNoteAgent', { agent: 'Antigravity' }));
+  await act(async () => buttons()[0]!.click());
+  expect(call).toHaveBeenLastCalledWith('repoConfigAnswer', { paneId: 'p', id: 'c5', allow: false });
+  show({ ...antigravity, id: 'c6', canAllow: false });
+  expect(words()).toContain(ko['repoConfig.cannotAllow']);
+  expect(words()).toContain(t('repoConfig.cannotLeaveOut', { agent: 'Antigravity' }));
+  expect(buttons().map((b) => b.disabled)).toEqual([false, true]);
 });

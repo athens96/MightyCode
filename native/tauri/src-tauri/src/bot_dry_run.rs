@@ -353,8 +353,7 @@ pub async fn run_dry_run(
     } else {
         runs.catalog.quiet_environment()
     };
-    let mut args = command.prefix.clone();
-    args.extend(launch.args.iter().cloned());
+    let args = advisor::arguments(host, provider, &command.prefix, &launch.args, &folder.to_string_lossy()).await?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut request =
         host.processes.cli_request(Path::new(&command.binary), &args, folder, &environment).map_err(|e| failed(&e.to_string()))?;

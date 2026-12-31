@@ -1064,6 +1064,7 @@ fn the_cards_have_the_pages_field_names() {
             folder: "f".into(),
             changed: false,
             can_allow: true,
+            can_leave_out: true,
             sources: vec![source],
             kind: "repoConfig",
         },

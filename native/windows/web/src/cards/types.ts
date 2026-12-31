@@ -224,6 +224,8 @@ export interface RepoConfigCard {
   folder: string;
   changed: boolean;
   canAllow: boolean;
+  /** MC-604: false when its agent cannot run without them, so a no is that the run does not start. */
+  canLeaveOut: boolean;
   sources: RepoConfigSource[];
 }
 
