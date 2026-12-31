@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 aes-gcm = "0.10"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-base64 = "0.22"
+base64 = "0.23"
 hkdf = "0.12"
 hmac = "0.12"
 hyper = { version = "1", features = ["http1", "server"] }
