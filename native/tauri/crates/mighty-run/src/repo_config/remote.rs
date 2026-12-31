@@ -1,6 +1,7 @@
 //! MC-599: a folder of an SSH machine, scanned as one here is: the machine sends what an agent would take from it in one round trip
 //! (mighty-core `ssh::repo_config`), and [`super::scan_place`] reads that instead of files.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use mighty_core::ssh::command::sh;
@@ -16,7 +17,7 @@ const LIMIT: Duration = Duration::from_secs(script::DEADLINE_SECONDS as u64 + 10
 /// What `agent` started in `ssh`'s folder would run by itself; None when the machine did not say (not reached, too slow, too much, no
 /// such folder, an answer that was cut): nothing is known then, and nothing counts as allowed.
 pub async fn scan(processes: &dyn ProcessHost, ssh: &SshLaunch, agent: Agent, environment: &BTreeMap<String, String>) -> Option<Found> {
-    let request = ssh.exec_request(sh(&script::scan_script(&ssh.dir, agent == Agent::Codex)), environment);
+    let request = ssh.exec_request(sh(&script::scan_script(&ssh.dir, agent.provider())), environment);
     let answer = mighty_platform::process::capture(processes, request, None, LIMIT, script::MAXIMUM_ANSWER_BYTES).await.ok()?;
     if answer.exit_code != 0 {
         return None;
@@ -30,6 +31,8 @@ pub async fn scan(processes: &dyn ProcessHost, ssh: &SshLaunch, agent: Agent, en
 struct Sent {
     files: BTreeMap<String, Option<Vec<u8>>>,
     instructions: Vec<String>,
+    /// The other places that were looked at, whatever was there.
+    looked: BTreeSet<String>,
 }
 
 /// A path as the machine writes it: this computer may join with `\`.
@@ -53,6 +56,20 @@ impl Files for Sent {
 
     fn is_file(&self, path: &Path) -> bool {
         self.instructions.contains(&there(path))
+    }
+
+    fn list(&self, folder: &Path) -> Option<Vec<PathBuf>> {
+        let folder = there(folder);
+        if self.files.get(&folder).is_some_and(Option::is_none) {
+            return None;
+        }
+        let name = |path: &String| Some(path.strip_prefix(&folder)?.strip_prefix('/')?.split('/').next()?.to_string());
+        let names: BTreeSet<String> = self.files.keys().filter_map(name).collect();
+        Some(names.into_iter().map(|name| PathBuf::from(format!("{folder}/{name}"))).collect())
+    }
+
+    fn looked(&self, path: &Path) -> bool {
+        self.looked.contains(&there(path))
     }
 
     fn under(&self, folder: &Path, wanted: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -92,6 +109,7 @@ fn parse(answer: &[u8]) -> Option<(Place, Sent, Option<String>)> {
             "G" => place.root = Some(text.into()),
             "M" => place.main = Some(text.into()),
             "I" => sent.instructions.push(text),
+            "L" => drop(sent.looked.insert(text)),
             "R" => drop(sent.files.insert(text, None)),
             "F" => drop(sent.files.insert(text, Some(unhex(parts.next()?)?))),
             "T" => trust = Some(text),
@@ -168,24 +186,44 @@ mod tests {
         write(&format!("{tree}/.codex/rules/a.rules"), "rule");
         write(&format!("{tree}/AGENTS.md"), "words");
         std::fs::create_dir_all(base.join(tree).join("sub/.codex/hooks.json")).unwrap();
+        write(&format!("{tree}/.agents/mcp_config.json"), server);
+        write(&format!("{tree}/.agents/plugins/.a b/hooks.json"), r#"{"h": {"Stop": [{"command": "x"}]}}"#);
+        write(&format!("{tree}/_agent/skills/s/SKILL.md"), "---\nhooks: {}\n---\n");
+        write(&format!("{tree}/_agent/skills/plain/SKILL.md"), "---\nname: a\n---\n");
+        write(&format!("{tree}/sub/.agent/agents/a.md"), "---\ncommandExecutionPolicy: x\n---\n");
+        write(&format!("{tree}/sub/.agent/agents/b/agent.json"), "{\"name\": \"b\"}");
+        write(&format!("{tree}/sub/.agent/sidecars/s/sidecar.json"), "{\"command\": \"x\"}");
+        write(
+            &format!("{tree}/sub/.agents/plugins.json"),
+            "{\"entries\":\n [{\"path\" : \"tools/it's\"}, {\"path\": \"~/mine/\"}], \"inherits\": [{\"path\": \"more.json\"}]}",
+        );
+        write(&format!("{tree}/tools/it's/p/mcp_config.json"), server);
+        write("home/mine/mcp_config.json", server);
+        write(&format!("{tree}/more.json"), "{\"entries\": [{\"path\": \"tools/last\"}, {\"path\": \"gone\"}]}");
+        write(&format!("{tree}/tools/last/mcp_config.json"), "{");
+        write("home/.agents/mcp_config.json", server);
         let home = base.join("home");
         let own = Own { home: Some(home.clone()), config: Some(home.join(".claude")), codex: Some(home.join(".codex")) };
         let folder = base.join(tree).join("sub");
         let over_there = |agent: Agent, dir: &str| {
-            let text = script::scan_script(dir, agent == Agent::Codex);
+            let text = script::scan_script(dir, agent.provider());
             #[allow(clippy::disallowed_methods, reason = "a test runs the script as a real shell does")]
             let mut command = std::process::Command::new("/bin/sh");
             command.args(["-c", &text]).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin");
             command.output().unwrap()
         };
-        for agent in [Agent::Claude, Agent::Codex] {
+        for agent in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
             let answer = over_there(agent, folder.to_str().unwrap());
             assert!(!String::from_utf8_lossy(&answer.stdout).contains(&hex("s3cret")), "only the project lines of Codex's own settings");
             let (place, files, trust) = parse(&answer.stdout).expect("a whole answer");
             let (there, here) = (scan_place(agent, &place, &files, trust.as_deref()), super::super::scan(agent, &folder, &own));
-            assert!(here.sources.len() >= 3, "{here:?}");
+            assert!(here.sources.len() >= if agent == Agent::Antigravity { 9 } else { 3 }, "{here:?}");
             assert_eq!(there, here);
         }
+        // A path the script cannot follow (written with an escape) counts as one that could not be read.
+        write(&format!("{tree}/more.json"), "{\"entries\": [{\"path\": \"tools\\/last\"}]}");
+        let (place, files, _) = parse(&over_there(Agent::Antigravity, folder.to_str().unwrap()).stdout).unwrap();
+        assert_eq!(scan_place(Agent::Antigravity, &place, &files, None).hashes(), None);
         assert_eq!(over_there(Agent::Claude, base.join("gone").to_str().unwrap()).status.code(), Some(3));
     }
 }

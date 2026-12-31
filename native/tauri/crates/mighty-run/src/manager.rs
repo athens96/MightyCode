@@ -343,6 +343,8 @@ struct Run {
     authentication_failure_text: Mutex<Option<String>>,
     /// MC-426: Claude Code stopped before going on with a conversation another sign-in began ([`failure::claude_account_switch`]).
     account_switch: AtomicBool,
+    /// MC-604: not started, as the folder's hooks, servers and plugins were not allowed ([`Failure::NotAllowed`]).
+    repo_refused: AtomicBool,
     /// MC-224: usage/quota limit signal captured during this run (distinct from authentication failure).
     usage_limit: Mutex<Option<failure::UsageLimit>>,
     usage_limit_text: Mutex<Option<String>>,
@@ -800,6 +802,7 @@ impl RunManager {
                 authentication_failure: AtomicBool::new(false),
                 authentication_failure_text: Mutex::new(None),
                 account_switch: AtomicBool::new(false),
+                repo_refused: AtomicBool::new(false),
                 usage_limit: Mutex::new(None),
                 usage_limit_text: Mutex::new(None),
                 rate_limit_rejected_reset: Mutex::new(None),
@@ -1089,6 +1092,10 @@ struct Children {
 enum Failure {
     Cancelled,
     Error(String),
+    /// MC-604: the person chose not to run it: no crash.
+    Declined(String),
+    /// MC-604: what the folder holds was not allowed, and the agent cannot run without it.
+    NotAllowed(String),
 }
 
 impl From<RunError> for Failure {
@@ -1641,6 +1648,17 @@ impl Exec {
                 exec.end(if run.protocol_failed.load(Ordering::SeqCst) { "error" } else { "stopped" }).await;
                 Some(RunError::Cancelled(strings::get("run.activity.stopped")))
             }
+            Err(Failure::Declined(message)) => {
+                Self::log(&run, &emit, "system", &message);
+                exec.end("stopped").await;
+                Some(RunError::Cancelled(message))
+            }
+            Err(Failure::NotAllowed(message)) => {
+                run.repo_refused.store(true, Ordering::SeqCst);
+                Self::log(&run, &emit, "error", &message);
+                exec.end("error").await;
+                Some(RunError::State(message))
+            }
             Err(Failure::Error(message)) => {
                 Self::log(&run, &emit, "error", &message);
                 exec.end(if run.cancel.is_cancelled() && !run.protocol_failed.load(Ordering::SeqCst) { "stopped" } else { "error" }).await;
@@ -1959,8 +1977,11 @@ impl Exec {
         // (OutputParser.AuthenticationFailure).
         let authentication =
             state == "error" && (run.authentication_failure.load(Ordering::SeqCst) || self.parser.authentication_failure());
+        // MC-604: first, as nothing of the agent's own ran that could have failed.
+        if state == "error" && run.repo_refused.load(Ordering::SeqCst) {
+            (self.emit)(RunEvent::state(&request.session_id, state, Some(failure::REPO_CONFIG_REASON)));
         // MC-426: the pane's card offers the two ways on; nothing goes on by itself (the billing party would change).
-        if state == "error" && run.account_switch.load(Ordering::SeqCst) {
+        } else if state == "error" && run.account_switch.load(Ordering::SeqCst) {
             (self.emit)(RunEvent::state(&request.session_id, state, Some(failure::ACCOUNT_SWITCH_REASON)));
         } else if authentication {
             (self.emit)(RunEvent::state(&request.session_id, state, Some("authentication")));
@@ -2304,6 +2325,7 @@ impl Exec {
 
     /// MC-592: what the folder makes the agent run by itself, and whether this run may use it: `leave_out` when it may not, else what
     /// was seen, to be looked at again as the process starts. The person may take their time over the card; a stop ends the wait.
+    /// MC-604: an agent that cannot leave it out is not started ([`Self::not_started`]).
     async fn repo_gate(
         &self,
         request: &StartRunRequest,
@@ -2316,6 +2338,7 @@ impl Exec {
         let trust =
             |found: &Found, trusted: bool| (place.agent == Agent::Codex).then(|| CodexTrust { trusted, projects: found.projects.clone() });
         let mut looked = self.look(place).await?;
+        let mut refused = false;
         // Content that changes under the card is asked about again, a few times.
         for _ in 0..5 {
             let Some(found) = &looked else { break };
@@ -2343,6 +2366,7 @@ impl Exec {
                 return Ok(RepoGated { seen: Some(found.clone()), ..RepoGated::default() });
             }
             if !allowed {
+                refused = true;
                 break;
             }
             let now = self.look(place).await?;
@@ -2352,6 +2376,9 @@ impl Exec {
             looked = now;
         }
         let name = providers::name(&request.provider);
+        if !place.agent.can_leave_out() {
+            return Err(Self::not_started(strings::provider_label(&request.provider), host.as_deref(), looked.as_ref(), refused, attended));
+        }
         let Some(found) = looked else {
             let host = host.unwrap_or_default();
             Self::log(
@@ -2362,7 +2389,7 @@ impl Exec {
             );
             return Ok(RepoGated { leave_out: Some(LeaveOut::unread()), ..RepoGated::default() });
         };
-        let count = found.sources.iter().map(|source| source.items.len()).sum::<usize>().to_string();
+        let count = found.count().to_string();
         let words = match place.agent {
             Agent::Claude => strings::get_with("run.notice.repoConfigLeftOut", &[("count", &count)]),
             _ => strings::get_with("run.notice.repoConfigLeftOutAgent", &[("count", &count), ("agent", name)]),
@@ -2370,6 +2397,22 @@ impl Exec {
         Self::log(&self.run, &self.emit, "system", &words);
         let folder = place.ssh.map_or_else(|| place.folder.to_string(), |_| found.folder.to_string_lossy().into_owned());
         Ok(RepoGated { leave_out: Some(LeaveOut::new(&folder, &found)), trust: trust(&found, false), seen: None })
+    }
+
+    /// MC-604: why an agent that cannot leave the folder's things out was not started. `found`: None when the machine did not say;
+    /// `refused`: not allowed, else it kept changing.
+    fn not_started(name: &str, host: Option<&str>, found: Option<&Found>, refused: bool, attended: bool) -> Failure {
+        let Some(found) = found else {
+            let values = [("host", host.unwrap_or_default()), ("agent", name)];
+            return Failure::NotAllowed(strings::get_with("run.error.repoConfigNotChecked", &values));
+        };
+        if !refused {
+            return Failure::NotAllowed(strings::get("run.error.repoConfigChanged"));
+        }
+        if attended {
+            return Failure::Declined(strings::get_with("run.notice.repoConfigDeclined", &[("agent", name)]));
+        }
+        Failure::NotAllowed(found.not_allowed(name))
     }
 
     async fn execute(
@@ -2874,7 +2917,8 @@ impl Exec {
         if let Some((agent, own, seen)) = repo_seen
             && Self::scan(agent, &workspace_path, &own).await.sources != seen.sources
         {
-            return Err(Failure::Error(strings::get("run.error.repoConfigChanged")));
+            let changed = strings::get("run.error.repoConfigChanged");
+            return Err(if agent.can_leave_out() { Failure::Error(changed) } else { Failure::NotAllowed(changed) });
         }
         // MC-3: keyed by its pane, so the app's process host can hand it to the background daemon (where the person keeps work running
         // after the app closes). MC-38: every agent's run can be taken back by a later app (a delegated child's too), so each is kept
@@ -3440,7 +3484,8 @@ impl From<Failure> for RunError {
     fn from(failure: Failure) -> RunError {
         match failure {
             Failure::Cancelled => RunError::Cancelled(String::new()),
-            Failure::Error(message) => RunError::State(message),
+            Failure::Declined(message) => RunError::Cancelled(message),
+            Failure::Error(message) | Failure::NotAllowed(message) => RunError::State(message),
         }
     }
 }
@@ -3518,6 +3563,7 @@ mod tests {
             authentication_failure: AtomicBool::new(false),
             authentication_failure_text: Mutex::new(None),
             account_switch: AtomicBool::new(false),
+            repo_refused: AtomicBool::new(false),
             usage_limit: Mutex::new(None),
             usage_limit_text: Mutex::new(None),
             rate_limit_rejected_reset: Mutex::new(None),

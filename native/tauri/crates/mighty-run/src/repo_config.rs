@@ -18,7 +18,7 @@
 //!
 //! The other agents, each tried alone in an empty home (MC-599): pi 1.12.0 (its RPC mode loads a folder's `.pi` only where the person
 //! trusted it in pi) and Hermes 1.0.6 (reads its own home alone) leave a folder's things out by themselves, so nothing is asked for
-//! them. Antigravity 1.6.7 runs a folder's `.agents` hooks, servers and plugins and has no switch against it: it is not covered here.
+//! them. Antigravity has no switch: without a yes it is not started ([`antigravity`], MC-604).
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -32,18 +32,20 @@ use sha2::{Digest as _, Sha256};
 
 use crate::text_json;
 
+mod antigravity;
 pub mod others;
 pub mod remote;
 
 pub use others::CodexTrust;
 
-/// The agents that run a folder's own things by themselves and have a switch to leave them out.
+/// The agents that run a folder's own things by themselves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Agent {
     #[default]
     Claude,
     Codex,
     Opencode,
+    Antigravity,
 }
 
 impl Agent {
@@ -52,6 +54,7 @@ impl Agent {
             "claude" => Some(Agent::Claude),
             "codex" => Some(Agent::Codex),
             "opencode" => Some(Agent::Opencode),
+            "gemini" => Some(Agent::Antigravity),
             _ => None,
         }
     }
@@ -61,7 +64,13 @@ impl Agent {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::Opencode => "opencode",
+            Agent::Antigravity => "gemini",
         }
+    }
+
+    /// Whether it can run without the folder's things. One that cannot is not started before they are allowed.
+    pub fn can_leave_out(self) -> bool {
+        self != Agent::Antigravity
     }
 }
 
@@ -165,6 +174,15 @@ impl Found {
         self.sources.is_empty()
     }
 
+    pub fn count(&self) -> usize {
+        self.sources.iter().map(|source| source.items.len()).sum()
+    }
+
+    /// MC-604: why `name`, an agent that cannot leave this out, was not started, and what to do.
+    pub fn not_allowed(&self, name: &str) -> String {
+        crate::strings::get_with("run.error.repoConfigNotAllowed", &[("count", &self.count().to_string()), ("agent", name)])
+    }
+
     /// Every source's hash; None when one has none.
     pub fn hashes(&self) -> Option<Vec<String>> {
         self.sources.iter().map(|source| source.hash.clone()).collect()
@@ -213,6 +231,12 @@ trait Files {
     /// The files under `folder` that `wanted` picks, in order, and what there could not be looked at.
     fn under(&self, folder: &Path, wanted: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, Vec<PathBuf>);
     fn is_file(&self, path: &Path) -> bool;
+    /// What `folder` holds itself, in order: none when it is no folder, None when it cannot be told.
+    fn list(&self, folder: &Path) -> Option<Vec<PathBuf>>;
+    /// Whether `path` was looked at, so that nothing there means nothing.
+    fn looked(&self, _path: &Path) -> bool {
+        true
+    }
 }
 
 /// The folder an agent starts in, with the places its things are read from around it.
@@ -236,7 +260,7 @@ impl Place {
 /// What `agent` started in `folder` would run by itself. Reads files only; blocking.
 pub fn scan(agent: Agent, folder: &Path, own: &Own) -> Found {
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-    let root = repository_root(&folder);
+    let root = if agent == Agent::Antigravity { antigravity::root(&folder) } else { repository_root(&folder) };
     let main = root.as_deref().and_then(main_checkout);
     let place = Place { folder, root, main, own: own.resolved() };
     let trust = place.own.codex.as_ref().filter(|_| agent == Agent::Codex).and_then(|codex| match read(&codex.join("config.toml")) {
@@ -252,6 +276,7 @@ fn scan_place(agent: Agent, place: &Place, files: &dyn Files, codex_trust: Optio
         Agent::Claude => claude(place, files, &mut found),
         Agent::Codex => others::codex(place, files, codex_trust, &mut found),
         Agent::Opencode => others::opencode(place, files, &mut found),
+        Agent::Antigravity => antigravity::antigravity(place, files, &mut found),
     }
     found
 }
@@ -338,6 +363,17 @@ impl Files for Local {
 
     fn is_file(&self, path: &Path) -> bool {
         path.is_file()
+    }
+
+    fn list(&self, folder: &Path) -> Option<Vec<PathBuf>> {
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Some(vec![]),
+            Err(_) => return None,
+        };
+        let mut paths = entries.take(MAXIMUM_SKILL_FILES + 1).map(|entry| Some(entry.ok()?.path())).collect::<Option<Vec<PathBuf>>>()?;
+        paths.sort_by_cached_key(|path| path.to_string_lossy().into_owned());
+        (paths.len() <= MAXIMUM_SKILL_FILES).then_some(paths)
     }
 
     fn under(&self, folder: &Path, wanted: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -626,17 +662,25 @@ fn skills(files: &dyn Files, folder: &Path, found: &mut Found) {
     }
 }
 
-/// The front matter of `text` when it may hold hooks. YAML writes a key in many ways, so what only may be one counts.
 fn hooks_in_front_matter(text: &str) -> Option<&str> {
+    front_matter_with(text, &["hooks"])
+}
+
+/// The front matter of `text` when it may hold one of `keys`. YAML writes a key in many ways, so what only may be one counts.
+fn front_matter_with<'a>(text: &'a str, keys: &[&str]) -> Option<&'a str> {
     let rest = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
     let rest = rest.strip_prefix("---")?;
     let matter = rest.find("\n---").map_or(rest, |end| &rest[..end]).trim();
     let key = |line: &str| {
         let line = line.trim_start().trim_start_matches(['?', '"', '\'', ' ']);
-        line.strip_prefix("hooks").is_some_and(|after| after.trim_start_matches(['"', '\'', ' ', '\t']).starts_with(':'))
-            || line.trim_end() == "hooks"
+        keys.iter().any(|key| {
+            line.strip_prefix(key).is_some_and(|after| after.trim_start_matches(['"', '\'', ' ', '\t']).starts_with(':'))
+                || line.trim_end() == *key
+        })
     };
-    let odd = matter.starts_with(['{', '&', '!', '*']) && matter.contains("hooks") || matter.contains("\\x") || matter.contains("\\u");
+    let odd = matter.starts_with(['{', '&', '!', '*']) && keys.iter().any(|key| matter.contains(key))
+        || matter.contains("\\x")
+        || matter.contains("\\u");
     (odd || matter.split(['\n', '\r']).any(key)).then_some(matter)
 }
 

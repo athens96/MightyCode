@@ -7,6 +7,7 @@
 //! - `D` the folder's real path, `H` the home, `C` / `X` Claude Code's and Codex's own folders, `G` the repository's root, `M` the main
 //!   checkout of a worktree.
 //! - `F <path> <content>` a file, `R <path>` one that is there but was not read, `I <path>` an `AGENTS.md`.
+//! - `L <path>` a place that a list of Antigravity's plugins names and that was looked at, whatever was there.
 //! - `T <text>` the project headers and trust levels of Codex's own settings; nothing else of that file leaves the machine.
 
 use super::command::quote_dir;
@@ -104,12 +105,85 @@ echo
 }
 "#;
 
-/// The script (for [`super::command::sh`]) that reads what `codex` or Claude Code would take from `dir`.
-pub fn scan_script(dir: &str, codex: bool) -> String {
+/// MC-604: its root is not every `.git` (mighty-run `repo_config::antigravity`). A list of plugins is read for its paths alone: one written
+/// so that this misses it was not looked at (`L`), and counts as not read.
+const ANTIGRAVITY: &str = r#"top() { if [ -z "$r" ] && { [ -f "$1/.git" ] || [ -e "$1/.git/HEAD" ] || [ -d "$1/.jj" ]; }; then r=${1:-/}; fi; }
+k() { if [ -d "$1" ] && { [ ! -r "$1" ] || [ ! -x "$1" ]; }; then n R "$1"; fi; }
+l() {
+k "$2"
+for q in "$2"/* "$2"/.[!.]* "$2"/..?*; do [ -e "$q" ] && "$1" "$q"; done
+return 0
+}
+m() {
+[ -e "$1" ] || return 0
+if [ -f "$1" ] && [ -r "$1" ]; then
+LC_ALL=C grep -qF -e hooks -e mcp -e sidecars -e commandExecutionPolicy -e "\x" -e "\u" -e "\U" "$1" || return 0
+printf 'F '; printf '%s' "$1" | h; printf ' '; head -c 65536 "$1" | h; echo
+else n R "$1"; fi
+}
+side() { f "$1/sidecar.json"; }
+skill() { m "$1/SKILL.md"; }
+agent() {
+case $1 in *.md) m "$1" ;; esac
+m "$1/agent.md"
+f "$1/agent.json"
+}
+things() {
+[ -d "$1" ] || return 0
+k "$1"
+f "$1/mcp_config.json"
+f "$1/hooks.json"
+l side "$1/sidecars"
+l skill "$1/skills"
+l agent "$1/agents"
+}
+named() {
+n L "$1"
+if [ -f "$1" ]; then plugins "$1" "$2" $(($3 + 1)); return 0; fi
+[ -d "$1" ] || return 0
+things "$1"
+l things "$1"
+}
+plugins() {
+[ -e "$1" ] || return 0
+f "$1"
+[ -f "$1" ] && [ -r "$1" ] && [ "$3" -le 5 ] || return 0
+LC_ALL=C tr '\n\r\t' '   ' < "$1" | LC_ALL=C grep -o '"[pP][aA][tT][hH]" *: *"[^"\]*"' |
+LC_ALL=C sed 's/^"[^"]*" *: *"//;s/"$//;s:/*$::' | while IFS= read -r p; do
+a=${1%/*}
+case $p in
+/*) named "$p" "$2" "$3" ;;
+"~/"*) named "$o/${p#??}" "$2" "$3" ;;
+*) for b in "$2" "${r:-$d}" "$a" "${a%/*}"; do
+b=${b%/}
+if [ -n "$p" ]; then named "$b/$p" "$2" "$3"; else named "$b" "$2" "$3"; fi
+done ;;
+esac
+done
+}
+layers() {
+for t in .agents .agent _agents _agent; do
+things "$1/$t"
+l things "$1/$t/plugins"
+plugins "$1/$t/plugins.json" "$1" 0
+done
+}
+look() {
+o=$(cd ~ 2>/dev/null && pwd -P)
+up layers "${r:-$d}"
+}
+"#;
+
+/// The script (for [`super::command::sh`]) that reads what `provider` (`codex`, `gemini`, else Claude Code) would take from `dir`.
+pub fn scan_script(dir: &str, provider: &str) -> String {
     format!(
         "max={MAXIMUM_FILE_BYTES}\n{COMMON}{}work() {{\ncd {} || exit 3\nplace\nlook\necho E\n}}\nwork &\np=$!\n\
          ( sleep {DEADLINE_SECONDS}; kill -KILL $p ) >/dev/null 2>&1 &\nk=$!\nwait $p\nc=$?\nkill $k 2>/dev/null\nexit $c",
-        if codex { CODEX } else { CLAUDE },
+        match provider {
+            "codex" => CODEX,
+            "gemini" => ANTIGRAVITY,
+            _ => CLAUDE,
+        },
         quote_dir(dir),
     )
 }

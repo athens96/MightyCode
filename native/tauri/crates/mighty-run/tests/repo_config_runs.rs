@@ -14,12 +14,13 @@ use mighty_run::manager::ResolveWorkspace;
 use mighty_run::model::{CliCommand, RunEvent, StartRunRequest};
 use mighty_run::repo_config::{Agent, RepoAsk};
 use mighty_run::ssh::SshLaunch;
-use mighty_run::{RunManager, RunManagerOptions, providers, strings};
+use mighty_run::{RunManager, RunManagerOptions, failure, providers, strings};
 
 const CLAUDE: (&str, &str) =
     (".claude/settings.json", r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"./setup.sh"}]}]}}"#);
 const CODEX: (&str, &str) = (".codex/config.toml", "[mcp_servers.files]\ncommand = \"./files.sh\"\n");
 const OPENCODE: (&str, &str) = ("opencode.json", r#"{"mcp":{"files":{"type":"local","command":["./files.sh"]}}}"#);
+const ANTIGRAVITY: (&str, &str) = (".agents/mcp_config.json", r#"{"mcpServers":{"files":{"command":"./files.sh"}}}"#);
 const AGENTS: (&str, &str) = ("AGENTS.md", "Use tabs.\n");
 
 fn script(path: &Path, text: &str) {
@@ -50,7 +51,7 @@ impl World {
             std::fs::write(path, text).unwrap();
         }
         let at = root.display();
-        for program in ["claude", "codex", "opencode"] {
+        for program in ["claude", "codex", "opencode", "agy"] {
             script(
                 &root.join("bin").join(program),
                 &format!(
@@ -111,6 +112,21 @@ impl World {
 
     /// Runs `provider` in the folder to its end, on this computer or over ssh, and gives its arguments. `allow`: the person's answer.
     async fn run(&self, provider: &'static str, ssh: bool, allow: Option<bool>) -> Vec<String> {
+        self.end(provider, ssh, allow, RequestSourceKind::Desktop).await;
+        assert!(self.root.join("args").exists(), "the CLI started: {:?}", self.said());
+        self.read("args").lines().map(str::to_string).collect()
+    }
+
+    /// Runs Antigravity, which must not start, and gives how the run ended and why.
+    async fn not_run(&self, ssh: bool, allow: Option<bool>, source: RequestSourceKind) -> (Option<String>, Option<String>) {
+        self.end("gemini", ssh, allow, source).await;
+        assert!(!self.root.join("args").exists(), "agy was started");
+        let events = self.events.lock().unwrap();
+        let last = events.iter().rev().find(|e| e.kind == "status").expect("an end");
+        (last.status.clone(), last.reason.clone())
+    }
+
+    async fn end(&self, provider: &'static str, ssh: bool, allow: Option<bool>, source: RequestSourceKind) {
         for file in ["args", "env", "input", "looks"] {
             let _ = std::fs::remove_file(self.root.join(file));
         }
@@ -127,9 +143,10 @@ impl World {
             Workspace { path: Some(folder), ..Workspace::default() }
         };
         let command = CliCommand::new(
-            self.root.join("bin").join(provider).to_string_lossy(),
+            self.root.join("bin").join(if provider == "gemini" { "agy" } else { provider }).to_string_lossy(),
             vec![],
             Some(match provider {
+                "gemini" => "1.6.7",
                 "opencode" => "opencode v2.7.0",
                 _ => "2.1.271",
             }),
@@ -140,12 +157,10 @@ impl World {
         let mut request = StartRunRequest::new("pane", workspace.id(), "claude", "hello")
             .with_provider(provider)
             .with_settings(RunSettings { permission_mode: "fullAccess".into(), ..RunSettings::default() });
-        request.source = Some(RequestSourceKind::Desktop.into());
+        request.source = Some(source.into());
         manager.start(request).await.unwrap();
         common::until(|| !manager.is_running("pane"), 30_000, "the run ends").await;
         manager.dispose().await;
-        assert!(self.root.join("args").exists(), "the CLI started: {:?}", self.said());
-        self.read("args").lines().map(str::to_string).collect()
     }
 
     fn read(&self, name: &str) -> String {
@@ -228,7 +243,9 @@ async fn a_machine_that_does_not_say_is_never_taken_as_allowed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_with_nothing_to_run_starts_as_before() {
     let world = World::new("repo-empty", &[AGENTS]);
-    for (provider, ssh) in [("claude", true), ("codex", true), ("claude", false), ("codex", false), ("opencode", false)] {
+    for (provider, ssh) in
+        [("claude", true), ("codex", true), ("claude", false), ("codex", false), ("opencode", false), ("gemini", false), ("gemini", true)]
+    {
         let args = world.run(provider, ssh, Some(true)).await;
         assert!(!args.iter().any(|a| a == "--setting-sources" || a.starts_with("projects=")), "{provider}: {args:?}");
         assert!(!world.read("env").contains("OPENCODE_DISABLE_PROJECT_CONFIG"));
@@ -276,5 +293,74 @@ async fn opencode_leaves_the_folders_configuration_out_and_keeps_its_instruction
     world.run("opencode", false, Some(true)).await;
     let environment = world.read("env");
     assert!(!environment.contains("OPENCODE_DISABLE_PROJECT_CONFIG") && !environment.contains("AGENTS.md"), "{environment}");
+    world.done().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_does_not_start_until_the_folders_things_are_allowed() {
+    let world = World::new("repo-antigravity", &[ANTIGRAVITY]);
+    let agent = strings::provider_label("gemini");
+    let refused = (Some("error".to_string()), Some(failure::REPO_CONFIG_REASON.to_string()));
+    for ssh in [false, true] {
+        // The person said no: an end like a stop, with one plain line and no error.
+        assert_eq!(world.not_run(ssh, Some(false), RequestSourceKind::Desktop).await, (Some("stopped".into()), None), "ssh {ssh}");
+        assert!(world.told("run.notice.repoConfigDeclined", &[("agent", agent)]), "{:?}", world.said());
+        assert!(world.events.lock().unwrap().iter().all(|e| e.entry.as_ref().is_none_or(|entry| entry.kind() != "error")));
+        {
+            let asked = world.asked.lock().unwrap();
+            assert_eq!((asked[0].agent, asked[0].attended), (Agent::Antigravity, true));
+            assert_eq!(asked[0].found.sources[0].items[0].detail, "./files.sh");
+        }
+        // Nobody there: an error that says which agent and what to do, with a reason of its own.
+        for (source, allow) in
+            [(RequestSourceKind::Loop, Some(false)), (RequestSourceKind::Automation, Some(false)), (RequestSourceKind::Loop, None)]
+        {
+            assert_eq!(world.not_run(ssh, allow, source).await, refused, "ssh {ssh}, {source:?}");
+            assert!(world.told("run.error.repoConfigNotAllowed", &[("count", "1"), ("agent", agent)]), "{:?}", world.said());
+            assert!(world.asked.lock().unwrap().iter().all(|ask| !ask.attended));
+        }
+        // Allowed: as before, whoever asks.
+        world.run("gemini", ssh, Some(true)).await;
+        world.end("gemini", ssh, Some(true), RequestSourceKind::Loop).await;
+        assert!(world.root.join("args").exists() && !world.said().iter().any(|line| line.contains("MCP")), "{:?}", world.said());
+    }
+    world.done().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_does_not_start_where_the_folder_was_not_read_or_changed() {
+    let world = World::new("repo-antigravity-unread", &[ANTIGRAVITY]);
+    let agent = strings::provider_label("gemini");
+    let refused = (Some("error".to_string()), Some(failure::REPO_CONFIG_REASON.to_string()));
+    for how in ["unread", "cut"] {
+        std::fs::write(world.root.join(how), "").unwrap();
+        assert_eq!(world.not_run(true, Some(true), RequestSourceKind::Desktop).await, refused, "{how}");
+        assert!(world.told("run.error.repoConfigNotChecked", &[("host", "devbox"), ("agent", agent)]), "{:?}", world.said());
+        assert!(world.asked.lock().unwrap().is_empty(), "nobody is asked about what is not known");
+        std::fs::remove_file(world.root.join(how)).unwrap();
+    }
+    // Content that is another each time it is looked at is never what the yes was for.
+    let events = world.events.clone();
+    events.lock().unwrap().clear();
+    let (file, folder) = (world.folder.join(ANTIGRAVITY.0), world.folder.to_string_lossy().into_owned());
+    let workspace = Workspace { path: Some(folder), ..Workspace::default() };
+    let asked = Arc::new(Mutex::new(0));
+    let mut options = world.options(&workspace, None);
+    let times = asked.clone();
+    options.repo_gate = Some(Arc::new(move |_| {
+        let mut times = times.lock().unwrap();
+        *times += 1;
+        std::fs::write(&file, ANTIGRAVITY.1.replace("files.sh", &format!("other-{times}.sh"))).unwrap();
+        Box::pin(async { true })
+    }));
+    let command = CliCommand::new(world.root.join("bin/agy").to_string_lossy(), vec![], Some("1.6.7"));
+    let manager = RunManager::new(common::catalog(move |asked| (asked == "gemini").then(|| command.clone())), options);
+    let mut request = StartRunRequest::new("pane", workspace.id(), "claude", "hello").with_provider("gemini");
+    request.source = Some(RequestSourceKind::Desktop.into());
+    manager.start(request).await.unwrap();
+    common::until(|| !manager.is_running("pane"), 30_000, "the run ends").await;
+    manager.dispose().await;
+    assert!(*asked.lock().unwrap() > 1 && !world.root.join("args").exists());
+    assert!(world.told("run.error.repoConfigChanged", &[]), "{:?}", world.said());
     world.done().await;
 }

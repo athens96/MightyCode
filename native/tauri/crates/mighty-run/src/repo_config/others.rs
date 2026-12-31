@@ -207,7 +207,7 @@ fn opencode_settings(files: &dyn Files, path: &Path, found: &mut Found) {
 }
 
 /// JSON with comments and trailing commas, as opencode takes it, as plain JSON.
-fn plain_json(text: &[u8]) -> Vec<u8> {
+pub(super) fn plain_json(text: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(text.len());
     let (mut at, mut quoted) = (0, false);
     while at < text.len() {

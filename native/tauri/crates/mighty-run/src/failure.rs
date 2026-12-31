@@ -264,6 +264,10 @@ pub fn claude_repeating(value: &Value, repeating: Option<&str>) -> bool {
 /// MC-426: the run status's `reason` for [`claude_account_switch`]'s stop.
 pub const ACCOUNT_SWITCH_REASON: &str = "account_switch";
 
+/// MC-604: the run status's `reason` when an agent that cannot leave a folder's hooks, servers and plugins out was not started, as they
+/// were not allowed. Only the person can allow them: trying again, or another agent's turn, is no way on.
+pub const REPO_CONFIG_REASON: &str = "repo_config";
+
 /// MC-426: Claude Code's stop before a conversation another sign-in began goes on under this one (2.1.348: a Claude plan's chat about
 /// to continue on a Console API key; 2.1.347: another account or organization). The CLI builds its words from parts, but each form
 /// ends with the way on, read from the 2.1.352 CLI: "To continue on the current sign-in, add --allow-account-switch (same session)"
