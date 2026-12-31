@@ -621,16 +621,20 @@ async fn handle<H: ConnectionHost>(
         connection.send(reply_frame(&id, &MobileReply::error(413, "Response exceeds the mobile display limit.", None))).await;
         return;
     }
-    match reply.after_send {
-        None => connection.send(frame).await,
-        Some(after) => {
-            if connection.send_and_wait(frame).await && !connection.cancelled() {
-                // Once started it runs to its end on a task of its own (C# awaits it whatever the connection does next): the
-                // connection ending aborts this request, never the after-send (an app update's restart).
-                let _ = tokio::spawn(after()).await;
-            }
+    answer(connection, frame, reply.after_send).await;
+}
+
+/// Sends a reply's frame, then runs its after-send once it was written. MC-586: both on a task of their own (C# awaits it whatever the
+/// connection does next), for the phone may go the moment it has the reply: the connection's end drops the request that waits here,
+/// never the after-send of a reply that went out.
+async fn answer(connection: Arc<Connection>, frame: Vec<u8>, after_send: Option<AfterSend>) {
+    let Some(after) = after_send else { return connection.send(frame).await };
+    let _ = tokio::spawn(async move {
+        if connection.send_and_wait(frame).await {
+            after().await;
         }
-    }
+    })
+    .await;
 }
 
 /// `{"id":…,"status":…,"body":…}` as `Wire.Json` writes C#'s anonymous object, the body being the route's JSON text.
@@ -665,7 +669,8 @@ async fn writer<S>(
             None => false,
         };
         if let Some(sent) = outgoing.sent {
-            let _ = sent.send(written);
+            // The frame itself, not the withdrawal written in its place.
+            let _ = sent.send(written && !revoked);
         }
         if revoked || !written {
             connection.cancel();
@@ -714,4 +719,48 @@ async fn within<T>(deadline: Instant, step: impl std::future::Future<Output = St
 /// `Send`.
 async fn until_true(flag: &mut watch::Receiver<bool>) {
     let _ = flag.wait_for(|set| *set).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The connection's outbox in the test's hands: it is the writer. The after-send tells `ran` that it ran.
+    fn replying() -> (tokio::task::JoinHandle<()>, mpsc::Receiver<Outgoing>, oneshot::Receiver<()>) {
+        let connection = Connection::new("phone".into(), true, None);
+        let (outbox, inbox) = mpsc::channel(OUTBOX);
+        *lock(&connection.outbox) = Some(outbox);
+        let (tell, ran) = oneshot::channel();
+        let after: AfterSend = Box::new(move || {
+            Box::pin(async move {
+                let _ = tell.send(());
+            })
+        });
+        (tokio::spawn(answer(connection, b"{}".to_vec(), Some(after))), inbox, ran)
+    }
+
+    /// MC-586: the phone took the reply and went, and its connection's end dropped the request before it heard that the reply was
+    /// written.
+    #[tokio::test]
+    async fn an_after_send_starts_though_the_request_was_dropped_as_its_reply_went_out() {
+        let (request, mut inbox, ran) = replying();
+        let reply = inbox.recv().await.unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        reply.sent.unwrap().send(true).unwrap();
+        ran.await.expect("the after-send ran");
+    }
+
+    #[tokio::test]
+    async fn an_after_send_never_runs_for_a_reply_that_was_not_written() {
+        let (request, mut inbox, ran) = replying();
+        inbox.recv().await.unwrap().sent.unwrap().send(false).unwrap();
+        request.await.unwrap();
+        assert!(ran.await.is_err());
+        // The connection ended with the reply still waiting for the writer.
+        let (request, inbox, ran) = replying();
+        drop(inbox);
+        request.await.unwrap();
+        assert!(ran.await.is_err());
+    }
 }
