@@ -1695,8 +1695,13 @@ impl Host {
         let host = self.clone();
         tauri::async_runtime::spawn(async move {
             let info = read_git(host.processes.as_ref(), &folder).await;
+            let repository = info.is_none() && in_repository(&folder);
             let mut view = host.view();
             if active_git_key(&view.snapshot).as_deref() == Some(key.as_str()) {
+                // MC-601: a status that failed or took too long says nothing new; the header keeps what it shows.
+                if repository && view.git.as_ref().is_some_and(|(k, held)| *k == key && held.is_some()) {
+                    return;
+                }
                 let next = Some((key, info));
                 if view.git != next {
                     view.git = next;
@@ -1860,6 +1865,11 @@ pub fn visible_panes(view: &mut View) -> Option<HashSet<String>> {
 fn active_git_key(state: &AppSnapshot) -> Option<String> {
     let workspace = state.active_workspace_id.as_deref().and_then(|id| state.workspace(id))?;
     (workspace.remote.is_none() && !workspace.path().is_empty()).then(|| format!("{}|{}", workspace.id(), workspace.path()))
+}
+
+/// Whether `folder` is in a git repository still (its `.git` a folder, or a worktree's file).
+fn in_repository(folder: &str) -> bool {
+    std::path::Path::new(folder).ancestors().any(|at| at.join(".git").exists())
 }
 
 /// C# `WorkspaceGitInfo.ReadAsync` (WorkspaceGitInfo.cs:32-73): `git status --porcelain=v2 --branch` in the folder through the
@@ -2209,6 +2219,36 @@ mod tests {
         assert!(!marker.exists(), "no program of the repository's ran");
         let _ = std::fs::remove_dir_all(&parent);
     }
+
+    crate::test_host::host_test!(
+        /// MC-601: the ten-second `git status` that fails on a repository still there leaves the header's git as it was, so it does not
+        /// go and come back; a folder that is no repository any more loses it.
+        a_failed_git_status_keeps_the_headers_git,
+        |world| {
+            if mighty_workmap::git::executable().is_none() {
+                mighty_test_skip::skipped!("git is not here");
+                return;
+            }
+            let repo = world.repository("repo").await;
+            let workspace = world.workspace(&repo);
+            world.host.view().update(|state| state.active_workspace_id = workspace.id.clone()).expect("the workspace in use");
+            let branch = || world.host.view().git.as_ref().and_then(|(_, info)| info.as_ref().map(|i| i.branch.clone()));
+            world.host.refresh_git(true);
+            crate::test_host::until("the first reading", || branch().is_some()).await;
+            let first = branch();
+
+            let head = std::path::Path::new(&repo).join(".git").join("HEAD");
+            std::fs::write(&head, "broken").expect("a repository git cannot read");
+            assert!(read_git(world.host.processes.as_ref(), workspace.path()).await.is_none(), "the status fails");
+            world.host.refresh_git(true);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(branch(), first, "kept");
+
+            std::fs::remove_dir_all(std::path::Path::new(&repo).join(".git")).expect("no repository any more");
+            world.host.refresh_git(true);
+            crate::test_host::until("the header without git", || branch().is_none()).await;
+        }
+    );
 
     /// P1-PERF-1: `FlushWake` coalesces bursts onto a single reusable worker thread and exits immediately on `close()`.
     #[test]

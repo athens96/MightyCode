@@ -1601,3 +1601,130 @@ async fn the_reset_is_read_after_a_read_that_was_under_way() {
     }
     assert_eq!(reads, [-3, 10], "once before the reset, and once as soon as the hold ends");
 }
+
+/// MC-601: a status over Codex whose probe waits at `gate` once it is closed; `asked` holds whether each read was the user's.
+struct Gated {
+    status: Arc<AccountUsageStatus>,
+    now: Arc<Mutex<DateTime<Utc>>>,
+    gate: Arc<tokio::sync::Semaphore>,
+    asked: Arc<Mutex<Vec<bool>>>,
+}
+
+fn gated(windows: Vec<AccountUsageWindow>) -> Gated {
+    common::korean();
+    let now = Arc::new(Mutex::new(instant()));
+    let pinned = now.clone();
+    let clock: Clock = Arc::new(move || *pinned.lock().unwrap());
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let asked: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (waits, reads) = (gate.clone(), asked.clone());
+    let probe: usage::InteractiveProbe = Arc::new(move |provider, interactive| {
+        let (waits, windows) = (waits.clone(), windows.clone());
+        reads.lock().unwrap().push(interactive);
+        Box::pin(async move {
+            waits.acquire().await.expect("open").forget();
+            Ok(AccountUsageSnapshot { windows, status: "available".into(), ..AccountUsageSnapshot::new(&provider) })
+        })
+    });
+    let status = AccountUsageStatus::new(AccountUsageService::with_interactive_probe(probe, clock.clone()), clock);
+    status.update(&snapshot(json!({
+        "workspaces": [{"id": "w1", "path": "/fixture"}],
+        "sessions": [{"id": "b", "workspaceId": "w1", "kind": "claude", "provider": "codex", "status": "idle"}],
+    })));
+    Gated { status: Arc::new(status), now, gate, asked }
+}
+
+impl Gated {
+    /// A read as the app starts it, once its probe was asked.
+    async fn start(&self, interactive: bool) -> tokio::task::JoinHandle<()> {
+        let before = self.asked.lock().unwrap().len();
+        let status = self.status.clone();
+        let read = tokio::spawn(async move { status.refresh_of(vec!["codex".into()], true, interactive).await });
+        self.reads(before + 1).await;
+        read
+    }
+
+    async fn reads(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.asked.lock().unwrap().len() < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the probe is asked");
+    }
+
+    fn later(&self, seconds: i64) {
+        *self.now.lock().unwrap() += TimeDelta::seconds(seconds);
+    }
+}
+
+/// MC-601: the app's own read shows nothing: no progress, and the values and forecasts stay until the new ones come. Only the very
+/// first one says it is reading.
+#[tokio::test]
+async fn a_read_of_the_apps_own_changes_nothing_on_screen() {
+    let g = gated(vec![session_window(20.0)]);
+    let first = g.start(false).await;
+    assert!(!g.status.refreshing(), "nobody asked");
+    assert_eq!(g.status.chips()[0].text, copy::chip_checking(), "nothing to show yet");
+    assert_eq!(g.status.cards()[0].note, Some(copy::card_checking()));
+    g.gate.add_permits(1);
+    first.await.unwrap();
+
+    g.later(300);
+    let before = (g.status.chips(), g.status.cards(), g.status.leading_bars());
+    assert!(before.0[0].words[0].forecast.is_some(), "a value with its forecast");
+    let second = g.start(false).await;
+    assert!(!g.status.refreshing(), "the icon and the button stay as they are");
+    assert_eq!((g.status.chips(), g.status.cards(), g.status.leading_bars()), before, "and so does every value");
+    g.gate.add_permits(1);
+    second.await.unwrap();
+
+    // A provider that gives no window keeps its dash.
+    let none = gated(vec![]);
+    none.gate.add_permits(1);
+    none.start(false).await.await.unwrap();
+    none.later(300);
+    let again = none.start(false).await;
+    assert_eq!(none.status.chips()[0].text, copy::chip_empty(), "the dash does not turn into words and back");
+    none.gate.add_permits(1);
+    again.await.unwrap();
+}
+
+/// MC-601: a read the user asks for shows as under way until it ends.
+#[tokio::test]
+async fn a_read_the_user_asks_for_shows_its_progress() {
+    let g = gated(vec![session_window(20.0)]);
+    let read = g.start(true).await;
+    assert!(g.status.refreshing());
+    g.gate.add_permits(1);
+    read.await.unwrap();
+    assert!(!g.status.refreshing(), "over");
+}
+
+/// MC-601: pressed during the app's own read, the progress shows from then on and a read of the user's own, of every provider, follows;
+/// a second press adds none.
+#[tokio::test]
+async fn a_press_during_the_apps_own_read_is_not_lost() {
+    let g = gated(vec![session_window(20.0)]);
+    g.status.update(&snapshot(json!({
+        "workspaces": [{"id": "w1", "path": "/fixture"}],
+        "sessions": [
+            {"id": "b", "workspaceId": "w1", "kind": "claude", "provider": "codex", "status": "idle"},
+            {"id": "c", "workspaceId": "w1", "kind": "claude", "provider": "gemini", "status": "idle"},
+        ],
+    })));
+    let own = g.start(false).await;
+    for _ in 0..2 {
+        g.status.refresh_of(g.status.targets(), true, true).await;
+        assert!(g.status.refreshing(), "shown at once");
+    }
+    g.gate.add_permits(1);
+    g.reads(2).await;
+    assert!(g.status.refreshing(), "until the read the user asked for ends");
+    g.gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(10), own).await.expect("both end").unwrap();
+    assert!(!g.status.refreshing(), "over");
+    assert_eq!(*g.asked.lock().unwrap(), [false, true], "Codex was just read; Antigravity by the user's read, once");
+    assert!(g.status.snapshot("gemini").is_some());
+}

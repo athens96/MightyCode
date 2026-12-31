@@ -78,11 +78,12 @@ windows = { version = "0.62", features = [
 # Win32_UI_Shell_PropertiesSystem: the shortcuts' properties (update.rs, W9-B). Already on: Win32_System_Environment
 # (`CreateEnvironmentBlock`), Win32_System_Threading (`CreateMutexW`, `CreateProcessW` detached), Win32_System_Com,
 # Win32_UI_Input_KeyboardAndMouse (`GetLastInputInfo`, session.rs, W9-C), Win32_UI_Shell, Win32_Networking_WinHttp
-# (update_transport.rs, W9-B).
+# (update_transport.rs, W9-B). Win32_Graphics_Dwm: whether a window over the pet is cloaked (pet.rs, MC-601).
 windows-sys = { version = "0.61", features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_Dwm",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinHttp",

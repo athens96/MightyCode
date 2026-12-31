@@ -71,15 +71,18 @@ export function ComparePanel({ paneId, compareId, onClose }: { paneId: string; c
   const [working, setWorking] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   usePageOverlay(true);
+  const read = useCallback(() => bridge.call<CompareView | null>('compareView', { paneId, compareId }).then((value) => setView(value ?? { gone: true }), () => {}),
+    [bridge, paneId, compareId]);
   const refresh = useCallback(() => {
     setRefreshing(true);
-    void bridge.call<CompareView | null>('compareView', { paneId, compareId }).then((value) => setView(value ?? { gone: true }), () => {}).finally(() => setRefreshing(false));
-  }, [bridge, paneId, compareId]);
+    void read().finally(() => setRefreshing(false));
+  }, [read]);
   useEffect(() => {
     refresh();
-    const timer = window.setInterval(refresh, REFRESH_MS);
+    // MC-601: the clock's own read leaves the button as it is.
+    const timer = window.setInterval(() => void read(), REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, read]);
   const act = (childId: string | null, action: 'diff' | 'merge' | 'discard' | 'dismiss') => {
     setWorking(childId ?? '');
     void bridge.call('compareAction', { paneId, compareId, childId, action }).catch(() => {}).finally(() => {
