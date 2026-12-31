@@ -13,6 +13,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::{DateTime, Local, Utc};
 use mighty_core::automation::records::{RecordState, RunRecord};
+use mighty_core::model::RequestSource;
 use mighty_core::shell::SidebarReport;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -343,15 +344,25 @@ fn waiting(reports: &[Report], now: DateTime<Utc>, which: impl Fn(&Report) -> bo
 
 fn answered(host: &Host, reports: &[Report]) {
     for report in reports {
-        if lock(&ANSWERED).insert(report.id.clone()) {
-            crate::mobile::answered(host, &push_key(&report.id), push_session(report));
+        // One that cannot go out now (remote access is off) is tried again at the next answer.
+        if lock(&ANSWERED).insert(report.id.clone()) && !crate::mobile::answered(host, &push_key(&report.id), push_session(report)) {
+            lock(&ANSWERED).remove(&report.id);
         }
     }
 }
 
-/// MC-580: the person went on in the bot's pane, which answers what the bot asked there. Its reports stay unread in the box.
-pub fn went_on(host: &Arc<Host>, pane: &str) {
-    let reports = with_store(host, |store| (waiting(&store.reports, Utc::now(), |r| r.pane.as_deref() == Some(pane)), false));
+/// MC-580: a request goes to the bot's pane, as a run of its own or into the one that runs there. One a person wrote answers what the
+/// bot asked there; a schedule's, a loop's or another agent's answers nothing. The reports stay unread in the box.
+pub fn on_request(host: &Host, pane: &str, source: Option<&RequestSource>) {
+    if source.is_some_and(|source| source.kind.by_person()) {
+        let reports = with_store(host, |store| (waiting(&store.reports, Utc::now(), |r| r.pane.as_deref() == Some(pane)), false));
+        answered(host, &reports);
+    }
+}
+
+/// MC-580: what the ⚠️ report `id` asked was answered where it is asked besides the box.
+pub fn settled(host: &Host, id: &str) {
+    let reports = with_store(host, |store| (waiting(&store.reports, Utc::now(), |r| r.id == id), false));
     answered(host, &reports);
 }
 
@@ -490,10 +501,9 @@ pub fn missed(host: &Arc<Host>, handle: &str, job: &str, words: String) {
     keep(host, report);
 }
 
-/// MC-426: the bot's pane `pane` stopped on something only the person may decide (`words`): a ⚠️ report saying so, with its run.
-pub fn needs_on_pane(host: &Arc<Host>, pane: &str, words: String) {
-    let handle = host.view().snapshot.session(pane).and_then(|p| p.bot.as_ref().map(|b| b.handle.clone()));
-    let Some(handle) = handle else { return };
+/// MC-426: the bot's pane `pane` stopped on something only the person may decide (`words`): a ⚠️ report saying so, with its run. Its id.
+pub fn needs_on_pane(host: &Arc<Host>, pane: &str, words: String) -> Option<String> {
+    let handle = host.view().snapshot.session(pane).and_then(|p| p.bot.as_ref().map(|b| b.handle.clone()))?;
     let report = Report {
         id: uuid::Uuid::new_v4().simple().to_string(),
         handle,
@@ -515,7 +525,7 @@ pub fn needs_on_pane(host: &Arc<Host>, pane: &str, words: String) {
         run: newest_run(host, Some(pane)),
         snapshot: None,
     };
-    keep(host, report);
+    Some(keep(host, report).id)
 }
 
 /// A schedule's or a trigger's run of a bot settled (finished, failed or skipped): fills in the report it filed, or makes one.

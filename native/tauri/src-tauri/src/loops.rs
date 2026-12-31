@@ -160,7 +160,8 @@ pub(crate) fn with_store<T>(host: &Host, edit: impl FnOnce(&mut Store) -> (T, bo
     made
 }
 
-/// The key of what a paused loop waits for the person's word on ([`tell_person`]'s alert); None while it waits for nothing.
+/// The key of what a paused loop waits for the person's word on ([`tell_person`]'s alert); None while it waits for nothing. Each pause
+/// has its own, since a phone shows an alert it had before only once.
 fn ask_key(record: &LoopRecord) -> Option<String> {
     let waits_for = if crate::loop_proposals::waits(record) {
         "proposal"
@@ -169,7 +170,7 @@ fn ask_key(record: &LoopRecord) -> Option<String> {
     } else {
         return None;
     };
-    Some(format!("loop:{}:{waits_for}", record.id))
+    Some(format!("loop:{}:{waits_for}:{}", record.id, record.paused_at.as_deref().unwrap_or_default()))
 }
 
 /// What the loops wait for the person's word on: each one's [`ask_key`] and pane.
@@ -3528,7 +3529,9 @@ async fn drive_to_end(host: &Arc<Host>, mut ctx: Context, mut record: LoopRecord
             record.pause_reason = None;
             record.limit_resets_at = None;
             record.stop_reason = Some(LoopStop::Person);
-            record.finished_at = Some(time::now_o());
+            let at = time::now_o();
+            record.end_proposals(&at);
+            record.finished_at = Some(at);
         }
         break;
     }
@@ -3989,6 +3992,7 @@ fn stopped_while_paused(records: &mut [LoopRecord], id: &str, at: String) -> Opt
     record.state = LoopState::Stopped;
     record.phase = loops::LoopPhase::Done;
     record.stop_reason = Some(LoopStop::Person);
+    record.end_proposals(&at);
     record.finished_at = Some(at);
     Some(record.clone())
 }
@@ -4834,17 +4838,17 @@ mod tests {
 
     /// MC-580: a loop's alert is taken off the phones once it does not wait for the person any more, whatever ended the wait.
     #[test]
-    fn a_loop_asks_under_one_key_until_it_waits_for_the_person_no_more() {
-        use mighty_delegation::loop_proposals::ProposalDraft;
+    fn a_pause_asks_under_one_key_until_it_waits_for_the_person_no_more() {
+        use mighty_delegation::loop_proposals::{ProposalDraft, ProposalStatus};
         let mut record = LoopRecord::draft("l".into(), "pane", "w", "goal", Vec::new());
         assert_eq!(ask_key(&record), None);
         record.state = LoopState::Paused;
         assert_eq!(ask_key(&record), None, "the person paused it");
         record.pause_reason = Some("usageLimit".into());
         assert_eq!(ask_key(&record), None, "it goes on by itself");
-        record.pause_reason = Some(loops::ACCOUNT_SWITCH.into());
-        assert_eq!(ask_key(&record).as_deref(), Some("loop:l:account"));
-        assert_eq!(asking(&[record.clone()]), [("loop:l:account".to_string(), "pane".to_string())]);
+        (record.pause_reason, record.paused_at) = (Some(loops::ACCOUNT_SWITCH.into()), Some("t1".into()));
+        assert_eq!(ask_key(&record).as_deref(), Some("loop:l:account:t1"));
+        assert_eq!(asking(&[record.clone()]), [("loop:l:account:t1".to_string(), "pane".to_string())]);
         for over in [LoopState::Running, LoopState::Stopped] {
             record.state = over;
             assert_eq!(ask_key(&record), None);
@@ -4852,10 +4856,21 @@ mod tests {
 
         let mut proposals = Proposals::default();
         let draft = ProposalDraft { title: "t".into(), why: "w".into(), change: "c".into(), ..ProposalDraft::default() };
-        proposals.take_in(ProposalStage::Direction, 0, Proposed { drafts: Some(vec![draft]), ..Proposed::unavailable("now".into(), "") });
+        let drafts = Some(vec![draft.clone(), draft]);
+        proposals.take_in(ProposalStage::Direction, 0, Proposed { drafts, ..Proposed::unavailable("now".into(), "") });
         record.proposals = Some(proposals);
         (record.state, record.pause_reason) = (LoopState::Paused, Some(PROPOSAL_PAUSE.into()));
-        assert_eq!(ask_key(&record).as_deref(), Some("loop:l:proposal"));
+        record.paused_at = Some("t2".into());
+        assert_eq!(ask_key(&record).as_deref(), Some("loop:l:proposal:t2"));
+        record.proposals.as_mut().unwrap().answer(Some("p1"), true, false, "now");
+        assert_eq!(ask_key(&record).as_deref(), Some("loop:l:proposal:t2"), "the other one still waits, under the same alert");
+        let stopped = stopped_while_paused(&mut [record.clone()], "l", "t3".into()).expect("it was paused");
+        let word = |p: &loop_proposals::Proposal| (p.status, p.auto, p.decided_at.clone());
+        assert_eq!(
+            stopped.proposals.unwrap().items.iter().map(word).collect::<Vec<_>>(),
+            [(ProposalStatus::Accepted, false, Some("now".into())), (ProposalStatus::Declined, false, Some("t3".into()))],
+            "nothing of a stopped loop waits for the person"
+        );
         record.proposals.as_mut().unwrap().answer(None, true, false, "now");
         assert_eq!(ask_key(&record), None, "answered, though the loop has not gone on yet");
     }

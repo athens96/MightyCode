@@ -1071,6 +1071,7 @@ fn steer_queued(host: &Host, id: &str, row: Option<&str>) -> bool {
         ui.forget_unqueued();
         ui.dirty = true;
     }
+    crate::bot_report::on_request(host, id, next.source.as_ref());
     true
 }
 

@@ -50,6 +50,7 @@ ordinary request of the pane, so the flow, timeline, result card and audit draw 
   "activeMinutes": 14.5,         // minutes the loop has actually run (paused time not counted); past maxMinutes the page warns (MC-150)
   "activeAt": "…",               // MC-149: when activeMinutes was counted; a page adds the time since for a running loop
   "pausing": false,              // true from loopPause until the current turn and its checks end (state stays running)
+  "pausedAt": null,              // MC-580: when it last paused; the phones' alert of a pause that asks the person is keyed by it; omitted when unset
   "startedAt": "2026-11-28T10:00:00Z",
   "finishedAt": null,
   "completedAt": null,            // MC-249: when the person pressed 루프 완료 (bot, pane and worktree closed; the record and report stay in 완료 until loopDelete); omitted when unset

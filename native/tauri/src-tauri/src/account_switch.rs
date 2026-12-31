@@ -19,10 +19,11 @@ use serde_json::Value;
 use crate::host::{Host, Reply, lock};
 use crate::methods::text;
 
-/// A pane's stopped request and why the last try to go on did not start.
+/// A pane's stopped request, why the last try to go on did not start, and the ⚠️ report its bot filed of the stop.
 struct Stopped {
     retry: CliLoginRetry,
     note: Option<String>,
+    report: Option<String>,
 }
 
 fn stopped_panes() -> &'static Mutex<HashMap<String, Stopped>> {
@@ -54,10 +55,13 @@ pub fn heard(bot: bool, looped: bool) -> Heard {
 /// The run of `retry`'s pane ended with the account-switch stop: its card shows; a bot's pane also reports it.
 pub fn stopped(host: &Arc<Host>, retry: CliLoginRetry) {
     let id = retry.request.session_id.clone();
-    lock(stopped_panes()).insert(id.clone(), Stopped { retry, note: None });
+    lock(stopped_panes()).insert(id.clone(), Stopped { retry, note: None, report: None });
     let bot = host.view().snapshot.session(&id).is_some_and(|pane| pane.bot.is_some());
     if heard(bot, crate::loops::occupies(&id)) == Heard::Report {
-        crate::bot_report::needs_on_pane(host, &id, strings::get("accountSwitch.needs"));
+        let report = crate::bot_report::needs_on_pane(host, &id, strings::get("accountSwitch.needs"));
+        if let Some(stopped) = lock(stopped_panes()).get_mut(&id) {
+            stopped.report = report;
+        }
     }
     crate::panes::mark_all(host);
 }
@@ -67,9 +71,19 @@ pub fn waiting(pane: &str) -> bool {
     lock(stopped_panes()).contains_key(pane)
 }
 
-/// A new request of the pane started: the stop it had is over. Whether it had one.
-pub fn forget(id: &str) -> bool {
-    lock(stopped_panes()).remove(id).is_some()
+/// A new request of the pane started: the stop it had is over.
+pub fn forget(host: &Host, id: &str) {
+    let stopped = lock(stopped_panes()).remove(id);
+    if let Some(stopped) = stopped {
+        told(host, &stopped);
+    }
+}
+
+/// MC-580: the choice `stopped` waited for was made, so the phones stop asking for it. What else its bot asked in the pane still waits.
+fn told(host: &Host, stopped: &Stopped) {
+    if let Some(report) = &stopped.report {
+        crate::bot_report::settled(host, report);
+    }
 }
 
 /// What the pane's card shows, while its request waits for the person's choice.
@@ -111,8 +125,7 @@ pub async fn action(host: Arc<Host>, args: Value) -> Reply {
     let Some(id) = text(&args, "paneId").map(str::to_string) else { return Ok(Value::Null) };
     let Some(choice) = text(&args, "action").and_then(Choice::parse) else { return Ok(Value::Null) };
     let Some(entry) = lock(stopped_panes()).remove(&id) else { return Ok(Value::Null) };
-    // MC-580: chosen here, it is not asked on the phones any more.
-    crate::bot_report::went_on(&host, &id);
+    told(&host, &entry);
     if choice == Choice::Dismiss {
         crate::panes::mark_all(&host);
         return Ok(Value::Null);
@@ -124,8 +137,8 @@ pub async fn action(host: Arc<Host>, args: Value) -> Reply {
         return Ok(Value::Null);
     }
     if let Err(note) = crate::accounts::start_again(&host, &id, &entry.retry, |request| choice.adjust(request)).await {
-        lock(stopped_panes())
-            .insert(id, Stopped { retry: entry.retry, note: Some(note.unwrap_or_else(|| strings::get("accountSwitch.busy"))) });
+        let note = Some(note.unwrap_or_else(|| strings::get("accountSwitch.busy")));
+        lock(stopped_panes()).insert(id, Stopped { note, ..entry });
     }
     crate::panes::mark_all(&host);
     Ok(Value::Null)

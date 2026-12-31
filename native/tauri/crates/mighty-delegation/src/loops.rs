@@ -887,6 +887,9 @@ pub struct LoopRecord {
     /// The person asked to pause; the loop stops after the current turn and its checks (the page shows "멈추는 중").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pausing: bool,
+    /// MC-580: when it last paused. An alert of what a paused loop waits for is named by it, so the next pause's is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<String>,
     /// Minutes the loop has been driven, paused time left out: what the page warns by (`maxMinutes`).
     #[serde(default)]
     pub active_minutes: f64,
@@ -1221,6 +1224,7 @@ impl LoopRecord {
             base_commit: None,
             pausing: false,
             active_minutes: 0.0,
+            paused_at: None,
             active_at: None,
             baseline: None,
             require_new_test: false,
@@ -1311,6 +1315,13 @@ impl LoopRecord {
         let batch = self.rounds_per_run();
         self.round_budget = Some(batch);
         self.limits.max_iterations = used.saturating_add(batch);
+    }
+
+    /// MC-573: the loop is over, so no proposal waits for the person any more: it ended without the ones they had no word on.
+    pub fn end_proposals(&mut self, at: &str) {
+        if let Some(proposals) = &mut self.proposals {
+            proposals.answer(None, false, false, at);
+        }
     }
 
     /// MC-208: a loop that ended by the person's hand or its own rule (the app's `resumable_end`) goes on when the person asks (계속,
@@ -3812,7 +3823,9 @@ fn finish<H: LoopHost>(host: &mut H, record: &mut LoopRecord, state: LoopState, 
     record.phase = LoopPhase::Done;
     record.pausing = false;
     record.stop_reason = reason;
-    record.finished_at = Some(host.now());
+    let at = host.now();
+    record.end_proposals(&at);
+    record.finished_at = Some(at);
     if let Some(last) = record.iterations.last_mut()
         && last.outcome == IterationOutcome::Running
     {
@@ -3828,6 +3841,7 @@ fn pause<H: LoopHost>(host: &mut H, record: &mut LoopRecord) {
     unfinished(record);
     record.state = LoopState::Paused;
     record.pausing = false;
+    record.paused_at = Some(host.now());
     if let Some(last) = record.iterations.last_mut()
         && last.outcome == IterationOutcome::Running
     {
@@ -6465,6 +6479,7 @@ mod after_pass_tests {
         steps: Vec<Step>,
         /// The person sends something while a judge judges.
         acts_under_judge: bool,
+        acts_under_look: bool,
         /// The person sends something while another agent is looked for at a usage limit.
         acts_at_limit: bool,
         acted: bool,
@@ -6505,6 +6520,7 @@ mod after_pass_tests {
             flagged_after: None,
             steps: vec![],
             acts_under_judge: false,
+            acts_under_look: false,
             acts_at_limit: false,
             acted: false,
             written_after_snapshot: None,
@@ -6610,6 +6626,7 @@ mod after_pass_tests {
         }
         async fn propose(&mut self, _record: &LoopRecord, stage: ProposalStage, round: u32) -> Option<Proposed> {
             self.looked.push((stage, round, self.now));
+            self.acted |= self.acts_under_look && stage == ProposalStage::Improve;
             self.proposes.pop_front().unwrap_or_else(|| Some(proposing(&[])))
         }
         fn accepts_proposals(&mut self) -> Option<bool> {
@@ -6712,6 +6729,7 @@ mod after_pass_tests {
         assert_eq!((record.state, record.pause_reason.as_deref()), (LoopState::Paused, Some(PROPOSAL_PAUSE)));
         assert!(host.prompts.is_empty() && record.iterations.is_empty(), "nothing was sent");
         assert_eq!(host.steps, [Step::Propose]);
+        assert!(record.paused_at.is_some(), "the phones' question is keyed by it");
         record.proposals.as_mut().unwrap().answer(Some("p2"), false, false, "later");
         answered(&mut host, &mut record, "p1", true);
         assert_eq!(record.state, LoopState::Passed);
@@ -6771,6 +6789,18 @@ mod after_pass_tests {
         run(&mut host, &mut record, Start::Check);
         assert_eq!((record.state, host.prompts.len()), (LoopState::Passed, 1));
         assert_eq!(record.proposals.as_ref().unwrap().items[0].status, crate::loop_proposals::ProposalStatus::Declined);
+    }
+
+    #[test]
+    fn a_loop_the_person_ended_under_a_look_leaves_nothing_waiting() {
+        let mut host = folder(&[1]);
+        host.proposes = VecDeque::from([Some(proposing(&[])), Some(proposing(&["Undo"]))]);
+        host.acts_under_look = true;
+        let mut record = proposing_loop(&[Lens::Ux], 1);
+        run(&mut host, &mut record, goal());
+        assert_eq!((record.state, record.stop_reason), (LoopState::Stopped, Some(LoopStop::Person)));
+        let items = &record.proposals.as_ref().unwrap().items;
+        assert_eq!(items.iter().map(|p| p.status).collect::<Vec<_>>(), [crate::loop_proposals::ProposalStatus::Declined]);
     }
 
     #[test]

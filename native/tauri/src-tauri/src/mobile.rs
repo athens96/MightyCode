@@ -92,13 +92,15 @@ pub fn ask_phones(host: &Host, kind: &str, key: &str, title: &str, body: &str, s
     }
 }
 
-/// MC-580: what [`ask_phones`] asked under `key` does not wait any more, wherever it was answered. Callable from any thread.
-pub fn answered(host: &Host, key: &str, session: &str) {
-    let Some(push) = push(host) else { return };
+/// MC-580: what [`ask_phones`] asked under `key` does not wait any more, wherever it was answered. False when the phones cannot be told
+/// now (remote access is off). Callable from any thread.
+pub fn answered(host: &Host, key: &str, session: &str) -> bool {
+    let Some(push) = push(host).filter(|push| push.sends()) else { return false };
     let (key, session) = (key.to_string(), session.to_string());
     tauri::async_runtime::spawn(async move {
         let _ = push.resolve_custom(&key, &session);
     });
+    true
 }
 
 /// Whether the relay was left off because the app may not reach it (the box says verification mode).
@@ -856,5 +858,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod alert_tests;
 #[cfg(test)]
 mod host_tests;

@@ -314,6 +314,11 @@ impl PushHub {
         change(&mut self.seams.write().unwrap_or_else(|poisoned| poisoned.into_inner()));
     }
 
+    /// Whether an alert of the host's own would go out now: the hub runs and remote access is on.
+    pub fn sends(&self) -> bool {
+        !self.stopped() && (self.seams().remote_on)()
+    }
+
     fn stopped(&self) -> bool {
         *self.stopping.borrow()
     }
@@ -613,10 +618,10 @@ impl PushHub {
 
     /// `id` None: one of its own, from its kind and time.
     fn send_host(self: &Arc<Self>, kind: &str, id: Option<String>, title: &str, summary: &str, session_id: &str) -> Option<JoinHandle<()>> {
-        let seams = self.seams();
-        if self.stopped() || !(seams.remote_on)() {
+        if !self.sends() {
             return None;
         }
+        let seams = self.seams();
         let now = (seams.clock)();
         let clip = |text: &str, limit: usize| -> String { text.chars().take(limit).collect() };
         let permission = (kind == message::PERMISSION).then(|| PushPermission {

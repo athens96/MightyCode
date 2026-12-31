@@ -1335,11 +1335,13 @@ pub fn register(methods: &mut Registry) {
                 if let Some(row) = row
                     && row.attachments.is_empty()
                     && host.engine()?.service.try_steer(&id, &row.text, row.source.clone())
-                    && let Some(ui) = host.view().panes.get_mut(&id)
                 {
-                    crate::send_dedupe::item_began(&id, &row.id);
-                    ui.queue.remove(&row.id);
-                    ui.dirty = true;
+                    if let Some(ui) = host.view().panes.get_mut(&id) {
+                        crate::send_dedupe::item_began(&id, &row.id);
+                        ui.queue.remove(&row.id);
+                        ui.dirty = true;
+                    }
+                    crate::bot_report::on_request(&host, &id, row.source.as_ref());
                 }
             }
             // Every held item released now (delegation.rs, W7-D).
