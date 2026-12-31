@@ -296,7 +296,7 @@ impl Runs {
         let ssh_resolver = crate::ssh::resolver(host);
         // MC-34: a workspace's agent runs under the OS sandbox when it has it on (sandbox.rs).
         let sandbox_host = crate::sandbox::host_hooks(host);
-        // MC-592: what a folder makes Claude Code run by itself needs the person's yes (repo_trust.rs).
+        // MC-592: what a folder makes an agent run by itself needs the person's yes (repo_trust.rs).
         let repo_gate = crate::repo_trust::gate(host);
         // Temporary Antigravity rules a crash left in agy's settings go first (C# `InitializeAsync`, M/AppStore.swift:433-434): the run
         // service takes them out as it starts and no agy run starts before (C2).

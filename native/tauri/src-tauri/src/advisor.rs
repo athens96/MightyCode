@@ -698,13 +698,12 @@ async fn run(host: &Arc<Host>, provider: &str, launch: Option<AdvisorLaunch>, fo
         runs.catalog.quiet_environment()
     };
     let mut args = command.prefix.clone();
-    args.extend(launch.args.iter().cloned());
-    // MC-592: its tools only read, but the folder's own hooks and commands would run with it.
-    if provider == "claude"
-        && let Some(out) = crate::repo_trust::leave_out(host, folder).await
-    {
-        args.extend(out.whole());
-    }
+    // MC-592: its tools only read, but the folder's own hooks and commands would run with it. Codex takes its settings before `exec`.
+    let left_out = crate::repo_trust::left_out_arguments(host, provider, folder).await;
+    let first = if provider == "codex" { 0 } else { launch.args.len() };
+    args.extend(launch.args[..first].iter().cloned());
+    args.extend(left_out);
+    args.extend(launch.args[first..].iter().cloned());
     let request = host
         .processes
         .cli_request(Path::new(&command.binary), &args, Path::new(folder), &environment)

@@ -1058,6 +1058,9 @@ fn the_cards_have_the_pages_field_names() {
         "RepoConfigCard",
         &cards::RepoConfigCard {
             id: "i".into(),
+            provider: "codex",
+            agent: "Codex".into(),
+            host: Some("h".into()),
             folder: "f".into(),
             changed: false,
             can_allow: true,

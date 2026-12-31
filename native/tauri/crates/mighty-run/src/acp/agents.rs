@@ -67,15 +67,15 @@ pub fn opencode_permission_rules(mode: &str) -> Vec<(&'static str, &'static str)
 
 /// `OpencodeAgent.ConfigContent`: the run's `OPENCODE_CONFIG_CONTENT`, the rules and the question instructions (opencode joins every
 /// source's `instructions`, so the user's own stay).
-pub fn opencode_config_content(mode: &str, instructions: Option<&str>) -> String {
+pub fn opencode_config_content(mode: &str, instructions: &[String]) -> String {
     let rules: Vec<Value> = opencode_permission_rules(mode)
         .into_iter()
         .map(|(action, effect)| json!({"action": action, "effect": effect, "resource": "*"}))
         .collect();
     let mut content = Map::new();
     content.insert("permissions".into(), Value::Array(rules));
-    if let Some(instructions) = instructions {
-        content.insert("instructions".into(), json!([instructions]));
+    if !instructions.is_empty() {
+        content.insert("instructions".into(), json!(instructions));
     }
     text_json::relaxed(&Value::Object(content), false)
 }

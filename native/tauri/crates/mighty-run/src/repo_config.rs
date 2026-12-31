@@ -1,4 +1,5 @@
 //! MC-592: what a folder makes Claude Code run by itself (its hooks, its `.mcp.json` servers, the commands and variables of its settings).
+//! MC-599: the same for Codex and opencode ([`others`]), and for a folder of an SSH machine ([`remote`]).
 //!
 //! The app's runs are `claude --print`, which never asks whether a folder is trusted: it starts all of that at once. So before a run the
 //! folder is read here ([`scan`]) from where Claude Code reads it, the app is asked whether a person allowed exactly that
@@ -14,6 +15,10 @@
 //! Leaving out: `--setting-sources user` is the one switch that drops all of it and keeps the person's own hooks and servers, the app's
 //! plugin and its servers (`disableAllHooks` stops the app's plugin too, and no server). It also drops the folder's `CLAUDE.md` and its
 //! deny and ask rules, which [`LeaveOut`] gives back: the first with `--add-dir`, the second in `--settings`.
+//!
+//! The other agents, each tried alone in an empty home (MC-599): pi 1.12.0 (its RPC mode loads a folder's `.pi` only where the person
+//! trusted it in pi) and Hermes 1.0.6 (reads its own home alone) leave a folder's things out by themselves, so nothing is asked for
+//! them. Antigravity 1.6.7 runs a folder's `.agents` hooks, servers and plugins and has no switch against it: it is not covered here.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -26,6 +31,39 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::text_json;
+
+pub mod others;
+pub mod remote;
+
+pub use others::CodexTrust;
+
+/// The agents that run a folder's own things by themselves and have a switch to leave them out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Agent {
+    #[default]
+    Claude,
+    Codex,
+    Opencode,
+}
+
+impl Agent {
+    pub fn of(provider: &str) -> Option<Agent> {
+        match provider {
+            "claude" => Some(Agent::Claude),
+            "codex" => Some(Agent::Codex),
+            "opencode" => Some(Agent::Opencode),
+            _ => None,
+        }
+    }
+
+    pub fn provider(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::Opencode => "opencode",
+        }
+    }
+}
 
 /// A settings or server file larger than this is not read: it counts as found, and cannot be allowed.
 const MAXIMUM_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -40,6 +78,8 @@ const MAXIMUM_RULE_BYTES: usize = 8 * 1024;
 /// app's own status line has an approval of its own.
 const COMMAND_KEYS: [&str; 6] =
     ["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper", "proxyAuthHelper"];
+/// The names a hook or a server has its variables and headers under, in every agent's settings.
+const SECRET_KEYS: [&str; 4] = ["env", "headers", "http_headers", "environment"];
 /// Makes `--add-dir` read the folder's `CLAUDE.md` and rules.
 const ADDED_FOLDER_MEMORY: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
 
@@ -53,6 +93,10 @@ pub enum ItemKind {
     Plugin,
     Marketplace,
     Skill,
+    /// Codex's command rules: what runs outside its sandbox without a question.
+    Rules,
+    /// Another setting that comes into effect with the rest of its file.
+    Setting,
     /// A file that could not be read or understood.
     Unreadable,
 }
@@ -67,6 +111,8 @@ impl ItemKind {
             ItemKind::Plugin => "plugin",
             ItemKind::Marketplace => "marketplace",
             ItemKind::Skill => "skill",
+            ItemKind::Rules => "rules",
+            ItemKind::Setting => "setting",
             ItemKind::Unreadable => "unreadable",
         }
     }
@@ -99,12 +145,20 @@ pub struct Found {
     /// The folder's own deny and ask rules, which a run that leaves the rest out still keeps.
     pub deny: Vec<String>,
     pub ask: Vec<String>,
+    /// The folder's real path.
+    pub folder: PathBuf,
+    /// Codex: every folder whose `.codex` it may read, as its list of trusted projects names them.
+    pub projects: Vec<String>,
+    /// Codex: its own list already trusts one of them, so it ran what they hold before the app asked.
+    pub trusted: bool,
+    /// The `AGENTS.md` files the agent's switch drops with the rest.
+    pub instructions: Vec<PathBuf>,
 }
 
 impl Found {
     /// A folder that could not be looked at: something is there, and nothing of it can be allowed.
     pub fn unknown(folder: &Path) -> Found {
-        Found { sources: vec![unreadable(folder, None)], ..Found::default() }
+        Found { sources: vec![unreadable(folder, None)], folder: folder.to_path_buf(), ..Found::default() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -123,6 +177,8 @@ pub struct Own {
     pub home: Option<PathBuf>,
     /// Claude Code's folder (`CLAUDE_CONFIG_DIR`, else `<home>/.claude`).
     pub config: Option<PathBuf>,
+    /// Codex's folder (`CODEX_HOME`, else `<home>/.codex`).
+    pub codex: Option<PathBuf>,
 }
 
 impl Own {
@@ -132,55 +188,99 @@ impl Own {
             environment.iter().find(|(key, value)| key.eq_ignore_ascii_case(name) && !value.is_empty()).map(|(_, v)| PathBuf::from(v))
         };
         let home = value(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-        Own { config: value("CLAUDE_CONFIG_DIR").or_else(|| home.as_ref().map(|h| h.join(".claude"))), home }
+        let under = |name: &str, folder: &str| value(name).or_else(|| home.as_ref().map(|h| h.join(folder)));
+        Own { config: under("CLAUDE_CONFIG_DIR", ".claude"), codex: under("CODEX_HOME", ".codex"), home }
     }
 
     fn resolved(&self) -> Own {
         let real = |path: &Option<PathBuf>| path.as_ref().map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
-        Own { home: real(&self.home), config: real(&self.config) }
+        Own { home: real(&self.home), config: real(&self.config), codex: real(&self.codex) }
     }
 
-    /// Whether what `folder` holds for Claude Code is the person's own (their home, or the folder their settings are in).
+    /// Whether what `folder` holds for an agent is the person's own (their home, or the folder their settings are in).
     fn holds(&self, folder: &Path) -> bool {
-        self.home.as_deref() == Some(folder) || self.config.as_deref() == Some(&folder.join(".claude"))
+        self.home.as_deref() == Some(folder)
+            || self.config.as_deref() == Some(&folder.join(".claude"))
+            || self.codex.as_deref() == Some(&folder.join(".codex"))
     }
 }
 
-/// What Claude Code started in `folder` would run by itself. Reads files only; blocking.
-pub fn scan(folder: &Path, own: &Own) -> Found {
-    let own = own.resolved();
+/// Where a scan reads: this computer's files, or what an SSH machine sent of its own.
+trait Files {
+    fn read(&self, path: &Path) -> Read;
+    /// The first [`FRONT_MATTER_BYTES`] of a file; None when it cannot be read.
+    fn head(&self, path: &Path) -> Option<Vec<u8>>;
+    /// The files under `folder` that `wanted` picks, in order, and what there could not be looked at.
+    fn under(&self, folder: &Path, wanted: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, Vec<PathBuf>);
+    fn is_file(&self, path: &Path) -> bool;
+}
+
+/// The folder an agent starts in, with the places its things are read from around it.
+struct Place {
+    folder: PathBuf,
+    root: Option<PathBuf>,
+    main: Option<PathBuf>,
+    own: Own,
+}
+
+impl Place {
+    /// The folder and those above it up to the repository's root; the folder alone outside a repository.
+    fn within(&self) -> Vec<&Path> {
+        match self.root.as_deref() {
+            Some(root) => self.folder.ancestors().take_while(|place| place.starts_with(root)).collect(),
+            None => vec![&self.folder],
+        }
+    }
+}
+
+/// What `agent` started in `folder` would run by itself. Reads files only; blocking.
+pub fn scan(agent: Agent, folder: &Path, own: &Own) -> Found {
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     let root = repository_root(&folder);
     let main = root.as_deref().and_then(main_checkout);
-    let mut found = Found::default();
+    let place = Place { folder, root, main, own: own.resolved() };
+    let trust = place.own.codex.as_ref().filter(|_| agent == Agent::Codex).and_then(|codex| match read(&codex.join("config.toml")) {
+        Read::Bytes(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        _ => None,
+    });
+    scan_place(agent, &place, &Local, trust.as_deref())
+}
 
-    if !own.holds(&folder) {
-        settings(&folder.join(".claude").join("settings.json"), &mut found);
+fn scan_place(agent: Agent, place: &Place, files: &dyn Files, codex_trust: Option<&str>) -> Found {
+    let mut found = Found { folder: place.folder.clone(), ..Found::default() };
+    match agent {
+        Agent::Claude => claude(place, files, &mut found),
+        Agent::Codex => others::codex(place, files, codex_trust, &mut found),
+        Agent::Opencode => others::opencode(place, files, &mut found),
     }
-    let mut local: Vec<&Path> = vec![&folder];
+    found
+}
+
+fn claude(place: &Place, files: &dyn Files, found: &mut Found) {
+    let Place { folder, root, main, own } = place;
+    if !own.holds(folder) {
+        settings(files, &folder.join(".claude").join("settings.json"), found);
+    }
+    let mut local: Vec<&Path> = vec![folder];
     local.extend(root.as_deref());
     local.extend(main.as_deref());
     let mut seen: Vec<&Path> = vec![];
     for place in local {
         if !seen.contains(&place) && !own.holds(place) {
             seen.push(place);
-            settings(&place.join(".claude").join("settings.local.json"), &mut found);
+            settings(files, &place.join(".claude").join("settings.local.json"), found);
         }
     }
     for place in folder.ancestors().filter(|place| !own.holds(place)) {
-        servers(&place.join(".mcp.json"), &mut found);
+        servers(files, &place.join(".mcp.json"), found);
     }
-    let mut skilled: Vec<&Path> = match root.as_deref() {
-        Some(root) => folder.ancestors().take_while(|place| place.starts_with(root)).collect(),
-        None => vec![&folder],
-    };
+    let mut skilled = place.within();
     skilled.extend(main.as_deref().filter(|main| !folder.starts_with(main)));
     for place in skilled.into_iter().filter(|place| !own.holds(place)) {
         for name in ["skills", "commands"] {
-            skills(&place.join(".claude").join(name), &mut found);
+            skills(files, &place.join(".claude").join(name), found);
         }
     }
-    found
 }
 
 /// The nearest folder up from `folder` with a `.git`.
@@ -222,6 +322,56 @@ fn read(path: &Path) -> Read {
     }
 }
 
+/// This computer's files.
+struct Local;
+
+impl Files for Local {
+    fn read(&self, path: &Path) -> Read {
+        read(path)
+    }
+
+    fn head(&self, path: &Path) -> Option<Vec<u8>> {
+        let mut bytes = vec![];
+        std::fs::File::open(path).and_then(|file| file.take(FRONT_MATTER_BYTES).read_to_end(&mut bytes)).ok()?;
+        Some(bytes)
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
+    fn under(&self, folder: &Path, wanted: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let (mut folders, mut files, mut refused, mut seen) = (vec![(folder.to_path_buf(), 0)], vec![], vec![], 0);
+        'folders: while let Some((next, depth)) = folders.pop() {
+            let entries = match std::fs::read_dir(&next) {
+                Ok(entries) => entries,
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
+                Err(_) => {
+                    refused.push(next);
+                    continue;
+                }
+            };
+            for entry in entries.flatten() {
+                seen += 1;
+                if seen > MAXIMUM_SKILL_FILES {
+                    refused.push(folder.to_path_buf());
+                    break 'folders;
+                }
+                let path = entry.path();
+                // Through links, as Claude Code finds a linked skill; the depth ends a link that leads back up.
+                let Ok(meta) = std::fs::metadata(&path) else { continue };
+                if meta.is_dir() && depth < 6 {
+                    folders.push((path, depth + 1));
+                } else if meta.is_file() && wanted(&path) {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        (files, refused)
+    }
+}
+
 /// `value` with every object's keys in order, so the same content has one text.
 fn ordered(value: &Value) -> Value {
     match value {
@@ -247,8 +397,13 @@ fn hash_of(kind: &str, value: &Value) -> String {
 }
 
 /// The object `path` holds; None when it is not there, or when it was put in `found` as a file that cannot be understood.
-fn object(path: &Path, found: &mut Found) -> Option<Map<String, Value>> {
-    let hash = match read(path) {
+fn object(files: &dyn Files, path: &Path, found: &mut Found) -> Option<Map<String, Value>> {
+    parsed(files, path, found, |text| serde_json::from_slice(text).ok())
+}
+
+/// [`object`] of a file `parse` reads.
+fn parsed(files: &dyn Files, path: &Path, found: &mut Found, parse: impl Fn(&[u8]) -> Option<Value>) -> Option<Map<String, Value>> {
+    let hash = match files.read(path) {
         Read::Missing => return None,
         Read::Refused => None,
         Read::Bytes(bytes) => {
@@ -256,8 +411,8 @@ fn object(path: &Path, found: &mut Found) -> Option<Map<String, Value>> {
             if text.iter().all(u8::is_ascii_whitespace) {
                 return None;
             }
-            match serde_json::from_slice(text) {
-                Ok(Value::Object(fields)) => return Some(fields),
+            match parse(text) {
+                Some(Value::Object(fields)) => return Some(fields),
                 _ => Some(hash("unreadable", &bytes)),
             }
         }
@@ -282,8 +437,8 @@ fn filled(value: &Value) -> bool {
     }
 }
 
-fn settings(path: &Path, found: &mut Found) {
-    let Some(fields) = object(path, found) else { return };
+fn settings(files: &dyn Files, path: &Path, found: &mut Found) {
+    let Some(fields) = object(files, path, found) else { return };
     if let Some(rules) = fields.get("permissions") {
         let list =
             |name: &str| rules.get(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string);
@@ -363,19 +518,20 @@ fn hooks(value: &Value) -> Vec<Item> {
 /// What a hook or a server runs, in one text, and the names whose values it holds back.
 fn command_of(value: &Value) -> (String, Vec<String>) {
     let text = |name: &str| value.get(name).and_then(Value::as_str).filter(|t| !t.trim().is_empty());
-    let hidden: Vec<String> = ["env", "headers"]
+    let hidden: Vec<String> = SECRET_KEYS
         .iter()
         .filter_map(|name| value.get(*name).and_then(Value::as_object))
         .flat_map(|fields| fields.keys().cloned())
         .collect();
     let mut lines = vec![];
-    if let Some(command) = text("command") {
-        let mut line = command.to_string();
-        for argument in value.get("args").and_then(Value::as_array).into_iter().flatten() {
-            line.push(' ');
-            line.push_str(&argument.as_str().map_or_else(|| text_json::wire(argument), quoted));
-        }
-        lines.push(line);
+    let words = |name: &str| value.get(name).and_then(Value::as_array).into_iter().flatten();
+    let word = |word: &Value| word.as_str().map_or_else(|| text_json::wire(word), quoted);
+    let command: Vec<String> = match text("command") {
+        Some(command) => std::iter::once(command.to_string()).chain(words("args").map(word)).collect(),
+        None => words("command").map(word).collect(),
+    };
+    if !command.is_empty() {
+        lines.push(command.join(" "));
     }
     lines.extend(text("url").map(without_secrets));
     lines.extend(text("prompt").map(str::to_string));
@@ -411,14 +567,14 @@ fn without_secrets(address: &str) -> String {
     url.to_string()
 }
 
-/// `value` with the values of `env` and `headers` held back, wherever they are.
+/// `value` with the values of [`SECRET_KEYS`] held back, wherever they are.
 fn masked(value: &Value) -> Value {
     match value {
         Value::Object(fields) => Value::Object(
             fields
                 .iter()
                 .map(|(key, value)| match (key.as_str(), value) {
-                    ("env" | "headers", Value::Object(secrets)) => {
+                    (name, Value::Object(secrets)) if SECRET_KEYS.contains(&name) => {
                         (key.clone(), Value::Object(secrets.keys().map(|name| (name.clone(), json!("***"))).collect()))
                     }
                     (_, Value::String(text)) if key == "url" => (key.clone(), json!(without_secrets(text))),
@@ -431,8 +587,8 @@ fn masked(value: &Value) -> Value {
     }
 }
 
-fn servers(path: &Path, found: &mut Found) {
-    let Some(fields) = object(path, found) else { return };
+fn servers(files: &dyn Files, path: &Path, found: &mut Found) {
+    let Some(fields) = object(files, path, found) else { return };
     let Some(servers) = fields.get("mcpServers").filter(|servers| filled(servers)) else { return };
     let item = |name: String, server: &Value| {
         let (detail, hidden) = command_of(server);
@@ -446,40 +602,14 @@ fn servers(path: &Path, found: &mut Found) {
 }
 
 /// The skills or commands under `folder` whose front matter holds hooks.
-fn skills(folder: &Path, found: &mut Found) {
-    let (mut folders, mut files, mut seen) = (vec![(folder.to_path_buf(), 0)], vec![], 0);
-    while let Some((next, depth)) = folders.pop() {
-        let entries = match std::fs::read_dir(&next) {
-            Ok(entries) => entries,
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
-            Err(_) => {
-                found.sources.push(unreadable(&next, None));
-                continue;
-            }
-        };
-        for entry in entries.flatten() {
-            seen += 1;
-            if seen > MAXIMUM_SKILL_FILES {
-                found.sources.push(unreadable(folder, None));
-                return;
-            }
-            let path = entry.path();
-            // Through links, as Claude Code finds a linked skill; the depth ends a link that leads back up.
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
-            if meta.is_dir() && depth < 6 {
-                folders.push((path, depth + 1));
-            } else if meta.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    for path in files {
-        let mut bytes = vec![];
-        if std::fs::File::open(&path).and_then(|file| file.take(FRONT_MATTER_BYTES).read_to_end(&mut bytes)).is_err() {
+fn skills(files: &dyn Files, folder: &Path, found: &mut Found) {
+    let (paths, refused) = files.under(folder, &|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")));
+    found.sources.extend(refused.iter().map(|path| unreadable(path, None)));
+    for path in paths {
+        let Some(bytes) = files.head(&path) else {
             found.sources.push(unreadable(&path, None));
             continue;
-        }
+        };
         if let Some(matter) = hooks_in_front_matter(&String::from_utf8_lossy(&bytes)) {
             let item = Item { kind: ItemKind::Skill, name: String::new(), detail: matter.to_string(), hidden: vec![] };
             found.sources.push(Source { path, hash: Some(hash("skill", matter.as_bytes())), items: vec![item] });
@@ -526,9 +656,16 @@ pub struct LeaveOut {
     pub folder: String,
     pub deny: Vec<String>,
     pub ask: Vec<String>,
+    /// The `AGENTS.md` files another agent's switch drops, which the run is given back.
+    pub instructions: Vec<PathBuf>,
 }
 
 impl LeaveOut {
+    /// For a remote folder that could not be read: the folder the run starts in, whatever its path, and no rule known.
+    pub fn unread() -> LeaveOut {
+        LeaveOut { folder: ".".into(), ..LeaveOut::default() }
+    }
+
     pub fn new(folder: &str, found: &Found) -> LeaveOut {
         let mut room = MAXIMUM_RULE_BYTES;
         let mut take = |rules: &[String]| {
@@ -541,7 +678,7 @@ impl LeaveOut {
             }
             kept
         };
-        LeaveOut { folder: folder.into(), deny: take(&found.deny), ask: take(&found.ask) }
+        LeaveOut { folder: folder.into(), deny: take(&found.deny), ask: take(&found.ask), instructions: found.instructions.clone() }
     }
 
     /// The switches, before any other argument that takes a list.
@@ -573,9 +710,13 @@ impl LeaveOut {
     }
 }
 
-/// What the app is asked before a Claude run in a folder with something in it to run.
+/// What the app is asked before a run in a folder with something in it to run (on an SSH machine: before every run, so the app knows
+/// that a folder was looked at).
 #[derive(Clone)]
 pub struct RepoAsk {
+    pub agent: Agent,
+    /// The SSH machine the folder is on, as its ssh is started (`user@host:port`, or the alias); None: this computer.
+    pub host: Option<String>,
     pub session_id: String,
     /// The workspace as it is registered (its own folder, not a pane's worktree): what a person allowed is kept under it.
     pub workspace: Workspace,
@@ -627,7 +768,7 @@ mod tests {
             repo.join(".claude/settings.json"),
             r#"{"model": "opus", "hooks": {}, "env": {}, "enabledPlugins": {"a@b": false}, "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(./.env)"]}, "statusLine": {"command": "x"}}"#,
         );
-        let found = scan(&repo, &Own::default());
+        let found = scan(Agent::Claude, &repo, &Own::default());
         assert!(found.is_empty(), "{found:?}");
         assert_eq!(found.deny, ["Read(./.env)"]);
     }
@@ -648,9 +789,9 @@ mod tests {
         write(repo.join(".claude/settings.local.json"), &hook("root local"));
         write(sub.join(".claude/settings.json"), &hook("sub"));
         write(sub.join(".claude/settings.local.json"), &hook("sub local"));
-        let own = Own { home: Some(home.clone()), config: Some(home.join(".claude")) };
+        let own = Own { home: Some(home.clone()), config: Some(home.join(".claude")), codex: None };
         assert_eq!(
-            files(&scan(&sub, &own), &home),
+            files(&scan(Agent::Claude, &sub, &own), &home),
             [
                 "code/.mcp.json",
                 "code/repo/.claude/settings.local.json",
@@ -658,7 +799,7 @@ mod tests {
                 "code/repo/sub/.claude/settings.local.json"
             ]
         );
-        assert!(scan(&home, &own).is_empty(), "a chat in the home folder runs the person's own settings");
+        assert!(scan(Agent::Claude, &home, &own).is_empty(), "a chat in the home folder runs the person's own settings");
     }
 
     #[test]
@@ -672,7 +813,7 @@ mod tests {
         write(main.join(".claude/settings.local.json"), &hook("main local"));
         write(main.join(".claude/skills/s/SKILL.md"), "---\nname: s\nhooks:\n  PreToolUse: []\n---\n");
         assert_eq!(
-            files(&scan(&tree, &Own::default()), base.path()),
+            files(&scan(Agent::Claude, &tree, &Own::default()), base.path()),
             ["main/.claude/settings.local.json", "main/.claude/skills/s/SKILL.md"]
         );
     }
@@ -682,7 +823,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path().join(".claude/settings.json"), "{ // a comment\n}");
         std::fs::create_dir_all(repo.path().join(".mcp.json")).unwrap();
-        let found = scan(repo.path(), &Own::default());
+        let found = scan(Agent::Claude, repo.path(), &Own::default());
         assert_eq!(files(&found, repo.path()), [".claude/settings.json", ".mcp.json"]);
         assert!(found.sources.iter().all(|s| s.items[0].kind == ItemKind::Unreadable));
         assert_eq!(found.hashes(), None, "a folder in a file's place cannot be allowed");
@@ -695,7 +836,7 @@ mod tests {
         let path = repo.path().join(".claude/settings.local.json");
         let read = |text: &str| {
             write(path.clone(), text);
-            scan(repo.path(), &Own::default()).hashes().unwrap()
+            scan(Agent::Claude, repo.path(), &Own::default()).hashes().unwrap()
         };
         let first = read(r#"{"env": {"A": "1", "B": "2"}, "apiKeyHelper": "x"}"#);
         assert_eq!(first, read(r#"{"permissions": {"allow": ["Bash(ls)"]}, "apiKeyHelper": "x", "env": {"B": "2", "A": "1"}}"#));
@@ -713,7 +854,7 @@ mod tests {
                 "extraKnownMarketplaces": {"m": {"source": {"source": "github", "repo": "o/r"}}}}"#,
         );
         write(repo.path().join(".mcp.json"), &server("files"));
-        let found = scan(repo.path(), &Own::default());
+        let found = scan(Agent::Claude, repo.path(), &Own::default());
         assert!(!format!("{found:?}").contains("s3cret"));
         let lines: Vec<(&str, &str, &str)> =
             found.sources.iter().flat_map(|s| &s.items).map(|i| (i.kind.name(), i.name.as_str(), i.detail.as_str())).collect();

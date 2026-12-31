@@ -27,6 +27,8 @@ tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "io-util
 regex = "1"
 url = "2"
 sha2 = "0.10"
+# MC-599: a repository's `.codex/config.toml`, read before Codex does.
+toml = "1.2"
 base64 = "0.23"
 getrandom = "0.4"
 hyper = { version = "1", features = ["server", "http1"] }

@@ -688,6 +688,11 @@ pub fn arguments(
                 args.push("-c".into());
                 args.push(setting);
             }
+            // MC-599: the person's yes or no to what the folder's `.codex` runs.
+            if let Some(trust) = &request.codex_trust {
+                args.push("-c".into());
+                args.push(trust.setting());
+            }
             if settings.web_search != "default" {
                 args.push("-c".into());
                 args.push(format!("web_search=\"{}\"", settings.web_search));

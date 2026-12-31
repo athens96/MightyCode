@@ -436,8 +436,8 @@ pub struct AccountSwitchCard {
     pub kind: &'static str,
 }
 
-/// One thing a folder makes Claude Code run by itself: `hook`, `server`, `helper`, `env`, `plugin`, `marketplace`, `skill` or
-/// `unreadable`; `hidden` names the variables and headers whose values are not shown.
+/// One thing a folder makes an agent run by itself: `hook`, `server`, `helper`, `env`, `plugin`, `marketplace`, `skill`, `rules`,
+/// `setting` or `unreadable`; `hidden` names the variables and headers whose values are not shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepoConfigItem {
     pub kind: &'static str,
@@ -454,12 +454,17 @@ pub struct RepoConfigSource {
     pub items: Vec<RepoConfigItem>,
 }
 
-/// MC-592: a run waits for the person's yes to what its folder makes Claude Code run by itself (`repo_trust.rs`). The page's buttons
+/// MC-592: a run waits for the person's yes to what its folder makes its agent run by itself (`repo_trust.rs`). The page's buttons
 /// send `repoConfigAnswer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoConfigCard {
     pub id: String,
+    /// The agent that would run it: its id, and its name.
+    pub provider: &'static str,
+    pub agent: String,
+    /// The SSH machine it would run on; None: this computer.
+    pub host: Option<String>,
     pub folder: String,
     /// Something of this workspace was allowed before.
     pub changed: bool,

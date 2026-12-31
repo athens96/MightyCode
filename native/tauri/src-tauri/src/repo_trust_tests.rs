@@ -27,7 +27,8 @@ fn repository(world: &World) -> (PathBuf, Workspace) {
 }
 
 fn ask(folder: &Path, workspace: &Workspace, attended: bool) -> RepoAsk {
-    RepoAsk { session_id: "p".into(), workspace: workspace.clone(), found: repo_config::scan(folder, &Own::default()), attended }
+    let found = repo_config::scan(Agent::Claude, folder, &Own::default());
+    RepoAsk { agent: Agent::Claude, host: None, session_id: "p".into(), workspace: workspace.clone(), found, attended }
 }
 
 async fn shown(world: &World) -> RepoConfigCard {
@@ -66,7 +67,9 @@ host_test!(a_yes_is_kept_by_content_under_the_workspace, |world| {
     let tree = world.root.join("tree");
     write(&tree, ".claude/settings.json", HOOK);
     assert!(decide(&host, ask(&tree, &workspace, false)).await);
-    assert!(load(&host.data_dir).holds(&canonical_workspace_key(workspace.path()), &repo_config::scan(&folder, &Own::default())));
+    assert!(
+        load(&host.data_dir).holds(&canonical_workspace_key(workspace.path()), &repo_config::scan(Agent::Claude, &folder, &Own::default()))
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -100,7 +103,8 @@ host_test!(a_no_is_not_asked_about_again_in_its_pane, |world| {
     assert!(!run.await.unwrap());
     assert!(!decide(&host, ask(&folder, &workspace, true)).await, "answered at once");
     assert!(!lock(&of(&host).allowed).has(&canonical_workspace_key(workspace.path()), None));
-    assert!(leave_out(&host, folder.to_str().unwrap()).await.is_some(), "an advisor leaves them out as well");
+    let advisor = left_out_arguments(&host, "claude", folder.to_str().unwrap()).await;
+    assert_eq!(advisor[0], "--setting-sources", "an advisor leaves them out as well");
 });
 
 host_test!(what_cannot_be_read_cannot_be_allowed, |world| {
@@ -163,30 +167,132 @@ host_test!(what_ran_before_is_allowed_once, |world| {
     let (folder, workspace) = repository(&world);
     let host = world.host.clone();
     let snapshot = host.view().snapshot.clone();
-    assert!(earlier_folders(&snapshot).is_empty(), "a pane that ran nothing is no record");
+    assert!(earlier_folders(&snapshot, &|_| None).is_empty(), "a pane that ran nothing is no record");
     host.view()
         .update(|state| {
             let pane = Arc::make_mut(&mut state.sessions_mut()[0]);
             pane.resume_id = Some("0817e5e9-3c0b-4a51-9d0e-6f7a1b2c3d4e".into());
         })
         .unwrap();
-    let earlier = earlier_folders(&host.view().snapshot);
-    assert_eq!(earlier, [(workspace.path().to_string(), folder.clone())]);
+    let earlier = earlier_folders(&host.view().snapshot, &|_| None);
+    let key = canonical_workspace_key(workspace.path());
+    assert_eq!(earlier, [Earlier { agent: Agent::Claude, key: key.clone(), folder: Some(folder.clone()) }]);
 
     // As a start of the app finds the profile: first without the file, then with it.
     let _ = std::fs::remove_file(host.data_dir.join(FILE_NAME));
     let trust =
         Trust { earlier, loaded: OnceCell::new(), allowed: Mutex::default(), waiting: Mutex::default(), left_out: Mutex::default() };
-    let key = canonical_workspace_key(workspace.path());
-    let found = repo_config::scan(&folder, &Own::default());
+    let found = repo_config::scan(Agent::Claude, &folder, &Own::default());
     read_first(&trust, &host.data_dir, true).1.unwrap();
     assert!(lock(&trust.allowed).holds(&key, &found));
     write(&folder, ".claude/settings.json", &HOOK.replace("setup", "other"));
-    let changed = repo_config::scan(&folder, &Own::default());
+    let changed = repo_config::scan(Agent::Claude, &folder, &Own::default());
     assert_eq!(read_first(&trust, &host.data_dir, true).0, None, "only once");
     assert!(lock(&trust.allowed).holds(&key, &found) && !lock(&trust.allowed).holds(&key, &changed));
     // A damaged file allows nothing, and does not start the moving over again.
     std::fs::write(host.data_dir.join(FILE_NAME), "{").unwrap();
     assert_eq!(read_first(&trust, &host.data_dir, true).0, None);
     assert!(!lock(&trust.allowed).holds(&key, &changed) && !lock(&trust.allowed).holds(&key, &found));
+});
+
+/// An SSH workspace `app` on `host`, and the run's question about `found` there.
+fn remote_ask(host: &str, agent: Agent, found: Found, attended: bool) -> RepoAsk {
+    let reference = mighty_core::model::SshWorkspaceRef { machine: "m".into(), dir: "/srv/app".into(), host: host.into() };
+    let workspace = Workspace { id: Some("w-ssh".into()), ssh: Some(reference), ..Workspace::default() };
+    RepoAsk { agent, host: Some(host.into()), session_id: "p".into(), workspace, found, attended }
+}
+
+host_test!(a_yes_belongs_to_the_machine_the_folder_and_the_agent, |world| {
+    let (folder, workspace) = repository(&world);
+    let host = world.host.clone();
+    let found = repo_config::scan(Agent::Claude, &folder, &Own::default());
+    let run = tokio::spawn({
+        let (host, ask) = (host.clone(), remote_ask("devbox", Agent::Claude, found.clone(), true));
+        async move { decide(&host, ask).await }
+    });
+    let card = shown(&world).await;
+    assert_eq!((card.provider, card.agent.as_str(), card.host.as_deref()), ("claude", "Claude Code", Some("devbox")));
+    answers(&world, &card, true).await;
+    assert!(run.await.unwrap());
+    assert!(decide(&host, remote_ask("devbox", Agent::Claude, found.clone(), false)).await);
+    assert!(!decide(&host, remote_ask("other", Agent::Claude, found.clone(), false)).await, "another machine's");
+    assert!(!decide(&host, ask(&folder, &workspace, false)).await, "nor this computer's");
+    assert!(!decide(&host, remote_ask("devbox", Agent::Opencode, found, false)).await, "nor another agent's");
+
+    write(&folder, "opencode.json", r#"{"mcp":{"files":{"type":"local","command":["./files.sh"]}}}"#);
+    let found = repo_config::scan(Agent::Opencode, &folder, &Own::default());
+    let run = tokio::spawn({
+        let (host, ask) = (host.clone(), RepoAsk { agent: Agent::Opencode, found, ..ask(&folder, &workspace, true) });
+        async move { decide(&host, ask).await }
+    });
+    let card = shown(&world).await;
+    assert_eq!((card.provider, card.host.as_deref(), card.changed), ("opencode", None, false));
+    assert!(card.sources.iter().any(|s| s.path == "opencode.json"), "{card:?}");
+    answers(&world, &card, false).await;
+    assert!(!run.await.unwrap());
+});
+
+host_test!(a_machines_folder_used_before_is_allowed_as_first_read, |world| {
+    let (folder, _) = repository(&world);
+    let host = world.host.clone();
+    let trust = loaded(&host).await;
+    let found = repo_config::scan(Agent::Claude, &folder, &Own::default());
+    let empty = || Found { sources: vec![], ..found.clone() };
+    let question = |agent, found: &Found| remote_ask("devbox", agent, found.clone(), false);
+    let used_before = |agent, until: u64| {
+        let key = folder_key(agent, Some("devbox"), &question(agent, &found).workspace);
+        let mut allowed = lock(&trust.allowed);
+        allowed.approved.clear();
+        allowed.carry = [key].into();
+        allowed.carry_until = until;
+    };
+    // The first look counts, once.
+    used_before(Agent::Claude, now() + 60);
+    assert!(decide(&host, question(Agent::Claude, &found)).await);
+    assert!(load(&host.data_dir).carry.is_empty(), "kept as used up");
+    write(&folder, ".claude/settings.json", &HOOK.replace("setup", "other"));
+    let changed = repo_config::scan(Agent::Claude, &folder, &Own::default());
+    assert!(!decide(&host, question(Agent::Claude, &changed)).await);
+    // One that found nothing uses it up too, and so does time.
+    used_before(Agent::Claude, now() + 60);
+    decide(&host, question(Agent::Claude, &empty())).await;
+    assert!(!decide(&host, question(Agent::Claude, &found)).await);
+    used_before(Agent::Claude, now());
+    assert!(!decide(&host, question(Agent::Claude, &found)).await);
+    // Codex left an untrusted folder's out before, so there is nothing to keep going.
+    used_before(Agent::Codex, now() + 60);
+    assert!(!decide(&host, question(Agent::Codex, &found)).await);
+    used_before(Agent::Codex, now() + 60);
+    assert!(decide(&host, question(Agent::Codex, &Found { trusted: true, ..found.clone() })).await);
+});
+
+host_test!(a_file_of_the_version_before_is_moved_on_once, |world| {
+    let (folder, workspace) = repository(&world);
+    let host = world.host.clone();
+    write(&folder, "opencode.json", r#"{"mcp":{"files":{"type":"local","command":["./files.sh"]}}}"#);
+    write(&folder, ".codex/config.toml", "[mcp_servers.files]\ncommand = \"./files.sh\"\n");
+    let earlier = |agent| Earlier { agent, key: folder_key(agent, None, &workspace), folder: Some(folder.clone()) };
+    let remote = Earlier { agent: Agent::Claude, key: "ssh:devbox:/srv/app".into(), folder: None };
+    let trust = Trust {
+        earlier: vec![earlier(Agent::Claude), earlier(Agent::Codex), earlier(Agent::Opencode), remote],
+        loaded: OnceCell::new(),
+        allowed: Mutex::default(),
+        waiting: Mutex::default(),
+        left_out: Mutex::default(),
+    };
+    std::fs::write(host.data_dir.join(FILE_NAME), r#"{"version":1,"approved":{"/kept":["h"]}}"#).unwrap();
+    let (count, saved) = read_first(&trust, &host.data_dir, true);
+    saved.unwrap();
+    assert_eq!(count, Some(2), "opencode's folder and the machine's");
+    let holds = |agent| {
+        let found = repo_config::scan(agent, &folder, &Own::default());
+        assert!(!found.is_empty());
+        lock(&trust.allowed).holds(&folder_key(agent, None, &workspace), &found)
+    };
+    assert!(!holds(Agent::Claude), "version 1 asked about it already");
+    assert!(!holds(Agent::Codex), "Codex itself did not trust it");
+    assert!(holds(Agent::Opencode));
+    let kept = load(&host.data_dir);
+    assert!(kept.version == VERSION && kept.approved.contains_key("/kept") && kept.carry.contains("ssh:devbox:/srv/app"));
+    assert_eq!(read_first(&trust, &host.data_dir, true).0, None, "only once");
 });
