@@ -336,6 +336,10 @@ impl DelegationHost for TestHost {
         self.log().calls.push(format!("toolDiscarded {session_id}"));
     }
 
+    fn cleanup_left(&self, session_id: String, left: mighty_delegation::git::cleanup::CleanupLeft) {
+        self.log().calls.push(format!("cleanupLeft {session_id} {}", if left.folder.is_some() { "folder" } else { "branch" }));
+    }
+
     fn stop_run(&self, session_id: String) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let mut log = self.log();

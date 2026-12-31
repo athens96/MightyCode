@@ -230,9 +230,11 @@ fn reason_codes_records_on_the_wire_and_the_request_key() {
             "nested_worktree",
             "branch_not_checked_out",
             "not_in_parent",
+            "branch_elsewhere",
+            "folder_left",
             "link"
         ],
-        "the Mac's nine cleanup holds, and Windows' link"
+        "the Mac's nine cleanup holds, MC-607's two, and Windows' link"
     );
     assert!(
         DelegationReasonCode::parse("width_cap") == Some(DelegationReasonCode::WidthCap)

@@ -13,7 +13,7 @@ use mighty_delegation::app::{DelegationWindow, MergedCleanup};
 use mighty_delegation::app_host;
 use mighty_delegation::cards::{FinishedDiscardHold, FinishedDiscardOutcome};
 use mighty_delegation::coordinator::{Coordinator, not_your_child_message};
-use mighty_delegation::git::cleanup::{self, ChildCleanupHold, CleanupStop};
+use mighty_delegation::git::cleanup::{self, ChildCleanupHold, ChildDiscardOutcome, CleanupStop};
 use mighty_delegation::git::worktree::report_file_in;
 use mighty_delegation::host::{DelegationChildPane, DelegationPaneActivity, DelegationPaneState};
 use mighty_delegation::model::{ChildRecord, ChildState, DeliveryLane, DeliveryReceipt, DeliveryRoute, FollowUp};
@@ -297,7 +297,7 @@ async fn a_child_that_goes_on_while_it_is_checked_is_kept() {
     assert_eq!(f.state("starts"), ChildState::Running);
 }
 
-/// Even after the last look git itself keeps what is new: the removal never forces.
+/// Even after the last look what is new is kept: the removal looks at every rule again and never forces.
 #[tokio::test]
 async fn the_removal_itself_keeps_what_is_not_merged() {
     let _lane = lane::enter().await;
@@ -309,11 +309,13 @@ async fn the_removal_itself_keeps_what_is_not_merged() {
     for child in [&noted, &committed] {
         assert_eq!(cleanup::check_finished(&git, &paths, &child.git(), "main", &repo).await, Ok(()), "{}", child.id);
     }
+    let held = |hold| Err(CleanupStop::Held(hold));
     std::fs::write(Path::new(&noted.worktree_path).join("notes.txt"), "notes\n").unwrap();
-    assert!(matches!(cleanup::remove_finished(&git, &noted.git(), &repo).await, Err(CleanupStop::Failed(_))));
-    assert_eq!(std::fs::read_to_string(Path::new(&noted.worktree_path).join("notes.txt")).unwrap(), "notes\n");
     let head = place.commit(&committed.worktree_path, "late.txt", "late\n").await;
-    assert!(matches!(cleanup::remove_finished(&git, &committed.git(), &repo).await, Err(CleanupStop::BranchKept(_))));
+    let disk = place.disk().await;
+    assert_eq!(cleanup::remove_finished(&git, &paths, &noted.git(), "main", &repo).await, held(ChildCleanupHold::UntrackedFiles));
+    assert_eq!(cleanup::remove_finished(&git, &paths, &committed.git(), "main", &repo).await, held(ChildCleanupHold::NotInParent));
+    assert!(place.disk().await == disk, "refused with nothing changed, the worktree too (MC-607)");
     assert_eq!(place.fixture_git(&["rev-parse", "refs/heads/mighty/committed"]).await, head, "the commit stays on its branch");
 }
 
@@ -440,4 +442,171 @@ async fn the_app_cleans_up_after_the_tools_and_leaves_a_child_that_went_on() {
         s.dispose().await;
     })
     .await;
+}
+
+/// MC-607: a branch pushed once with a commit since is behind nothing but its upstream, which `git branch -d` would compare it with.
+/// Merged into its parent it goes whole, its settings too, and what the remote has stays.
+#[tokio::test]
+async fn a_merged_branch_with_an_upstream_that_is_behind_goes_whole() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let remote = place.join("remote.git");
+    place.fixture_git(&["init", "-q", "--bare", &remote]).await;
+    place.fixture_git(&["remote", "add", "origin", &remote]).await;
+    let child = place.child("pushed", Some(&place.repo())).await;
+    let pushed = place.commit(&child.worktree_path, "one.txt", "one\n").await;
+    place.git_in(&child.worktree_path, &["push", "-q", "-u", "origin", "HEAD"]).await;
+    let head = place.commit(&child.worktree_path, "two.txt", "two\n").await;
+    std::fs::write(report_file_in(&child.worktree_path), "# Report\nDone.\n").unwrap();
+    let child = record_of(&child.reported(&head));
+    let f = over(place, vec![child.clone()], vec![]);
+
+    f.refuses("pushed", Code::DiscardHumanOnly).await;
+    f.place.fixture_git(&["merge", "-q", "--ff-only", &head]).await;
+    assert!(f.discard("pushed").await.discarded.is_some());
+    assert!(!Path::new(&child.worktree_path).exists() && f.place.mighty_branches().await.is_empty());
+    assert_eq!(f.state("pushed"), ChildState::Discarded);
+    assert_eq!(f.place.try_git_in(&f.place.repo(), &["config", "--get-regexp", r"^branch\.mighty/"]).await.0, 1, "its settings went");
+    assert_eq!(f.place.git_in(&remote, &["rev-parse", "refs/heads/mighty/pushed"]).await, pushed, "the remote's branch stays");
+}
+
+/// MC-607: Go's module cache is a read-only folder: git unregisters the worktree and then cannot empty it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_only_ignored_folder_goes_with_its_worktree() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _lane = lane::enter().await;
+    let place = place().await;
+    std::fs::write(Path::new(&place.repo()).join(".git/info/exclude"), ".mighty-delegation/\n.go/\n").unwrap();
+    let child = research(&place, "gocache").await;
+    let outside = place.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(Path::new(&outside).join("keep.txt"), "keep").unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let cache = Path::new(&child.worktree_path).join(".go/pkg/mod/dep@v1");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("dep.go"), "package dep\n").unwrap();
+    std::os::unix::fs::symlink(&outside, cache.join("linked")).unwrap();
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let f = over(place, vec![child.clone()], vec![]);
+    let answer = f.discard("gocache").await;
+    if cache.exists() {
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(answer.discarded.is_some(), "{answer:?}");
+    assert!(!Path::new(&child.worktree_path).exists() && f.place.mighty_branches().await.is_empty());
+    let mode = std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+    assert!(mode == 0o555 && Path::new(&outside).join("keep.txt").exists(), "what a link points to is not touched: {mode:o}");
+}
+
+/// MC-607: an edit git was told not to look at is an uncommitted edit all the same.
+#[tokio::test]
+async fn an_edit_hidden_from_git_status_keeps_the_child() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let mut children = vec![];
+    for (id, flag) in [("skipped", "--skip-worktree"), ("assumed", "--assume-unchanged")] {
+        let child = research(&place, id).await;
+        place.git_in(&child.worktree_path, &["update-index", flag, "file-0.txt"]).await;
+        std::fs::write(Path::new(&child.worktree_path).join("file-0.txt"), "an uncommitted edit\n").unwrap();
+        children.push(child);
+    }
+    // Flagged but as committed, and not on disk at all, as a sparse checkout leaves a file: nothing to lose.
+    let same = research(&place, "same").await;
+    place.git_in(&same.worktree_path, &["update-index", "--assume-unchanged", "file-0.txt"]).await;
+    let sparse = research(&place, "sparse").await;
+    place.git_in(&sparse.worktree_path, &["update-index", "--skip-worktree", "file-0.txt"]).await;
+    std::fs::remove_file(Path::new(&sparse.worktree_path).join("file-0.txt")).unwrap();
+    children.extend([same, sparse]);
+    let f = over(place, children, vec![]);
+    for id in ["skipped", "assumed"] {
+        f.refuses(id, Code::TrackedChanges).await;
+        assert_eq!(f.coordinator.worktree_leftovers(id).await, Some(vec!["file-0.txt".to_string()]), "{id}: the question names it");
+    }
+    for id in ["same", "sparse"] {
+        assert_eq!(f.coordinator.worktree_leftovers(id).await, Some(vec![]), "{id}");
+        assert!(f.discard(id).await.discarded.is_some(), "{id}");
+    }
+}
+
+/// MC-607: another worktree has the child's branch checked out, so git would not delete it: refused before anything goes, by the tool and
+/// by a human's discard alike.
+#[tokio::test]
+async fn a_branch_checked_out_elsewhere_keeps_the_child_whole() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let child = research(&place, "twice").await;
+    let other = place.join("other");
+    place.fixture_git(&["worktree", "add", "-q", "--force", &other, "mighty/twice"]).await;
+    let f = over(place, vec![child.clone()], vec![]);
+    f.refuses("twice", Code::DiscardHumanOnly).await;
+    let disk = f.place.disk().await;
+    let ChildDiscardOutcome::Failed(why) = f.coordinator.discard_child("twice").await else { panic!("discarded") };
+    assert!(why.contains(&other) && f.place.disk().await == disk, "{why}");
+    f.place.git_in(&other, &["checkout", "-q", "--detach"]).await;
+    assert!(f.discard("twice").await.discarded.is_some());
+}
+
+/// MC-607: what a removal could not take is told to the person, and the next call goes on with it, but never with a file that came since.
+#[tokio::test]
+async fn a_removal_that_stops_partway_says_what_stays_and_goes_on_later() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let child = research(&place, "partly").await;
+    let f = over(place, vec![child.clone()], vec![]);
+    let told = |what: &str| f.host.calls().iter().filter(|call| **call == format!("cleanupLeft partly {what}")).count();
+    // A lock another git holds on the branch.
+    let lock = Path::new(&f.place.repo()).join(".git/refs/heads/mighty/partly.lock");
+    std::fs::write(&lock, "").unwrap();
+    let answer = f.discard("partly").await;
+    assert!(answer.error.is_some_and(|error| error.contains("its worktree is gone, but its branch mighty/partly stays")));
+    assert!(!Path::new(&child.worktree_path).exists() && told("branch") == 1 && f.state("partly") == ChildState::Reported);
+    // Files in the folder's place that no removal is known to have left are somebody's.
+    std::fs::create_dir_all(&child.worktree_path).unwrap();
+    std::fs::write(Path::new(&child.worktree_path).join("mine.txt"), "mine\n").unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    f.refuses("partly", Code::DiscardHumanOnly).await;
+    remove_folder(Path::new(&child.worktree_path));
+    assert!(f.discard("partly").await.discarded.is_some(), "the next call takes the rest");
+    assert!(f.place.mighty_branches().await.is_empty() && f.state("partly") == ChildState::Discarded);
+}
+
+/// MC-607: a folder of the rest that still cannot go, and then can. Its files are known, one that came since is not.
+#[tokio::test]
+async fn the_rest_of_a_folder_goes_only_with_the_files_a_removal_left() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let child = research(&place, "rest").await;
+    let (git, paths, repo) = (place.git(), place.paths(), place.repo());
+    place.fixture_git(&["worktree", "remove", "--force", &child.worktree_path]).await;
+    let file = |name: &str| Path::new(&child.worktree_path).join(name);
+    std::fs::create_dir_all(file("cache")).unwrap();
+    std::fs::write(file("cache/left.o"), "left\n").unwrap();
+    let known = cleanup::files_in(&child.worktree_path).unwrap();
+    std::fs::write(file("cache/new.txt"), "new\n").unwrap();
+    let rest = async |known| cleanup::remove_rest(&git, &paths, &child.git(), "main", &repo, known).await;
+    for known in [None, Some(&known)] {
+        assert_eq!(rest(known).await, Err(CleanupStop::Held(ChildCleanupHold::FolderLeft)));
+        assert!(file("cache/left.o").exists() && file("cache/new.txt").exists());
+    }
+    std::fs::remove_file(file("cache/new.txt")).unwrap();
+    assert_eq!(rest(Some(&known)).await, Ok(()));
+    assert!(!Path::new(&child.worktree_path).exists() && place.mighty_branches().await.is_empty());
+}
+
+/// MC-607: a human's discard of unmerged work takes a read-only folder as well.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_human_discards_a_worktree_with_a_read_only_folder() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let child = record_of(&place.reported_child("cached", &[], Some(&place.repo())).await.0);
+    let cache = Path::new(&child.worktree_path).join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("dep.go"), "package dep\n").unwrap();
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let f = over(place, vec![child.clone()], vec![]);
+    assert_eq!(f.coordinator.discard_child("cached").await, ChildDiscardOutcome::Discarded);
+    assert!(!Path::new(&child.worktree_path).exists() && f.place.mighty_branches().await.is_empty());
 }

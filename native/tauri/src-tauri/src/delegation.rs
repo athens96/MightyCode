@@ -182,6 +182,13 @@ impl DelegationWindow for Window {
         host.schedule();
     }
 
+    /// MC-607: the banner says what a child's cleanup left.
+    fn cleanup_left(&self, words: String) {
+        let Some(host) = self.host.upgrade() else { return };
+        host.view().error = Some(words);
+        host.schedule();
+    }
+
     /// GitHub #101: a child of the pane was refused for low disk: the window offers its cleanup.
     fn low_disk(&self, session_id: &str) {
         if let Some(host) = self.host.upgrade() {
@@ -1098,10 +1105,69 @@ async fn confirm_discard(host: &Arc<Host>, pending: &PendingChildDiscard) -> boo
 ///
 /// MC-590: what goes without a question goes without force and only while the child has nothing its parent's branch does not
 /// ([`DelegationApp::clean_up_merged`]). A child that went on since the merge is left as it is, before a question and after its answer.
+///
+/// MC-607: while another dialog is up the question waits for its turn, one for each child, and what it says is looked at anew then.
 async fn offer_discard_after_merge(host: &Arc<Host>, app: &DelegationApp, id: &str) {
+    if cleaned_without_a_question(host, app, id).await {
+        return;
+    }
+    let Some(_asked) = Asked::begin(id) else { return };
+    let _turn = ASK_TURN.lock().await;
+    let mut waited = false;
+    loop {
+        while host.view().dialog_open {
+            waited = true;
+            tokio::time::sleep(DIALOG_POLL).await;
+            if host.closing() || !is_merged(app, id) {
+                return;
+            }
+        }
+        if host.closing() || !is_merged(app, id) || waited && cleaned_without_a_question(host, app, id).await {
+            return;
+        }
+        if ask_to_discard_merged(host, app, id).await {
+            return;
+        }
+    }
+}
+
+/// How often a waiting question looks whether the dialog before it is gone.
+const DIALOG_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+/// Held by the one merged child whose question waits for the open dialog, or is being asked; the others wait for it.
+static ASK_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The merged children whose question waits or is up: each has one at most.
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Asked(String);
+
+impl Asked {
+    fn begin(id: &str) -> Option<Asked> {
+        let mut asked = lock(&ASKED);
+        if asked.iter().any(|other| other == id) {
+            return None;
+        }
+        asked.push(id.to_string());
+        Some(Asked(id.to_string()))
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        lock(&ASKED).retain(|id| *id != self.0);
+    }
+}
+
+/// Whether the child is there and merged still (not discarded, undone or closed meanwhile).
+fn is_merged(app: &DelegationApp, id: &str) -> bool {
+    app.coordinator().is_some_and(|coordinator| {
+        coordinator.file().child(id).is_some_and(|child| child.state == mighty_delegation::model::ChildState::Merged)
+    })
+}
+
+/// The part of [`offer_discard_after_merge`] that needs no question: true when nothing is left to ask.
+async fn cleaned_without_a_question(host: &Arc<Host>, app: &DelegationApp, id: &str) -> bool {
     let worktree_path = child_worktree_path(app, id);
-    let Some(mut pending) = app.merged_discard_offer(id).await else { return };
-    let locale = host.locale;
+    let Some(pending) = app.merged_discard_offer(id).await else { return true };
     let nothing_nested = pending.nested.as_ref().is_some_and(Vec::is_empty);
     if nothing_nested && app.child_leftovers(id).await.is_some_and(|files| files.is_empty()) {
         match app.clean_up_merged(id).await {
@@ -1109,14 +1175,24 @@ async fn offer_discard_after_merge(host: &Arc<Host>, app: &DelegationApp, id: &s
                 if let Some((checkout, path)) = worktree_path.as_ref() {
                     crate::worktree_lifecycle::release_local_worktree(host, checkout, path);
                 }
-                return;
+                return true;
             }
-            MergedCleanup::Kept => return,
+            MergedCleanup::Kept => return true,
             MergedCleanup::Ask => {}
         }
     }
-    if host.view().dialog_open || !app.merge_holds_all(id).await {
-        return;
+    false
+}
+
+/// The question of [`offer_discard_after_merge`], and the discard when the person agrees; false when another dialog came up
+/// before it could be asked.
+async fn ask_to_discard_merged(host: &Arc<Host>, app: &DelegationApp, id: &str) -> bool {
+    let worktree_path = child_worktree_path(app, id);
+    let Some(mut pending) = app.merged_discard_offer(id).await else { return true };
+    let locale = host.locale;
+    let nothing_nested = pending.nested.as_ref().is_some_and(Vec::is_empty);
+    if !app.merge_holds_all(id).await {
+        return true;
     }
     let dialog = match app.child_leftovers(id).await {
         Some(files) if nothing_nested && !files.is_empty() => json!({
@@ -1132,8 +1208,11 @@ async fn offer_discard_after_merge(host: &Arc<Host>, app: &DelegationApp, id: &s
             "defaultPrimary": false, "destructive": false,
         }),
     };
+    if host.view().dialog_open {
+        return false;
+    }
     if !confirm(host, dialog).await || host.closing() || !app.merge_holds_all(id).await {
-        return;
+        return true;
     }
     loop {
         match app.discard_child(&pending).await.map(|note| note.result) {
@@ -1152,7 +1231,11 @@ async fn offer_discard_after_merge(host: &Arc<Host>, app: &DelegationApp, id: &s
             _ => break,
         }
     }
+    true
 }
+
+#[cfg(test)]
+mod host_tests;
 
 #[cfg(test)]
 mod tests {

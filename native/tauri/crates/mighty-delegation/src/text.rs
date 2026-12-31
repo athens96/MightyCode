@@ -8,7 +8,7 @@ use mighty_core::shell::{DelegationChildRow, Tone};
 use crate::cards::{
     DelegationCardAction, DelegationCardNote, DelegationCardResult, DelegationMergeWait, PendingChildDiscard, PendingParentClose,
 };
-use crate::git::cleanup::{ChildCleanupHold, ChildCleanupOutcome};
+use crate::git::cleanup::{ChildCleanupHold, ChildCleanupOutcome, CleanupLeft};
 use crate::model::{ChildRecord, ChildState};
 use crate::request::{DelegationName, DelegationReasonCode};
 
@@ -96,9 +96,22 @@ pub fn merge_wait(wait: DelegationMergeWait, branch: &str, locale: &Locale) -> S
 }
 
 /// `CloseNote`: what closing the child's pane left, when the card says so — the Windows-only `link` hold, which keeps a merged child's
-/// worktree that a junction or directory link lies in; None for any other close, as on the Mac.
+/// worktree that a junction or directory link lies in, and (MC-607) a cleanup that could not take everything; None for any other close.
 pub fn close_note(outcome: Option<&ChildCleanupOutcome>, locale: &Locale) -> Option<String> {
-    matches!(outcome, Some(ChildCleanupOutcome::Kept(ChildCleanupHold::Link))).then(|| locale.get("delegation.card.keptLink"))
+    match outcome? {
+        ChildCleanupOutcome::Kept(ChildCleanupHold::Link) => Some(locale.get("delegation.card.keptLink")),
+        ChildCleanupOutcome::Partly(left) => Some(cleanup_left(left, locale)),
+        _ => None,
+    }
+}
+
+/// MC-607: what a cleanup that began left, and how to be rid of it.
+pub fn cleanup_left(left: &CleanupLeft, locale: &Locale) -> String {
+    let words = [("branch", left.branch.as_str()), ("reason", left.reason.as_str())];
+    match &left.folder {
+        Some(folder) => locale.get_with("delegation.card.leftFolder", &[words[0], words[1], ("folder", folder)]),
+        None => locale.get_with("delegation.card.leftBranch", &words),
+    }
 }
 
 /// `Reason`: why a card's merge or undo, or the human's run in a new child worktree, was refused, ending in its reason code.

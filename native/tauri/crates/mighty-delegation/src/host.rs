@@ -116,4 +116,9 @@ pub trait DelegationHost: Send + Sync {
     fn tool_discarded(&self, session_id: String) {
         let _ = session_id;
     }
+    /// MC-607: the cleanup of the child `session_id` began and could not take everything: the app tells the person what stays. Called at
+    /// once, never awaited.
+    fn cleanup_left(&self, session_id: String, left: crate::git::cleanup::CleanupLeft) {
+        let _ = (session_id, left);
+    }
 }
