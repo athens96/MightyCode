@@ -329,12 +329,16 @@ impl CliUpdateService {
                     ..CliUpdateResult::of(&installation, "current", mighty_run::strings::get("settings.cliUpdate.detailHermesCurrent"))
                 });
             }
-            // MC-604: agy reads the folder it starts in: never the one the app was started from.
-            let folder = (provider == "gemini").then(|| std::env::temp_dir().to_string_lossy().into_owned());
+            // MC-604: agy reads the folder it starts in: an empty one of its own, kept until the update ends. MC-606: not the temporary
+            // folder itself, where another user of the computer may have put something.
+            let neutral = (provider == "gemini").then(mighty_run::antigravity::reading::Neutral::new).transpose();
+            let neutral = neutral.map_err(|error| RunError::Failed(error.to_string()))?;
+            let folder = neutral.as_ref().map(|folder| folder.path().to_string_lossy().into_owned());
             let call = CliCall::new(invocation.executable, invocation.arguments, self.update_timeout)
                 .environment(invocation.environment)
                 .working_directory(folder);
             let run = self.runner.run(call, token.clone()).await?;
+            drop(neutral);
             cancelled(token)?;
             let output = bounded(&run);
             if run.exit_code != 0 {

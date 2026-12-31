@@ -297,6 +297,10 @@ async fn failure_does_not_block_subsequent_provider_update() {
     let (runner, _) = versioned(0);
     let antigravity = mac(runner.clone(), env(&[&local]), &root).update("gemini", &none()).await;
     assert!(antigravity.status == "updated" && antigravity.method == "native", "{antigravity:?}");
+    // MC-606: in a folder of its own, gone with the update.
+    let update = runner.calls().into_iter().find(|call| call.arguments == ["update"]).unwrap();
+    let folder = std::path::PathBuf::from(update.working_directory.unwrap());
+    assert!(folder.starts_with(std::env::temp_dir()) && folder != std::env::temp_dir() && !folder.exists(), "{folder:?}");
     assert_eq!(updates(&runner), vec![strings(&["update"])]);
 }
 
