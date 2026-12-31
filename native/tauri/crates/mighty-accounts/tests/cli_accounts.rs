@@ -400,6 +400,50 @@ async fn smoke_shows_fixture_statuses_and_confirmation_flow_works() {
     assert!(accounts::run_smoke(&no_signed_in, |_| async {}, || async {}).await.is_err(), "smoke: missing signed-in summary must fail");
 }
 
+/// MC-600: the runner's reads carry their process limit to the start; a plain run has none.
+#[tokio::test]
+async fn a_reads_process_limit_reaches_its_start() {
+    let host = Arc::new(mighty_platform::fake::FakeProcessHost::default());
+    let runner = HostRunner::new(host.clone());
+    let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let start =
+        mighty_run::antigravity::reading::Start { binary: program.clone(), arguments: vec!["models".into()], process_limit: Some(1) };
+    let limit = std::time::Duration::from_secs(5);
+    runner.run_read(&start, limit, &env(&[]), None).await.unwrap();
+    runner.run(&program, &["--version".to_string()], limit, &env(&[]), None).await.unwrap();
+    assert_eq!(host.spawned().iter().map(|r| r.process_limit).collect::<Vec<_>>(), [Some(1), None]);
+}
+
+/// MC-600: on Windows agy's status, quota and model reads are held to agy alone, OpenCode's to itself and its server; a read that fails
+/// so is asked again without the limit.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_reads_are_held_to_the_clis_own_processes() {
+    use mighty_accounts::usage::AntigravityAccountProbe;
+    use mighty_platform::fake::{FakeProcessHost, FakeScript};
+    let home = temp("held-reads");
+    let program = |name: &str| {
+        let path = home.join(name);
+        std::fs::write(&path, b"MZ").unwrap();
+        mighty_run::model::CliCommand::new(text(&path), vec![], None)
+    };
+    let host = Arc::new(FakeProcessHost::default());
+    let limits = |host: &FakeProcessHost| host.spawned().iter().map(|r| r.process_limit).collect::<Vec<_>>();
+    let agy = program("agy.exe");
+    let answer = br#"{"status":"SUCCESS","command":{"data":{"groups":[]}}}"#.to_vec();
+    host.push(FakeScript { exit_code: 1, ..FakeScript::default() });
+    host.push(FakeScript { stdout: answer.clone(), ..FakeScript::default() });
+    assert!(AntigravityAccountProbe::read(host.as_ref(), &agy, &env(&[]), None).await.is_ok(), "read by the plain start");
+    assert_eq!(limits(&host), [Some(1), None]);
+
+    let host = Arc::new(FakeProcessHost::default());
+    let other = program("agy2.exe");
+    host.push(FakeScript { stdout: answer, ..FakeScript::default() });
+    assert!(AntigravityAccountProbe::read(host.as_ref(), &other, &env(&[]), None).await.is_ok());
+    assert_eq!(limits(&host), [Some(1)], "a read that works is not asked again");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 const AUTH_LIST: &str = r#"[{"id":"anthropic","name":"Anthropic","connections":[{"type":"credential","id":"cred_01","label":"OAuth","method":"oauth"}]},{"id":"openrouter","name":"OpenRouter","connections":[{"type":"env","name":"OPENROUTER_API_KEY"}]},{"id":"openai","name":"OpenAI","connections":[{"type":"credential","id":"cred_02","label":"API key","method":"key","status":{"status":"needs_auth","message":"expired"}}]}]"#;
 const LIST_ARGUMENTS: [&str; 5] = ["auth", "list", "--format", "json", "--standalone"];
 

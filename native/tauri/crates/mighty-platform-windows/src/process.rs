@@ -78,6 +78,7 @@ impl ProcessHost for WindowsProcessHost {
             if request.restricted.is_some()
                 || request.shell_command.is_some()
                 || request.devtools_pipe
+                || request.process_limit.is_some()
                 || request.program.file_name() != Some(std::ffi::OsStr::new("cua-driver.exe"))
                 || request.args != ["mcp"]
             {
@@ -331,6 +332,10 @@ fn validate(request: &SpawnRequest) -> Result<()> {
     if !request.program.is_absolute() || !request.cwd.is_absolute() {
         return Err(PlatformError::Invalid("the program and the working folder need absolute paths".into()));
     }
+    // cmd.exe would take the first place of the limit, and the program it is to run would not start.
+    if request.process_limit.is_some_and(|processes| processes == 0 || request.shell_command.is_some()) {
+        return Err(PlatformError::Invalid("a process limit needs a program started directly".into()));
+    }
     let nul = |text: &str| text.contains('\0');
     if request.args.iter().any(|argument| nul(argument)) || request.shell_command.as_deref().is_some_and(nul) {
         return Err(PlatformError::Invalid("an argument holds a NUL".into()));
@@ -467,7 +472,11 @@ fn start(request: &SpawnRequest, app_driver: bool) -> Result<Child> {
             return Err(failure.unwrap_or_else(|| PlatformError::Io(io::Error::other("pipe"))));
         }
     };
-    let job = if app_driver { crate::win::driver_job()? } else { kill_on_close_job()? };
+    let job = match request.process_limit {
+        _ if app_driver => crate::win::driver_job()?,
+        Some(processes) => crate::win::limited_job(processes)?,
+        None => kill_on_close_job()?,
+    };
     // MC-42: a sandboxed run's token (made before anything starts: no token, no run) and its job's UI limits.
     let token = match &request.restricted {
         Some(restricted) => {

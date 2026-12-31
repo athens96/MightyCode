@@ -5,6 +5,8 @@
 //! - `--fail-child <text>`: writes the text to stderr and exits 3.
 //! - `--noisy-child <bytes>`: writes lines of 255 `x` until that many bytes.
 //! - `--group-child <pid file>`: starts `--long-child <pid file>` as a child of its own, prints READY, sleeps 60 s.
+//! - `--start-child <file>`: starts `--print-args <file>` as a child of its own, waits for it and prints STARTED, or REFUSED when it
+//!   could not start (MC-600).
 //! - `--fake-cli <provider> <record> [args…]`: records its arguments in `<record>.args`; `--version` prints 2.1.271.
 //! - `--print-args <file> [args…]`: writes the arguments it received, NUL-separated, to the file (the `.cmd` argv checks).
 //! - `--print-env <file>`: writes its environment, `NAME=value` entries NUL-separated, to the file.
@@ -57,6 +59,13 @@ fn main() {
             let _grandchild = command.spawn().expect("fixture grandchild did not start");
             println!("READY");
             std::thread::sleep(Duration::from_secs(60));
+        }
+        ["--start-child", file] => {
+            #[allow(clippy::disallowed_methods, reason = "the stand-in child is not the app: it starts a helper as a CLI would")]
+            let mut command = Command::new(std::env::current_exe().expect("own path"));
+            command.args(["--print-args", file]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            let started = command.status().is_ok_and(|status| status.success());
+            println!("{}", if started { "STARTED" } else { "REFUSED" });
         }
         ["--fake-cli", _provider, record, rest @ ..] => {
             std::fs::write(format!("{record}.args"), rest.join("\0")).expect("record");

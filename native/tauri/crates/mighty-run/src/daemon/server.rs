@@ -655,6 +655,7 @@ impl Daemon {
             shell_command: spec.shell_command,
             restricted: None,
             devtools_pipe: false,
+            process_limit: None,
         };
         let mut child = self.processes.spawn(request).await.map_err(|e| failed(e.to_string()))?;
         let (stdin, stdin_rx) = mpsc::unbounded_channel();

@@ -13,6 +13,7 @@ use base64::Engine;
 use mighty_platform::process::ChildReader;
 use mighty_platform::{BoxFuture, PlatformError, ProcessHost};
 use mighty_run::acp::accounts as acp;
+use mighty_run::antigravity::reading::{self, Answer};
 use mighty_run::model::CliCommand;
 use mighty_run::providers::ProviderCatalog;
 use mighty_run::{meta, os, strings};
@@ -477,10 +478,36 @@ pub trait CliRunner: Send + Sync {
         environment: &'a BTreeMap<String, String>,
         working_directory: Option<&'a Path>,
     ) -> BoxFuture<'a, mighty_platform::Result<CliRunResult>>;
+
+    /// MC-600: [`CliRunner::run`] of a read's start ([`reading::Start`]), held to its process limit. The checks' runners start nothing.
+    fn run_read<'a>(
+        &'a self,
+        start: &'a reading::Start,
+        timeout: Duration,
+        environment: &'a BTreeMap<String, String>,
+        working_directory: Option<&'a Path>,
+    ) -> BoxFuture<'a, mighty_platform::Result<CliRunResult>> {
+        self.run(&start.binary, &start.arguments, timeout, environment, working_directory)
+    }
 }
 
 /// C# `CliRunner.OutputCapBytes`: each output is kept to 1 MiB while the pipe goes on being drained.
 pub const OUTPUT_CAP_BYTES: usize = 1024 * 1024;
+
+/// What a status read came to, for [`reading::read`].
+fn status_answer(provider: &str, read: &mighty_platform::Result<CliRunResult>) -> Answer {
+    let Ok(result) = read else { return Answer::Failed };
+    if provider == "opencode" {
+        let listed = result.exit_code == 0 && !result.timed_out && acp::opencode_connections(&result.output).is_some();
+        return if listed { Answer::Read } else { Answer::Failed };
+    }
+    let text = format!("{}\n{}", result.output, result.error_output);
+    match antigravity_status(result.exit_code, &text, result.timed_out).logged_in {
+        Some(true) => Answer::Read,
+        Some(false) => Answer::SignedOut,
+        None => Answer::Failed,
+    }
+}
 
 /// [`CliRunner`] over the platform's `ProcessHost`: the CLI starts as `ProviderCatalog.StartCli` starts one (a `.cmd` shim through
 /// cmd.exe on Windows), with its standard input closed, both outputs drained to their end and capped, in `working_directory` when
@@ -518,9 +545,34 @@ impl CliRunner for HostRunner {
         environment: &'a BTreeMap<String, String>,
         working_directory: Option<&'a Path>,
     ) -> BoxFuture<'a, mighty_platform::Result<CliRunResult>> {
+        self.start(executable, arguments, None, timeout, environment, working_directory)
+    }
+
+    fn run_read<'a>(
+        &'a self,
+        start: &'a reading::Start,
+        timeout: Duration,
+        environment: &'a BTreeMap<String, String>,
+        working_directory: Option<&'a Path>,
+    ) -> BoxFuture<'a, mighty_platform::Result<CliRunResult>> {
+        self.start(&start.binary, &start.arguments, start.process_limit, timeout, environment, working_directory)
+    }
+}
+
+impl HostRunner {
+    fn start<'a>(
+        &'a self,
+        executable: &'a str,
+        arguments: &'a [String],
+        process_limit: Option<u32>,
+        timeout: Duration,
+        environment: &'a BTreeMap<String, String>,
+        working_directory: Option<&'a Path>,
+    ) -> BoxFuture<'a, mighty_platform::Result<CliRunResult>> {
         Box::pin(async move {
             let cwd = working_directory.filter(|folder| folder.is_dir()).map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
-            let request = self.processes.cli_request(Path::new(executable), arguments, &cwd, environment)?;
+            let mut request = self.processes.cli_request(Path::new(executable), arguments, &cwd, environment)?;
+            request.process_limit = process_limit;
             let mut child = self.processes.spawn(request).await?;
             let control = child.control();
             drop(child.stdin.take());
@@ -677,13 +729,11 @@ impl CliAccountsCoordinator {
         env.insert("NO_COLOR".into(), "1".into());
         env.insert("CI".into(), "1".into());
         env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
-        let mut arguments: Vec<String> = argv[1..].iter().map(|a| a.to_string()).collect();
-        let mut binary = binary;
-        if provider == "gemini" {
-            (binary, arguments) = mighty_run::antigravity::reading::alone(&binary, arguments);
-        }
+        let arguments: Vec<String> = argv[1..].iter().map(|a| a.to_string()).collect();
         let home = PathBuf::from(&self.home);
-        let Ok(result) = self.runner.run(&binary, &arguments, STATUS_TIMEOUT, &env, Some(&home)).await else {
+        let (runner, asked, folder) = (&self.runner, &env, home.as_path());
+        let run = |start: reading::Start| async move { runner.run_read(&start, STATUS_TIMEOUT, asked, Some(folder)).await };
+        let Ok(result) = reading::read(provider, "status", &binary, arguments, run, |read| status_answer(provider, read)).await else {
             return CliAccountStatus { detail: copy::detail_run_failed(), ..status(provider) };
         };
         match provider {

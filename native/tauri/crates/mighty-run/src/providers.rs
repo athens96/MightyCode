@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::activity::clean;
+use crate::antigravity::reading::{self, Answer};
 use crate::kept_lists::{self, KeptModelLists};
 use crate::lines::{Lines, Next};
 use crate::meta;
@@ -1272,15 +1273,35 @@ impl ProviderCatalog {
         let Some(arguments) = model_list_arguments(provider) else {
             return fallback(provider).with_failure(read_failure(provider, &strings::get("provider.catalog.failure.noModels"), ""));
         };
-        let limit = Duration::from_secs(if provider == "opencode" { 20 } else { 15 });
         let cwd = working_directory.map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let mut all = command.prefix.clone();
         all.extend(arguments);
-        let mut binary = command.binary.clone();
-        if provider == "gemini" {
-            (binary, all) = crate::antigravity::reading::alone(&binary, all);
-        }
-        let mut child = match self.start_cli(&binary, &all, &cwd, &self.quiet_environment()).await {
+        reading::read(
+            provider,
+            "models",
+            &command.binary,
+            all,
+            |start| self.read_list(provider, start, &cwd),
+            |catalog| match &catalog.read_failure {
+                _ if catalog.is_fresh() => Answer::Read,
+                Some(why) if crate::failure::matches(provider, why) => Answer::SignedOut,
+                _ => Answer::Failed,
+            },
+        )
+        .await
+    }
+
+    /// One start of [`ProviderCatalog::read_list_command`].
+    async fn read_list(&self, provider: &str, start: reading::Start, cwd: &Path) -> ModelCatalog {
+        let limit = Duration::from_secs(if provider == "opencode" { 20 } else { 15 });
+        let started = match self.processes.cli_request(Path::new(&start.binary), &start.arguments, cwd, &self.quiet_environment()) {
+            Ok(mut request) => {
+                request.process_limit = start.process_limit;
+                self.processes.spawn(request).await
+            }
+            Err(error) => Err(error),
+        };
+        let mut child = match started.map_err(crate::RunError::from) {
             Ok(child) => child,
             Err(error) => return fallback(provider).with_failure(read_failure(provider, error.message(), "")),
         };

@@ -257,8 +257,9 @@ impl ProcessHost for RoutedProcesses {
     }
 
     fn spawn_keyed(&self, request: SpawnRequest, key: &str) -> BoxFuture<'_, Result<Child>> {
-        // MC-42: the daemon cannot carry a restricted token; a sandboxed run starts here (and ends with the app).
-        if request.restricted.is_some() {
+        // MC-42: the daemon cannot carry a restricted token; a sandboxed run starts here (and ends with the app). MC-600: nor a process
+        // limit, which an older daemon would drop without a word.
+        if request.restricted.is_some() || request.process_limit.is_some() {
             return self.local.spawn_keyed(request, key);
         }
         match self.route.client() {

@@ -240,6 +240,7 @@ impl Inner {
             shell_command: None,
             restricted: None,
             devtools_pipe: false,
+            process_limit: None,
         };
         let mut child = self.processes.spawn(request).await.ok()?;
         let guard = CloseOnDrop(Some(child.control()));

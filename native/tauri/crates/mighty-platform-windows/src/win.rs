@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use mighty_platform::{PlatformError, Result};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::core::BOOL;
@@ -135,21 +136,27 @@ pub(crate) fn environment_block<'a>(variables: impl IntoIterator<Item = (&'a str
 /// A job object whose processes all end when its last handle closes: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (0x2000) through
 /// `JobObjectExtendedLimitInformation` (9), as ChildProcess.cs:145-148 and PseudoTerminal.cs:86-89 make it.
 pub(crate) fn kill_on_close_job() -> Result<OwnedHandle> {
-    new_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    new_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0)
+}
+
+/// [`kill_on_close_job`] holding at most `processes` at once (MC-600): Windows ends one more before it runs, and its start fails.
+pub(crate) fn limited_job(processes: u32) -> Result<OwnedHandle> {
+    new_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS, processes)
 }
 
 /// Keep the broker itself kill-on-close while preserving apps and unsaved documents opened through it.
 pub(crate) fn driver_job() -> Result<OwnedHandle> {
     use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
-    new_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
+    new_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, 0)
 }
 
-fn new_job(flags: u32) -> Result<OwnedHandle> {
+fn new_job(flags: u32, processes: u32) -> Result<OwnedHandle> {
     // SAFETY: an unnamed job with default security.
     let job = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
     // SAFETY: a zeroed plain-data struct.
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     limits.BasicLimitInformation.LimitFlags = flags;
+    limits.BasicLimitInformation.ActiveProcessLimit = processes;
     // SAFETY: the struct and its size, for the class that reads it.
     check(unsafe {
         SetInformationJobObject(

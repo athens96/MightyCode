@@ -203,6 +203,7 @@ pub fn launch(
         shell_command: if batch { Some(batch_command_line(resolved, arguments)?) } else { None },
         restricted: None,
         devtools_pipe: false,
+        process_limit: None,
     })
 }
 

@@ -228,6 +228,23 @@ async fn a_terminal_kept_when_the_app_detaches_comes_back_with_its_output_exactl
     running.daemon.stop();
 }
 
+/// MC-600: the daemon's protocol has no process limit, and an older daemon would drop it: such a child starts here.
+#[tokio::test]
+async fn a_start_with_a_process_limit_is_never_handed_to_the_daemon() {
+    let running = start(Options::new("0.6.0", TOKEN));
+    let route = Route::new();
+    route.set(Some(running.client().await));
+    let local = Arc::new(FakeProcessHost::default());
+    let host = RoutedProcesses::new(local.clone(), route);
+    let mut request = SpawnRequest::new(abs("/bin/agent"), ["models"], abs("/tmp"));
+    request.process_limit = Some(1);
+    let child = host.spawn_keyed(request, "pane-1").await.unwrap();
+    assert_eq!(local.spawned().iter().map(|r| r.process_limit).collect::<Vec<_>>(), [Some(1)], "with its limit");
+    assert!(running.processes.spawned().is_empty(), "the daemon started nothing");
+    child.close().await.unwrap();
+    running.daemon.stop();
+}
+
 #[tokio::test]
 async fn a_small_ring_says_what_it_lost_and_replays_the_rest() {
     let mut options = Options::new("0.6.0", TOKEN);

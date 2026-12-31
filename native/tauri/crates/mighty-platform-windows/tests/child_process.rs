@@ -93,6 +93,33 @@ async fn a_removed_variable_is_not_inherited_and_one_set_again_has_its_new_value
 
 /// The grandchild dies with the job: a `--group-child` whose own child was started with no job of its own (std's spawn) is
 /// killed, grandchild and all, by `kill`, and a close after it finds the job empty.
+/// MC-600: a child held to one process runs and answers but starts no other; held to two it starts one, as without a limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_limit_keeps_a_child_from_starting_another_program() {
+    let host = WindowsProcessHost::new();
+    let directory = temp("process-limit");
+    for (limit, expected) in [(None, "STARTED"), (Some(2), "STARTED"), (Some(1), "REFUSED")] {
+        let file = directory.join(format!("{limit:?}.args"));
+        let mut request = fake_request(&["--start-child", &file.to_string_lossy()], &directory);
+        request.process_limit = limit;
+        let mut child = host.spawn(request).await.unwrap();
+        drop(child.stdin.take());
+        let output = tokio::time::timeout(Duration::from_secs(10), read_all(child.stdout.take())).await.expect("output in time");
+        assert_eq!(String::from_utf8_lossy(&output).trim(), expected, "{limit:?}");
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), child.wait()).await.unwrap().unwrap(), 0, "{limit:?}");
+        assert_eq!(file.exists(), expected == "STARTED", "{limit:?}: whether the other program ran");
+        child.close().await.unwrap();
+    }
+    // cmd.exe would use up the limit itself; no process at all is no launch.
+    let mut shell = host.shell_request("echo x", &directory, &Default::default());
+    shell.process_limit = Some(1);
+    assert!(host.spawn(shell).await.is_err());
+    let mut none = fake_request(&["--echo"], &directory);
+    none.process_limit = Some(0);
+    assert!(host.spawn(none).await.is_err());
+    remove_when_free(&directory).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_grandchild_dies_when_the_parents_job_closes() {
     let host = WindowsProcessHost::new();

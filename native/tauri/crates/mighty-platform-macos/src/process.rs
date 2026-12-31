@@ -359,6 +359,9 @@ fn validate(request: &SpawnRequest) -> Result<()> {
     if request.shell_command.is_some() {
         return Err(PlatformError::Invalid("a cmd.exe command line is Windows-only".into()));
     }
+    if request.process_limit.is_some() {
+        return Err(PlatformError::Invalid("a process limit is Windows-only".into()));
+    }
     if !request.program.is_absolute() || !request.cwd.is_absolute() {
         return Err(PlatformError::Invalid("the program and the working folder need absolute paths".into()));
     }
@@ -951,6 +954,9 @@ mod tests {
     fn a_cmd_line_a_relative_path_and_a_nul_are_refused() {
         let mut request = SpawnRequest::new("/bin/echo", ["x"], "/tmp");
         request.shell_command = Some("echo".into());
+        assert!(matches!(validate(&request), Err(PlatformError::Invalid(_))));
+        let mut request = SpawnRequest::new("/bin/echo", ["x"], "/tmp");
+        request.process_limit = Some(1);
         assert!(matches!(validate(&request), Err(PlatformError::Invalid(_))));
         assert!(matches!(validate(&SpawnRequest::new("echo", ["x"], "/tmp")), Err(PlatformError::Invalid(_))));
         assert!(matches!(validate(&SpawnRequest::new("/bin/echo", ["a\0b"], "/tmp")), Err(PlatformError::Invalid(_))));

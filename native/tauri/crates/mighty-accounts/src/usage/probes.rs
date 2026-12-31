@@ -9,6 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use mighty_platform::process::{ChildReader, ChildWriter};
 use mighty_platform::{BoxFuture, ChildControl, ProcessHost};
+use mighty_run::antigravity::reading::{self, Answer};
 use mighty_run::model::CliCommand;
 use mighty_run::{meta, strings};
 use serde_json::Value;
@@ -447,8 +448,31 @@ impl AntigravityAccountProbe {
         quiet.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
         let mut args = command.prefix.clone();
         args.extend(Self::ARGUMENTS.iter().map(|a| a.to_string()));
-        let (binary, args) = mighty_run::antigravity::reading::alone(&command.binary, args);
-        let request = processes.cli_request(Path::new(&binary), &args, &std::env::temp_dir(), &quiet).map_err(|_| network())?;
+        reading::read(
+            "gemini",
+            "usage",
+            &command.binary,
+            args,
+            |start| Self::ask(processes, start, &quiet, timeout),
+            |read| match read {
+                Ok(_) => Answer::Read,
+                Err(UsageError::Failure(why)) if why.kind == AccountUsageFailureKind::Authentication => Answer::SignedOut,
+                Err(_) => Answer::Failed,
+            },
+        )
+        .await
+    }
+
+    /// One start of [`AntigravityAccountProbe::read`].
+    async fn ask(
+        processes: &dyn ProcessHost,
+        start: reading::Start,
+        quiet: &BTreeMap<String, String>,
+        timeout: Option<Duration>,
+    ) -> Result<AccountUsageSnapshot, UsageError> {
+        let mut request =
+            processes.cli_request(Path::new(&start.binary), &start.arguments, &std::env::temp_dir(), quiet).map_err(|_| network())?;
+        request.process_limit = start.process_limit;
         let mut child = processes.spawn(request).await.map_err(|_| network())?;
         let control = child.control();
         drop(child.stdin.take());

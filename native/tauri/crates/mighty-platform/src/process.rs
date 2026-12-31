@@ -37,6 +37,9 @@ pub struct SpawnRequest {
     /// browser reads from fd 3 and writes to fd 4 on the Mac; on Windows the two inheritable handles are named by an added
     /// `--remote-debugging-io-pipes=<read>,<write>` argument. The app's ends are [`Child::devtools`]. No port is ever opened.
     pub devtools_pipe: bool,
+    /// MC-600, Windows only: how many processes the child's job may hold at once, itself included: a program it starts past that
+    /// never runs. A host that cannot hold the child to it refuses the spawn (`Invalid`); such a request is never handed to the daemon.
+    pub process_limit: Option<u32>,
 }
 
 /// MC-42: the token a sandboxed run starts with on Windows: this process's own, write-restricted to `restricting_sids` (plus the
@@ -61,6 +64,7 @@ impl SpawnRequest {
             shell_command: None,
             restricted: None,
             devtools_pipe: false,
+            process_limit: None,
         }
     }
 
@@ -88,6 +92,7 @@ impl fmt::Debug for SpawnRequest {
             .field("shell_command", &self.shell_command.is_some())
             .field("restricted", &self.restricted.is_some())
             .field("devtools_pipe", &self.devtools_pipe)
+            .field("process_limit", &self.process_limit)
             .finish()
     }
 }
