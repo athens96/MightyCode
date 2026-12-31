@@ -294,7 +294,10 @@ mod tests {
         let failed = |id: &str, seconds: i64| {
             pane(id, "error", json!({ "logs": [entry("user", "해 줘", seconds - 5), entry("error", "API 오류 529", seconds)] }))
         };
-        let model = frame(vec![failed("today", -300), failed("yesterday", -86_400)], false);
+        // A terminal's command that failed asks for nothing: the pane stays among those at rest, as their words say (MC-608).
+        let terminal = pane("terminal", "error", json!({ "kind": "shell", "logs": [entry("system", "exit 1", -60)] }));
+        let model = frame(vec![failed("today", -300), failed("yesterday", -86_400), terminal], false);
+        assert_eq!((info(&model, "terminal").tone, info(&model, "terminal").failed_at), ("err", None));
         assert_eq!(info(&model, "today").failed_at, Some(unix_ms(at(-300))));
         assert_eq!(info(&model, "yesterday").failed_at, None);
         let model = frame(vec![failed("today", -300)], true);

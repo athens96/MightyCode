@@ -15,7 +15,8 @@ import { botCounts, workspaceItems, botMatches, sidebarTabEvent, type SidebarTab
 import { macHost } from './menu';
 import { BotTab } from './BotList';
 import { showBotEvent, showBotInList } from './botOpen';
-import { useChoosePane } from './choosePane';
+import { useNowGroups } from '../dashboard/useNowGroups';
+import { useChoosePane, useShowDashboard } from './choosePane';
 import { toolItems, workspaceTools } from './workspaceTools';
 import { BetaBadge, StatusCounts, StatusGlyph, useCall, useMenu, usePaneInfoById, type MenuItem } from './parts';
 import type { CardAction, ChildCard, PaneCompare, PaneInfo, RemoteServer, SidebarBot, SidebarItem, SidebarWorkspace } from './types';
@@ -445,12 +446,20 @@ export interface SidebarExtras {
   tools?: ReactNode;
 }
 
+/** How many are under way, as 지금 under it and 작업 현황 count them: a pane that waits for the person is not one (MC-608). */
+function RunningWords() {
+  const { t } = useServices();
+  const { counts } = useNowGroups();
+  return <>{t('window.status.runningCount', { count: counts.running })}</>;
+}
+
 export const Sidebar = memo(function Sidebar({ selectedLoopId = null, botBoard = false, entry, notes, tools }: { selectedLoopId?: string | null; botBoard?: boolean } & SidebarExtras) {
   const { t } = useServices();
+  const showDashboard = useShowDashboard();
   const { has } = useOffers();
   const {
     hasSnapshot, hasShell, activeWorkspaceId, theme, activeId, botsEnabled, loopsEnabled,
-    dashboard, workspaces, servers, entryCounts, paneWords, runningWords, bots, version,
+    dashboard, workspaces, servers, entryCounts, paneWords, bots, version,
   } = useStoreSelector(
     (state) => ({
       hasSnapshot: state.snapshot !== null,
@@ -465,7 +474,6 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, botBoard =
       servers: state.shell?.servers,
       entryCounts: state.shell?.entry,
       paneWords: state.shell?.status?.panes,
-      runningWords: state.shell?.status?.running,
       bots: state.shell?.bots ?? EMPTY_BOTS,
       version: state.shell?.version ?? '',
     }),
@@ -541,6 +549,8 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, botBoard =
   const listed = groups.local;
   // MC-577: 작업 현황 or 봇 현황 has the centre: no pane or workspace is drawn as the shown one.
   const covered = dashboard || botBoard;
+  // The row turns 작업 현황 off only while it is what the centre shows.
+  const dashboardFront = dashboard && !botBoard && selectedLoopId === null;
   // MC-68: what the search finds in the tab not shown.
   const workspaceMatches = listed.length + groups.servers.reduce((n, g) => n + g.workspaces.length, 0);
   return (
@@ -551,8 +561,8 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, botBoard =
         <input id={sidebarSearchId} type="search" placeholder={t('sidebar.searchPlaceholder')} aria-label={t('sidebar.searchPlaceholder')} title={has('sidebarTabKeys') ? t('tooltip.sidebar.search') : undefined} value={search}
           onChange={(event) => setSearch(event.target.value)} />
       </div>
-      {has('showDashboard') && <button type="button" className={'sidebar-entry work-entry' + (dashboard && !botBoard ? ' selected' : '')} title={t('dashboard.sidebarHelp')} data-testid="sidebar-dashboard"
-        onClick={() => { closeLoopDetail(); call(dashboard && !botBoard ? 'hideDashboard' : 'showDashboard'); }}>
+      {has('showDashboard') && <button type="button" className={'sidebar-entry work-entry' + (dashboardFront ? ' selected' : '')} title={t('dashboard.sidebarHelp')} data-testid="sidebar-dashboard"
+        onClick={dashboardFront ? () => call('hideDashboard') : showDashboard}>
         <span className="sidebar-entry-tile" aria-hidden="true"><Icon name="layout-grid" size={12} weight={2.6} fill /></span>
         <span className="sidebar-entry-title">{t('phone.dashboard.title')}</span>
         <StatusCounts counts={entryCounts} running={false} />
@@ -561,7 +571,7 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, botBoard =
           <span className="sidebar-entry-detail">
             <span title={t('tooltip.status.panes')} data-testid="status-panes">{paneWords}</span>
             {' · '}
-            <span title={t('tooltip.status.running')} data-testid="status-running">{runningWords}</span>
+            <span title={t('tooltip.status.running')} data-testid="status-running"><RunningWords /></span>
           </span>
         )}
       </button>}

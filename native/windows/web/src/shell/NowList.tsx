@@ -7,10 +7,12 @@ import { kindOf, placeOf, rowWords, type NowRow } from '../dashboard/nowGroups';
 import { useNowGroups } from '../dashboard/useNowGroups';
 import { Icon } from '../icons/Icon';
 import { openLoopDetail } from '../loops/events';
+import { setReviewOpen } from '../review/queue';
 import { decisionCounts } from '../review/waiting';
 import { keepPref, keptPref } from './botListPrefs';
-import { useChoosePane } from './choosePane';
-import { StatusGlyph, useCall } from './parts';
+import { useChoosePane, useShowDashboard } from './choosePane';
+import { StatusGlyph } from './parts';
+import { openNotices } from './ReportBox';
 
 const foldKey = 'mighty.sidebar.nowFolded';
 /** The rows shown at once: the workspaces under them stay in reach. */
@@ -19,16 +21,19 @@ const most = 5;
 export const NowList = memo(function NowList() {
   const { t } = useServices();
   const text = workText(t);
-  const call = useCall();
+  const showDashboard = useShowDashboard();
   const choose = useChoosePane();
   const list = useId();
   const [folded, setFolded] = useState(() => keptPref(foldKey) === '1');
-  const { shell, groups, counts, now } = useNowGroups();
-  const rows: { row: NowRow; tone: 'wait' | 'err' | 'run'; line: string; time: string }[] = [
+  const { shell, groups, approvals, results, counts, now } = useNowGroups();
+  // `open`: a row of approvals or results, which says how many and opens their list.
+  const rows: { row: NowRow; tone: 'wait' | 'err' | 'run'; line: string; time: string; open?: () => void }[] = [
     ...groups.waiting.map((pane) => ({ row: { key: pane.id, pane }, tone: 'wait' as const, line: text.breakdown(decisionCounts(pane)), time: '' })),
     ...groups.stuck.map((row) => (row.loop
       ? { row, tone: 'wait' as const, line: t('loop.ui.state.paused'), time: '' }
       : { row, tone: 'err' as const, line: t('session.state.error'), time: '' })),
+    ...(approvals > 0 ? [{ row: { key: 'approvals' }, tone: 'wait' as const, line: text.bots(approvals), time: '', open: openNotices }] : []),
+    ...(results > 0 ? [{ row: { key: 'results' }, tone: 'wait' as const, line: text.results(results), time: '', open: () => setReviewOpen(true) }] : []),
     ...groups.running.map((row) => {
       const words = rowWords(row, t, now);
       return { row, tone: 'run' as const, line: words.total > 0 ? `${words.done}/${words.total} ${words.line}` : words.line, time: words.time };
@@ -55,7 +60,15 @@ export const NowList = memo(function NowList() {
       </button>
       {!folded && (
         <div id={list} className="sidebar-now-rows">
-          {rows.slice(0, most).map(({ row, tone, line, time }) => {
+          {rows.slice(0, most).map(({ row, tone, line, time, open }) => {
+            if (open) {
+              return (
+                <button key={row.key} type="button" className="sidebar-now-row" data-testid="sidebar-now-row" data-key={row.key} title={line} onClick={open}>
+                  <StatusGlyph tone={tone} size={13} />
+                  <span className="sidebar-now-text"><span className="sidebar-now-line"><span className="sidebar-now-name">{line}</span></span></span>
+                </button>
+              );
+            }
             const { pane, loop } = row;
             const title = pane?.title || loop?.title || '';
             const kind = kindOf(row, shell);
@@ -80,7 +93,7 @@ export const NowList = memo(function NowList() {
             );
           })}
           {rows.length > most && (
-            <button type="button" className="sidebar-now-more" data-testid="sidebar-now-more" onClick={() => call('showDashboard')}>{t('sidebar.now.more', { count: rows.length - most })}</button>
+            <button type="button" className="sidebar-now-more" data-testid="sidebar-now-more" onClick={showDashboard}>{t('sidebar.now.more', { count: rows.length - most })}</button>
           )}
         </div>
       )}

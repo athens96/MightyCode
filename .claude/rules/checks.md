@@ -10,6 +10,8 @@ briefs use this file. Run each check from the repository root, or from the workt
   && cargo test --workspace --doc)
 (cd native/windows/web && npx tsc --noEmit && npx vitest run)
 (cd mobile && npx tsc --noEmit && npx jest)          # only when mobile/ changed
+# only when mobile/package-lock.json changed: CI installs it with npm 10, which refuses locks npm 11 takes (MC-608; preflight runs it too)
+(D=$(mktemp -d) && cp mobile/package.json mobile/package-lock.json "$D" && cd "$D" && npx -y npm@10.9.9 ci --dry-run --ignore-scripts)
 for d in relay relay/cloudflare phone-updates; do (cd $d && npx tsc --noEmit && npm test); done   # only when that folder changed
 (cd mods/mighty-bridge/tests && npm run check)       # only when mods/ changed
 python3 -B -m unittest discover -s scripts/tests     # only when scripts/ changed; test_visual_review needs Pillow

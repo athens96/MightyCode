@@ -95,7 +95,7 @@ it('keeps the reports listed when a read of the clock fails', async () => {
 it('switches the usage refresh off only while the host says the user asked', async () => {
   const bar = (refreshing: boolean) => createElement(StatusBar, {
     shell: {
-      status: { machine: 'local', panes: '1', running: '0', chips: [{ provider: 'codex', name: 'Codex', words: [{ text: '20%', warning: false }] }] },
+      status: { machine: 'local', panes: '1', chips: [{ provider: 'codex', name: 'Codex', words: [{ text: '20%', warning: false }] }] },
       usage: { title: 'Usage', refreshLabel: 'Refresh', refreshTooltip: 'Refresh', refreshing, shared: '', cards: [] },
     } as unknown as ShellModel,
     usageOpen: false, setUsageOpen: () => {},

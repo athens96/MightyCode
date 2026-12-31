@@ -167,7 +167,7 @@ function makeShell(overrides: { pane2Meta?: string; pane2Tone?: PaneInfo['tone']
       workMapHelp: '',
     },
     layout: makeLayout(overrides.selectedInLeft ?? 'p-1'),
-    status: { machine: 'local', panes: '4', running: '0', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' },
+    status: { machine: 'local', panes: '4', updateHelp: '', setup: false, chipsTitle: '', chipsTooltip: '' },
     setupNeeded: false,
   };
 }

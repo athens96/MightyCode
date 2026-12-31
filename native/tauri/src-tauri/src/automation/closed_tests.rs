@@ -279,6 +279,122 @@ host_test!(a_file_of_the_bots_the_person_edits_while_closed_is_the_persons, |wor
     assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["summary.md".to_string()]));
 });
 
+/// MC-605: a watch with a bot, its folder quiet, its files settling five seconds after their last notice.
+async fn quiet_watch(world: &World) -> PathBuf {
+    let (workspace, inbox) = workspace(world).await;
+    write(&inbox.join("shared.md"), "shared");
+    bot(world, &workspace, None);
+    put(world, &workspace, trigger("in", folder_on(&inbox, false, 5), true));
+    start(&world.host, &world.platform);
+    until("watching", || watching(world)).await;
+    inbox
+}
+
+/// MC-605: the files the person puts into the folder, their notices come; a moment later the bot's run starts.
+async fn persons_files_then_the_run(world: &World, inbox: &Path, names: &[&str]) {
+    for name in names {
+        write(&inbox.join(name), &format!("the person's {name}"));
+    }
+    until("the notices", || names.iter().all(|name| folder::notices::came(name))).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    folder::on_bot_run_started(&world.host, "helper");
+}
+
+/// Waits for the events about `names`, then long enough for one too many.
+async fn told_in_the_end(world: &World, names: &[&str]) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(30);
+    while told(world).await.len() < names.len() && tokio::time::Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(told(world).await, names);
+}
+
+host_test!(a_file_put_in_just_before_the_run_is_told_once_after_it, |world| {
+    let inbox = quiet_watch(&world).await;
+    // A new file, a changed one, and one the bot changes again.
+    persons_files_then_the_run(&world, &inbox, &["mine.md", "old.md", "shared.md"]).await;
+    bot_writes(&inbox, "shared.md");
+    bot_writes(&inbox, "summary.md");
+    until("all settled", || folder::notices::settled(4)).await;
+    assert_eq!(told(&world).await, [""; 0], "not while the bot runs");
+    folder::notices::end_run("helper");
+    told_in_the_end(&world, &["mine.md", "old.md"]).await;
+    shutdown(&world.host);
+});
+
+host_test!(a_file_waiting_through_several_runs_is_told_once_after_the_last, |world| {
+    let inbox = quiet_watch(&world).await;
+    persons_files_then_the_run(&world, &inbox, &["mine.md"]).await;
+    until("settled", || folder::notices::settled(1)).await;
+    for name in ["first.md", "second.md"] {
+        // The bot's own, at the very end of a run; the next one starts in its grace period.
+        bot_writes(&inbox, name);
+        folder::on_bot_run_finished(&world.host, "helper");
+        folder::on_bot_run_started(&world.host, "helper");
+    }
+    until("all settled", || folder::notices::settled(3)).await;
+    assert_eq!(told(&world).await, [""; 0], "not while the bot runs");
+    folder::notices::end_run("helper");
+    told_in_the_end(&world, &["mine.md"]).await;
+    shutdown(&world.host);
+});
+
+// The watch still counts the bot as busy for a while after its grace period when it holds files.
+host_test!(a_file_put_in_right_after_the_bots_time_is_told, |world| {
+    let (workspace, inbox) = workspace(&world).await;
+    bot(&world, &workspace, None);
+    put(&world, &workspace, trigger("in", folder_on(&inbox, false, 1), true));
+    start(&world.host, &world.platform);
+    until("watching", || watching(&world)).await;
+    folder::on_bot_run_started(&world.host, "helper");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    bot_writes(&inbox, "summary.md");
+    until("held", || folder::notices::settled(1)).await;
+    after_the_run().await;
+    write(&inbox.join("mine.md"), "the person's");
+    write(&inbox.join("old.md"), "the person's edit");
+    told_in_the_end(&world, &["mine.md", "old.md"]).await;
+    shutdown(&world.host);
+});
+
+/// MC-605: the bot's `summary.md`, only its attributes changed after the run (as a tag or a sync client's mark does), and what the
+/// person made elsewhere while the bot's tool ran and put in after the run, moved and copied with its own time. No notice came yet.
+#[cfg(unix)]
+async fn attributes_changed_after_the_run(world: &World, debounce: u32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let inbox = late_notices(world, debounce).await;
+    let desk = world.root.join("desk");
+    bot_writes(&inbox, "summary.md");
+    for name in ["moved.md", "copied.md"] {
+        write(&desk.join(name), &format!("the person's {name}"));
+    }
+    after_the_run().await;
+    std::fs::set_permissions(inbox.join("summary.md"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(desk.join("moved.md"), inbox.join("moved.md")).unwrap();
+    std::fs::copy(desk.join("copied.md"), inbox.join("copied.md")).unwrap();
+    let modified = std::fs::metadata(desk.join("copied.md")).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(inbox.join("copied.md")).unwrap().set_modified(modified).unwrap();
+    inbox
+}
+
+#[cfg(unix)]
+host_test!(a_file_of_the_bots_whose_attributes_change_before_its_late_notice_is_its_own, |world| {
+    attributes_changed_after_the_run(&world, 1).await;
+    until("the notices", || ["summary.md", "moved.md", "copied.md"].iter().all(|name| folder::notices::held(name))).await;
+    folder::notices::let_go();
+    told_in_the_end(&world, &["copied.md", "moved.md"]).await;
+    shutdown(&world.host);
+});
+
+#[cfg(unix)]
+host_test!(a_quit_after_the_bots_file_had_its_attributes_changed_does_not_tell_it, |world| {
+    let inbox = attributes_changed_after_the_run(&world, 1).await;
+    before_shutdown(&world.host);
+    shutdown(&world.host);
+    assert_eq!(arrives_next(&world, &inbox, false), Some(vec!["copied.md".to_string(), "moved.md".to_string()]));
+});
+
 host_test!(a_folder_the_bot_moved_in_is_known_as_its_own, |world| {
     let (workspace, inbox) = workspace(&world).await;
     bot(&world, &workspace, None);

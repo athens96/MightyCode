@@ -32,7 +32,9 @@ export function applyBots(
   receivedAt?: number,
 ): BotsByHost {
   const held = state[hostId] ?? EMPTY;
-  if (revision !== undefined && held.revision !== undefined && revision < held.revision && held.data) return state;
+  if (revision !== undefined && held.revision !== undefined && revision < held.revision && held.data) {
+    return held.loading ? { ...state, [hostId]: { ...held, loading: false } } : state;
+  }
   const next: HostBots = { data, loading: false, unsupported: false };
   if (held.connection) next.connection = held.connection;
   if (revision !== undefined) next.revision = revision;
