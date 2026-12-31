@@ -470,6 +470,12 @@ pub struct HeldFile {
 /// Limits: a file a tool makes without naming it (an archive unpacked, a glob copied with `cp -p`, a script's output) and that
 /// predates the run, or carries a download mark copied along with it, fires once; a document saved without such a mark while a
 /// tool runs is taken for the run's (as before MC-323).
+///
+/// MC-605: a file that came and changed outside every run, held because one started before it settled, is judged by that run: from
+/// before it, so the person's unless a tool call names it (one that only read it too). Limits: once a run left a command in the
+/// background, a file that comes between later runs may be that command's and counts as made while a tool ran; a process left running
+/// that the host did not see as one is not told from the person, as when no run follows; a file from before the last 64 runs, or from
+/// a run whose start the host did not see, stays the bot's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeldEvidence {
     /// Its modification time is from before the run started.
@@ -691,6 +697,11 @@ impl LoopGuard {
     /// Whether files are held for after the bot's run.
     pub fn has_held(&self) -> bool {
         !self.held.is_empty()
+    }
+
+    /// How many files are held.
+    pub fn held_count(&self) -> usize {
+        self.held.len()
     }
 
     /// Once the bot is done (`bot_running` false, no run, past its grace period), the files held during its runs, oldest first, for
