@@ -35,6 +35,8 @@ pub mod fonts;
 pub mod formats;
 pub mod http;
 pub mod input_method;
+/// MC-594: the computer kept from idle sleep while an agent works.
+pub mod keep_awake;
 pub mod listening;
 /// MC-324: work queued on the main dispatch queue, and the app's own main thread sampled when it stops answering.
 pub mod main_queue;
@@ -121,6 +123,7 @@ pub fn platform(profile: Option<PathBuf>, identifier: &str) -> Result<Platform> 
         session: session::session(),
         // Windows' toast activation (COM); a Mac notification's click comes back through `Notifier::on_activated`.
         activator: Arc::new(Unsupported),
+        keep_awake: keep_awake::keep_awake(),
     })
 }
 

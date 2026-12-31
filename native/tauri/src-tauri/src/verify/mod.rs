@@ -66,6 +66,11 @@ fn panes() -> std::sync::MutexGuard<'static, HashMap<String, PaneVerify>> {
     lock(&PANES)
 }
 
+/// MC-594: whether any pane's checks run now.
+pub fn any_running() -> bool {
+    panes().values().any(|pane| pane.active.is_some())
+}
+
 // ── what a verification works on ─────────────────────────────────────────────────────────────────────────────────────────
 
 /// The pane, its workspace and where its run works (MC-118's loops run their checks with it too).

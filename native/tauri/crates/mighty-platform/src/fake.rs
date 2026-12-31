@@ -42,6 +42,7 @@ pub fn platform(root: &Path, os: Os) -> Platform {
         update_transport: Arc::new(FakeUpdateTransport::default()),
         session: Arc::new(FakeSession::default()),
         activator: Arc::new(RecordingActivator::default()),
+        keep_awake: Arc::new(FakeKeepAwake::default()),
     }
 }
 
@@ -1052,6 +1053,55 @@ impl UpdateTransport for FakeUpdateTransport {
             }
             Ok(Downloaded { status: route.status, location: None, written })
         })
+    }
+}
+
+/// MC-594: the holds in memory (each one's reason while it lasts) and a power source a test switches, on mains at first.
+#[derive(Default)]
+pub struct FakeKeepAwake {
+    holds: Arc<Mutex<Vec<(u64, String)>>>,
+    callbacks: Arc<Mutex<Vec<(u64, PowerCallback)>>>,
+    on_battery: Mutex<bool>,
+    next: Mutex<u64>,
+}
+
+impl FakeKeepAwake {
+    /// The reasons of the holds in place now.
+    pub fn held(&self) -> Vec<String> {
+        lock(&self.holds).iter().map(|(_, reason)| reason.clone()).collect()
+    }
+
+    /// The power cord goes in or out: every watch is told.
+    pub fn set_mains(&self, on: bool) {
+        *lock(&self.on_battery) = !on;
+        let callbacks: Vec<PowerCallback> = lock(&self.callbacks).iter().map(|(_, callback)| callback.clone()).collect();
+        for callback in callbacks {
+            callback();
+        }
+    }
+
+    fn id(&self) -> u64 {
+        let mut next = lock(&self.next);
+        *next += 1;
+        *next
+    }
+}
+
+impl KeepAwake for FakeKeepAwake {
+    fn hold(&self, reason: &str) -> Result<Subscription> {
+        let id = self.id();
+        lock(&self.holds).push((id, reason.to_string()));
+        let holds = self.holds.clone();
+        Ok(Subscription::new(move || lock(&holds).retain(|(each, _)| *each != id)))
+    }
+    fn on_mains(&self) -> Result<bool> {
+        Ok(!*lock(&self.on_battery))
+    }
+    fn on_power_change(&self, callback: PowerCallback) -> Result<Subscription> {
+        let id = self.id();
+        lock(&self.callbacks).push((id, callback));
+        let callbacks = self.callbacks.clone();
+        Ok(Subscription::new(move || lock(&callbacks).retain(|(each, _)| *each != id)))
     }
 }
 

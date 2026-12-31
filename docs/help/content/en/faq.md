@@ -32,7 +32,7 @@ A command that chains, pipes, redirects or may delete data offers only {{ui:perm
 - Check that {{ui:settings.mobileRemote.allowToggle}} ({{ui:windows.mobile.allow}} on Windows) is on in the {{ui:settings.remote.navTitle}} › {{ui:settings.remote.phoneTab}} tab on the computer.
 - If the status is stuck on connecting to the relay, click {{ui:settings.mobileRemote.reconnectButton}}.
 - If the phone's {{ui:phone.tabs.hosts}} tab shows {{ui:phone.hosts.reachability.unauthorized}}, the computer made a new key or unpaired this phone. Pair again with the QR code.
-- A sleeping computer can't be reached.
+- A sleeping computer can't be reached. While it is plugged in, it does not go to sleep by itself as long as an agent works ({{ui:settings.keepAwake.toggle}}), but it does when you close the lid, run on battery or put it to sleep yourself. To reach it when nothing is running too, change the operating system's sleep settings ([Stay awake](settings.md#keep-awake)).
 - If a phone paired before 0.4.58 gets no notifications, pair it again once with the QR code: the default relay moved to a new server ([Notifications](phone.md#notifications)).
 
 ## Does closing a pane lose the conversation? {#history}

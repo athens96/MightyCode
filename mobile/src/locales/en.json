@@ -4350,6 +4350,8 @@
   "daemon.settings.description": "A background bot runs your agents and terminals, so they keep going when you quit the app or it restarts for an update. Reopen the app to pick them up where they are.",
   "daemon.settings.stop": "Stop Background Bot",
   "daemon.settings.note": "What continues: every agent's runs (Claude, Codex, Antigravity, pi, opencode, Hermes; delegated child panes too, with their waiting approval and question cards) and terminal panes. Shell command runs and sandboxed runs stop when the app closes. Stopping the background bot ends the work it holds; with nothing running and no app attached it exits on its own after 10 minutes.",
+  "settings.keepAwake.toggle": "Keep the computer awake while agents work",
+  "settings.keepAwake.description": "Only while plugged in: the computer does not go to sleep by itself while an agent works, or waits for your approval or answer. The screen can still turn off. Closing a laptop's lid or putting the computer to sleep yourself works as usual.",
   "daemon.status.off": "Off · work runs inside the app",
   "daemon.status.starting": "Starting the background bot…",
   "daemon.status.connected": "Running",

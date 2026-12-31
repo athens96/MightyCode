@@ -61,6 +61,15 @@ With {{ui:daemon.settings.toggle}} on in the {{ui:daemon.settings.sectionTitle}}
 > [!note]
 > What continues is every agent's runs and terminal panes. Shell command runs and sandboxed runs stop when the app closes. A run that was picked up keeps its Mighty connection (terminal and delegation tools, activity). A tool row or answer that began just before the app closed may show only its end, and actions Antigravity was refused before the app closed do not show on its permission card after the turn. A waiting request too large to hand to the next app is declined as the app closes, and the pane says so. If the background bot ends abnormally, its work ends with it and the panes show as stopped. When an update leaves the background bot and the app on different versions, the app does not attach and asks whether to stop the earlier background bot's work. Only the same user on this computer can connect to the background bot (on a Mac a socket with permissions 0600, on Windows a named pipe only the current user opens, with the token in the data folder's `daemon/token`).
 
+### Stay awake while agents work {#keep-awake}
+With {{ui:settings.keepAwake.toggle}} on in the same group, the computer does not go to sleep by itself while an agent works. It is on by default and works **only while the computer is plugged in**.
+- It applies while any agent pane, bot, loop, delegated child pane or compared run is under way on this computer. A run waiting for your approval or answer counts too, so you can answer it from your phone or the web. A terminal pane that is just open does not count.
+- About 30 seconds after the last run ends, the computer sleeps by its own settings again. Unplugging it, turning the switch off or quitting the app ends it at once.
+- Only the sleep that comes from not using the computer is held back. The screen turns off as usual.
+
+> [!warning]
+> The computer still sleeps, and the work stops, when you close a laptop's lid, while it runs on battery, and when you choose Sleep yourself. It is not kept awake either after you quit only the app and the [background bot](#background) carries on the work: keep the app open, or change the operating system's sleep settings.
+
 ### Running without a window (server) {#server}
 You can run all of Mighty Code (the phone link, the remote mirror, the `mighty` command, schedules and triggers, the background bot link) without opening its window. This suits a signed-in Mac or PC you use from your phone or from scripts.
 - `mighty server start` starts the app without a window (`MightyCode --server`, not the background bot's `--daemon --headless`), waits until it answers and prints its status as JSON. On the Mac there is no Dock icon and no menu bar.

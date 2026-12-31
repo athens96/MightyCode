@@ -919,11 +919,20 @@ impl RunService {
 
     /// Whether a pane of this computer runs `provider`'s CLI now (`HasActiveProvider`).
     pub fn has_active_provider(&self, provider: &str) -> bool {
+        self.active_here(|s| s.provider() == provider)
+    }
+
+    /// Whether any agent pane of this computer runs now, one that waits for an approval or an answer included (MC-594).
+    pub fn has_active_run(&self) -> bool {
+        self.active_here(|_| true)
+    }
+
+    fn active_here(&self, wanted: impl Fn(&RunSession) -> bool) -> bool {
         let state = lock(&self.shared.state);
         let snapshot = &state.snapshot;
         snapshot.sessions().iter().any(|s| {
             s.kind() == "claude"
-                && s.provider() == provider
+                && wanted(s)
                 && !snapshot.workspaces().iter().any(|w| w.id() == s.workspace_id() && w.remote.is_some())
                 && (s.status() == "running" || state.routes.contains_key(s.id()))
         })

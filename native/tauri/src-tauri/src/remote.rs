@@ -391,6 +391,7 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
         runs_changed: Arc::new(move |count| {
             if let Some(app) = existing() {
                 app.host_runs.store(count, Ordering::SeqCst);
+                crate::keep_awake::changed();
             }
             if let Some(host) = counting.upgrade().filter(|h| !h.closing()) {
                 // Off the host's task: the page and the updates read the view's lock.
@@ -417,6 +418,7 @@ pub fn start(host: &Arc<Host>, platform: &Platform) {
     tunnel_options.runs_changed = Arc::new(move |count| {
         if let Some(app) = existing() {
             app.tunnel_runs.store(count, Ordering::SeqCst);
+            crate::keep_awake::changed();
         }
         if let Some(host) = me.upgrade().filter(|h| !h.closing()) {
             tauri::async_runtime::spawn(async move {

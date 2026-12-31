@@ -3375,6 +3375,7 @@ fn begin(host: &Arc<Host>, ctx: Context, record: LoopRecord, preparation: Option
             worktree_secrets,
         },
     );
+    crate::keep_awake::changed();
     let host = host.clone();
     tauri::async_runtime::spawn(async move {
         let mut record = record;
@@ -3479,6 +3480,7 @@ fn spawn(host: &Arc<Host>, ctx: Context, record: LoopRecord, baseline: GuardBase
             worktree_secrets,
         },
     );
+    crate::keep_awake::changed();
     let host = host.clone();
     tauri::async_runtime::spawn(async move { drive_to_end(&host, ctx, record, baseline, start).await });
 }
@@ -3995,6 +3997,11 @@ fn stopped_while_paused(records: &mut [LoopRecord], id: &str, at: String) -> Opt
     record.end_proposals(&at);
     record.finished_at = Some(at);
     Some(record.clone())
+}
+
+/// MC-594: whether any loop is being driven now, between its turns too.
+pub fn any_driven() -> bool {
+    !lock(&LIVE).is_empty()
 }
 
 /// MC-149: whether a loop drives the pane `id` now (one that is paused does not).

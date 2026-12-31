@@ -51,6 +51,7 @@
 | PrefsStore | HKCU `Software\MightyCode` + 스냅샷 필드 | UserDefaults `dev.mightycode.native` |
 | PairingStore (휴대폰) | `mobile-identity.json` 하나 | Mac 파일 4개 |
 | Notifier | 토스트(AppNotification) | UNUserNotificationCenter |
+| KeepAwake (작업 중 잠자기 막기) | 전원 요청(`PowerRequestSystemRequired`) | IOKit 전원 assertion(`PreventUserIdleSystemSleep`) |
 | PetWindow | 레이어드 HWND(활성화 안 됨, 클릭 통과) | NSPanel(활성화 안 됨) |
 | ScreenCapture / RemoteInput (화면 공유) | Windows Graphics Capture + SendInput + 저수준 훅 | ScreenCaptureKit + CGEvent |
 | UpdateInstaller | `--update-helper` 손넘김(0.4.x와 같은 규약) | `install.sh` 방식(ditto, 두 번 이름 바꾸기) |
@@ -79,6 +80,7 @@
 | `PrefsStore` | `get/set/remove(key)` → `PrefValue{Int, Text, Bool, Other}`; Windows `HKCU\Software\MightyCode`, Mac UserDefaults `dev.mightycode.native`, 이름은 같음(`delegation.enabled`, `setup.neverShow`, `textScale` …) |
 | `PairingStore` | 휴대폰 페어링 신원(`host_id`, `host_token`, `pairing_key`, 비밀 키, 기기 목록)을 `load`/`save`(한 번에 함께 저장) |
 | `Notifier` | `notify(Notification{title, body, pane_id})`, `on_activated(클릭 → pane id)` |
+| `KeepAwake` | `hold(까닭)`(놓으면 풀림), `on_mains()`, `on_power_change(콜백)`. 언제 막을지는 `KeepAwakeRule`(MC-594) |
 | `Firewall` | `read` → 규칙 없음/있음(포트)/못 읽음, `apply(ports)`(빈 목록은 삭제, 관리자 확인) — Mac은 `Unsupported` |
 | `UpdateInstaller` | `install_location`, `hand_off(StagedUpdate, relaunch)`(Windows: 도우미를 띄우고 돌아옴, 0.4.x `--update-helper` 인자 그대로). Mac(M-H): Swift `installScript`를 그대로 옮긴 `install.sh`를 `start_install_script`로 분리 실행, 받은 번들은 Security 프레임워크로 서명 확인(`code_signature_valid`) |
 | `SurfaceFactory` | 창 하나의 네이티브 뷰: `drawing(kind)` → `web`/`native`, `open_terminal(TerminalOptions)`, `open_pet()` |
