@@ -11,11 +11,11 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261118.1",
+    "@cloudflare/workers-types": "^5.20261223.1",
     "@types/node": "^22.10.2",
     "typescript": "^5.7.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.164.0"
+    "wrangler": "^4.177.0"
   },
   "overrides": {
     "miniflare": {
