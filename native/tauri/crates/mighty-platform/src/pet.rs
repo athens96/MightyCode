@@ -538,6 +538,36 @@ impl PetMeasure for ApproximateMeasure {
     }
 }
 
+/// When the pet's window goes on top again (MC-601): asked once a second, never with each frame, so two windows that both want the top
+/// do not flicker over each other. One that keeps coming back over the pet is answered after 2, 4, 8 and at most [`PetOrder::LONGEST`]
+/// checks, until the pet stood clear for that long.
+#[derive(Debug, Clone, Default)]
+pub struct PetOrder {
+    since: u32,
+    wait: u32,
+}
+
+impl PetOrder {
+    pub const LONGEST: u32 = 512;
+
+    /// Whether to put the window on top now: it is no longer `topmost`, or another window stands in front of it (`covered`).
+    pub fn raise(&mut self, topmost: bool, covered: bool) -> bool {
+        self.since = self.since.saturating_add(1);
+        if !covered {
+            if self.since > self.wait {
+                *self = PetOrder::default();
+            }
+            return !topmost;
+        }
+        if topmost && self.since < self.wait {
+            return false;
+        }
+        self.since = 0;
+        self.wait = (self.wait * 2).clamp(2, PetOrder::LONGEST);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,5 +620,24 @@ mod tests {
         assert_eq!(scene.texts().len(), 1);
         assert!(scene.group("bubble").is_some() && scene.group("menu").is_none());
         assert_eq!(PetScene { width: 282.0, height: 330.0, scale: 1.5, ..PetScene::default() }.pixel_size(), (423, 495));
+    }
+
+    /// MC-601: nothing to do while it stands on top; one raise for a window that came in front or a lost place; a window that insists
+    /// is left in front for longer each time.
+    #[test]
+    fn the_pet_goes_on_top_again_only_when_it_lost_its_place() {
+        let mut order = PetOrder::default();
+        assert!((0..100).all(|_| !order.raise(true, false)), "on top: left alone");
+        assert!(order.raise(false, false), "the place on top was lost");
+        assert!(order.raise(true, true), "a window came in front");
+        assert!((0..3).all(|_| !order.raise(true, false)), "it stands clear again");
+        assert!(order.raise(true, true), "the next one is answered at once");
+
+        let mut order = PetOrder::default();
+        let raised: Vec<u32> = (0..64).filter(|_| order.raise(true, true)).collect();
+        assert_eq!(raised, [0, 2, 6, 14, 30, 62], "a window that insists");
+        let hours = (0..36_000).filter(|_| order.raise(true, true)).count();
+        assert!(hours < 80, "never more than once in a while: {hours}");
+        assert!(order.raise(false, true), "a lost place is always taken back");
     }
 }

@@ -1,7 +1,8 @@
 //! The companion pet's window on Windows (C# WinUI\CompanionOverlay.cs; plan §0.6, §1.7, D8, W8-E): a
 //! `WS_EX_NOACTIVATE|WS_EX_LAYERED|WS_EX_TOOLWINDOW` popup of a window class of its own, `WM_MOUSEACTIVATE` answered `MA_NOACTIVATE` (the
-//! user's application keeps the keyboard and its IME while the pet is carried or its buttons pressed), kept topmost with
-//! `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)`, per-monitor DPI clamped to 1–4 with the re-entry guard on `WM_DPICHANGED`,
+//! user's application keeps the keyboard and its IME while the pet is carried or its buttons pressed), put topmost with
+//! `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)` when it shows and when it lost that place (looked at once a second, MC-601),
+//! per-monitor DPI clamped to 1–4 with the re-entry guard on `WM_DPICHANGED`,
 //! mighty-platform's `PetScene` drawn with Direct2D and DirectWrite (the system's renderer, the software one where it cannot) onto a DIB
 //! section and put on screen with `UpdateLayeredWindow` (premultiplied BGRA: clicks pass through where alpha is 0), the window
 //! procedure catching panics. Owner: W8-E.
@@ -17,7 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mighty_platform::pet::{
-    BODY, MONO, PetBitmap, PetColor, PetGlyphSize, PetItem, PetLayout, PetMeasure, PetPoint, PetRect, PetScene, PetSegment, PetText, WIDE,
+    BODY, MONO, PetBitmap, PetColor, PetGlyphSize, PetItem, PetLayout, PetMeasure, PetOrder, PetPoint, PetRect, PetScene, PetSegment,
+    PetText, WIDE,
 };
 use mighty_platform::surface::{PetCapture, PetCursor, PetFocus, PetInput, PetPoll};
 use mighty_platform::{LogicalPoint, LogicalRect, PetEvent, PetPointer, PetWindow, PlatformError, Result};
@@ -54,17 +56,19 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GUITHREADINFO, GWL_EXSTYLE, GetCursorPos,
-    GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowLongPtrW, GetWindowRect, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
-    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SendMessageW, SetCursor, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, ULW_ALPHA, UnregisterClassW,
-    UpdateLayeredWindow, WINDOW_EX_STYLE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GUITHREADINFO, GW_HWNDPREV, GWL_EXSTYLE, GetCursorPos,
+    GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, HCURSOR, HTCLIENT, HWND_TOPMOST,
+    IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow, WINDOW_EX_STYLE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR};
 use windows_numerics::{Matrix3x2, Vector2};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
@@ -78,6 +82,9 @@ const REFUSED_FRAMES: u32 = 36;
 const WM_COMMANDS: u32 = WM_APP + 1;
 /// The timer that draws a refused frame again (one tick of the 1/12 s clock).
 const RETRY_TIMER: usize = 1;
+/// The timer that looks whether the window still stands on top, and how often (milliseconds).
+const ORDER_TIMER: usize = 2;
+const ORDER_EVERY: u32 = 1000;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -348,6 +355,7 @@ struct Window {
     refused: u32,
     /// A show asked for while its frame was refused: shown with the next frame the system takes (review M1).
     pending_show: bool,
+    order: PetOrder,
 }
 
 thread_local! {
@@ -460,6 +468,7 @@ fn run(text: Arc<Text>, ready: std::sync::mpsc::Sender<Result<Arc<Shared>>>) {
                 pressed: false,
                 refused: 0,
                 pending_show: false,
+                order: PetOrder::default(),
             })
         });
         // Keep previews out of the next frame while the user's session is locked.
@@ -614,9 +623,30 @@ impl Window {
             if show && !self.shown {
                 self.shown = true;
                 let _ = ShowWindow(self.hwnd, SW_SHOWNA);
+                self.raise();
+                SetTimer(Some(self.hwnd), ORDER_TIMER, ORDER_EVERY, None);
             }
             self.pending_show = false;
+        }
+        self.missed_dpi();
+    }
+
+    fn raise(&self) {
+        // SAFETY: a z-order call on this thread's own window, without activation.
+        unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    /// Once a second: on top again when that place was lost ([`PetOrder`]), so a frame never moves the window (MC-601).
+    fn keep_on_top(&mut self) {
+        if self.shared.locked.load(Ordering::SeqCst) {
+            return;
+        }
+        // SAFETY: a read of this thread's own window's style.
+        let topmost = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+        if self.order.raise(topmost, covered(self.hwnd)) {
+            self.raise();
         }
         self.missed_dpi();
     }
@@ -662,7 +692,7 @@ impl Window {
                     self.shared.top.store(y as isize, Ordering::SeqCst);
                     // SAFETY: this thread's own window, moved without activation.
                     unsafe {
-                        let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                        let _ = SetWindowPos(self.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                     }
                 }
                 Command::Close => {
@@ -795,6 +825,10 @@ impl Window {
                 }
                 Some(LRESULT(0))
             }
+            WM_TIMER if wparam.0 == ORDER_TIMER => {
+                self.keep_on_top();
+                Some(LRESULT(0))
+            }
             WM_COMMANDS => {
                 self.commands();
                 Some(LRESULT(0))
@@ -807,6 +841,35 @@ impl Window {
             _ => None,
         }
     }
+}
+
+/// Whether a window the user can see stands in front of `hwnd` and over a part of it.
+fn covered(hwnd: HWND) -> bool {
+    let mut own = RECT::default();
+    // SAFETY: reads of windows' places and states; a window gone meanwhile just refuses, and the walk is bounded, as the order may
+    // change under it.
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut own);
+        let mut at = hwnd;
+        for _ in 0..1000 {
+            let Ok(above) = GetWindow(at, GW_HWNDPREV) else { return false };
+            at = above;
+            let mut rect = RECT::default();
+            if !IsWindowVisible(at).as_bool() || IsIconic(at).as_bool() || GetWindowRect(at, &mut rect).is_err() {
+                continue;
+            }
+            if rect.left >= own.right || rect.right <= own.left || rect.top >= own.bottom || rect.bottom <= own.top {
+                continue;
+            }
+            // Windows keeps suspended apps' windows "visible" but cloaked.
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(at.0, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
+            if cloaked == 0 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The window procedure: no panic crosses it (C#: no managed exception crosses the native callback). A press that failed part-way
@@ -1566,6 +1629,49 @@ mod tests {
             assert!(std::time::Instant::now() < end, "the window never showed after its refused first frame");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        pet.close().unwrap();
+        drop(events);
+    }
+
+    /// MC-601: shown, the window is topmost; that place lost, it is taken back without a frame being drawn.
+    #[test]
+    fn the_window_takes_its_place_on_top_back() {
+        let pet = open().unwrap();
+        let events = pet.events().unwrap();
+        let scene = PetScene {
+            width: 40.0,
+            height: 40.0,
+            scale: 1.0,
+            origin: PetPoint { x: 10.0, y: 10.0 },
+            items: vec![PetItem::Fill { rect: PetRect::new(0.0, 0.0, 40.0, 40.0), radius: 0.0, color: card() }],
+            atlas: None,
+        };
+        pet.show(&scene).unwrap();
+        let own = HWND(pet.focus().unwrap().own as *mut c_void);
+        // SAFETY: a read of this test's own window's style.
+        let topmost = || unsafe { GetWindowLongPtrW(own, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+        let until_topmost = |what: &str| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !topmost() {
+                assert!(std::time::Instant::now() < end, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        until_topmost("shown on top");
+        // SAFETY: this test's own window put among the others.
+        unsafe {
+            SetWindowPos(
+                own,
+                Some(windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        }
+        .unwrap();
+        until_topmost("on top again within a second or so");
         pet.close().unwrap();
         drop(events);
     }
