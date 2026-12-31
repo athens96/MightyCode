@@ -54,9 +54,13 @@ async function filled() {
 }
 
 test('a reply comes back as it was sent, encrypted anew each time with a key nobody can read out', async () => {
-  const records = await filled()
+  const records = await openRecords(account)
+  // Too long to come up in random bytes (MC-596: 's1' did).
+  const id = 'pane-of-this-test'
+  const sent = { ...now, sessions: [{ ...now.sessions[0]!, id }] } as State
+  await records.put(mac, '/m1/state', sent, Date.now(), live)
   const found = await records.get(mac, '/m1/state')
-  expect(state.parse(found!.data).workspaces).toEqual(now.workspaces)
+  expect(state.parse(found!.data)).toMatchObject({ workspaces: now.workspaces, sessions: [{ id }] })
   const [key] = (await database((tx) => tx.objectStore('keys').getAll())) as { key: CryptoKey }[]
   expect(key!.key).toMatchObject({ extractable: false, algorithm: { name: 'AES-GCM', length: 256 } })
   type Body = { iv: Uint8Array; data: ArrayBuffer }
@@ -64,13 +68,13 @@ test('a reply comes back as it was sent, encrypted anew each time with a key nob
   const first = await body()
   expect(first.iv).toHaveLength(12)
   const at = found!.at
-  await records.put(mac, '/m1/state', now, at, live)
+  await records.put(mac, '/m1/state', sent, at, live)
   const second = await body()
   expect(Buffer.from(second.iv).equals(Buffer.from(first.iv))).toBe(false)
   expect(Buffer.from(second.data).equals(Buffer.from(first.data))).toBe(false)
   // Nothing readable: no title, name, path or pane.
   const seen = JSON.stringify(await rows()) + Buffer.from(second.data).toString('latin1')
-  for (const text of ['Review', 'Atlas', '/m1/', 's1']) expect(seen).not.toContain(text)
+  for (const text of ['Review', 'Atlas', '/m1/', id]) expect(seen).not.toContain(text)
   // The same browser opens it again.
   expect(await (await openRecords(account)).get(mac, '/m1/state')).toBeTruthy()
 })
