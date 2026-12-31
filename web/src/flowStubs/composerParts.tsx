@@ -5,6 +5,7 @@ export const ComposerCard = nothing
 export const ComputerFields = nothing
 export const Guided = nothing
 export const SavedPromptsPanel = nothing
+export const VoiceFieldMic = nothing
 export const VoiceMicButton = nothing
 export const VoiceStatusBar = nothing
 

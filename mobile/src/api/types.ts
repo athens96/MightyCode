@@ -157,7 +157,12 @@ export type Capability =
    * MC-573: a loop started from the phone may look for better ways (`propose` of `POST /m1/loops/start`), and the person answers the
    * ones it proposes (`POST /m1/loops/{id}/proposal`).
    */
-  | 'loopProposals';
+  | 'loopProposals'
+  /**
+   * MC-578: the person answers what a finished loop taught (`POST /m1/loops/{id}/point`), a draft names the saved points the loop would
+   * be given (`usedPoints`), and `POST /m1/loops/start` takes `usePoints: false` and the judge's `rubric`.
+   */
+  | 'loopImprove';
 
 export const CAPABILITIES: readonly Capability[] = [
   'submit-mode',
@@ -195,6 +200,7 @@ export const CAPABILITIES: readonly Capability[] = [
   'rerunPreview',
   'webApproval',
   'loopProposals',
+  'loopImprove',
 ] as const;
 
 export interface HostInfo {
@@ -925,6 +931,35 @@ export interface MobileLoopProposalAnswer {
   auto?: boolean;
 }
 
+/** MC-526: one thing the loop had to get past, which its point rests on. */
+export interface MobileLoopPointFact {
+  /** `criterion`, `judge` or `improvement`. */
+  kind: string;
+  n: number;
+  criterion?: string;
+  text: string;
+  times: number;
+}
+
+/** MC-526: a saved point a loop was given, or would be. */
+export interface MobileLoopUsedPoint {
+  id: string;
+  text: string;
+}
+
+/** MC-526: the one thing a finished loop taught, for the project's next loops. */
+export interface MobileNextLoopPoint {
+  at: string;
+  state: 'proposed' | 'saved';
+  situation: string;
+  action: string;
+  evidence: MobileLoopPointFact[];
+  agent?: string;
+}
+
+/** MC-578: the person's word on that point: saved as it reads here, or dropped. */
+export type MobileLoopPointAnswer = { save: true; situation: string; action: string } | { save: false };
+
 export interface MobileLoopGuard {
   protectedFiles: number;
   touched: string[];
@@ -1026,6 +1061,9 @@ export interface MobileLoop {
   judgements?: MobileLoopJudgement[];
   /** MC-573: absent on a loop that looks for no better ways. */
   proposals?: MobileLoopProposals;
+  /** MC-526: absent while there is nothing to save, and once it was dropped. */
+  nextLoopPoint?: MobileNextLoopPoint;
+  usedPoints?: MobileLoopUsedPoint[];
   guard: MobileLoopGuard;
   costUsd: number;
   startedAt?: string | null;
@@ -1074,6 +1112,8 @@ export interface MobileLoopDraft {
   goal: string;
   criteria: MobileLoopCriterion[];
   limits: MobileLoopLimits;
+  /** MC-578: the saved points the loop would be given. */
+  usedPoints?: MobileLoopUsedPoint[];
 }
 
 export interface MobileLoopStartPayload {
@@ -1087,6 +1127,10 @@ export interface MobileLoopStartPayload {
   judge?: string | null;
   /** MC-573: better ways are looked for: each asked about, or all taken. Sent only to a host with `loopProposals`. */
   propose?: 'ask' | 'auto';
+  /** What "reached" means beyond the goal's words, for the judge. Sent only to a host with `loopImprove`. */
+  rubric?: string;
+  /** MC-578: the loop is given no saved points. Sent only to a host with `loopImprove`. */
+  usePoints?: false;
 }
 
 export interface MobileLoopForgetAnswer {

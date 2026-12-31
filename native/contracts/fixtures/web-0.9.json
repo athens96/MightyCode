@@ -22,7 +22,8 @@
       "bots",
       "loops",
       "loopControl",
-      "loopProposals"
+      "loopProposals",
+      "loopImprove"
     ],
     "agents": [
       "claude",

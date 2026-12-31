@@ -417,6 +417,14 @@ fn home() -> PathBuf {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default()
 }
 
+/// MC-526: the points between loops belong to the computer the loop runs on: a connected computer is told of none.
+fn without_points(record: &mut Value) {
+    if let Some(record) = record.as_object_mut() {
+        record.remove("nextLoopPoint");
+        record.remove("usedPoints");
+    }
+}
+
 impl Router {
     pub fn mirror_glance(&self, workspaces: &[String]) -> Option<Value> {
         self.inner.desk.glance(workspaces, true)
@@ -425,7 +433,9 @@ impl Router {
     /// MC-293: the loops of `workspaces` as the remote mirror hands them to a connected computer (the phone's `GET /m1/loops`, held to
     /// the shared workspaces instead of a phone's). None: this desk has no loops.
     pub fn mirror_loops(&self, workspaces: &[String]) -> Option<Value> {
-        self.inner.desk.loops(Some(workspaces))
+        let mut value = self.inner.desk.loops(Some(workspaces))?;
+        value.get_mut("loops").and_then(Value::as_array_mut).into_iter().flatten().for_each(without_points);
+        Some(value)
     }
 
     /// MC-293: the digest of [`Router::mirror_loops`].
@@ -458,7 +468,10 @@ impl Router {
         if verb != "draft" {
             self.inner.changed();
         }
-        answer
+        answer.map(|mut record| {
+            without_points(&mut record);
+            record
+        })
     }
 
     /// MC-293: a connected computer's `ask_bot` to a bot of `workspaces` (the bot route `bots/{handle}/ask`, which only the mirror's
@@ -1342,7 +1355,7 @@ impl Inner {
     }
 
     /// MC-158 / loopControl: `GET /m1/loops`, `GET /m1/loops/{id}/rounds`, `POST /m1/loops/draft|start`, and
-    /// `POST /m1/loops/{id}/{pause|resume|stop|note|forget}`, all held to the workspaces the phone sees.
+    /// `POST /m1/loops/{id}/{pause|resume|stop|note|forget|merge|proposal|point}`, all held to the workspaces the phone sees.
     /// A desk without loops answers them as unknown routes.
     async fn loop_route(self: &Arc<Self>, method: &str, route: &[&str], query: &Query, body: Option<&RawValue>, device: &str) -> Routed {
         if method == "GET" && route == ["m1", "loops"] {

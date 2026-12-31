@@ -61,6 +61,10 @@ fn a_finished_loop_cannot_be_restarted_by_a_browser() {
             assert!(!can_control(state, op));
         }
     }
+    // MC-578: only what an ended loop taught is answered after it.
+    for (state, open) in [("passed", true), ("failed", true), ("stopped", true), ("running", false), ("paused", false), ("draft", false)] {
+        assert_eq!(can_control(state, "point"), open, "{state}");
+    }
 }
 
 /// MC-522: the browser draws the desktop's loop report from this, so it gets the report's figures and verdicts, and still no command,
@@ -85,6 +89,9 @@ fn the_loop_report_carries_figures_and_verdicts_but_nothing_of_the_computer() {
         "proposals":{"autoAccept":true,"research":secret,"judgedTree":secret,
             "items":[{"id":"p1","stage":"direction","round":0,"title":"Recent first","status":"waiting","extra":secret}],
             "asks":[{"stage":"direction","round":0,"outcome":"unavailable","reason":secret,"agent":"codex"}]},
+        "nextLoopPoint":{"at":"a","state":"proposed","situation":"when x","action":"do y","agent":"codex","entryId":secret,"extra":secret,
+            "evidence":[{"kind":"criterion","n":1,"criterion":"c1","text":"tests","times":2,"extra":secret}]},
+        "usedPoints":[{"id":"e0","text":"when a","extra":secret}],
         "stopReason":"sameFailure",
         "stopDetail":{"reason":"sameFailure","phase":"iteration","iteration":2,"command":secret,"message":secret,"output":secret,
             "criteria":[{"id":"c1","title":"tests","command":secret,"cwd":secret,"said":secret,"output":secret}]},
@@ -99,6 +106,8 @@ fn the_loop_report_carries_figures_and_verdicts_but_nothing_of_the_computer() {
     assert_eq!(record["judgements"][0]["reason"], "no tests");
     assert_eq!(record["proposals"]["items"][0]["title"], "Recent first");
     assert_eq!(record["proposals"]["asks"][0], json!({"stage":"direction","round":0,"outcome":"unavailable","agent":"codex"}));
+    assert_eq!(record["nextLoopPoint"]["evidence"], json!([{"kind":"criterion","n":1,"criterion":"c1","text":"tests","times":2}]));
+    assert_eq!((record["nextLoopPoint"]["action"].as_str(), record["usedPoints"][0]["text"].as_str()), (Some("do y"), Some("when a")));
     assert_eq!(record["judgements"][1], json!({"at":"b","verdict":"unavailable","costUsd":0.0}));
     assert_eq!((record["bot"].as_str(), record["improvements"][0]["outcome"].as_str()), (Some("fixer"), Some("kept")));
 }

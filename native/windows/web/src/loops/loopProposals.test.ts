@@ -9,7 +9,7 @@ import { devHost } from '../bridge/devHost';
 import { translator } from '../i18n/locale';
 import type { WizardAgent } from '../shell/botWizardRules';
 import { Store } from '../store/store';
-import { LoopAfterFields } from './LoopCreateSheet';
+import { LoopAfterFields } from './LoopAfterFields';
 import { LoopProposalsCard } from './LoopProposals';
 import {
   autoJudge, buildWorkspaceLoopStartArgs, defaultAfter, improvementKey, improvementName, loopStages, pauseGuideKey, pauseReasonWords,

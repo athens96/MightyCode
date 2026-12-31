@@ -120,6 +120,8 @@ fn project(record: &mut Value) {
             "improvements",
             "improveEnd",
             "proposals",
+            "nextLoopPoint",
+            "usedPoints",
             "judge",
             "judgements",
             "stopDetail",
@@ -186,6 +188,12 @@ fn project(record: &mut Value) {
         );
         only_rows(proposals, "asks", &["stage", "round", "at", "outcome", "agent", "model", "sameAgent", "costUsd"]);
     }
+    // MC-578: the point for the next loop and the ones this loop was given.
+    if let Some(point) = record.get_mut("nextLoopPoint") {
+        only(point, &["at", "state", "situation", "action", "evidence", "agent"]);
+        only_rows(point, "evidence", &["kind", "n", "criterion", "text", "times"]);
+    }
+    only_rows(record, "usedPoints", &["id", "text"]);
     only_rows(record, "judgements", &["at", "verdict", "reason", "agent", "model", "sameAgent", "costUsd"]);
     for judgement in record.get_mut("judgements").and_then(Value::as_array_mut).into_iter().flatten() {
         // A judge's own words; without a verdict the reason is the host's (an error, which may name a folder).
@@ -207,7 +215,12 @@ pub(in crate::phone::router) fn loop_list(desk: &dyn PhoneDesk, scope: &Scope, s
 }
 
 fn can_control(state: &str, verb: &str) -> bool {
-    matches!((state, verb), ("running", "pause" | "stop" | "note" | "proposal") | ("paused", "resume" | "stop" | "note" | "proposal"))
+    matches!(
+        (state, verb),
+        ("running", "pause" | "stop" | "note" | "proposal")
+            | ("paused", "resume" | "stop" | "note" | "proposal")
+            | ("passed" | "failed" | "stopped", "point")
+    )
 }
 
 impl WebRouter {
@@ -235,7 +248,10 @@ impl WebRouter {
                 if *verb == "draft" {
                     check_fields(&input, &["workspaceId", "goal"])?;
                 } else {
-                    check_fields(&input, &["workspaceId", "goal", "draftId", "agent", "criteria", "limits"])?;
+                    let fields = ["workspaceId", "goal", "draftId", "agent", "criteria", "limits"];
+                    // MC-578: what the loop does once its criteria pass, as the desktop's sheet asks it; the host reads each value.
+                    let choices = ["improve", "judge", "rubric", "propose", "usePoints"];
+                    check_fields(&input, &[&fields[..], &choices[..]].concat())?;
                     if !self.agents().iter().any(|id| Some(id.as_str()) == text(&input, "agent")) {
                         return Err(MobileError::Invalid);
                     }
@@ -245,7 +261,7 @@ impl WebRouter {
                 }
                 ("", *verb)
             }
-            ("GET", [id, "rounds"]) | ("POST", [id, "note" | "pause" | "resume" | "stop" | "proposal"]) => {
+            ("GET", [id, "rounds"]) | ("POST", [id, "note" | "pause" | "resume" | "stop" | "proposal" | "point"]) => {
                 let data = loop_list(desk.as_ref(), &scope, &snapshot, platform).ok_or_else(not_found)?;
                 let row = data["loops"].as_array().and_then(|rows| rows.iter().find(|item| item["id"] == *id)).ok_or_else(not_found)?;
                 let verb = route[1];
@@ -263,6 +279,7 @@ impl WebRouter {
                 let fields: &[&str] = match verb {
                     "note" => &["text"],
                     "proposal" => &["proposalId", "accept", "auto"],
+                    "point" => &["save", "situation", "action"],
                     _ => &[],
                 };
                 check_fields(&input, fields)?;

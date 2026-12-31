@@ -146,7 +146,7 @@ impl WebRouter {
                 Target::Pane((*id).into())
             }
             ["m1", "loops", "draft" | "start"] => Target::Workspace(required(input, "workspaceId").map_err(|_| 400u16)?.into()),
-            ["m1", "loops", id, "note" | "stop" | "pause" | "resume" | "proposal"] => Target::Loop((*id).into()),
+            ["m1", "loops", id, "note" | "stop" | "pause" | "resume" | "proposal" | "point"] => Target::Loop((*id).into()),
             ["m1", "bots", _, "run" | "sleep" | "wake" | "enable" | "disable"] | ["m1", "bot-approvals", _, "approve" | "skip"] => {
                 let data = desk.web_bots(&self.scope).ok_or(404u16)?;
                 let pane = if route[1] == "bots" {
@@ -266,7 +266,8 @@ impl WebRouter {
         let mut include_settings = false;
         match (method, route.as_slice()) {
             ("GET", ["m1", "info"]) => {
-                let mut capabilities: Vec<_> = ["bots", "loops", "loopControl", "loopProposals"].into_iter().filter(|c| has(c)).collect();
+                let mut capabilities: Vec<_> =
+                    ["bots", "loops", "loopControl", "loopProposals", "loopImprove"].into_iter().filter(|c| has(c)).collect();
                 if desk.web_flow() {
                     capabilities.extend(["flow", "flowTimeline"]);
                 }

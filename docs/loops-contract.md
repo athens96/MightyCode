@@ -398,8 +398,8 @@ an ordinary request; a check's command that is running is ended, MC-149).  `loop
 
 개선 방향 제안: whether the request could serve its user better is looked at from the user's side, by another agent than the one that
 works, and the person decides. A loop asks for it with `loopStart`'s `propose`: `ask` (a card each time), `auto` (each accepted as it
-comes) or `off`; without the key it asks for none, so older callers, the CLI and a loop started on a connected computer or from a
-browser get none. `loops/loop_proposals.rs` in both crates.
+comes) or `off`; without the key it asks for none, so older callers, the CLI and a loop started on a connected computer get
+none. `loops/loop_proposals.rs` in both crates.
 
 - **When**: once before the goal's turn (`stage: "direction"`, `round: 0`; the criteria's baseline has run), and once at the start of each
   round of improvement whose lenses include `ux` (`stage: "improve"`), after the criteria passed. In the improve stage it takes the
@@ -449,7 +449,9 @@ are not judged twice. With nobody able to look (`unavailable`), the loop goes on
   tag `loop-point` and `autoInject: false`, so no pane is given it; switched off it also has `loop-point-off`.
 - **Use**: `loopStart` puts at most three into the goal request, the pinned ones first, then the newest, as reference below the goal and
   the criteria (`usedPoints`). `usePoints: false` leaves them out. The judge is never shown them, and they change no criterion, limit or guard.
-- **Elsewhere**: phones, web clients and connected computers get neither field. A round's `asked` is the request as it was sent, so the goal
+- **Elsewhere**: phones and web clients read and answer the point of a finished loop (MC-578, see Mobile): both fields are sent, the point
+  without `entryId`, `askedRounds` and `costUsd`. The list of saved points (`loopPoints`, `loopPointSet`, `loopPointDelete`) stays on the
+  computer. A connected computer gets neither field and no such verb. A round's `asked` is the request as it was sent, so the goal
   turn's has the points the loop was given in it, there as here.
 
 ## Merge step (MC-248)
@@ -527,6 +529,11 @@ and serves three routes over the existing end-to-end encrypted `/m1/*` tunnel (n
 `POST /m1/loops/{id}/proposal` (MC-573, capability `loopProposals`) takes `loopProposalAnswer`'s `{ proposalId?, accept?, auto? }` and
 answers with the updated record; `POST /m1/loops/start` takes `propose` with the same capability. Like `resume`, it is refused to a
 legacy paired device.
+
+`POST /m1/loops/{id}/point` (MC-578, capability `loopImprove`) takes `{ "save": true, "situation", "action" }` (each 1–400 characters) or
+`{ "save": false }` and answers with the updated record; 409 `loop.host.error.pointGone` when no point waits. With the same capability a
+draft names the saved points the loop would be given (`usedPoints: [{ id, text }]`), and `POST /m1/loops/start` takes `usePoints: false`;
+a web client may then also send the start's `improve`, `judge`, `rubric` and `propose`.
 
 `POST /m1/loops/{id}/merge` (MC-293) takes an empty body and answers `{ "id", "merge" }` with `loopMerge`'s answer; it is held to
 the same allowed workspaces as the other verbs and, like `resume`, refused to a legacy paired device (403 `legacyClient`).

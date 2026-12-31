@@ -247,6 +247,7 @@ fn control(desk: &Desk, request: &MobileLoopRequest) -> Result<Value, MobileErro
             return Ok(json!({
                 "id":"draft", "workspaceId":body["workspaceId"], "goal":body["goal"],
                 "limits":{"maxIterations":10, "maxMinutes":360, "maxCostUsd":5},
+                "usedPoints":[{"id":"point", "text":"When a test fails twice: read its log first"}],
                 "criteria":[
                     {"id":"tests", "text":"The tests pass", "level":"L2", "status":"pending", "check":{"command":"secret command"}},
                     {"id":"types", "text":"The types check", "level":"L1", "status":"pending"}
@@ -270,6 +271,14 @@ fn control(desk: &Desk, request: &MobileLoopRequest) -> Result<Value, MobileErro
                     "agentNotes".into(),
                     json!([{"id":"note", "from":"web", "text":body["text"], "at":mighty_core::time::now_o()}]),
                 );
+            }
+            "point" => {
+                let point = item["nextLoopPoint"].as_object_mut().unwrap();
+                let save = body["save"] == true;
+                point.insert("state".into(), json!(if save { "saved" } else { "dropped" }));
+                for key in ["situation", "action"].into_iter().filter(|_| save) {
+                    point.insert(key.into(), body[key].clone());
+                }
             }
             verb => {
                 let state = match verb {

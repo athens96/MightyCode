@@ -6,12 +6,14 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { describeError, isAbortError } from '@/api/client';
+import type { MobileLoopUsedPoint } from '@/api/types';
 import { Icon } from '@/components/icons';
 import { Button, Chip, EmptyState, ErrorBanner } from '@/components/ui';
 import { useCapabilities, useRunsAntigravity } from '@/hooks/use-capabilities';
@@ -21,6 +23,7 @@ import {
   DEFAULT_AFTER,
   LOOP_JUDGES,
   LOOP_LENSES,
+  LOOP_RUBRIC_CHARS,
   MAXIMUM_IMPROVE_ROUNDS,
   addCustomCriterion,
   buildMobileLoopStartPayload,
@@ -82,6 +85,8 @@ export default function LoopCreateScreen() {
   const canControl = hasCapability(capabilities, 'loopControl');
   // MC-573: an older computer refuses a start that asks for better ways.
   const canPropose = hasCapability(capabilities, 'loopProposals');
+  // MC-578: nor does it name the saved points or take a rubric.
+  const canImprove = hasCapability(capabilities, 'loopImprove');
   const workspaces = state?.workspaces ?? [];
   const providers = useMemo(() => newPaneProviders(capabilities), [capabilities]);
 
@@ -93,6 +98,8 @@ export default function LoopCreateScreen() {
   const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
   const [draftRetryKey, setDraftRetryKey] = useState(0);
   const [after, setAfter] = useState<LoopAfter>(DEFAULT_AFTER);
+  const [points, setPoints] = useState<MobileLoopUsedPoint[]>([]);
+  const [usePoints, setUsePoints] = useState(true);
   const [custom, setCustom] = useState({ description: '', command: '', folder: '' });
   const [cmdError, setCmdError] = useState<string | null>(null);
   const [draftLoading, setDraftLoading] = useState(false);
@@ -128,6 +135,7 @@ export default function LoopCreateScreen() {
         if (controller.signal.aborted) return;
         const draft = parseLoopDraft(raw);
         setDraftWorkspaceId(targetWorkspaceId);
+        setPoints(draft.usedPoints ?? []);
         setForm((before) => {
           const next = formFromDraft(draft, before?.goal ?? initialGoalParam ?? '');
           if (!before) return next;
@@ -204,7 +212,12 @@ export default function LoopCreateScreen() {
 
   const start = async () => {
     if (!client || !form || !formReady || draftLoading || busy) return;
-    const built = buildMobileLoopStartPayload({ workspaceId, agent }, form, canPropose ? after : { ...after, propose: 'off' });
+    const built = buildMobileLoopStartPayload(
+      { workspaceId, agent },
+      form,
+      canPropose ? after : { ...after, propose: 'off' },
+      !canImprove || points.length === 0 || usePoints,
+    );
     if (!built.ok) {
       setError(t(built.errorKey));
       return;
@@ -473,7 +486,49 @@ export default function LoopCreateScreen() {
                 </>
               ) : null}
               {after.judge !== 'off' ? <Text style={styles.hint}>{t('loop.ui.create.judgeNote')}</Text> : null}
+              {canImprove && after.judge !== 'off' ? (
+                <>
+                  <Text style={styles.fieldLabel}>{t('loop.ui.create.rubric')}</Text>
+                  <TextInput
+                    testID="loop-create-rubric"
+                    accessibilityLabel={t('loop.ui.create.rubric')}
+                    style={styles.goalInput}
+                    multiline
+                    textAlignVertical="top"
+                    maxLength={LOOP_RUBRIC_CHARS}
+                    value={after.rubric ?? ''}
+                    editable={!busy}
+                    placeholder={t('loop.ui.create.rubricPlaceholder')}
+                    placeholderTextColor={palette.textFaint}
+                    onChangeText={(rubric) => setAfter({ ...after, rubric })}
+                  />
+                  <Text style={styles.hint}>{t('loop.ui.create.rubricNote')}</Text>
+                </>
+              ) : null}
             </View>
+
+            {canImprove && points.length > 0 ? (
+              <View style={styles.card} testID="loop-create-points">
+                <View style={styles.switchRow}>
+                  <Text style={styles.switchLabel}>{t('loop.ui.create.usePoints')}</Text>
+                  <Switch
+                    testID="loop-create-use-points"
+                    accessibilityLabel={t('loop.ui.create.usePoints')}
+                    value={usePoints}
+                    disabled={busy}
+                    trackColor={{ true: palette.accent, false: palette.track }}
+                    onValueChange={setUsePoints}
+                  />
+                </View>
+                {usePoints
+                  ? points.map((point) => (
+                      <Text key={point.id} style={styles.note}>
+                        {sanitizeDisplayText(point.text)}
+                      </Text>
+                    ))
+                  : null}
+              </View>
+            ) : null}
 
             <View style={styles.card}>
               <Text style={styles.sectionLabel}>{t('loop.ui.create.after')}</Text>
@@ -644,6 +699,8 @@ const makeStyles = (palette: Palette) =>
       gap: spacing.sm,
       paddingTop: spacing.md,
     },
+    switchRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
+    switchLabel: { color: palette.text, flex: 1, fontSize: 13.5 },
     limitsRow: { flexDirection: 'row', gap: spacing.md },
     limitCol: { flex: 1, gap: spacing.xs },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },

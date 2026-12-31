@@ -2,6 +2,7 @@
 // was given and the ones saved for the project's next loops. Uniform borders; the state is a dot and a chip in the head.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useServices } from '../app/context';
+import { useOffers } from '../app/offers';
 import { Icon } from '../icons/Icon';
 import type { Translate } from '../i18n/locale';
 import { judgeName, lensWords, sanitizeDisplayText } from './model';
@@ -122,6 +123,7 @@ export function SavedLoopPoints({ points }: { points: LoopPoints }) {
 /** In a finished loop's report: its point, the points it was given and the saved ones. Nothing when it has neither. */
 export function LoopPointsCard({ loop }: { loop: LoopRecord }) {
   const { t, bridge } = useServices();
+  const offers = useOffers();
   const point = loop.nextLoopPoint;
   const waiting = point?.state === 'proposed';
   const saved = point?.state === 'saved';
@@ -194,13 +196,13 @@ export function LoopPointsCard({ loop }: { loop: LoopRecord }) {
       {waiting && (
         <div className="loop-point-actions">
           <button type="button" className="loop-btn primary" data-testid="loop-point-save"
-            disabled={busy || text.situation.trim() === '' || text.action.trim() === ''} onClick={() => void send('loopPointSave')}>
+            disabled={busy || offers.off('loopPointSave', loop.id) || text.situation.trim() === '' || text.action.trim() === ''} onClick={() => void send('loopPointSave')}>
             {t('loop.ui.point.save')}
           </button>
-          <button type="button" className="loop-btn" data-testid="loop-point-edit" disabled={busy} onClick={() => setEdit(edit ? null : text)}>
+          <button type="button" className="loop-btn" data-testid="loop-point-edit" disabled={busy || offers.off('loopPointSave', loop.id)} onClick={() => setEdit(edit ? null : text)}>
             {t(edit ? 'loop.ui.point.cancelEdit' : 'loop.ui.point.edit')}
           </button>
-          <button type="button" className="loop-btn danger" data-testid="loop-point-drop" disabled={busy} onClick={() => void send('loopPointDrop')}>
+          <button type="button" className="loop-btn danger" data-testid="loop-point-drop" disabled={busy || offers.off('loopPointDrop', loop.id)} onClick={() => void send('loopPointDrop')}>
             {t('loop.ui.point.drop')}
           </button>
           <span className="spacer" />

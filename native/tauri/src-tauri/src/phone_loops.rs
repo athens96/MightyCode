@@ -25,6 +25,10 @@ pub const CAPABILITY: &str = "loops";
 pub const CONTROL_CAPABILITY: &str = "loopControl";
 /// MC-573: a loop started from the phone may ask for proposals, and `POST /m1/loops/{id}/proposal` answers them.
 pub const PROPOSALS_CAPABILITY: &str = "loopProposals";
+/// MC-578: every choice about a loop's improvement can be made from there: the next-loop point of a finished loop comes with it and is
+/// answered (`POST /m1/loops/{id}/point`), a draft names the saved points its loop would be given, and `start` takes `usePoints` (and,
+/// from a browser, the choices a phone already had: `improve`, `judge`, `rubric`, `propose`).
+pub const IMPROVE_CAPABILITY: &str = "loopImprove";
 
 const MAX_RAW_NOTE_BYTES: usize = 2048;
 pub(crate) const NOTE_RATE_WINDOW: Duration = Duration::from_secs(30);
@@ -85,6 +89,11 @@ pub enum LoopAction {
         id: String,
         answer: crate::loop_proposals::Answer,
     },
+    /// MC-578: the person's word on a finished loop's next-loop point: its situation and action as they saw or edited them, or None: dropped.
+    Point {
+        id: String,
+        save: Option<(String, String)>,
+    },
     Draft {
         workspace_id: String,
         goal: String,
@@ -96,7 +105,10 @@ impl LoopAction {
     fn id(&self) -> &str {
         match self {
             LoopAction::Pause(id) | LoopAction::Resume(id) | LoopAction::Stop(id) | LoopAction::Merge(id) => id,
-            LoopAction::Note { id, .. } | LoopAction::Forget { id, .. } | LoopAction::Proposal { id, .. } => id,
+            LoopAction::Note { id, .. }
+            | LoopAction::Forget { id, .. }
+            | LoopAction::Proposal { id, .. }
+            | LoopAction::Point { id, .. } => id,
             LoopAction::Draft { workspace_id, .. } => workspace_id,
             LoopAction::Start(args) => &args.workspace_id,
         }
@@ -110,6 +122,7 @@ impl LoopAction {
                 | LoopAction::Forget { .. }
                 | LoopAction::Merge(_)
                 | LoopAction::Proposal { .. }
+                | LoopAction::Point { .. }
                 | LoopAction::Start(_)
         )
     }
@@ -127,7 +140,7 @@ fn bad_body() -> MobileError {
     refusal(400, "Invalid request body.")
 }
 
-/// Parses `POST /m1/loops/{id}/{verb}` (`pause`, `resume`, `stop`, `note`, `forget`, `proposal`) and `POST /m1/loops/{draft|start}`.
+/// Parses `POST /m1/loops/{id}/{verb}` (`pause`, `resume`, `stop`, `note`, `forget`, `proposal`, `point`) and `POST /m1/loops/{draft|start}`.
 pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopAction, MobileError> {
     let id = id.trim();
     match verb {
@@ -172,6 +185,7 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                         | "rubric"
                         | "freshContext"
                         | "propose"
+                        | "usePoints"
                 ) {
                     return Err(bad_body());
                 }
@@ -220,6 +234,7 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
                 "usageLimitFallback": Value::Null,
                 "freshContext": body.get("freshContext").cloned().unwrap_or(Value::Null),
                 "propose": body.get("propose").cloned().unwrap_or(Value::Null),
+                "usePoints": body.get("usePoints").cloned().unwrap_or(Value::Null),
             });
             return Ok(LoopAction::Start(Box::new(StartArgs {
                 workspace_id: workspace_id.to_string(),
@@ -271,6 +286,19 @@ pub fn parse(id: &str, verb: &str, body: &Map<String, Value>) -> Result<LoopActi
             }
             let answer = crate::loop_proposals::Answer::read(&Value::Object(body.clone())).ok_or_else(bad_body)?;
             Ok(LoopAction::Proposal { id, answer })
+        }
+        "point" => {
+            let save = body.get("save").and_then(Value::as_bool).ok_or_else(bad_body)?;
+            let words = |key: &str| {
+                let text = body.get(key).and_then(Value::as_str).map(str::trim).ok_or_else(bad_body)?;
+                let fits = !text.is_empty() && !text.contains('\0') && text.chars().count() <= mighty_delegation::loop_points::POINT_CHARS;
+                fits.then(|| text.to_string()).ok_or_else(bad_body)
+            };
+            // Nothing beside the word itself: a drop that carries text is not one this app sent.
+            if body.len() != if save { 3 } else { 1 } {
+                return Err(bad_body());
+            }
+            Ok(LoopAction::Point { id, save: if save { Some((words("situation")?, words("action")?)) } else { None } })
         }
         "forget" => {
             for key in body.keys() {
@@ -353,9 +381,10 @@ fn shows_progress(record: &LoopRecord) -> bool {
 pub fn loop_value(record: &LoopRecord, snapshot: &AppSnapshot, progress: Option<Value>) -> Value {
     let mut value = serde_json::to_value(record).unwrap_or_else(|_| json!({}));
     if let Some(map) = value.as_object_mut() {
-        // MC-526: the points between loops are decided on the computer the loop runs on.
-        map.remove("nextLoopPoint");
-        map.remove("usedPoints");
+        // MC-526, MC-578: the point for the next loop, without the host's own marks: where it is stored, when it was asked, its cost.
+        if let Some(point) = map.get_mut("nextLoopPoint").and_then(Value::as_object_mut) {
+            point.retain(|key, _| matches!(key.as_str(), "at" | "state" | "situation" | "action" | "evidence" | "agent"));
+        }
         // MC-573: what the web search brought is the evaluator's reading, not the card's.
         if let Some(proposals) = map.get_mut("proposals").and_then(Value::as_object_mut) {
             proposals.remove("research");
@@ -490,6 +519,8 @@ fn hash_records(
                 (&item.id, std::mem::discriminant(&item.status), item.auto).hash(&mut hash);
             }
         }
+        // MC-578: a point that was found, saved or dropped.
+        r.next_loop_point.as_ref().map(|p| (&p.at, std::mem::discriminant(&p.state), &p.situation, &p.action)).hash(&mut hash);
         r.judgements.len().hash(&mut hash);
         if let Some(j) = r.judgements.last() {
             (&j.at, std::mem::discriminant(&j.verdict), &j.reason).hash(&mut hash);
@@ -673,6 +704,14 @@ pub(crate) async fn act_from(
             host.log.line(&format!("{}: loop {id} proposal", who(&request.device)));
             crate::loop_proposals::answer(host, &id, answer, web).await.map_err(busy)?
         }
+        LoopAction::Point { id, save } => {
+            host.log.line(&format!("{}: loop {id} point", who(&request.device)));
+            match save {
+                Some((situation, action)) => crate::loop_points::save(host, &id, &situation, &action),
+                None => crate::loop_points::drop_point(host, &id),
+            }
+            .map_err(busy)?
+        }
         LoopAction::Forget { id, discard } => {
             host.log.line(&format!("phone: loop {id} forget (discard={discard})"));
             crate::loops::forget_from_phone(host, &id, discard).await.map_err(busy)?;
@@ -684,7 +723,9 @@ pub(crate) async fn act_from(
             return Ok(json!({ "id": id, "merge": merged }));
         }
         LoopAction::Draft { workspace_id, goal } => {
-            let draft = crate::loops::draft_in_workspace(host, &workspace_id, &goal).await.map_err(busy)?;
+            let mut draft = crate::loops::draft_in_workspace(host, &workspace_id, &goal).await.map_err(busy)?;
+            // MC-578: the saved points a loop started now would be given, so the person can leave them out.
+            draft.used_points = crate::loop_points::for_start(host, &workspace_id);
             return serde_json::to_value(&draft).map_err(|e| MobileError::Failed(e.to_string()));
         }
         LoopAction::Start(args) => {
@@ -916,7 +957,7 @@ mod tests {
         failed.next_loop_point = Some(mighty_delegation::loop_points::NextLoopPoint::default());
         failed.used_points = vec![mighty_delegation::loop_points::UsedPoint { id: "p".into(), text: "t".into() }];
         let value = loop_value(&failed, &snap, None);
-        assert!(value.get("nextLoopPoint").is_none() && value.get("usedPoints").is_none(), "MC-526: they stay on the computer");
+        assert_eq!(value["usedPoints"], json!([{ "id": "p", "text": "t" }]), "MC-578: what the loop was given is read there too");
         let detail = &value["stopDetail"];
         assert_eq!(detail["reason"], "criterionUnrunnable");
         assert_eq!(detail["criteria"][0]["said"], "sh: pytest: command not found");

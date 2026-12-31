@@ -73,6 +73,8 @@ const rounds = {
     },
   },
 }
+/** What an app that takes a loop's improvement from a browser says it can do (MC-578). */
+const improving = [...quiet.capabilities, 'loopImprove']
 const withLoops = (...list) => ({ loops: { enabled: true, loops: list }, rounds })
 
 // ---- what a case works with ----
@@ -667,6 +669,61 @@ export const deskCases = {
     assert.ok(!JSON.stringify(loops).includes('secret command'))
     assert.equal(loops[1][2].limits.maxIterations, 3)
     assert.ok(!JSON.stringify(loops[1][2].criteria).includes('"tests"'))
+  },
+  async 'loops: a new one takes the improvement chosen, and leaves out the saved points when told to'(d) {
+    await d.has({ ...withLoops(), capabilities: improving })
+    await d.id('sidebar-tab-loops').click()
+    await d.id('sidebar-start-loop').click()
+    const sheet = d.id('loop-create-sheet')
+    await sheet.getByRole('textbox', { name: label('loop.ui.create.goal') }).fill('Make the tests pass')
+    await d.press('draft', sheet)
+    await d.said('When a test fails twice: read its log first', d.id('loop-create-points'))
+    await d.id('loop-create-judge').selectOption('codex')
+    await d.id('loop-create-propose').selectOption('auto')
+    await d.id('loop-create-rubric').fill('Read it as a new user would')
+    await d.id('loop-create-improve-rounds').selectOption('2')
+    await d.id('loop-create-after').scrollIntoViewIfNeeded()
+    await d.every('loop-improve')
+    await d.id('loop-create-points').getByRole('checkbox').uncheck()
+    await d.none(d.id('loop-create-points').getByRole('listitem'))
+    await d.button('loop.ui.create.start', sheet).click()
+    await d.id('loop-detail').waitFor()
+    const [, [verb, , { judge, propose, rubric, improve, usePoints }]] = (await d.asked()).loops
+    assert.deepEqual([verb, judge, propose, rubric, improve.rounds, usePoints], ['start', 'codex', 'auto', 'Read it as a new user would', 2, false])
+    assert.ok(improve.lenses.length)
+  },
+  async 'loops: what a finished one taught is edited and saved, or dropped, and an older app’s is not shown'(d) {
+    const nextLoopPoint = {
+      at: at(-1), state: 'proposed', situation: 'A sync test fails twice', action: 'Read its log before editing', agent: 'codex',
+      evidence: [{ kind: 'criterion', n: 2, criterion: 'c1', text: 'App checks', times: 2 }, { kind: 'judge', n: 1, text: 'The log was not read' }],
+    }
+    const taught = (id) => loop({ id, title: 'Loop ' + id, state: 'passed', stopReason: 'passed', criteria: criteria('passed'), phase: 'done', guard, finishedAt: at(-1), startedAt: at(-60), nextLoopPoint })
+    const open = async (id) => {
+      await d.page.locator(`[data-testid="sidebar-loop-row"][data-loop-id="${id}"]`).click()
+      await d.page.locator(`[data-testid="loop-detail"][data-loop-id="${id}"]`).waitFor()
+    }
+    await d.has({ ...withLoops(taught('saved'), taught('dropped')), capabilities: improving })
+    await d.id('sidebar-tab-loops').click()
+    await open('saved')
+    await d.said('A sync test fails twice', d.id('loop-points'))
+    await d.id('loop-points').scrollIntoViewIfNeeded()
+    await d.every('loop-point')
+    await d.id('loop-point-edit').click()
+    await d.id('loop-point-action').fill('Read the whole log first')
+    await d.id('loop-point-save').click()
+    await d.says('loop.ui.point.chip.saved', d.id('loop-points'))
+    await d.said('Read the whole log first', d.id('loop-points'))
+    await open('dropped')
+    await d.id('loop-point-drop').click()
+    await d.none(d.id('loop-points'))
+    assert.deepEqual((await d.asked()).loops, [
+      ['point', 'saved', { save: true, situation: 'A sync test fails twice', action: 'Read the whole log first' }], ['point', 'dropped', { save: false }],
+    ])
+    await d.has(withLoops(taught('old')))
+    await d.id('sidebar-tab-loops').click()
+    await open('old')
+    await d.said(label('loop.ui.state.passed'), d.id('loop-detail-state'))
+    assert.equal(await d.id('loop-points').count(), 0)
   },
   async 'loops: each way a loop ends has its own words, and none can be steered after'(d) {
     const ended = (id, state, stopReason, status, more) => loop({ id, title: 'Loop ' + id, state, stopReason, criteria: criteria(status), phase: 'done', guard, finishedAt: at(-1), startedAt: at(-60), ...more })

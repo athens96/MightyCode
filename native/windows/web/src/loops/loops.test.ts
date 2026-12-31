@@ -13,7 +13,7 @@ import { macShortcutAction, shortcutAction } from '../shell/shortcuts';
 import type { ShellModel } from '../shell/types';
 import { Store } from '../store/store';
 import { LoopBand } from './LoopBand';
-import { LoopAfterFields } from './LoopCreateSheet';
+import { LoopAfterFields } from './LoopAfterFields';
 import { LoopDetail } from './LoopDetail';
 import { LoopProgressCard } from './LoopProgressCard';
 import { LoopFinishBar, MERGE_TRACK_STAGES, mergeTrackStates } from './LoopFinish';

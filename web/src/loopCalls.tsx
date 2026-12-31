@@ -8,8 +8,30 @@ import { loop, type Loop, type LoopRead } from './loopData'
 import { Failure, label, pathId } from './protocol'
 import { barred, useNow, type Screen } from './ui'
 
-const verbs = { loopPause: 'pause', loopResume: 'resume', loopStop: 'stop', loopAddNote: 'note', loopProposalAnswer: 'proposal' } as const
-const isVerb = (method: string): method is keyof typeof verbs => Object.hasOwn(verbs, method)
+const verbs = {
+  loopPause: 'pause',
+  loopResume: 'resume',
+  loopStop: 'stop',
+  loopAddNote: 'note',
+  loopProposalAnswer: 'proposal',
+  loopPointSave: 'point',
+  loopPointDrop: 'point',
+} as const
+type Method = keyof typeof verbs
+const isVerb = (method: string): method is Method => Object.hasOwn(verbs, method)
+// MC-573, MC-578: what an older app takes no answer about.
+const needs: Partial<Record<Method, string>> = {
+  loopProposalAnswer: 'loopProposals',
+  loopPointSave: 'loopImprove',
+  loopPointDrop: 'loopImprove',
+}
+/** What one call says besides the loop it is about. */
+function inputOf(method: Method, { text, proposalId, accept, auto, situation, action }: Args) {
+  if (method === 'loopAddNote') return { text: String(text ?? '').trim() }
+  if (method === 'loopProposalAnswer') return { proposalId, accept, auto }
+  if (method === 'loopPointSave') return { save: true, situation: String(situation ?? '').trim(), action: String(action ?? '').trim() }
+  return method === 'loopPointDrop' ? { save: false } : {}
+}
 
 /** Whether this browser may steer a loop now, and why it may start none. */
 export function loopRights({ view }: Pick<Screen, 'view'>, read: LoopRead) {
@@ -27,7 +49,7 @@ export function loopRights({ view }: Pick<Screen, 'view'>, read: LoopRead) {
 }
 
 export type Steer = { screen: Screen; store: Store; loops: readonly Loop[]; allowed: boolean; locked: boolean }
-/** The desktop's calls about a loop, answered with this browser's five commands. */
+/** The desktop's calls about a loop, answered with this browser's commands. */
 export function useSteering({ screen, store, loops, allowed, locked, told }: Steer & { told: boolean }) {
   const { desk, view, go } = screen
   const task = useSend(told)
@@ -37,10 +59,9 @@ export function useSteering({ screen, store, loops, allowed, locked, told }: Ste
       // A loop that ended goes on only from the computer.
       method === 'loopResume'
         ? loops.some((row) => row.id === id && ['paused', 'running'].includes(row.state))
-        : // MC-573: an older app takes no answer to a proposal.
-          method === 'loopProposalAnswer'
-          ? view.info.capabilities.includes('loopProposals')
-          : isVerb(method) || method === 'loopStart' || method === 'selectSession',
+        : isVerb(method)
+          ? !needs[method] || view.info.capabilities.includes(needs[method])
+          : method === 'loopStart' || method === 'selectSession',
     off: (method, id) => {
       if (method === 'selectSession') return !view.data.sessions.some((item) => item.id === id)
       if (method === 'loopStart') return locked
@@ -58,7 +79,7 @@ export function useSteering({ screen, store, loops, allowed, locked, told }: Ste
   }
   const services = useDeskServices(store, answer)
   const { ask, dialog } = useAsk(services, offers, label(view.host), task.busy)
-  async function control(method: keyof typeof verbs, id: string, args: Args) {
+  async function control(method: Method, id: string, args: Args) {
     const row = loops.find((item) => item.id === id)
     if (!row || offers.off(method, id)) return null
     if (
@@ -73,10 +94,7 @@ export function useSteering({ screen, store, loops, allowed, locked, told }: Ste
     )
       return null
     await task.send(async () => {
-      const verb = verbs[method]
-      const { proposalId, accept, auto } = args
-      const input = verb === 'note' ? { text: String(args.text ?? '').trim() } : verb === 'proposal' ? { proposalId, accept, auto } : {}
-      const reply = loop.parse(await desk.command(now(), '/m1/loops/' + pathId(id) + '/' + verb, input))
+      const reply = loop.parse(await desk.command(now(), '/m1/loops/' + pathId(id) + '/' + verbs[method], inputOf(method, args)))
       if (reply.id !== id) throw new Failure('protocol')
       return 'received'
     })

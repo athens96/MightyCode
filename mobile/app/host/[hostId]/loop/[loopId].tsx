@@ -18,7 +18,6 @@ import type {
   MergeWarning,
   MobileLoop,
   MobileLoopAgentNote,
-  MobileLoopProposalAnswer,
   MobileLoopRound,
   MobileLoopRounds,
   PaneWorktreeAction,
@@ -32,6 +31,7 @@ import {
   LoopOutcomeSummary,
   clockOf,
 } from '@/components/loop-report';
+import { LoopPointCard } from '@/components/loop-point';
 import { LoopProposalsCard } from '@/components/loop-proposals';
 import { JudgementCard, LoopRoundCard } from '@/components/loops';
 import { LoopsPoller } from '@/components/loops-poller';
@@ -265,6 +265,8 @@ export default function LoopDetailScreen() {
   const canControl = !readOnly && hasCapability(capabilities, 'loopControl');
   // MC-573: an older computer takes no answer to a proposal.
   const canPropose = canControl && hasCapability(capabilities, 'loopProposals');
+  // MC-578: nor to what a finished loop taught.
+  const canImprove = canControl && hasCapability(capabilities, 'loopImprove');
   const canCheck = !readOnly && hasCapability(capabilities, 'mergeChecks');
   const canWorkMap = !readOnly && hasCapability(capabilities, 'workMap');
   const canFiles = !readOnly && hasCapability(capabilities, 'files');
@@ -446,11 +448,11 @@ export default function LoopDetailScreen() {
       });
   };
 
-  // MC-573: the person's word on a proposed improvement; the card shows what went wrong.
-  const answerProposal = async (answer: MobileLoopProposalAnswer) => {
-    if (!client || !hostId || !loop) return;
+  // MC-573, MC-578: the person's word on a proposed improvement or on what the loop taught; the card shows what went wrong.
+  const keepAnswer = async (sent: Promise<MobileLoop>) => {
+    if (!hostId) return;
     try {
-      const parsed = parseLoop(await client.loopProposal(loop.id, answer));
+      const parsed = parseLoop(await sent);
       if (parsed) applyRecord(hostId, parsed);
     } finally {
       refreshLoops(hostId);
@@ -458,7 +460,7 @@ export default function LoopDetailScreen() {
   };
 
   const proposalsCard = loop ? (
-    <LoopProposalsCard loop={loop} disabled={busy !== null} answer={canPropose && client ? answerProposal : null} />
+    <LoopProposalsCard loop={loop} disabled={busy !== null} answer={canPropose && client ? (said) => keepAnswer(client.loopProposal(loop.id, said)) : null} />
   ) : null;
 
   const runForget = (discard: boolean) => {
@@ -1083,6 +1085,14 @@ export default function LoopDetailScreen() {
             />
 
             {proposing ? null : proposalsCard}
+
+            {finished ? (
+              <LoopPointCard
+                loop={loop}
+                disabled={busy !== null}
+                answer={canImprove && client ? (said) => keepAnswer(client.loopPoint(loop.id, said)) : null}
+              />
+            ) : null}
 
             <LoopMetricCards loop={loop} report={report} elapsed={elapsed} long={long} />
 

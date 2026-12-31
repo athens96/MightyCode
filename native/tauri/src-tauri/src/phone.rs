@@ -78,8 +78,12 @@ pub const RUN_ACTION_CAPABILITIES: &[&str] = &["runActions"];
 /// MC-107: `bots`: `GET /m1/bots`, the bot actions and `/m1/state`'s `botsRevision` (phone_bots.rs).
 pub const BOT_CAPABILITIES: &[&str] = &[crate::phone_bots::CAPABILITY];
 /// MC-158 / loopControl: `loops` (list, rounds, pause/resume/stop) and `loopControl` (note, forget, draft, start) (phone_loops.rs).
-pub const LOOP_CAPABILITIES: &[&str] =
-    &[crate::phone_loops::CAPABILITY, crate::phone_loops::CONTROL_CAPABILITY, crate::phone_loops::PROPOSALS_CAPABILITY];
+pub const LOOP_CAPABILITIES: &[&str] = &[
+    crate::phone_loops::CAPABILITY,
+    crate::phone_loops::CONTROL_CAPABILITY,
+    crate::phone_loops::PROPOSALS_CAPABILITY,
+    crate::phone_loops::IMPROVE_CAPABILITY,
+];
 
 /// GitHub #101: `diskCleanup`: `GET`/`POST /m1/disk-cleanup` (disk_cleanup.rs).
 pub const DISK_CLEANUP_CAPABILITIES: &[&str] = &["diskCleanup"];

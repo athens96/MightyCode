@@ -147,7 +147,7 @@ fn waiting(host: &Host, id: &str) -> Result<(LoopRecord, NextLoopPoint), String>
 }
 
 /// 저장: the point, with the person's edits, into the project's shared memory.
-fn save(host: &Arc<Host>, id: &str, situation: &str, action: &str) -> Result<LoopRecord, String> {
+pub(crate) fn save(host: &Arc<Host>, id: &str, situation: &str, action: &str) -> Result<LoopRecord, String> {
     let l = host.locale;
     let (record, _) = waiting(host, id)?;
     let secrets = crate::loops::loop_worktree_secrets(host, &record.workspace_id, &record.pane_id);
@@ -180,7 +180,7 @@ fn stored(content: &str) -> (String, String) {
 }
 
 /// 버리기: nothing is kept but that the person said no, so the loop is not asked again.
-fn drop_point(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
+pub(crate) fn drop_point(host: &Arc<Host>, id: &str) -> Result<LoopRecord, String> {
     waiting(host, id)?;
     crate::loops::edit_record(host, id, |r| {
         if let Some(point) = r.next_loop_point.as_mut() {

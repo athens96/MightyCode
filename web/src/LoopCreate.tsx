@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom'
 import { ServicesContext, type AppServices } from '../../native/windows/web/src/app/context'
 import { DialogShell } from '../../native/windows/web/src/dialogs/DialogShell'
 import { Icon } from '../../native/windows/web/src/icons/Icon'
+import { LoopAfterFields } from '../../native/windows/web/src/loops/LoopAfterFields'
+import { defaultAfter, type LoopAfter } from '../../native/windows/web/src/loops/model'
 import { visible } from './deskPage'
 import { deskWords as t } from './deskWords'
 import { language, w } from './i18n'
@@ -156,6 +158,18 @@ function SheetFrame({ screen, services, close, busy, buttons, children }: Frame)
   )
 }
 
+/** MC-578: what happens after the checks pass, as `/m1/loops/start` takes it (the desktop's buildWorkspaceLoopStartArgs). */
+function afterInput({ lenses, rounds, judge, rubric, propose }: LoopAfter, usePoints: boolean) {
+  const words = judge === 'off' ? '' : (rubric ?? '').trim()
+  return {
+    improve: rounds > 0 && lenses.length ? { lenses, rounds } : null,
+    judge,
+    ...(propose && propose !== 'off' ? { propose } : {}),
+    ...(words ? { rubric: words } : {}),
+    ...(usePoints ? {} : { usePoints: false }),
+  }
+}
+
 type ReviewProps = Sheet & { preview: Draft; agent: string; workspace: string; back: () => void }
 function Review({ screen, services, close, preview, agent, workspace, back }: ReviewProps) {
   const { view, desk, go } = screen
@@ -163,6 +177,11 @@ function Review({ screen, services, close, preview, agent, workspace, back }: Re
   const [count, iterations] = useState(String(preview.limits.maxIterations))
   const [time, minutes] = useState(String(preview.limits.maxMinutes))
   const [cost, setCost] = useState(String(preview.limits.maxCostUsd))
+  // An older app takes none of these choices: its loop starts as before.
+  const improves = view.info.capabilities.includes('loopImprove')
+  const [after, setAfter] = useState(defaultAfter)
+  const [points, setPoints] = useState(true)
+  const taught = improves ? (preview.usedPoints ?? []) : []
   const [consumed, consume] = useState(false)
   const task = useTask()
   const limits = { maxIterations: Number(count), maxMinutes: Number(time), maxCostUsd: Number(cost) }
@@ -184,6 +203,7 @@ function Review({ screen, services, close, preview, agent, workspace, back }: Re
           goal: preview.goal,
           criteria: chosen,
           limits,
+          ...(improves ? afterInput(after, points) : {}),
         }),
       )
       if (data.workspaceId !== preview.workspaceId) throw new Failure('protocol')
@@ -278,6 +298,24 @@ function Review({ screen, services, close, preview, agent, workspace, back }: Re
           </p>
         )}
       </div>
+      {taught.length > 0 && (
+        <div className="loop-create-field" data-testid="loop-create-points">
+          <label className="loop-create-lens">
+            <input type="checkbox" checked={points} disabled={consumed} onChange={(e) => setPoints(e.target.checked)} />
+            <span>{t('loop.ui.create.usePoints')}</span>
+          </label>
+          {points && (
+            <ul className="loop-notes-list">
+              {taught.map((one) => (
+                <li key={one.id} className="loop-note-row">
+                  <p className="loop-note-text">{visible(one.text)}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {improves && <LoopAfterFields after={after} busy={consumed} onChange={setAfter} />}
       <p className="loop-create-hint">{t('loop.ui.create.guardNote')}</p>
       {task.notice}
       {consumed && !task.busy && <p className="loop-create-hint">{w('loopDraftAgain')}</p>}

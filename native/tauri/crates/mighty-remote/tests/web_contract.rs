@@ -187,6 +187,31 @@ async fn loops_list_only_shared_rows_and_start_only_from_this_connections_draft(
     assert_eq!(desk.post("/m1/loops/start", start, None).await.status, 409);
 }
 
+/// MC-578: the browser picks what happens after the criteria pass, and answers what a finished loop taught.
+#[tokio::test]
+async fn a_browser_picks_a_loops_improvement_and_answers_its_next_point() {
+    let desk = Subject::new(full()).await;
+    loops(&desk.world, "running");
+    assert_eq!(desk.post("/m1/loops/draft", json!({"workspaceId":"w","goal":"fix the title"}), None).await.status, 200);
+    let start = json!({"workspaceId":"w","goal":"fix the title","draftId":"draft1","agent":"claude","criteria":["c1"],
+        "limits":{"maxIterations":3,"maxMinutes":60,"maxCostUsd":1.0},
+        "improve":{"lenses":["ux","security"],"rounds":2},"judge":"auto","rubric":"easy to find","propose":"ask","usePoints":false});
+    assert_eq!(desk.post("/m1/loops/start", start, None).await.status, 200);
+    let started = desk.world.desk.calls().loop_requests.last().cloned().unwrap();
+    assert_eq!(started.body["improve"], json!({"lenses":["ux","security"],"rounds":2}));
+    assert_eq!((&started.body["judge"], &started.body["rubric"]), (&json!("auto"), &json!("easy to find")));
+    assert_eq!((&started.body["propose"], &started.body["usePoints"]), (&json!("ask"), &json!(false)));
+
+    let save = json!({"save":true,"situation":"when x","action":"do y"});
+    assert_eq!(desk.post("/m1/loops/l1/point", save.clone(), None).await.status, 409, "it still runs");
+    loops(&desk.world, "passed");
+    assert_eq!(desk.post("/m1/loops/l1/point", json!({"save":false,"entryId":"e"}), None).await.status, 400);
+    assert_eq!(desk.post("/m1/loops/l2/point", save.clone(), None).await.status, 404);
+    assert_eq!(desk.post("/m1/loops/l1/point", save.clone(), None).await.status, 200);
+    let answered = desk.world.desk.calls().loop_requests.last().cloned().unwrap();
+    assert_eq!((answered.verb.as_str(), Value::Object(answered.body)), ("point", save));
+}
+
 #[tokio::test]
 async fn a_loop_note_is_limited_and_an_ended_loop_takes_nothing() {
     let desk = Subject::new(full()).await;

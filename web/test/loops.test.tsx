@@ -50,7 +50,7 @@ const rounds = {
 }
 afterEach(cleanup)
 async function setup(
-  options: { enabled?: boolean; readonly?: boolean; empty?: boolean; rows?: unknown[]; capabilities?: string[] } = {},
+  options: { enabled?: boolean; readonly?: boolean; empty?: boolean; rows?: unknown[]; capabilities?: string[]; draft?: object } = {},
 ) {
   const posts: unknown[] = []
   let rows: unknown[] = options.rows ?? (options.empty ? [] : [running])
@@ -59,7 +59,12 @@ async function setup(
       if (method === 'POST') {
         const { input } = z.object({ actionId: z.uuidv4(), input: z.unknown() }).parse(body)
         posts.push([path, input])
-        if (path === '/m1/loops/draft') return draft
+        if (path === '/m1/loops/draft') return { ...draft, ...options.draft }
+        if (path.endsWith('/point')) {
+          const point = { ...taught.nextLoopPoint, state: (input as { save: boolean }).save ? 'saved' : 'dropped' }
+          rows = [{ ...(rows[0] as object), nextLoopPoint: point }]
+          return rows[0]
+        }
         const state = path.endsWith('/stop') ? 'stopped' : path.endsWith('/pause') ? 'paused' : 'running'
         rows = [{ ...running, state }]
         return rows[0]
@@ -106,9 +111,64 @@ test('a reviewed loop starts once with chosen ids and reduced limits', async () 
         agent: 'claude',
         criteria: ['c2'],
         limits: { ...limits, maxIterations: 3 },
+        improve: { lenses: ['security', 'correctness', 'performance', 'ux'], rounds: 1 },
+        judge: 'auto',
+        propose: 'ask',
       },
     ],
   ])
+})
+// MC-578: what happens after the checks pass is chosen in the browser as on the computer.
+async function review(options: Parameters<typeof setup>[0]) {
+  const { user, posts } = await setup({ empty: true, ...options })
+  await user.click(await screen.findByText(en['loop.ui.startButton']))
+  await user.type(await screen.findByLabelText(en['loop.ui.create.goal']), draft.goal)
+  await user.click(screen.getByRole('button', { name: w('draft') }))
+  const start = await screen.findByText(en['loop.ui.create.start'])
+  const send = async () => {
+    await user.click(start)
+    await waitFor(() => expect(posts).toHaveLength(2))
+    return (posts[1] as [string, object])[1]
+  }
+  return { user, send }
+}
+test('a loop’s improvement is chosen before it starts', async () => {
+  const { user, send } = await review({ draft: { usedPoints: [{ id: 'e0', text: 'When the build breaks\n→ read the log' }] } })
+  await user.selectOptions(screen.getByTestId('loop-create-judge'), 'codex')
+  await user.selectOptions(screen.getByTestId('loop-create-propose'), 'auto')
+  await user.type(screen.getByTestId('loop-create-rubric'), ' Easy to find ')
+  await user.click(screen.getByTestId('loop-create-lens-security'))
+  await user.selectOptions(screen.getByTestId('loop-create-improve-rounds'), '2')
+  const points = within(screen.getByTestId('loop-create-points'))
+  expect(points.getByText(/read the log/)).toBeTruthy()
+  await user.click(points.getByRole('checkbox'))
+  expect(await send()).toMatchObject({
+    improve: { lenses: ['correctness', 'performance', 'ux'], rounds: 2 },
+    judge: 'codex',
+    propose: 'auto',
+    rubric: 'Easy to find',
+    usePoints: false,
+  })
+})
+test('a loop may start with no improvement at all', async () => {
+  const { user, send } = await review({})
+  expect(screen.queryByTestId('loop-create-points')).toBeNull()
+  await user.type(screen.getByTestId('loop-create-rubric'), 'Easy to find')
+  await user.selectOptions(screen.getByTestId('loop-create-judge'), 'off')
+  await user.selectOptions(screen.getByTestId('loop-create-propose'), 'off')
+  await user.selectOptions(screen.getByTestId('loop-create-improve-rounds'), '0')
+  const input = await send()
+  expect(input).toMatchObject({ improve: null, judge: 'off' })
+  for (const left of ['propose', 'rubric', 'usePoints']) expect(input).not.toHaveProperty(left)
+})
+test('an older app is asked for no improvement it would refuse', async () => {
+  const { send } = await review({
+    capabilities: fixture.info.capabilities.filter((name) => name !== 'loopImprove'),
+    draft: { usedPoints: [{ id: 'e0', text: 'When' }] },
+  })
+  for (const id of ['loop-create-review', 'loop-create-after', 'loop-create-points']) expect(screen.queryByTestId(id)).toBeNull()
+  const input = await send()
+  for (const left of ['improve', 'judge', 'propose', 'usePoints']) expect(input).not.toHaveProperty(left)
 })
 const row = async () => within(await screen.findByTestId('sidebar-loops')).getByText('Sync')
 
@@ -245,6 +305,54 @@ test('an older app’s proposal can be read but not answered', async () => {
   const card = within(await screen.findByTestId('loop-proposals'))
   expect(card.getByText(proposal.title)).toBeTruthy()
   for (const button of ['accept', 'decline', 'auto']) expect(card.queryByTestId('loop-proposal-' + button)).toBeNull()
+})
+// MC-578: what a finished loop taught is kept for the next ones, edited first if the person likes, or dropped.
+const taught = {
+  ...running,
+  state: 'passed',
+  stopReason: 'passed',
+  usedPoints: [{ id: 'e0', text: 'When the build breaks' }],
+  nextLoopPoint: {
+    at: startedAt,
+    state: 'proposed',
+    situation: 'When a test needs a port',
+    action: 'Ask the system for a free one',
+    agent: 'codex',
+    evidence: [{ kind: 'criterion', n: 1, criterion: 'c1', text: 'App checks', times: 2 }],
+  },
+}
+test('a finished loop’s point is edited and saved', async () => {
+  const { user, posts } = await setup({ rows: [taught] })
+  await user.click(await row())
+  const card = within(await screen.findByTestId('loop-points'))
+  for (const words of ['When a test needs a port', 'Ask the system for a free one', 'When the build breaks']) expect(card.getByText(words)).toBeTruthy()
+  await user.click(card.getByTestId('loop-point-edit'))
+  const action = card.getByTestId('loop-point-action')
+  await user.clear(action)
+  expect(card.getByTestId('loop-point-save').matches(':disabled')).toBe(true)
+  await user.type(action, ' Use port 0 ')
+  await user.click(card.getByTestId('loop-point-save'))
+  await waitFor(() => expect(posts).toEqual([['/m1/loops/loop/point', { save: true, situation: 'When a test needs a port', action: 'Use port 0' }]]))
+  await screen.findByText(en['loop.ui.point.chip.saved'])
+  for (const button of ['save', 'edit', 'drop']) expect(screen.queryByTestId('loop-point-' + button)).toBeNull()
+})
+test('a finished loop’s point is dropped', async () => {
+  const { user, posts } = await setup({ rows: [{ ...taught, usedPoints: [] }] })
+  await user.click(await row())
+  await user.click(await screen.findByTestId('loop-point-drop'))
+  await waitFor(() => expect(posts).toEqual([['/m1/loops/loop/point', { save: false }]]))
+  await waitFor(() => expect(screen.queryByTestId('loop-points')).toBeNull())
+})
+test('a point is read but not answered without the right to run work, and not offered by an older app', async () => {
+  const { user } = await setup({ rows: [taught], readonly: true })
+  await user.click(await row())
+  await screen.findByTestId('loop-points')
+  for (const button of ['save', 'edit', 'drop']) expect(screen.getByTestId('loop-point-' + button).matches(':disabled')).toBe(true)
+  cleanup()
+  const older = await setup({ rows: [taught], capabilities: fixture.info.capabilities.filter((name) => name !== 'loopImprove') })
+  await older.user.click(await row())
+  await screen.findByTestId('loop-detail-state')
+  expect(screen.queryByTestId('loop-points')).toBeNull()
 })
 test('control characters in a loop are written out', async () => {
   const { user } = await setup({ rows: [{ ...running, title: 'Sync \u202Egpj.exe', goal: 'Check \u2066sync' }] })

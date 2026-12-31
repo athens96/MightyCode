@@ -149,14 +149,16 @@ impl PhoneDesk for ControlDesk {
         vec!["loops".into(), "loopControl".into()]
     }
     fn loops(&self, _: Option<&[String]>) -> Option<Value> {
-        Some(json!({ "enabled": true, "loops": [] }))
+        Some(
+            json!({ "enabled": true, "loops": [{ "id": "loop-1", "nextLoopPoint": { "state": "proposed" }, "usedPoints": [{ "id": "e" }] }] }),
+        )
     }
     fn loops_digest(&self, _: Option<&[String]>) -> Option<String> {
         Some("d1".into())
     }
     fn loop_action(&self, request: MobileLoopRequest) -> BoxFuture<'_, Result<Value, MobileError>> {
         self.lock().requests.push(request.clone());
-        Box::pin(async move { Ok(json!({ "id": request.id, "verb": request.verb, "body": request.body })) })
+        Box::pin(async move { Ok(json!({ "id": request.id, "verb": request.verb, "body": request.body, "usedPoints": [] })) })
     }
 }
 
@@ -223,4 +225,21 @@ async fn loop_control_routes_forward_draft_start_note_and_forget_with_scope() {
     assert_eq!(reqs[0].allowed, Some(vec!["ws-1".to_string()]));
     assert_eq!(reqs[2].body.get("text").and_then(Value::as_str), Some("update"));
     assert_eq!(reqs[3].body.get("discard").and_then(Value::as_bool), Some(true));
+}
+
+/// MC-526, MC-578: a phone reads and answers what a loop taught; a connected computer is told of none.
+#[tokio::test]
+async fn the_points_between_loops_go_to_phones_and_not_to_connected_computers() {
+    let temp = TempDir::new("mobile-loop-points");
+    let desk = ControlDesk::new();
+    let router = Router::new(desk.clone(), RouterOptions::new(temp.0.join("uploads"), "darwin"));
+
+    let (status, list) = route(&router, "GET", "/m1/loops", None).await;
+    assert_eq!((status, list["loops"][0]["nextLoopPoint"]["state"].as_str()), (200, Some("proposed")));
+    let (status, _) = route(&router, "POST", "/m1/loops/loop-1/point", Some(json!({ "save": false }))).await;
+    assert_eq!((status, desk.lock().requests[0].verb.as_str()), (200, "point"));
+
+    assert_eq!(router.mirror_loops(&["ws-1".into()]).unwrap()["loops"], json!([{ "id": "loop-1" }]));
+    let answer = router.mirror_loop_action("remote-mirror", "loop-1", "pause", serde_json::Map::new(), vec!["ws-1".into()]).await.unwrap();
+    assert!(answer.get("usedPoints").is_none() && answer["verb"] == "pause", "{answer}");
 }

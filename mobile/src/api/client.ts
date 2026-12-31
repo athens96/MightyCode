@@ -58,6 +58,7 @@ import {
   type MobileLoop,
   type MobileLoopDraft,
   type MobileLoopForgetAnswer,
+  type MobileLoopPointAnswer,
   type MobileLoopProposalAnswer,
   type MobileLoopRounds,
   type MobileLoopStartPayload,
@@ -464,6 +465,8 @@ export interface MobileClient {
   loopAddNote(loopId: string, text: string, signal?: AbortSignal): Promise<MobileLoop>;
   /** MC-573 ("loopProposals"): does or leaves a proposed improvement, or lets the loop take the later ones by itself. */
   loopProposal(loopId: string, answer: MobileLoopProposalAnswer, signal?: AbortSignal): Promise<MobileLoop>;
+  /** MC-578 ("loopImprove"): saves what a finished loop taught for the project's next loops, or drops it. */
+  loopPoint(loopId: string, answer: MobileLoopPointAnswer, signal?: AbortSignal): Promise<MobileLoop>;
   /** Closes or discards a finished loop ("loopControl"). */
   loopForget(loopId: string, discard?: boolean, signal?: AbortSignal): Promise<MobileLoopForgetAnswer>;
   /** Proposes loop criteria and default limits for a workspace ("loopControl"). */
@@ -988,6 +991,9 @@ export function createClient(channel: RelayChannel): MobileClient {
 
     loopProposal: (loopId, answer, signal) =>
       request<MobileLoop>('POST', `/m1/loops/${encodeURIComponent(loopId)}/proposal`, answer, signal),
+
+    loopPoint: (loopId, answer, signal) =>
+      request<MobileLoop>('POST', `/m1/loops/${encodeURIComponent(loopId)}/point`, answer, signal),
 
     loopForget: (loopId, discard, signal) =>
       request<MobileLoopForgetAnswer>(

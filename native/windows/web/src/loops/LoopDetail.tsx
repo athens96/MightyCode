@@ -842,7 +842,7 @@ export function LoopDetail({ loop, initialRounds = null }: { loop: LoopRecord; i
 
             {!proposalWaits && proposalsCard}
 
-            {/* MC-526: what the loop taught waits here for the person. A web client and a connected computer's loop have no such call. */}
+            {/* MC-526: what the loop taught waits here for the person. An older app gives a web client no such call, and a connected computer's loop has none. */}
             {finished && !loop.remote && offers.has('loopPointSave') && <LoopPointsCard key={loop.id} loop={loop} />}
 
             <LoopMetricCards loop={loop} report={report} elapsed={elapsed} long={long} />

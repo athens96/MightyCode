@@ -21,7 +21,10 @@ const criterion = z.object({
   status: z.enum(['pending', 'passed', 'failed']),
   evidence: z.object({ summary: z.string(), level: extra(z.string()), at: extra(text), durationMs: extra(z.number().nullish()) }).nullish(),
 })
-export const draft = z.object({ id, workspaceId: id, goal: id, criteria: criterion.array(), limits })
+const points = z.array(z.object({ id, text: z.string() }))
+const start = z.object({ id, workspaceId: id, goal: id, criteria: criterion.array(), limits })
+// MC-578: with the saved points the loop would be given, from an app that lets the browser leave them out.
+export const draft = start.extend({ usedPoints: extra(points) })
 export type Draft = z.infer<typeof draft>
 const iteration = z.object({
   n: z.int(),
@@ -104,7 +107,26 @@ const progress = z.object({
     ),
   ),
 })
-export const loop = draft.extend({
+// MC-526: the one thing a finished loop taught, for the person to save or drop.
+const nextPoint = z.object({
+  at: z.string(),
+  state: z.enum(['nothing', 'proposed', 'saved', 'dropped']),
+  situation: extra(z.string()),
+  action: extra(z.string()),
+  agent: extra(text),
+  evidence: extra(
+    z.array(
+      z.object({
+        kind: z.enum(['judge', 'improvement', 'criterion']),
+        n: z.number(),
+        criterion: extra(text),
+        text: z.string(),
+        times: z.number().default(1),
+      }),
+    ),
+  ),
+})
+export const loop = start.extend({
   paneId: z.string(),
   title: z.string(),
   workspace: z.string().optional(),
@@ -130,6 +152,8 @@ export const loop = draft.extend({
   improvements: extra(improvement.array()),
   improveEnd: extra(text),
   proposals: extra(proposals.nullish()),
+  nextLoopPoint: extra(nextPoint.nullish()),
+  usedPoints: extra(points),
   judge: extra(text),
   judgements: extra(judgement.array()),
   stopDetail: extra(z.object({ reason: z.string(), phase: z.string(), iteration: z.number().nullish(), returnedRound: z.number().nullish() }).nullish()),

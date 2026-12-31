@@ -70,6 +70,26 @@ fn parses_note_forget_draft_and_start_payloads_strictly() {
         assert_eq!(status(word(bad.clone())), 400, "{bad}");
     }
 
+    // MC-578: a next-loop point is saved with its words as the person left them, or dropped, and nothing else beside it.
+    let point = |body: serde_json::Value| phone_loops::parse("l1", "point", &body.as_object().cloned().unwrap());
+    assert_eq!(
+        point(json!({ "save": true, "situation": " when x ", "action": "do y" })).unwrap(),
+        LoopAction::Point { id: "l1".into(), save: Some(("when x".into(), "do y".into())) }
+    );
+    assert_eq!(point(json!({ "save": false })).unwrap(), LoopAction::Point { id: "l1".into(), save: None });
+    for bad in [
+        json!({}),
+        json!({ "save": "yes" }),
+        json!({ "save": true }),
+        json!({ "save": true, "situation": "when x", "action": "  " }),
+        json!({ "save": true, "situation": "when x", "action": "a".repeat(401) }),
+        json!({ "save": true, "situation": "when x", "action": "do\u{0}y" }),
+        json!({ "save": true, "situation": "when x", "action": "do y", "entryId": "e" }),
+        json!({ "save": false, "action": "do y" }),
+    ] {
+        assert_eq!(status(point(bad.clone())), 400, "{bad}");
+    }
+
     // Draft and start only route with empty id (3-segment route).
     let draft_body = json!({ "workspaceId": "ws-1", "goal": "Ship mobile loop UI" }).as_object().cloned().unwrap();
     assert_eq!(
@@ -87,7 +107,9 @@ fn parses_note_forget_draft_and_start_payloads_strictly() {
         "criteria": [{ "id": "c1", "text": "Tests", "check": { "kind": "command", "command": "npm test" }, "level": "L2", "status": "pending" }],
         "limits": { "maxIterations": 10, "maxMinutes": 60, "maxCostUsd": 5 },
         "improve": { "lenses": ["ux"], "rounds": 1 },
-        "judge": "auto"
+        "judge": "auto",
+        "propose": "auto",
+        "usePoints": false
     })
     .as_object()
     .cloned()
@@ -99,6 +121,7 @@ fn parses_note_forget_draft_and_start_payloads_strictly() {
             assert_eq!(args.agent, "claude");
             assert_eq!(args.model.as_deref(), Some("sonnet"));
             assert_eq!(args.goal, "Ship mobile loop UI");
+            assert_eq!((&args.after_raw["propose"], &args.after_raw["usePoints"]), (&json!("auto"), &json!(false)));
         }
         other => panic!("expected Start, got {other:?}"),
     }
@@ -199,6 +222,41 @@ fn enriches_base_branch_and_hashes_all_note_delivery_transitions() {
     let caps = crate::phone::host_capabilities();
     assert!(caps.iter().any(|c| c == phone_loops::CAPABILITY));
     assert!(caps.iter().any(|c| c == phone_loops::CONTROL_CAPABILITY));
+}
+
+/// MC-578: a finished loop's point reaches the phone without the host's own marks, and its digest moves when the person answers.
+#[test]
+fn a_next_loop_point_is_told_without_the_hosts_marks() {
+    use mighty_delegation::loop_points::{Fact, FactKind, NextLoopPoint, PointState, UsedPoint};
+    let mut rec = sample_record("l1", "p1", "ws-1", LoopState::Passed);
+    rec.used_points = vec![UsedPoint { id: "e0".into(), text: "when a\n→ do b".into() }];
+    rec.next_loop_point = Some(NextLoopPoint {
+        at: "2026-12-31T00:00:00Z".into(),
+        state: PointState::Proposed,
+        asked_rounds: 3,
+        situation: "when x".into(),
+        action: "do y".into(),
+        evidence: vec![Fact { kind: FactKind::Criterion, n: 1, criterion: Some("c1".into()), text: "Tests pass".into(), times: 2 }],
+        agent: Some("codex".into()),
+        cost_usd: 0.2,
+        entry_id: Some("e1".into()),
+    });
+    let snap = AppSnapshot::default();
+    let value = phone_loops::loop_value(&rec, &snap, None);
+    assert_eq!(
+        value["nextLoopPoint"],
+        json!({
+            "at": "2026-12-31T00:00:00Z", "state": "proposed", "situation": "when x", "action": "do y", "agent": "codex",
+            "evidence": [{ "kind": "criterion", "n": 1, "criterion": "c1", "text": "Tests pass", "times": 2 }]
+        })
+    );
+    assert_eq!(value["usedPoints"], json!([{ "id": "e0", "text": "when a\n→ do b" }]));
+
+    let digest = |rec: &LoopRecord| phone_loops::digest(true, std::slice::from_ref(rec), &snap, None, |_| None);
+    let waiting = digest(&rec);
+    rec.next_loop_point.as_mut().unwrap().state = PointState::Saved;
+    assert_ne!(waiting, digest(&rec), "a phone that shows the card reads the loop again");
+    assert!(crate::phone::host_capabilities().iter().any(|c| c == phone_loops::IMPROVE_CAPABILITY));
 }
 
 #[test]

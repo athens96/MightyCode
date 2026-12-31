@@ -18,6 +18,7 @@ import type {
   MobileLoopJudgement,
   MobileLoopLimitRun,
   MobileLoopLimits,
+  MobileLoopPointFact,
   MobileLoopProgress,
   MobileLoopProposal,
   MobileLoopProposalAsk,
@@ -31,8 +32,10 @@ import type {
   MobileLoopRoundStep,
   MobileLoopRounds,
   MobileLoopStartPayload,
+  MobileLoopUsedPoint,
   MobileLoopMergeStep,
   MobileLoops,
+  MobileNextLoopPoint,
 } from '@/api/types';
 import type { Tone } from '@/lib/status-tone';
 
@@ -284,7 +287,13 @@ export interface LoopAfter {
   judge: string;
   /** MC-573: whether better ways are looked for and proposed: each asked about, all accepted, or none. */
   propose?: 'ask' | 'auto' | 'off';
+  /** The person's rubric for the judge; sent only with a judge. */
+  rubric?: string;
 }
+
+/** The longest rubric the host takes (loops.rs RUBRIC_CHARS), and the longest line of a point (loop_points.rs POINT_CHARS). */
+export const LOOP_RUBRIC_CHARS = 6_000;
+export const LOOP_POINT_CHARS = 400;
 
 export const DEFAULT_AFTER: LoopAfter = { lenses: [...LOOP_LENSES], rounds: 1, judge: 'auto', propose: 'ask' };
 
@@ -389,6 +398,7 @@ export function buildMobileLoopStartPayload(
   target: { workspaceId: string; agent: string; model?: string },
   form: LoopDraftForm,
   after: LoopAfter = DEFAULT_AFTER,
+  usePoints = true,
 ): { ok: true; payload: MobileLoopStartPayload } | { ok: false; errorKey: string } {
   const workspaceId = target.workspaceId.trim();
   if (workspaceId === '') return { ok: false, errorKey: 'loop.ui.create.workspaceRequired' };
@@ -422,6 +432,7 @@ export function buildMobileLoopStartPayload(
   }));
   const model = target.model?.trim();
   const improve = after.rounds > 0 && after.lenses.length > 0 ? { lenses: [...after.lenses], rounds: after.rounds } : null;
+  const rubric = after.judge === 'off' ? '' : (after.rubric ?? '').trim();
 
   return {
     ok: true,
@@ -435,6 +446,8 @@ export function buildMobileLoopStartPayload(
       improve,
       judge: after.judge === 'off' ? null : after.judge,
       ...(after.propose && after.propose !== 'off' ? { propose: after.propose } : {}),
+      ...(rubric ? { rubric } : {}),
+      ...(usePoints ? {} : { usePoints: false as const }),
     },
   };
 }
@@ -563,6 +576,15 @@ export function improvementKey(improvement: Pick<MobileLoopImprovement, 'round' 
 export function waitingProposals(loop: Pick<MobileLoop, 'state' | 'pauseReason' | 'proposals'>): MobileLoopProposal[] {
   if (loop.state !== 'paused' || loop.pauseReason !== 'proposal') return [];
   return (loop.proposals?.items ?? []).filter((p) => p.status === 'waiting');
+}
+
+/** MC-526: one fact behind a point, in the person's words. */
+export function pointFactWords(fact: MobileLoopPointFact, t: Translate): string {
+  const words = sanitizeDisplayText(fact.text);
+  if (fact.kind === 'judge') return t('loop.ui.point.fact.judge', { n: fact.n, reason: words });
+  if (fact.kind === 'improvement') return t('loop.ui.point.fact.improvement', { n: fact.n, lens: lensWords(words, t) });
+  const failed = t('loop.ui.point.fact.criterion', { n: fact.n, title: words || (fact.criterion ?? '') });
+  return fact.times > 1 ? `${failed} (${t('loop.ui.point.fact.times', { count: fact.times })})` : failed;
 }
 
 /** MC-573: how a proposal was answered. */
@@ -1305,6 +1327,38 @@ function parseProposals(value: unknown): MobileLoopProposals | undefined {
   };
 }
 
+/** A point there is something to say about: one that waits, or is saved. */
+function parseNextLoopPoint(value: unknown): MobileNextLoopPoint | undefined {
+  const raw = obj(value);
+  const situation = text(raw?.situation);
+  const action = text(raw?.action);
+  if (!raw || !situation || !action || (raw.state !== 'proposed' && raw.state !== 'saved')) return undefined;
+  const agent = text(raw.agent);
+  return {
+    at: text(raw.at) ?? '',
+    state: raw.state,
+    situation,
+    action,
+    evidence: list(raw.evidence).flatMap((item): MobileLoopPointFact[] => {
+      const fact = obj(item);
+      const kind = text(fact?.kind);
+      if (!fact || !kind) return [];
+      const criterion = text(fact.criterion);
+      return [{ kind, n: num(fact.n), ...(criterion ? { criterion } : {}), text: text(fact.text) ?? '', times: num(fact.times, 1) }];
+    }),
+    ...(agent ? { agent } : {}),
+  };
+}
+
+function parseUsedPoints(value: unknown): MobileLoopUsedPoint[] {
+  return list(value).flatMap((item) => {
+    const raw = obj(item);
+    const id = text(raw?.id);
+    const words = text(raw?.text);
+    return id && words ? [{ id, text: words }] : [];
+  });
+}
+
 function parseGuard(value: unknown): MobileLoopGuard {
   const raw = obj(value);
   return {
@@ -1480,6 +1534,10 @@ export function parseLoop(value: unknown): MobileLoop | undefined {
   if (judgements.length > 0) loop.judgements = judgements;
   const proposals = parseProposals(raw.proposals);
   if (proposals) loop.proposals = proposals;
+  const nextLoopPoint = parseNextLoopPoint(raw.nextLoopPoint);
+  if (nextLoopPoint) loop.nextLoopPoint = nextLoopPoint;
+  const usedPoints = parseUsedPoints(raw.usedPoints);
+  if (usedPoints.length > 0) loop.usedPoints = usedPoints;
   const progress = parseProgress(raw.progress);
   if (progress) loop.progress = progress;
   return loop;
@@ -1594,6 +1652,7 @@ export function parseLoopDraft(value: unknown): MobileLoopDraft {
   const rawIterations = num(limitsRaw?.maxIterations, DEFAULT_LIMITS.maxIterations);
   const rawMinutes = num(limitsRaw?.maxMinutes, DEFAULT_LIMITS.maxMinutes);
   const rawCost = num(limitsRaw?.maxCostUsd, DEFAULT_LIMITS.maxCostUsd);
+  const usedPoints = parseUsedPoints(raw?.usedPoints);
   return {
     id: text(raw?.id) ?? 'draft',
     workspaceId: text(raw?.workspaceId) ?? '',
@@ -1604,5 +1663,6 @@ export function parseLoopDraft(value: unknown): MobileLoopDraft {
       maxMinutes: rawMinutes >= LOOP_LIMITS.minutes[0] ? rawMinutes : DEFAULT_LIMITS.maxMinutes,
       maxCostUsd: rawCost >= LOOP_LIMITS.costUsd[0] ? rawCost : DEFAULT_LIMITS.maxCostUsd,
     },
+    ...(usedPoints.length > 0 ? { usedPoints } : {}),
   };
 }

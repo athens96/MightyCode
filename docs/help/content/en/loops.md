@@ -102,7 +102,7 @@ You decide this under {{ui:loop.ui.create.review}} when you start the loop.
 
 Claude or Codex looks up similar software on the web once per loop, and only the text of the goal is sent for that. The agent that proposes is sent the goal, the criteria and the changes (lines that look like secrets are masked), and reads a copy of the work, read-only. With {{ui:loop.ui.create.judgeOff}}, a loop that takes proposals still sends them to an agent chosen automatically. To send nothing, choose {{ui:loop.ui.create.proposeOff}} as well. Each look uses some of your usage.
 
-Nothing is proposed for a goal that changes nothing for its users, such as a refactoring or a test fix. Loops started from the command line or a web browser, and loops started on a connected computer, take no proposals either.
+Nothing is proposed for a goal that changes nothing for its users, such as a refactoring or a test fix. Loops started from the command line, and loops started on a connected computer, take no proposals either.
 
 ## After a pass: improvements and the independent judge {#after}
 When you start, choose improvements under {{ui:loop.ui.create.after}} and the judge under {{ui:loop.ui.create.review}}.
@@ -131,7 +131,7 @@ When a criterion failed, the judge refused or an improvement was taken back duri
 - One loop gets at most three: pinned ones first, then the newest. You can switch saved points off or delete them one by one in this card and when you create a loop. Turn off {{ui:loop.ui.create.usePoints}} there to give that loop none.
 - The goal, the criteria and the guard stay as they are, and the judging agent is not shown the points.
 
-The agent that judged last looks for the point, or the agent that did the work when nobody judged. It is sent the goal, the criteria, the failures and the points already saved once (values that look like secrets are masked), which uses a little of its quota. The card appears only on the computer that ran the loop.
+The agent that judged last looks for the point, or the agent that did the work when nobody judged. It is sent the goal, the criteria, the failures and the points already saved once (values that look like secrets are masked), which uses a little of its quota. You can also save or drop the point from this card on the phone and in a [web browser](remote.md#web). Switching saved points off and deleting them is done only on the computer.
 
 ## When the usage limit is reached {#usage-limit}
 When the bot's agent reaches its usage limit, the loop does not fail: it pauses and shows when the limit resets. If {{ui:settings.labs.usageLimitToggle}} is on in the {{ui:settings.nav.labs}} tab of Settings, you can turn on {{ui:loop.ui.fallback.toggle}} for a loop so that another signed-in agent goes on with it. This part is experimental.
@@ -144,8 +144,10 @@ When you [connect to another computer](remote.md#mirror), its loops appear in th
 - That computer must have {{ui:settings.remote.allowFullAccess}} on for its loops to show and be steered, because a loop runs the commands its criteria name. If it is off, the group says why.
 - Each iteration's detailed record is seen on that computer.
 
-## On the phone {#phone}
-{{platform:phone}} The phone app's {{ui:loop.ui.tab}} tab, along the bottom, shows the loops of the connected computers with their state, what they are doing now and their iteration records. You can start, pause, continue, stop and merge a loop. You can also answer [proposed directions](#directions) on the phone. If loops are off on the computer, they do not appear on the phone either. Loops of the other computers that computer is [connected to remotely](remote.md#mirror) appear too, tagged with the computer's name, to view only.
+## On the phone and the web {#phone}
+{{platform:phone}} The phone app's {{ui:loop.ui.tab}} tab, along the bottom, shows the loops of the connected computers with their state, what they are doing now and their iteration records. You can start, pause, continue, stop and merge a loop. You can also choose [improvement and the independent judge](#after) when you start one, answer [proposed directions](#directions), and save or drop what a finished loop found [for the next loop](#next-loop). If loops are off on the computer, they do not appear on the phone either. Loops of the other computers that computer is [connected to remotely](remote.md#mirror) appear too, tagged with the computer's name, to view only.
+
+In a [web browser](remote.md#web) with permission to run work, you make the same choices when you start a loop and answer the same cards. Merging and deleting are done on the computer or the phone.
 
 ## Command line and automation {#cli}
 Loops can also be driven with the [mighty command](settings.md#cli). Loops must be on in Settings.
