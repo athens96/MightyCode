@@ -735,6 +735,11 @@ impl Inner {
                 update.push('\u{4}');
                 update.push_str(digest);
             }
+            // MC-582: a question that starts or stops waiting moves the list's revision, so an open phone reads `waits` again.
+            if let Some(keys) = self.waiting_alerts() {
+                update.push('\u{5}');
+                update.push_str(&keys.join("\n"));
+            }
             let mut notes = self.notes();
             let asked = match (web_approvals, notes.web_approvals.take()) {
                 (None, _) => None,
@@ -1026,6 +1031,17 @@ impl Inner {
         out.finish()
     }
 
+    /// MC-582: the keys of `waits`, in one order. Never a browser's: only a phone is told of these alerts.
+    fn waiting_alerts(&self) -> Option<Vec<String>> {
+        if self.web.is_some() {
+            return None;
+        }
+        let mut keys: Vec<String> = self.desk.waiting_alerts()?.iter().map(|key| crate::push::hub::wait_key(key)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        Some(keys)
+    }
+
     /// `State()`: the phone's list.
     fn state(&self) -> String {
         let snapshot = self.desk.snapshot();
@@ -1076,6 +1092,17 @@ impl Inner {
         // MC-393: moves whenever a browser starts or stops waiting for an answer (absent on a desk without the web).
         if let Some((_, revision)) = self.notes().web_approvals.as_ref() {
             out.prop_int("webApprovalsRevision", *revision);
+        }
+        // MC-582: what still waits for an answer, so a phone that missed a `resolved` push takes the other alerts down. The time is
+        // read before the keys: what is asked meanwhile is newer than the list, and the phone leaves it alone.
+        let at = DateTimeOffset::now().to_chrono().timestamp_millis();
+        if let Some(keys) = self.waiting_alerts() {
+            out.name("waits");
+            out.begin_object();
+            out.prop_int("at", at);
+            out.name("keys");
+            out.strings(&keys);
+            out.end_object();
         }
         out.end_object();
         out.finish()

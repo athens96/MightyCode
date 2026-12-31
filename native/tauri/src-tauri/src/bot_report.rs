@@ -64,6 +64,9 @@ pub struct Report {
     pub event_url: Option<String>,
     #[serde(default)]
     pub read: bool,
+    /// MC-582: the person answered what it asked, in its pane or on its card; it may still be unread in the box.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
     /// 👍 (true) or 👎 (false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumb: Option<bool>,
@@ -363,15 +366,36 @@ fn answered(host: &Host, reports: &[Report]) {
 /// bot asked there; a schedule's, a loop's or another agent's answers nothing. The reports stay unread in the box.
 pub fn on_request(host: &Host, pane: &str, source: Option<&RequestSource>) {
     if source.is_some_and(|source| source.kind.by_person()) {
-        let reports = with_store(host, |store| (waiting(&store.reports, Utc::now(), |r| r.pane.as_deref() == Some(pane)), false));
-        answered(host, &reports);
+        answer(host, |r| r.pane.as_deref() == Some(pane));
     }
 }
 
 /// MC-580: what the ⚠️ report `id` asked was answered where it is asked besides the box.
 pub fn settled(host: &Host, id: &str) {
-    let reports = with_store(host, |store| (waiting(&store.reports, Utc::now(), |r| r.id == id), false));
+    answer(host, |r| r.id == id);
+}
+
+/// The ⚠️ reports `which` takes were answered: kept so (MC-582: also when no phone can be told now), and told to the phones.
+fn answer(host: &Host, which: impl Fn(&Report) -> bool) {
+    let reports = with_store(host, |store| {
+        let mut changed = false;
+        for report in store.reports.iter_mut().filter(|r| asks(r) && which(r)) {
+            report.answered = true;
+            changed = true;
+        }
+        (waiting(&store.reports, Utc::now(), &which), changed)
+    });
     answered(host, &reports);
+}
+
+/// Whether the ⚠️ report still waits for the person: neither read nor answered.
+fn asks(report: &Report) -> bool {
+    report.status == "needs" && !report.read && !report.answered
+}
+
+/// MC-582: the keys of the alerts the bots' questions wait under.
+pub fn waiting_alerts(host: &Host) -> Vec<String> {
+    with_store(host, |store| (store.reports.iter().filter(|r| asks(r)).map(|r| push_key(&r.id)).collect(), false))
 }
 
 /// `<data>/bots/<handle>/reports/<date>.md`: one section a report.
@@ -460,6 +484,7 @@ pub fn file(host: &Arc<Host>, caller: &str, value: &str) -> Value {
         seconds: None,
         event_url,
         read: false,
+        answered: false,
         thumb: None,
         thumb_reason: None,
         repeat: 1,
@@ -500,6 +525,7 @@ pub fn missed(host: &Arc<Host>, handle: &str, job: &str, words: String) {
         seconds: None,
         event_url: None,
         read: false,
+        answered: false,
         thumb: None,
         thumb_reason: None,
         repeat: 1,
@@ -527,6 +553,7 @@ pub fn needs_on_pane(host: &Arc<Host>, pane: &str, words: String) -> Option<Stri
         seconds: None,
         event_url: None,
         read: false,
+        answered: false,
         thumb: None,
         thumb_reason: None,
         repeat: 1,
@@ -665,6 +692,7 @@ pub fn from_step(host: &Arc<Host>, record_id: &str, job: &str, handle: &str, wor
         seconds: None,
         event_url: None,
         read: false,
+        answered: false,
         thumb: None,
         thumb_reason: None,
         repeat: 1,
@@ -699,6 +727,7 @@ fn made(
         seconds,
         event_url: record.event_url.clone(),
         read: false,
+        answered: false,
         thumb: None,
         thumb_reason: None,
         repeat: 1,
@@ -880,6 +909,7 @@ impl Store {
             last.repeat += 1;
             last.at = report.at.clone();
             last.read = last.read && report.status == "ok";
+            last.answered = false;
             last.cost_usd = report.cost_usd.or(last.cost_usd);
             last.seconds = report.seconds.or(last.seconds);
             last.run = report.run.clone().or(last.run.take());
@@ -1195,6 +1225,7 @@ mod tests {
             seconds: None,
             event_url: None,
             read: false,
+            answered: false,
             thumb: None,
             thumb_reason: None,
             repeat: 1,
@@ -1223,6 +1254,7 @@ mod tests {
             seconds: None,
             event_url: None,
             read: false,
+            answered: false,
             thumb: None,
             thumb_reason: None,
             repeat: 1,
@@ -1286,6 +1318,7 @@ mod mc443_tests {
             seconds: None,
             event_url: None,
             read: false,
+            answered: false,
             thumb: None,
             thumb_reason: None,
             repeat: 1,

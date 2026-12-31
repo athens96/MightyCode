@@ -2063,6 +2063,9 @@ impl PhoneDesk for Desk {
                 .map_err(|_| MobileError::Failed("the bot action stopped".into()))?
         })
     }
+    fn waiting_alerts(&self) -> Option<Vec<String>> {
+        Some(crate::mobile::waiting(&self.host().ok()?))
+    }
     fn loops(&self, allowed: Option<&[String]>) -> Option<Value> {
         let host = self.host().ok()?;
         Some(crate::phone_loops::read(&host, &Desk::snapshot_of(&host), allowed))

@@ -149,6 +149,72 @@ host_test!(a_question_answered_while_remote_access_is_off_is_taken_down_later, |
     assert_eq!(phone.nth(1).await, format!("resolved:{question}"));
 });
 
+/// `/m1/state`'s `waits`: its time and its keys.
+async fn waits(world: &World) -> (i64, Vec<String>) {
+    let reply = crate::phone::route(&world.host, "GET", "/m1/state", None).await;
+    let state: Value = serde_json::from_str(&reply.body).expect("JSON");
+    let keys = state["waits"]["keys"].as_array().unwrap_or_else(|| panic!("a list: {}", reply.body));
+    (state["waits"]["at"].as_i64().expect("a time"), keys.iter().map(|key| key.as_str().unwrap().to_string()).collect())
+}
+
+/// The key of the alert pushed as `id`.
+fn key_of(id: &str) -> String {
+    id.strip_prefix(mighty_remote::push::message::WAIT_PREFIX).expect("an alert that waits").to_string()
+}
+
+// MC-582: a phone that was off reads what still waits, whether or not its `resolved` push went out.
+host_test!(the_state_lists_the_questions_that_still_wait, |world| {
+    let phone = bot(&world, &world.repository("repo").await);
+    let (before, none) = waits(&world).await;
+    assert!(none.is_empty(), "{none:?}");
+    let question = phone.asked(&world, "bot").await;
+    let asked = (phone.open)(&lock(&phone.pushes)[0])["at"].as_str().unwrap().to_string();
+    let asked = chrono::DateTime::parse_from_rfc3339(&asked).unwrap().timestamp_millis();
+    assert!(before < asked + 1000, "a list from before the question is not newer than its push");
+    assert_eq!(waits(&world).await.1, [key_of(&question)]);
+
+    // Answered in the pane while no phone can be told: unread in the box, but it waits no more.
+    phone.remote.store(false, Ordering::SeqCst);
+    crate::accounts::on_request_starting(&world.host, &request(RequestSourceKind::Automation));
+    assert_eq!(waits(&world).await.1.len(), 1, "a schedule's request answers nothing");
+    crate::accounts::on_request_starting(&world.host, &request(RequestSourceKind::Computer));
+    assert!(waits(&world).await.1.is_empty());
+    assert_eq!(phone.ids().len(), 1, "nothing was sent");
+    let id = key_of(&question).strip_prefix("report:").unwrap().to_string();
+    let kept = std::fs::read_to_string(world.host.data_dir.join("bot-reports.json")).unwrap();
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    let kept = kept["reports"].as_array().unwrap().iter().find(|report| report["id"] == id.as_str()).unwrap().clone();
+    assert!(kept["answered"] == true && kept["read"] == false, "after a restart too: {kept}");
+});
+
+host_test!(the_state_lists_the_loops_approvals_and_browsers_that_wait, |world| {
+    // Kept from before the app started.
+    let folder = crate::automation::store::folder(&world.host.data_dir);
+    std::fs::create_dir_all(&folder).unwrap();
+    let approval = json!({ "id": "a1", "key": "gone", "name": "Review", "inbox": "i", "event": {}, "what": "run", "at": chrono::Utc::now().to_rfc3339() });
+    std::fs::write(folder.join("pending.json"), json!({ "approvals": [approval] }).to_string()).unwrap();
+    let phone = bot(&world, &world.repository("repo").await);
+
+    let mut record = mighty_delegation::loops::LoopRecord::draft("l".into(), "bot", "w", "goal", Vec::new());
+    record.state = mighty_delegation::loops::LoopState::Paused;
+    (record.pause_reason, record.paused_at) = (Some(mighty_delegation::loops::ACCOUNT_SWITCH.into()), Some("t1".into()));
+    crate::loops::with_store(&world.host, |store| (crate::loops::keep_record(store, &record), true));
+
+    let browser = PhoneCall::new(&world.host);
+    assert_eq!(waits(&world).await.1, ["approval:a1", browser.key.as_str(), "loop:l:account:t1"]);
+
+    // What ends each wait names it to the phones by the same key, and it leaves the list.
+    crate::automation::policy::decide(&world.host, "a1", false).unwrap();
+    assert_eq!(phone.nth(0).await, "resolved:host:wait:approval:a1");
+    record.state = mighty_delegation::loops::LoopState::Running;
+    crate::loops::with_store(&world.host, |store| (crate::loops::keep_record(store, &record), true));
+    assert_eq!(phone.nth(1).await, "resolved:host:wait:loop:l:account:t1");
+    let key = browser.key.clone();
+    drop(browser);
+    assert_eq!(phone.nth(2).await, format!("resolved:host:wait:{key}"));
+    assert!(waits(&world).await.1.is_empty());
+});
+
 /// A queued answer sent into the run that only waits on its background work, by `run_next`.
 async fn steered<F: Future<Output = ()>>(world: Arc<World>, run_next: impl FnOnce(Arc<World>, String) -> F) {
     // Outside a repository: in one, a queued row goes to a worktree of its own.
