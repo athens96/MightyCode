@@ -1435,6 +1435,13 @@ impl Host {
         crate::ssh::forward::decorate(self, snapshot, &mut model);
         // The agent panes with a terminal (terminal.rs): the header's button that reopens its pane.
         crate::terminal::mark_agent_terminals(self, &mut model);
+        // MC-585: what each pane under way does now, and the panes whose run ended today (running_now.rs).
+        crate::running_now::decorate(
+            snapshot,
+            mighty_core::time::DateTimeOffset::from_utc_ticks(mighty_core::time::ticks_of(now)),
+            &self.locale,
+            &mut model,
+        );
         // MC-26: the panes waiting for the user, their ports and pull requests (attention.rs).
         crate::attention::decorate(self, snapshot, *shows_dashboard, &mut model);
         // MC-29: the compare runs' cards under the panes that started them (compare.rs).

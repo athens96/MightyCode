@@ -7,7 +7,7 @@
 //!
 //! Parts later stages fill in (a typed list, so none is forgotten): [`Pending`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -456,6 +456,46 @@ pub struct PaneInfo {
     /// ssh/forward.rs fills it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ssh: Option<PaneSsh>,
+    /// MC-585: what the pane under way does now (src-tauri running_now.rs fills it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<PaneNow>,
+    /// MC-585: when an agent's run failed today (Unix ms), so the page can ask for it until the person looked at the pane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_at: Option<i64>,
+}
+
+/// MC-585: what a pane under way does now, on 작업 현황 and in the sidebar's 지금 list.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneNow {
+    /// The step in progress, else what it waits on or did last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// The request's steps done of all of them, as its progress panel counts them. No steps: 0 of 0.
+    pub done: usize,
+    pub total: usize,
+    /// How long it has run ("12:04"), and since when (Unix ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
+/// MC-585: a step of a pane's request on 작업 현황, with the glyph's tone for where it stands.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PaneStep {
+    pub text: String,
+    pub tone: &'static str,
+}
+
+/// MC-585: an agent pane whose run ended today: when (Unix ms and in words) and the first sentence of what it said.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct EndedPane {
+    pub id: String,
+    pub at: i64,
+    pub age: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
 }
 
 /// MC-33: the SSH bar over a pane.
@@ -628,6 +668,8 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
         bot: s.bot.as_ref().map(|b| b.handle.clone()),
         compares: Vec::new(),
         ssh: None,
+        now: None,
+        failed_at: None,
     }
 }
 
@@ -1291,6 +1333,12 @@ pub struct Dashboard {
     /// MC-26: "나를 기다리는 창 n개" while a pane waits for the user (the host fills it, src-tauri attention.rs); a click jumps there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention: Option<String>,
+    /// MC-585: the steps of each pane under way, by pane id, and the panes whose run ended today, the newest first (the host fills
+    /// both, src-tauri running_now.rs).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub steps: BTreeMap<String, Vec<PaneStep>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ended: Vec<EndedPane>,
 }
 
 // ── account usage (AccountUsageStatus as the page draws it, MainWindow.WebShell.Shell.cs:422-452, :508-511) ─────────────────
@@ -1714,6 +1762,8 @@ pub fn shell_model(state: &AppSnapshot, context: &ShellContext, defaults: &mut H
                 })
                 .collect(),
             attention: None,
+            steps: BTreeMap::new(),
+            ended: Vec::new(),
         }
     });
     let workspaces = state

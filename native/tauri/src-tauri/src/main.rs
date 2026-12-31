@@ -130,6 +130,7 @@ mod request_cost;
 mod research;
 mod retention_gc;
 mod review;
+mod running_now;
 mod runs;
 mod sandbox;
 mod saved_prompts;

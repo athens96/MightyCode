@@ -62,6 +62,20 @@ export interface PaneInfo {
   compares?: PaneCompare[];
   /** MC-33: an SSH machine's pane: its machine and folder, the ports its output named and the forwards open. */
   ssh?: PaneSsh;
+  /** MC-585: what the pane under way does now; absent for one at rest. */
+  now?: PaneNow;
+  /** MC-585: when its run failed, today (Unix ms). */
+  failedAt?: number;
+}
+
+/** MC-585: a pane under way: the step in progress (else what it waits on or did last), the steps done of all (0 of 0: none), how long. */
+export interface PaneNow {
+  line?: string;
+  done: number;
+  total: number;
+  clock?: string;
+  /** Unix ms. */
+  since?: number;
 }
 
 /** MC-29: a compare run as its card under the pane's row shows it. */
@@ -262,6 +276,10 @@ export interface DashboardModel {
   workspaces: { id: string; name: string; path: string; local: boolean; git?: GitInfo; rows: string[] }[];
   /** MC-26: "나를 기다리는 창 n개" while a pane waits; a click goes there. */
   attention?: string | null;
+  /** MC-585: the steps of each pane under way, by pane id. */
+  steps?: Record<string, { text: string; tone: Tone }[]>;
+  /** MC-585: the agent panes whose run ended today, the newest first. */
+  ended?: { id: string; at: number; age: string; result?: string }[];
 }
 
 /** MC-59: a row of the sidebar's 봇 group: the bot's pane, its name, and its workspace (none for an independent bot, which works in

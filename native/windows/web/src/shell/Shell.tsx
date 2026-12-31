@@ -11,6 +11,7 @@ import { hostCapabilities } from '../slot/host';
 import { useJarvisMode } from '../jarvis/ModeSwitch';
 import { toggleMode } from '../jarvis/mode';
 import { Dashboard, EmptyPanes, Welcome } from '../dashboard/Dashboard';
+import { useWatchFailures } from '../dashboard/seenFailures';
 import { Dialogs } from '../dialogs/Dialogs';
 import { Layout } from '../layout/Layout';
 import { dragSlack, layoutMetrics } from '../layout/geometry';
@@ -231,6 +232,8 @@ export function Shell() {
   }, [store]);
   // MC-298 step 5: a closed pane's page-side caches (coloured code, object URLs, fold states) go also when no Mighty view is mounted.
   useEffect(() => watchStorePaneCleanup(store), [store]);
+  // MC-585: today's failure of the pane in front is looked at, so 지금 and 작업 현황 stop asking for it.
+  useWatchFailures(botBoard || selectedLoopId !== null);
   const reviewOpen = useReviewOpen();
   const [live, setLive] = useState<number | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);

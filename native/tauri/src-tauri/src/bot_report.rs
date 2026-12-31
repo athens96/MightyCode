@@ -168,10 +168,18 @@ pub fn status_of(word: &str) -> &'static str {
 /// A report made from a run's last answer: ✅ when it said nothing (or `NO_REPLY`), else 📝 with its first sentence and the links in
 /// it (three at most).
 pub fn from_answer(answer: &str) -> (&'static str, String, Vec<ReportItem>) {
+    match first_sentence(answer) {
+        Some(sentence) => ("report", sentence, answer_links(answer.trim())),
+        None => ("ok", String::new(), vec![]),
+    }
+}
+
+/// The first sentence of an answer, past its headings and fences; None when it said nothing (or `NO_REPLY`).
+pub fn first_sentence(answer: &str) -> Option<String> {
     let text = answer.trim();
     let quiet = text.is_empty() || text.lines().last().is_some_and(|l| l.trim().trim_matches(|c: char| c == '*' || c == '`') == "NO_REPLY");
     if quiet {
-        return ("ok", String::new(), vec![]);
+        return None;
     }
     let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("```")).unwrap_or(text);
     // MC-443: a titled link in it reads as its title (`[공지](https://…)` → `공지`), so its address does not cut the sentence.
@@ -186,7 +194,7 @@ pub fn from_answer(answer: &str) -> (&'static str, String, Vec<ReportItem>) {
         Some((at, stop)) if at + stop.len_utf8() < first.len() && at > 10 => &first[..at + stop.len_utf8()],
         _ => first,
     };
-    ("report", cut(sentence, SUMMARY_CHARS), answer_links(text))
+    Some(cut(sentence, SUMMARY_CHARS))
 }
 
 /// MC-443: a titled markdown link (`[title](https://…)`, an image's `![alt](…)` too), its title and its address.

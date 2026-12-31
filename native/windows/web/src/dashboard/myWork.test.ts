@@ -102,7 +102,8 @@ it('closes an answer when its shell ID changes even if the inactive pane sends n
   old.focus();
   await act(async () => shell({ ...live, pendingRequestId: 'req2', waiting: 2, pendingPermissions: 0 }));
   expect(find('.work-summary').textContent).toBe('창 1개 · 답할 요청 2건');
-  expect(find('[data-testid="dashboard-stat-waiting"] .dashboard-tile-count').textContent).toBe('2');
+  // MC-585: the figure counts the rows it leaves, not the requests in them.
+  expect(find('[data-testid="dashboard-stat-waiting"] .dashboard-tile-count').textContent).toBe('1');
   expect(find('.decision-count').textContent).toBe('질문 2건');
   expect(button('.review-decision').getAttribute('aria-expanded')).toBe('false');
   expect(document.activeElement).toBe(find('.decision-list'));

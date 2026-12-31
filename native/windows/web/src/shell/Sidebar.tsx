@@ -21,6 +21,7 @@ import { BetaBadge, StatusCounts, StatusGlyph, useCall, useMenu, usePaneInfoById
 import type { CardAction, ChildCard, PaneCompare, PaneInfo, RemoteServer, SidebarBot, SidebarItem, SidebarWorkspace } from './types';
 import { Icon } from '../icons/Icon';
 import { ModeSwitch } from '../jarvis/ModeSwitch';
+import { NowList } from './NowList';
 import appIcon from '../assets/app-icon.png';
 import { Pending } from '../pending/Pending';
 import { PaneSignals } from '../pane/PaneSignals';
@@ -564,6 +565,7 @@ export const Sidebar = memo(function Sidebar({ selectedLoopId = null, botBoard =
           </span>
         )}
       </button>}
+      {has('showDashboard') && <NowList />}
       {has('reviewQueue') && <ReviewEntry />}
       {entry}
       <SidebarTabs

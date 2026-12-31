@@ -97,6 +97,32 @@ button { font: inherit; color: inherit; }
 .sidebar-entry.work-entry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0; }
 .work-entry > .sidebar-entry-tile { grid-row: 1 / span 2; }
 .sidebar-entry-detail { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sidebar-ink2); font-size: var(--type-small); font-weight: 400; font-variant-numeric: tabular-nums; }
+/* MC-585: 지금 under 작업 현황: what is under way everywhere, a heading that counts and folds it. */
+.sidebar-now { container: sidebar-now / inline-size; flex: none; display: flex; flex-direction: column; margin: var(--space-xs) var(--space-sm) 0; }
+.sidebar-now-head, .sidebar-now-row, .sidebar-now-more { border: 0; border-radius: var(--radius-row); background: transparent; text-align: left; cursor: default; }
+.sidebar-now-head { display: flex; align-items: center; gap: var(--space-xs); min-height: 22px; padding: 0 var(--space-sm); color: var(--sidebar-ink2); font-size: var(--type-small); }
+.sidebar-now-head > svg { flex: none; }
+.sidebar-now-title { flex: 1; font-weight: 600; white-space: nowrap; }
+.sidebar-now-counts { display: flex; gap: var(--space-sm); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sidebar-now-counts > span { display: inline-flex; align-items: center; gap: 3px; }
+.sidebar-now-counts .status-glyph { display: none; }
+/* The narrowest sidebar: each count behind its glyph instead of its word. */
+@container sidebar-now (max-width: 207px) {
+  .sidebar-now-counts .status-glyph { display: grid; }
+  .sidebar-now-word { display: none; }
+}
+.sidebar-now-rows { display: flex; flex-direction: column; gap: var(--inset-list-gap); }
+.sidebar-now-row { display: flex; align-items: flex-start; gap: var(--space-sm); padding: var(--inset-pane-row-v) var(--space-sm); color: var(--ink); }
+.sidebar-now-head:hover, .sidebar-now-row:hover, .sidebar-now-more:hover { background: var(--subtle); }
+.sidebar-now-head:focus-visible, .sidebar-now-row:focus-visible, .sidebar-now-more:focus-visible { outline: var(--stroke-focus) solid var(--accent); outline-offset: -1px; }
+.sidebar-now-row .status-glyph { flex: none; margin-top: 2px; }
+.sidebar-now-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.sidebar-now-line { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; min-height: 17px; }
+.sidebar-now-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--type-side-row); font-weight: 600; }
+.sidebar-now-kind { flex: none; color: var(--sidebar-ink2); font-size: var(--type-small); }
+.sidebar-now-time { flex: none; margin-inline-start: auto; color: var(--sidebar-ink2); font-size: var(--type-small); font-variant-numeric: tabular-nums; }
+.sidebar-now-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sidebar-ink2); font-size: var(--type-small); font-variant-numeric: tabular-nums; }
+.sidebar-now-more { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: var(--space-xs) var(--space-sm) var(--space-xs) 27px; color: var(--sidebar-accent); font-size: var(--type-small); }
 .sidebar-entry-tile.review-tile { background: var(--accent); }
 .sidebar-review-count {
   flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; gap: 3px;
@@ -318,10 +344,15 @@ button { font: inherit; color: inherit; }
 .dashboard-heading { display: flex; gap: var(--space-md); align-items: flex-start; }
 .dashboard-title { margin: 0; font-family: var(--font-heading); font-size: var(--type-dash-title); font-weight: 700; }
 .dashboard-subtitle { color: var(--ink2); font-size: 12px; }
-/* M/DashboardView.swift: three 84pt tiles sharing the row (220 wide at most beside the usage card), the figure in the 34pt heading. */
-.dashboard-tiles { display: flex; gap: var(--space-md); margin-top: var(--space-md); }
+/* M/DashboardView.swift: 84pt tiles sharing the row (220 wide at most beside the usage card, which goes under them where the page is narrow), the figure in the 34pt heading. */
+.dashboard-tiles { display: flex; flex-wrap: wrap; gap: var(--space-md); margin-top: var(--space-md); }
 .dashboard-tile { display: flex; flex-direction: column; justify-content: space-between; flex: 1 1 110px; min-width: 110px; height: 84px; padding: var(--inset-dashboard-tile-v) var(--inset-dashboard-tile-h); border-radius: var(--radius-tile); box-shadow: 0 1px 1px rgba(0, 0, 0, .05); }
 .dashboard-tiles.with-usage .dashboard-tile { max-width: 220px; }
+/* MC-585: a figure is a button that leaves only its own rows. */
+.dashboard-tile { border: 1px solid transparent; text-align: left; cursor: default; }
+.dashboard-tile:hover { background: var(--card-raised); }
+.dashboard-tile[aria-pressed="true"] { border-color: var(--accent); }
+.dashboard-tile:focus-visible { outline: var(--stroke-focus) solid var(--accent); outline-offset: 1px; }
 .dashboard-tile-label { font-size: var(--type-side-row); font-weight: 700; white-space: nowrap; }
 /* Every tile on the card: only its figure in the state's ink, the quiet ink while it is 0, so a page of tiles carries no blocks of colour. */
 .dashboard-tile { background: var(--card); color: var(--ink2); }
@@ -330,7 +361,7 @@ button { font: inherit; color: inherit; }
 .dashboard-tile.done .dashboard-tile-count { color: var(--done-text); }
 .dashboard-tile.zero .dashboard-tile-count { color: var(--ink3); }
 .dashboard-tile-count { font-family: var(--font-heading); font-size: var(--type-tile); font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.dashboard-usage { flex: 2 1 260px; min-width: 260px; display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--inset-dashboard-tile-v) var(--inset-dashboard-tile-h); border: 0; border-radius: var(--radius-tile); background: var(--card); text-align: left; box-shadow: 0 1px 1px rgba(0, 0, 0, .05); cursor: default; }
+.dashboard-usage { flex: 2 1 300px; min-width: min(300px, 100%); display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--inset-dashboard-tile-v) var(--inset-dashboard-tile-h); border: 0; border-radius: var(--radius-tile); background: var(--card); text-align: left; box-shadow: 0 1px 1px rgba(0, 0, 0, .05); cursor: default; }
 .dashboard-usage-top { display: flex; justify-content: space-between; gap: var(--space-md); font-size: 12px; }
 .dashboard-usage-top > span { color: var(--ink2); font-size: var(--type-pill); }
 .dashboard-usage-row { display: flex; gap: var(--space-lg); align-items: center; font-size: 11.5px; }
