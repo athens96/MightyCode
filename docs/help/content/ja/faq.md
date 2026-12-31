@@ -32,7 +32,7 @@ Antigravityは作業の途中で確認できないため、確認が必要な操
 - コンピュータの{{ui:settings.remote.navTitle}} › {{ui:settings.remote.phoneTab}}タブで、{{ui:settings.mobileRemote.allowToggle}}(Windowsでは{{ui:windows.mobile.allow}})がオンになっているかを確認します。
 - 状態が「リレーに接続中」のまま止まっている場合は、{{ui:settings.mobileRemote.reconnectButton}}ボタンをクリックします。
 - スマートフォンの{{ui:phone.tabs.hosts}}タブに{{ui:phone.hosts.reachability.unauthorized}}と表示される場合は、コンピュータでキーを作り直したか、このスマートフォンの接続を解除しています。QRコードで接続し直してください。
-- コンピュータがスリープ中の場合は接続できません。
+- コンピュータがスリープ中の場合は接続できません。電源に接続していれば、エージェントの作業中は自動でスリープしませんが（{{ui:settings.keepAwake.toggle}}）、ふたを閉じたとき、バッテリーで使っているとき、自分でスリープさせたときはスリープします。作業がないときも接続したい場合は、OS のスリープ設定を変えてください（[スリープさせない](settings.md#keep-awake)）。
 - 0.4.58より前に接続したスマートフォンに通知が届かない場合は、QRコードで一度接続し直してください。既定のリレーが新しいサーバーに変わりました([通知](phone.md#notifications))。
 
 ## ペインを閉じると会話は消えますか？ {#history}

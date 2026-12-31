@@ -33,7 +33,7 @@ For one tab only, open {{ui:settings.web.otherWays}} in the app and select {{ui:
 ### Reconnect or end access {#web-reconnect}
 
 - Check the computer name and operating system at the top before sending a request. The selected computer runs the task. Closing the tab leaves accepted work running. Questions and approvals wait for a reply.
-- If the computer sleeps or the app quits, you cannot send a request. Wake the computer, open the app, and select Reconnect on the web. If you didn't allow the browser within 60 seconds, also select Reconnect, then allow it in the window on the computer's screen or on a connected phone.
+- If the computer sleeps or the app quits, you cannot send a request. Wake the computer, open the app, and select Reconnect on the web. If you didn't allow the browser within 60 seconds, also select Reconnect, then allow it in the window on the computer's screen or on a connected phone. A plugged-in computer does not go to sleep by itself while an agent works; it does when you close the lid, run on battery or put it to sleep yourself ([Stay awake](settings.md#keep-awake)).
 - When you choose a computer, the web first shows what it received last time and replaces it once connected. Until then you can only read it. The browser stores this encrypted and deletes it when you sign out, so sign out on a shared computer.
 - If the web can't confirm that the computer received a request, it locks sending in that window. Select Check receipt in the receipt bar at the top, or, once the run history shows it did not run, select Dismiss to unlock. Your text stays.
 - Open {{ui:web.client.inbox}} to see the requests you can answer in this browser under {{ui:myWork.title}}. Two questions and one permission request in one window give the menu a badge of 3. Steps that require the computer, bot run approvals and results to review appear separately.
@@ -155,7 +155,7 @@ pi, opencode and Hermes panes cannot be opened in a remote workspace yet. Remote
 - If the network drops, a running remote pane ends in an error and the {{ui:settings.remote.connectionsTitle}} list says why. The host stops a run it no longer hears from within about 30 seconds.
 - {{ui:settings.remote.disconnectButton}} stops that connection's runs and keeps the connection. Press {{ui:settings.remote.refreshButton}} or send from a remote pane to use it again. To remove the connection too, click the delete icon on its row.
 - If a Tailscale host restarted sharing, you need its new key. Connecting to the same address with the new key replaces the saved connection's key.
-- While the host computer sleeps or Mighty Code is closed there, no new work can be sent.
+- While the host computer sleeps or Mighty Code is closed there, no new work can be sent. While work you sent there runs, a plugged-in host does not go to sleep by itself ([Stay awake](settings.md#keep-awake)).
 
 ## SSH machines {#ssh}
 Run terminals and agents in another computer's folders over SSH, with nothing installed there and no pairing. It suits dev servers, cloud VMs and machines with Linux-only tools.

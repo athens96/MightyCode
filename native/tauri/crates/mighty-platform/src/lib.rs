@@ -27,6 +27,7 @@ pub mod files;
 pub mod firewall;
 pub mod fonts;
 pub mod http;
+pub mod keep_awake;
 pub mod listening;
 pub mod net;
 pub mod notify;
@@ -62,6 +63,7 @@ pub use files::{ClipboardImage, Desktop, FileHandles, FilePorts, FileTrash, Path
 pub use firewall::{Firewall, FirewallChange, FirewallRule};
 pub use fonts::{FontCatalog, FontFamily};
 pub use http::{HttpsRequest, HttpsResponse, HttpsSend};
+pub use keep_awake::{AwakeFacts, KeepAwake, KeepAwakeRule, PowerCallback};
 pub use net::{Adapter, Adapters, Network, NetworkCallback, Subscription};
 pub use notify::{ActivationHandler, Notification, Notifier};
 pub use pairing::{PairedDevice, PairingIdentity, PairingStore, PushRegistration};
@@ -119,6 +121,8 @@ pub struct Platform {
     pub session: Arc<dyn SessionWatch>,
     /// W9: the toast activator (AUMID, CLSID, `CoRegisterClassObject`; W9-F).
     pub activator: Arc<dyn ToastActivator>,
+    /// MC-594: idle sleep held back while an agent works, and the power source.
+    pub keep_awake: Arc<dyn KeepAwake>,
 }
 
 impl std::fmt::Debug for Platform {

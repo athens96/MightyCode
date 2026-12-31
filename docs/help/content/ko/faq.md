@@ -32,7 +32,7 @@ Antigravity는 일하는 도중에 물어볼 수 없어서, 물어봐야 하는 
 - 컴퓨터의 {{ui:settings.remote.navTitle}} › {{ui:settings.remote.phoneTab}} 탭에서 {{ui:settings.mobileRemote.allowToggle}}(Windows는 {{ui:windows.mobile.allow}})이 켜져 있는지 봅니다.
 - 상태가 릴레이 연결 중에서 멈춰 있으면 {{ui:settings.mobileRemote.reconnectButton}} 단추를 누릅니다.
 - 휴대폰 {{ui:phone.tabs.hosts}} 탭에 {{ui:phone.hosts.reachability.unauthorized}}가 보이면 컴퓨터에서 키를 다시 만들었거나 이 휴대폰의 연결을 해제한 것입니다. QR 코드로 다시 연결하세요.
-- 컴퓨터가 잠자기 상태이면 연결되지 않습니다.
+- 컴퓨터가 잠자기 상태이면 연결되지 않습니다. 전원에 연결되어 있으면 에이전트가 일하는 동안에는 저절로 잠들지 않지만({{ui:settings.keepAwake.toggle}}), 뚜껑을 닫거나 배터리로 쓰거나 직접 잠재우면 잠듭니다. 일이 없을 때도 연결하려면 운영체제의 잠자기 설정을 바꾸세요([잠들지 않게 하기](settings.md#keep-awake)).
 - 0.4.58 전에 연결한 휴대폰에 알림이 오지 않으면 QR 코드로 한 번 다시 연결하세요. 기본 릴레이가 새 서버로 바뀌었습니다([알림](phone.md#notifications)).
 
 ## 실행 창을 닫으면 대화가 사라지나요? {#history}

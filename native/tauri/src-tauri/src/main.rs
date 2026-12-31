@@ -77,6 +77,7 @@ mod history;
 mod host;
 mod integrations;
 mod jarvis;
+mod keep_awake;
 mod log_window;
 mod logfile;
 mod loop_points;
@@ -866,6 +867,8 @@ fn main() {
             automation::start(&host, &platform);
             // MC-3: the background daemon, when the person keeps work running after the app closes; not in a smoke.
             daemon::start(&host);
+            // MC-594: no idle sleep while an agent works on mains power; not in a smoke.
+            keep_awake::start(&host, &platform);
             // MC-462: a loop the quit caught between two turns (checking or judging) goes on by itself.
             loops::go_on_after_restart(&host);
             let dispatcher = host.clone();
@@ -967,6 +970,8 @@ fn main() {
             if let Some(host) = app.try_state::<Arc<Host>>() {
                 // Quit began (C# QuitAsync sets `closing` first): no run, sign-in, retry or read starts during the teardown below.
                 host.begin_closing();
+                // MC-594: the computer may sleep again (the watch sees the app closing).
+                keep_awake::changed();
                 // MC-239: the loops' kept rounds wait in memory for a short flush: they are written before anything shuts down.
                 loop_rounds::flush_all(&host);
                 // W9-C: a ready update installs on quit (`--relaunch 0`) before anything shuts down, as C#'s quit path starts it.

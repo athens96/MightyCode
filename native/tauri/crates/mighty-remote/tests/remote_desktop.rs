@@ -185,6 +185,7 @@ async fn a_remote_pane_runs_through_the_client_and_the_phone_never_sees_it() {
     desk.service.start(StartRunRequest::new("agent", far.id(), "claude", "hold")).await.unwrap();
     until(|| desk.service.is_session_running("agent"), 10_000, "running").await;
     assert!(!desk.service.has_active_provider("claude"), "a remote run never holds this PC's CLI updates");
+    assert!(!desk.service.has_active_run(), "nor keeps it awake: its own computer does that (MC-594)");
     assert_eq!(
         desk.service.answer_plan("agent", "plan-x", &PlanDecision::cancel()).await.unwrap(),
         None,

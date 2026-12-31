@@ -4353,6 +4353,8 @@
   "daemon.settings.description": "由后台机器人负责代理运行和终端，退出应用或因更新重启后仍会继续运行。重新打开应用即可接着查看。",
   "daemon.settings.stop": "停止后台机器人",
   "daemon.settings.note": "会继续的内容：所有代理的运行（Claude、Codex、Antigravity、pi、opencode、Hermes；包括委派的子窗格，以及等待中的批准和提问卡片）和终端窗格。Shell 命令运行和在沙盒中的运行会在关闭应用时停止。停止后台机器人会结束其中的任务；没有运行中的任务也没有连接的应用时，它会在 10 分钟后自行退出。",
+  "settings.keepAwake.toggle": "任务运行时不让电脑自动睡眠",
+  "settings.keepAwake.description": "仅在接通电源时生效：代理工作期间（包括等待批准或回答时），电脑不会自动进入睡眠。屏幕仍可能关闭。合上笔记本盖子或手动让电脑睡眠时，电脑会照常睡眠。",
   "daemon.status.off": "已关闭 · 任务在应用内运行",
   "daemon.status.starting": "正在启动后台机器人…",
   "daemon.status.connected": "运行中",

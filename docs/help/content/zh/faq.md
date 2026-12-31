@@ -32,7 +32,7 @@ Antigravity 在工作过程中无法提问，所以会跳过需要询问的操�
 - 检查电脑的{{ui:settings.remote.navTitle}} › {{ui:settings.remote.phoneTab}}标签页中是否已打开{{ui:settings.mobileRemote.allowToggle}}（Windows 上为{{ui:windows.mobile.allow}}）。
 - 如果状态一直停在“正在连接中继”，请点击{{ui:settings.mobileRemote.reconnectButton}}按钮。
 - 如果手机的{{ui:phone.tabs.hosts}}标签页中显示{{ui:phone.hosts.reachability.unauthorized}}，说明电脑重新生成了密钥，或解除了这部手机的配对。请用二维码重新连接。
-- 电脑处于睡眠状态时无法连接。
+- 电脑处于睡眠状态时无法连接。接通电源时，代理工作期间电脑不会自动睡眠（{{ui:settings.keepAwake.toggle}}），但合上盖子、使用电池或手动睡眠时仍会睡眠。如果没有任务时也想连接，请更改操作系统的睡眠设置（[不自动睡眠](settings.md#keep-awake)）。
 - 0.4.58 之前连接的手机如果收不到通知，请用二维码重新连接一次。默认中继已换到新服务器（[通知](phone.md#notifications)）。
 
 ## 关闭窗格后，对话会消失吗？ {#history}

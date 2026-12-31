@@ -42,6 +42,8 @@ pub mod fonts;
 #[cfg(windows)]
 pub mod http;
 #[cfg(windows)]
+mod keep_awake;
+#[cfg(windows)]
 pub mod listening;
 #[cfg(windows)]
 mod net;
@@ -308,6 +310,7 @@ mod imp {
             update_transport: Arc::new(WinHttpUpdates),
             session: Arc::new(WindowsSession),
             activator: Arc::new(ComActivator),
+            keep_awake: crate::keep_awake::keep_awake(),
         })
     }
 

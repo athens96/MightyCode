@@ -1002,6 +1002,7 @@ async fn computer_turn_is_bound_to_one_local_request_and_the_persons_reply() {
             .into_iter()
             .next()
             .unwrap_or_else(|| panic!("expected an explicit card, got {:?}", service.snapshot().session("codex-pane").unwrap().logs()));
+        assert!(service.has_active_run(), "a run waiting for an answer keeps the computer awake (MC-594)");
         let turn = current().unwrap();
         assert!(turn.live() && turn.same_chat(&pane, &workspace) && turn.permits(&target));
         assert!(service.manager().computer_turn("codex-pane", "other", "codex").is_none());

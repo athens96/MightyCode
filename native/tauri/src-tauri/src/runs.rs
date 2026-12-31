@@ -408,6 +408,9 @@ impl Runs {
                     crate::automation::folder::on_bot_run_started(&pump, &request.session_id);
                 }
                 pump.service_event(event);
+                if status.is_some() {
+                    crate::keep_awake::changed();
+                }
                 if let Some((pane, text)) = &touched {
                     crate::control::on_run_event(&pump, pane, text.as_deref());
                 }
