@@ -868,8 +868,11 @@ async fn the_coordinator_reads_real_children_through_the_process_host() {
     let signed_out = coordinator.logout("claude").await;
     assert_eq!(signed_out.logged_in, Some(false), "claude auth logout took");
     let calls: Vec<serde_json::Value> = std::fs::read_to_string(state.join("calls.jsonl")).unwrap().lines().map(common::json).collect();
+    // On Windows agy is first held to its own process; signed out there, it is asked once more without that (MC-600).
+    let agy = if cfg!(windows) { 2 } else { 1 };
     assert!(
-        calls.len() == 5
+        calls.len() == 4 + agy
+            && calls.iter().filter(|c| c["name"] == "agy").count() == agy
             && calls.iter().all(|c| c["NO_COLOR"] == "1"
                 && c["CI"] == "1"
                 && c["cwd"].as_str().is_some_and(|cwd| common::same_folder(std::path::Path::new(cwd), &home) == (c["name"] != "agy"))),

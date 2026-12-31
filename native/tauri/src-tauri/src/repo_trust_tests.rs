@@ -53,7 +53,9 @@ host_test!(a_yes_is_kept_by_content_under_the_workspace, |world| {
     });
     let card = shown(&world).await;
     assert!(!card.changed && card.can_allow);
-    assert_eq!((card.sources[0].path.as_str(), card.sources[0].items[0].detail.as_str()), (".claude/settings.json", "./setup.sh"));
+    // The card shows the path as the system writes it.
+    let path = card.sources[0].path.replace('\\', "/");
+    assert_eq!((path.as_str(), card.sources[0].items[0].detail.as_str()), (".claude/settings.json", "./setup.sh"));
     // An answer to another card is no answer.
     world.page.call("repoConfigAnswer", json!({"paneId": "p", "id": "older", "allow": true})).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;

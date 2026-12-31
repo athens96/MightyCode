@@ -459,8 +459,15 @@ mod tests {
         let found = look(&repo.join("sub"));
         assert_eq!(names(&found), ["listed", "itself", "h: Stop"]);
         assert!(found.hashes().is_some());
-        // One that leads to itself ends, and one that names nothing that can be followed is told of.
+        // One that leads to itself ends. Joined to the real path of Windows (`\\?\`), `x/..` goes away by itself: the same list, read already.
         std::fs::create_dir_all(repo.join("shared/x")).unwrap();
+        assert_eq!(look(&repo.join("sub")).hashes(), if cfg!(windows) { found.hashes() } else { None });
+        // Five lists in a row are followed; a sixth is told of, and so is one that names nothing that can be followed.
+        write(repo.join("sub/.agents/plugins.json"), r#"{"inherits": [{"path": "chain/1.json"}]}"#);
+        for n in 1..=6 {
+            assert!(look(&repo.join("sub")).hashes().is_some(), "before list {n}");
+            write(repo.join(format!("chain/{n}.json")), &json!({"inherits": [{"path": format!("chain/{}.json", n + 1)}]}).to_string());
+        }
         assert_eq!(look(&repo.join("sub")).hashes(), None);
         write(repo.join("sub/.agents/plugins.json"), r#"{"entries": ["tools/ours"]}"#);
         assert_eq!(look(&repo.join("sub")).hashes(), None);

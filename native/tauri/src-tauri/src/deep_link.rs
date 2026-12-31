@@ -540,6 +540,8 @@ mod tests {
     }
 
     // MC-587: the release's event through an old script leaves the draft as it is, asks nothing and says so; a request still goes in.
+    // The Mac's alone, as links are: a link's path begins with `/`, which no folder of Windows does.
+    #[cfg(target_os = "macos")]
     crate::test_host::host_test!(an_old_scripts_command_never_reaches_a_draft, |world| {
         let folder = std::fs::canonicalize(&world.root).unwrap().join("project");
         std::fs::create_dir_all(&folder).unwrap();
