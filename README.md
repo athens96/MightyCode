@@ -89,6 +89,10 @@ To build from source, start with [`native/tauri/README.md`](native/tauri/README.
 (cd native/windows/web && npm ci && npm test)
 ```
 
+## Security
+
+Please report vulnerabilities privately, not in a public issue. See [SECURITY.md](SECURITY.md).
+
 ## License
 
 [MIT](LICENSE). Third-party notices are in [NOTICE.md](NOTICE.md), [`licenses/`](licenses/) and [`native/licenses/`](native/licenses/). The phone remote's relay design draws on Paseo (Apache-2.0).

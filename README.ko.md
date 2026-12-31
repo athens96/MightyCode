@@ -89,6 +89,10 @@ CLI에 로그인하고 프로젝트 폴더를 추가한 뒤 첫 요청을 보내
 (cd native/windows/web && npm ci && npm test)
 ```
 
+## 보안
+
+취약점은 공개 이슈에 적지 말고 비공개로 알려 주세요. 방법은 [SECURITY.md](SECURITY.md)(영어)에 있습니다.
+
 ## 라이선스
 
 [MIT](LICENSE). 타사 고지는 [NOTICE.md](NOTICE.md), [`licenses/`](licenses/), [`native/licenses/`](native/licenses/)에 있습니다. 휴대폰 원격의 릴레이 설계는 Paseo(Apache-2.0)를 참고했습니다.
