@@ -3583,7 +3583,7 @@
   "repoConfig.kind.env": "環境変数",
   "repoConfig.kind.plugin": "プラグインの有効化",
   "repoConfig.kind.marketplace": "プラグインのマーケットプレイス",
-  "repoConfig.kind.skill": "スキルのフック",
+  "repoConfig.kind.skill": "スキル、コマンド、エージェントが実行するもの",
   "repoConfig.kind.rules": "確認なしで実行するコマンドのルール",
   "repoConfig.kind.setting": "一緒に適用される設定",
   "repoConfig.kind.unreadable": "読み取れない、または解釈できないファイル",

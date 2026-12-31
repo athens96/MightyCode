@@ -3583,7 +3583,7 @@
   "repoConfig.kind.env": "Environment variables",
   "repoConfig.kind.plugin": "Turns on a plugin",
   "repoConfig.kind.marketplace": "Plugin marketplace",
-  "repoConfig.kind.skill": "Hooks in a skill",
+  "repoConfig.kind.skill": "What a skill, command or agent runs",
   "repoConfig.kind.rules": "Rules for running commands without asking",
   "repoConfig.kind.setting": "Setting applied with them",
   "repoConfig.kind.unreadable": "File that could not be read or understood",

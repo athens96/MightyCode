@@ -27,7 +27,7 @@ Claude Code runs or applies the hooks (`.claude/settings.json`), MCP servers (`.
    - {{ui:repoConfig.leaveOut}}: runs without the folder's settings. That pane does not ask about the same content again until the app is reopened. To allow it later, send a request from a new pane of that agent.
    - {{ui:repoConfig.doNotRun}}: appears for Antigravity in place of {{ui:repoConfig.leaveOut}}. Only this request ends without running. The next request asks again.
 
-If the content changes after you allowed it, the {{ui:repoConfig.titleChanged}} card asks again. A change inside a script file that a hook or plugin calls is not noticed.
+If the content changes after you allowed it, the {{ui:repoConfig.titleChanged}} card asks again. A change inside a script file that a hook or plugin calls is not noticed. If the app cannot be sure how to read the front matter of a skill, command or agent file, it asks, as there may be hooks in it.
 
 Requests from bots, loops, schedules, triggers, child panes, phones and the web do not wait. They run without the settings that were not allowed and leave one line about it in the conversation. Antigravity cannot run without them, so it is not started, and the reason is in the conversation and the bot's report. A loop pauses and shows the reason. On the desktop, send a request from an Antigravity pane in that workspace and allow them on the card, then run it again or resume the loop.
 
@@ -36,7 +36,7 @@ For Claude, running without them also leaves out the repository's skills, comman
 ### What is checked for each agent {#folder-config-agents}
 | Agent | What is checked | SSH workspaces |
 | --- | --- | --- |
-| Claude Code | Hooks, MCP servers, helper commands, environment variables, plugins and hooks in skills | Checked |
+| Claude Code | Hooks, MCP servers, helper commands, environment variables, plugins, hooks in skill, command and agent files (`.claude/agents`), and MCP servers written in agent files | Checked |
 | Codex | MCP servers, hooks and command rules in `.codex` folders, and the settings applied with them. Hooks run only after you also review them in Codex (`/hooks`) | Checked |
 | OpenCode | MCP servers, plugins, model providers and helper commands in `opencode.json` and `.opencode` folders, including those of parent folders | Cannot run there |
 | pi, Hermes | The app does not ask. They do not use a folder's settings by themselves until you allow it in them | The app does not ask |

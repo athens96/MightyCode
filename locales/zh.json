@@ -3583,7 +3583,7 @@
   "repoConfig.kind.env": "环境变量",
   "repoConfig.kind.plugin": "启用插件",
   "repoConfig.kind.marketplace": "插件市场",
-  "repoConfig.kind.skill": "技能中的钩子",
+  "repoConfig.kind.skill": "技能、命令或代理运行的内容",
   "repoConfig.kind.rules": "无需询问即可运行的命令规则",
   "repoConfig.kind.setting": "一并生效的设置",
   "repoConfig.kind.unreadable": "无法读取或解析的文件",

@@ -3583,7 +3583,7 @@
   "repoConfig.kind.env": "환경 변수",
   "repoConfig.kind.plugin": "플러그인 켜기",
   "repoConfig.kind.marketplace": "플러그인 마켓플레이스",
-  "repoConfig.kind.skill": "스킬의 훅",
+  "repoConfig.kind.skill": "스킬, 명령, 에이전트가 실행하는 것",
   "repoConfig.kind.rules": "묻지 않고 실행할 명령 규칙",
   "repoConfig.kind.setting": "함께 적용되는 설정",
   "repoConfig.kind.unreadable": "읽거나 해석하지 못한 파일",
