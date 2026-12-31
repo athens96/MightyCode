@@ -110,40 +110,111 @@ pub async fn clean_up(
     if child_activity == Some(DelegationPaneActivity::Running) {
         return Kept(ChildCleanupHold::ChildBusy);
     }
+    let worktree = child.worktree_path;
+    let done = async {
+        contained(git, paths, child, &record.parent_branch, Some(&merged_head), parent_checkout, true).await?;
+        // Looked for again right before git: a link made since the first look keeps everything too.
+        if let Some(late) = link_hold(worktree).await {
+            return Err(late);
+        }
+        remove_contained(git, child, parent_checkout).await
+    };
+    match done.await {
+        Ok(()) => ChildCleanupOutcome::Cleaned,
+        Err(CleanupStop::Held(hold)) => Kept(hold),
+        Err(CleanupStop::Unread(text) | CleanupStop::Failed(text) | CleanupStop::BranchKept(text)) => Failed(text),
+    }
+}
+
+/// Why a cleanup that never forces stopped ([`clean_up`], [`check_finished`], [`remove_finished`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CleanupStop {
+    /// A rule holds the child's worktree and branch: nothing on disk changed.
+    Held(ChildCleanupHold),
+    /// Git, or the OS, did not answer a check, so nothing was removed.
+    Unread(String),
+    /// Git would not remove the worktree: it and the branch stay.
+    Failed(String),
+    /// The worktree is gone, but git kept the branch (it holds a commit the parent's branch does not).
+    BranchKept(String),
+}
+
+/// MC-590: whether everything the child has is in `parent_branch`, checked out in `parent_checkout`, so that removing the child loses
+/// nothing: its worktree is on its own branch, its head (whatever it is now) is in that branch, nothing in it is uncommitted, tracked or
+/// not, and no other worktree lies inside. The rules of [`clean_up`] but the first two and the directory links, which hold no work: a
+/// link that is not ignored counts as an untracked file, and one that is goes by itself, never followed.
+pub async fn check_finished(
+    git: &Git,
+    paths: &DelegationPaths,
+    child: &ChildGit<'_>,
+    parent_branch: &str,
+    parent_checkout: &str,
+) -> Result<(), CleanupStop> {
+    contained(git, paths, child, parent_branch, None, parent_checkout, false).await
+}
+
+/// MC-590: removes the worktree and branch of a child [`check_finished`] just passed, never by force: git looks for uncommitted files
+/// again itself before it removes the worktree, and `git branch -d` keeps a branch with a commit the parent's side does not have. What
+/// the child did since the check is therefore kept.
+pub async fn remove_finished(git: &Git, child: &ChildGit<'_>, parent_checkout: &str) -> Result<(), CleanupStop> {
+    // Windows' git may descend a junction, so each goes by itself first; elsewhere git unlinks a link and never follows it.
+    if mighty_run::os::windows() {
+        let folder = child.worktree_path.to_string();
+        match blocking(move || clear_links(&folder)).await {
+            Ok(false) => {}
+            Ok(true) => return Err(CleanupStop::Held(ChildCleanupHold::Link)),
+            Err(error) => return Err(CleanupStop::Failed(error.to_string())),
+        }
+    }
+    remove_contained(git, child, parent_checkout).await
+}
+
+/// The rules of [`clean_up`] from the third on, each checked before anything is removed. `expected` is the head the child must be at,
+/// None for whichever it is at; `hold_links` keeps a worktree with a directory link inside.
+async fn contained(
+    git: &Git,
+    paths: &DelegationPaths,
+    child: &ChildGit<'_>,
+    parent_branch: &str,
+    expected: Option<&str>,
+    parent_checkout: &str,
+    hold_links: bool,
+) -> Result<(), CleanupStop> {
+    use CleanupStop::{Held, Unread};
     if !is_folder(child.worktree_path) {
-        return Kept(ChildCleanupHold::WorktreeMissing);
+        return Err(Held(ChildCleanupHold::WorktreeMissing));
     }
     // The worktree folder itself replaced by a link or junction (beyond C#): no git is ever pointed through it.
     if is_link(child.worktree_path) {
-        return Kept(ChildCleanupHold::Link);
+        return Err(Held(ChildCleanupHold::Link));
     }
     if !git.available() {
-        return Failed("Git is missing.".into());
+        return Err(Unread("Git is missing.".into()));
     }
-    let Some(parent_head) = checked_out_head(git, &record.parent_branch, parent_checkout).await else {
-        return Kept(ChildCleanupHold::BranchNotCheckedOut);
+    let Some(parent_head) = checked_out_head(git, parent_branch, parent_checkout).await else {
+        return Err(Held(ChildCleanupHold::BranchNotCheckedOut));
     };
     let Some(listed) = worktrees(git, paths, parent_checkout).await else {
-        return Failed("Git could not list the worktrees.".into());
+        return Err(Unread("Git could not list the worktrees.".into()));
     };
     let own = paths.canonical_place(child.worktree_path);
     if !listed.iter().any(|path| same(path, &own)) {
-        return Kept(ChildCleanupHold::WorktreeMissing);
+        return Err(Held(ChildCleanupHold::WorktreeMissing));
     }
 
     let worktree = child.worktree_path;
     let Some(branch) = run(git, &["symbolic-ref", "-q", "HEAD"], worktree, STEP_TIMEOUT).await else {
-        return Failed("Git did not finish.".into());
+        return Err(Unread("Git did not finish.".into()));
     };
-    if branch.exit_code != 0
-        || line(&branch.stdout) != format!("refs/heads/{}", child.branch)
-        || head(git, worktree).await.as_deref() != Some(merged_head.as_str())
-    {
-        return Kept(ChildCleanupHold::HeadMoved);
+    if branch.exit_code != 0 || line(&branch.stdout) != format!("refs/heads/{}", child.branch) {
+        return Err(Held(ChildCleanupHold::HeadMoved));
     }
+    let Some(own_head) = head(git, worktree).await.filter(|head| expected.is_none_or(|expected| head == expected)) else {
+        return Err(Held(ChildCleanupHold::HeadMoved));
+    };
     match has_tracked_changes(git, worktree).await {
-        None => return Failed("Git could not read the child's changes.".into()),
-        Some(true) => return Kept(ChildCleanupHold::TrackedChanges),
+        None => return Err(Unread("Git could not read the child's changes.".into())),
+        Some(true) => return Err(Held(ChildCleanupHold::TrackedChanges)),
         Some(false) => {}
     }
     // What plain `git worktree remove` checks itself: with tracked files clean, anything listed is a file no ignore rule covers.
@@ -151,58 +222,63 @@ pub async fn clean_up(
         .await
         .filter(|status| status.exit_code == 0)
     else {
-        return Failed("Git could not read the child's files.".into());
+        return Err(Unread("Git could not read the child's files.".into()));
     };
     if !status.stdout.is_empty() {
-        return Kept(ChildCleanupHold::UntrackedFiles);
+        return Err(Held(ChildCleanupHold::UntrackedFiles));
     }
     if listed.iter().any(|path| is_inside(path, &own)) {
-        return Kept(ChildCleanupHold::NestedWorktree);
+        return Err(Held(ChildCleanupHold::NestedWorktree));
     }
-    if let Some(held) = link_hold(worktree).await {
-        return held;
+    if hold_links && let Some(held) = link_hold(worktree).await {
+        return Err(held);
     }
-    let Some(merged) = run(git, &["merge-base", "--is-ancestor", &merged_head, &parent_head], parent_checkout, STEP_TIMEOUT).await else {
-        return Failed("Git did not finish.".into());
+    let Some(merged) = run(git, &["merge-base", "--is-ancestor", &own_head, &parent_head], parent_checkout, STEP_TIMEOUT).await else {
+        return Err(Unread("Git did not finish.".into()));
     };
     if merged.exit_code == 1 {
-        return Kept(ChildCleanupHold::NotInParent);
+        return Err(Held(ChildCleanupHold::NotInParent));
     }
     if merged.exit_code != 0 {
-        return Failed(message(&merged));
+        return Err(Unread(message(&merged)));
     }
 
-    // Looked for again right before git: a link made since the first look keeps everything too.
-    if let Some(late) = link_hold(worktree).await {
-        return late;
-    }
-    let Some(removed) = run(git, &["worktree", "remove", worktree], parent_checkout, GIT_TIMEOUT).await else {
-        return Failed("Git did not finish.".into());
+    Ok(())
+}
+
+/// The removal of [`clean_up`]: plain `git worktree remove`, which looks for changes and untracked files again itself (whatever the
+/// person's own settings hide), then `git branch -d`.
+async fn remove_contained(git: &Git, child: &ChildGit<'_>, parent_checkout: &str) -> Result<(), CleanupStop> {
+    let worktree = child.worktree_path;
+    let Some(removed) =
+        run(git, &["-c", "status.showUntrackedFiles=normal", "worktree", "remove", worktree], parent_checkout, GIT_TIMEOUT).await
+    else {
+        return Err(CleanupStop::Failed("Git did not finish.".into()));
     };
     if removed.exit_code != 0 {
-        return Failed(message(&removed));
+        return Err(CleanupStop::Failed(message(&removed)));
     }
     // Git may leave the folder and still exit 0 (one it would not descend, a file held open): then the branch stays as well.
     if exists(worktree) {
-        return Failed("Git left the child's worktree folder in place, so the branch stays.".into());
+        return Err(CleanupStop::Failed("Git left the child's worktree folder in place, so the branch stays.".into()));
     }
     let Some(deleted) = run(git, &["branch", "-d", child.branch], parent_checkout, STEP_TIMEOUT).await else {
-        return Failed("Git did not finish; the branch stays.".into());
+        return Err(CleanupStop::BranchKept("Git did not finish; the branch stays.".into()));
     };
     if deleted.exit_code != 0 {
-        return Failed(message(&deleted));
+        return Err(CleanupStop::BranchKept(message(&deleted)));
     }
-    ChildCleanupOutcome::Cleaned
+    Ok(())
 }
 
 /// `LinkHold`: `link` when a directory link lies inside `worktree`, looked for off the caller's thread up to the first one; None when
 /// none does.
-async fn link_hold(worktree: &str) -> Option<ChildCleanupOutcome> {
+async fn link_hold(worktree: &str) -> Option<CleanupStop> {
     let folder = worktree.to_string();
     match blocking(move || Ok(is_link(&folder) || has_links(&folder)?)).await {
-        Ok(true) => Some(ChildCleanupOutcome::Kept(ChildCleanupHold::Link)),
+        Ok(true) => Some(CleanupStop::Held(ChildCleanupHold::Link)),
         Ok(false) => None,
-        Err(error) => Some(ChildCleanupOutcome::Failed(error.to_string())),
+        Err(error) => Some(CleanupStop::Unread(error.to_string())),
     }
 }
 

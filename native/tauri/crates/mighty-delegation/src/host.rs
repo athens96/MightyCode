@@ -106,4 +106,14 @@ pub trait DelegationHost: Send + Sync {
     fn low_disk(&self, session_id: String) {
         let _ = session_id;
     }
+    /// MC-590: the merge tool merged the child `session_id` and the merge is saved: the app cleans the child up as after a merge from its
+    /// card. Called at once, never awaited, so the tool's answer does not wait for it.
+    fn tool_merged(&self, session_id: String) {
+        let _ = session_id;
+    }
+    /// MC-590: the discard tool discarded the child `session_id`: its worktree and branch are gone, and the app closes its pane. Called at
+    /// once, never awaited.
+    fn tool_discarded(&self, session_id: String) {
+        let _ = session_id;
+    }
 }

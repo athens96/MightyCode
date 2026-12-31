@@ -328,6 +328,14 @@ impl DelegationHost for TestHost {
         self.log().calls.push(format!("lowDisk {session_id}"));
     }
 
+    fn tool_merged(&self, session_id: String) {
+        self.log().calls.push(format!("toolMerged {session_id}"));
+    }
+
+    fn tool_discarded(&self, session_id: String) {
+        self.log().calls.push(format!("toolDiscarded {session_id}"));
+    }
+
     fn stop_run(&self, session_id: String) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let mut log = self.log();

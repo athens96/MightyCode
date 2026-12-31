@@ -416,7 +416,7 @@ pub fn result(response: &DelegationResponse) -> Value {
     if let Some(merged) = &response.merged {
         return answer(
             &format!(
-                "Merged child {}: {} fast-forwarded from {} to {}. The merge is recorded; only a human can undo it, from the child's card.",
+                "Merged child {}: {} fast-forwarded from {} to {}. The merge is recorded. Mighty Code now discards the child, with its worktree and branch, unless something uncommitted is left in it; then it asks the human. child_status still reads its report.",
                 merged.child_id, merged.parent_branch, merged.pre_merge_commit, merged.merged_commit
             ),
             "merged",
@@ -424,6 +424,16 @@ pub fn result(response: &DelegationResponse) -> Value {
                 "child": merged.child_id, "kind": merged.kind.name(), "parentBranch": merged.parent_branch,
                 "preMergeCommit": merged.pre_merge_commit, "mergedCommit": merged.merged_commit, "childHead": merged.child_head,
             }),
+        );
+    }
+    if let Some(discarded) = &response.discarded {
+        return answer(
+            &format!(
+                "Discarded child {}: its worktree and branch are gone, and {} holds everything it committed. child_status still reads its report.",
+                discarded.child, discarded.parent_branch
+            ),
+            "discarded",
+            json!({"child": discarded.child, "parentBranch": discarded.parent_branch}),
         );
     }
     if let Some(follow_up) = &response.follow_up {

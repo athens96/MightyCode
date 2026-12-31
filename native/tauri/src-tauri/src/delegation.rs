@@ -26,7 +26,7 @@ use mighty_composer::queue::{self, ComposerSecondSend, QueuedComposerInput};
 use mighty_core::attachment::RunAttachment;
 use mighty_core::model::{AppSnapshot, RequestSourceKind, RunSession};
 use mighty_core::shell::SidebarChild;
-use mighty_delegation::app::{DelegationApp, DelegationStart, DelegationWindow};
+use mighty_delegation::app::{DelegationApp, DelegationStart, DelegationWindow, MergedCleanup};
 use mighty_delegation::cards::{DelegationCardAction, DelegationCardResult, PendingChildDiscard};
 use mighty_delegation::delivery::DelegationRelease;
 use mighty_delegation::git::Git;
@@ -161,16 +161,25 @@ impl DelegationWindow for Window {
         self.host.upgrade().is_some_and(|host| host.delegation_live())
     }
 
-    /// C# `QueuedMergeDone`: the discard is offered as after a merge the human waited for.
+    /// C# `QueuedMergeDone`: the discard is offered as after a merge the human waited for; so too after the parent's merge tool (MC-590).
     fn queued_merge_done(&self, child_id: &str) {
         let (Some(host), Some(app)) = (self.host.upgrade(), app()) else { return };
         let id = child_id.to_string();
         tauri::async_runtime::spawn(async move {
-            if !host.closing() {
+            if !host.closing() && host.delegation_live() && child_may_be_touched(&host, &app, &id) {
                 offer_discard_after_merge(&host, &app, &id).await;
                 host.schedule();
             }
         });
+    }
+
+    /// MC-590: the discarded child's port block is free again.
+    fn tool_discarded(&self, child_id: &str) {
+        let (Some(host), Some(app)) = (self.host.upgrade(), app()) else { return };
+        if let Some((checkout, path)) = child_worktree_path(&app, child_id) {
+            crate::worktree_lifecycle::release_local_worktree(&host, &checkout, &path);
+        }
+        host.schedule();
     }
 
     /// GitHub #101: a child of the pane was refused for low disk: the window offers its cleanup.
@@ -1083,35 +1092,47 @@ async fn confirm_discard(host: &Arc<Host>, pending: &PendingChildDiscard) -> boo
     confirm(host, dialog).await && offered && !host.closing()
 }
 
-/// C# `OfferDiscardAfterMerge`: once a merge from the child's card went through, the child is cleaned up. MC-80: at once when nothing
-/// is left uncommitted in its worktree and no worktree is nested in it; asked once, naming the files, when some are; the offer as it
-/// was when git cannot tell or worktrees are nested in it.
+/// C# `OfferDiscardAfterMerge`: once a merge from the child's card, or by its parent's merge tool (MC-590), went through, the child is
+/// cleaned up. MC-80: at once when nothing is left uncommitted in its worktree and no worktree is nested in it; asked once, naming the
+/// files, when some are; the offer as it was when git cannot tell or worktrees are nested in it.
+///
+/// MC-590: what goes without a question goes without force and only while the child has nothing its parent's branch does not
+/// ([`DelegationApp::clean_up_merged`]). A child that went on since the merge is left as it is, before a question and after its answer.
 async fn offer_discard_after_merge(host: &Arc<Host>, app: &DelegationApp, id: &str) {
-    if host.view().dialog_open {
-        return;
-    }
     let worktree_path = child_worktree_path(app, id);
     let Some(mut pending) = app.merged_discard_offer(id).await else { return };
     let locale = host.locale;
     let nothing_nested = pending.nested.as_ref().is_some_and(Vec::is_empty);
+    if nothing_nested && app.child_leftovers(id).await.is_some_and(|files| files.is_empty()) {
+        match app.clean_up_merged(id).await {
+            MergedCleanup::Discarded => {
+                if let Some((checkout, path)) = worktree_path.as_ref() {
+                    crate::worktree_lifecycle::release_local_worktree(host, checkout, path);
+                }
+                return;
+            }
+            MergedCleanup::Kept => return,
+            MergedCleanup::Ask => {}
+        }
+    }
+    if host.view().dialog_open || !app.merge_holds_all(id).await {
+        return;
+    }
     let dialog = match app.child_leftovers(id).await {
-        Some(files) if nothing_nested && files.is_empty() => None,
-        Some(files) if nothing_nested => Some(json!({
+        Some(files) if nothing_nested && !files.is_empty() => json!({
             "type": "confirm", "title": locale.get("worktree.mergedCleanup.title"),
             "message": crate::worktree_cleanup::leftover_message(&locale, &files),
             "primary": locale.get("worktree.mergedCleanup.confirm"), "close": locale.get("worktree.mergedCleanup.keep"),
             "defaultPrimary": false, "destructive": true,
-        })),
-        _ => Some(json!({
+        }),
+        _ => json!({
             "type": "confirm", "title": locale.get("delegation.mergedDiscard.title"),
             "message": text::merged_discard_message(&pending, &locale),
             "primary": locale.get("delegation.mergedDiscard.confirm"), "close": locale.get("delegation.mergedDiscard.later"),
             "defaultPrimary": false, "destructive": false,
-        })),
+        }),
     };
-    if let Some(dialog) = dialog
-        && (!confirm(host, dialog).await || host.closing())
-    {
+    if !confirm(host, dialog).await || host.closing() || !app.merge_holds_all(id).await {
         return;
     }
     loop {

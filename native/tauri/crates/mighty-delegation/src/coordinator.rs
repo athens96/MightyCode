@@ -30,9 +30,7 @@ use crate::git::worktree::Maker;
 use crate::host::{DelegationHost, DelegationPaneState};
 use crate::model::{ChildState, DeliveryLane, DeliveryRoute};
 use crate::pruning::DelegationPruneContext;
-use crate::request::{
-    DelegationCaller, DelegationHandler, DelegationReasonCode, DelegationRequest, DelegationResponse, unknown_tool_message,
-};
+use crate::request::{DelegationCaller, DelegationHandler, DelegationRequest, DelegationResponse, unknown_tool_message};
 use crate::sidebar;
 use crate::store::{DelegationFile, DelegationFileError, DelegationFileStore, SaveError};
 use crate::tools::{self, Tool};
@@ -250,9 +248,8 @@ pub(crate) struct Inner {
 /// 1. the gates ([`crate::providers::gate`]): switched off or a run without the server reaches nothing; a pane whose agent has no
 ///    delegation tools is refused with claude_only;
 /// 2. a name that is not one of the six tools reaches nothing;
-/// 3. discard is always refused with discard_human_only;
-/// 4. a call without exactly the tool's string arguments is answered with an error and changes nothing;
-/// 5. otherwise the tool runs, and its answer comes within the answer time.
+/// 3. a call without exactly the tool's string arguments is answered with an error and changes nothing;
+/// 4. otherwise the tool runs, and its answer comes within the answer time.
 ///
 /// A cheap handle: clones share one coordinator.
 #[derive(Clone)]
@@ -536,16 +533,24 @@ impl Coordinator {
             return gated;
         }
         let Some(tool) = tools::named(&request.tool) else { return DelegationResponse::failure(unknown_tool_message(&request.tool)) };
-        if tool.name == tools::DISCARD.name {
-            return DelegationResponse::refusal(DelegationReasonCode::DiscardHumanOnly);
-        }
         if let Some(problem) = argument_problem(request.arguments.keys(), tool) {
             return DelegationResponse::failure(problem);
         }
         let seconds = self.inner.answer_seconds;
         let late = DelegationResponse::failure(late_message(tool.name, seconds));
         let coordinator = self.clone();
-        answer(seconds, late, async move { coordinator.perform(tool, request, caller).await }).await
+        answer(seconds, late, async move {
+            let response = coordinator.perform(tool, request, caller).await;
+            // MC-590: what the app does after the answer, also after one that came late.
+            if let Some(merged) = &response.merged {
+                coordinator.inner.host.tool_merged(merged.child_id.clone());
+            }
+            if let Some(discarded) = &response.discarded {
+                coordinator.inner.host.tool_discarded(discarded.child.clone());
+            }
+            response
+        })
+        .await
     }
 
     /// `Perform`: runs one checked call from the pane `caller`.
@@ -561,8 +566,8 @@ impl Coordinator {
             "child_status" => Box::pin(self.child_status_now(&value("child"), &caller)).await,
             "merge" => Box::pin(self.merge_now(&value("child"), &value("expected_head"), &caller)).await,
             "follow_up" => Box::pin(self.follow_up_now(&value("child"), &value("text"), &caller)).await,
-            // discard, which the call already refused: only a human discards.
-            _ => DelegationResponse::refusal(DelegationReasonCode::DiscardHumanOnly),
+            // discard, the last of the six.
+            _ => Box::pin(self.discard_now(&value("child"), &caller)).await,
         }
     }
 }

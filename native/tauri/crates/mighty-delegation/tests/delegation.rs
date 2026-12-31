@@ -941,9 +941,11 @@ async fn the_switch_the_gates_and_the_six_tools() {
     }
     assert!(tools::DELEGATE.description.starts_with("Start a child pane that works on a task in its own git worktree, on the flat branch mighty/<child id> made from your current branch head. It runs your own agent CLI unless agent names another: claude, codex or antigravity, each only if installed and signed in on this PC."));
     assert!(tools::DELEGATE.description.ends_with("There is no limit on how many children a pane may have open; a child cannot delegate. The same call twice in one of your runs returns the same child."));
-    assert_eq!(
-        tools::DISCARD.description,
-        "Discarding a child is for the human only, from the child's card in the app. This tool always refuses with discard_human_only and changes nothing."
+    assert!(
+        tools::DISCARD
+            .description
+            .starts_with("Discard one of your finished children: its pane, worktree and branch. Only a child that loses nothing by it")
+            && tools::DISCARD.description.contains("unmerged work is refused with discard_human_only")
     );
     assert_eq!(tools::MERGE.arguments[1].description, "The child's reported head commit, as child_status gave it.");
     const {

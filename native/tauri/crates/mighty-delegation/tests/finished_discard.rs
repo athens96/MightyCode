@@ -1,0 +1,443 @@
+//! MC-590: a finished child goes without a human's confirmation only when it loses nothing — by the parent's discard tool, and after a
+//! merge that left nothing in its worktree. Each case that keeps the child has its check here: unmerged work is never removed.
+
+mod support;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use mighty_delegation::app::{DelegationWindow, MergedCleanup};
+use mighty_delegation::app_host;
+use mighty_delegation::cards::{FinishedDiscardHold, FinishedDiscardOutcome};
+use mighty_delegation::coordinator::{Coordinator, not_your_child_message};
+use mighty_delegation::git::cleanup::{self, ChildCleanupHold, CleanupStop};
+use mighty_delegation::git::worktree::report_file_in;
+use mighty_delegation::host::{DelegationChildPane, DelegationPaneActivity, DelegationPaneState};
+use mighty_delegation::model::{ChildRecord, ChildState, DeliveryLane, DeliveryReceipt, DeliveryRoute, FollowUp};
+use mighty_delegation::request::{DelegationCaller, DelegationDiscarded, DelegationReasonCode as Code, DelegationResponse};
+use mighty_delegation::store::{DelegationFile, DelegationFileStore};
+use support::host::{self, TestHost, caller, record, record_of, request};
+use support::lane;
+use support::launch::{DelegationLaunch, PARENT, awaited};
+use support::place::{DelegationPlace, remove_folder};
+
+struct Fixture {
+    place: DelegationPlace,
+    host: Arc<TestHost>,
+    coordinator: Coordinator,
+}
+
+fn pane(id: &str, folder: &str, activity: DelegationPaneActivity) -> DelegationPaneState {
+    DelegationPaneState {
+        session_id: id.into(),
+        permission_mode: "auto".into(),
+        folder: folder.into(),
+        kind: "claude".into(),
+        provider: "claude".into(),
+        parent_session_id: (id != "parent").then(|| "parent".to_string()),
+        run_id: Some(format!("run-{id}")),
+        activity,
+    }
+}
+
+/// A coordinator over `children`, each with an idle pane, and the running pane "parent" in the repository.
+fn over(place: DelegationPlace, children: Vec<ChildRecord>, follow_ups: Vec<FollowUp>) -> Fixture {
+    let host = TestHost::new(Some(place.profile().into()), "run");
+    host.set(pane("parent", &place.repo(), DelegationPaneActivity::Running));
+    for child in &children {
+        host.set(pane(&child.id, &child.worktree_path, DelegationPaneActivity::Idle));
+    }
+    let store = || DelegationFileStore::with_attempts(place.profile(), 2);
+    store().save(&DelegationFile::of(children, vec![], follow_ups, vec![], vec![])).unwrap();
+    let coordinator = host::coordinator(store(), host.clone(), host::maker(&place, 50_000_000_000), || true).unwrap();
+    Fixture { place, host, coordinator }
+}
+
+impl Fixture {
+    async fn call_as(&self, who: DelegationCaller, tool: &str, arguments: &[(&str, &str)]) -> DelegationResponse {
+        self.coordinator.handle_call(request(tool, arguments), who).await
+    }
+
+    async fn discard(&self, id: &str) -> DelegationResponse {
+        self.call_as(caller("parent", "claude", "claude", true), "discard", &[("child", id)]).await
+    }
+
+    fn state(&self, id: &str) -> ChildState {
+        self.coordinator.file().child(id).unwrap().state
+    }
+
+    /// The discard is refused with `code` and changes nothing: not a ref, a worktree, a file or a record.
+    async fn refuses(&self, id: &str, code: Code) {
+        let told = || self.host.calls().iter().filter(|call| **call == format!("toolDiscarded {id}")).count();
+        let (disk, file, before) = (self.place.disk().await, self.coordinator.file(), told());
+        assert_eq!(self.discard(id).await.refused, Some(code), "{id}");
+        assert!(self.place.disk().await == disk && self.coordinator.file() == file, "{id}: nothing changed");
+        assert!(self.host.stops().is_empty(), "{id}: no run was stopped");
+        assert!(told() == before, "{id}: its pane stays");
+    }
+}
+
+/// A child that committed nothing and reported: a look into something.
+async fn research(place: &DelegationPlace, id: &str) -> ChildRecord {
+    let child = place.child(id, Some(&place.repo())).await;
+    std::fs::write(report_file_in(&child.worktree_path), format!("# Report of {id}\nFound it.\n")).unwrap();
+    record_of(&child.reported(&child.base_commit))
+}
+
+async fn place() -> DelegationPlace {
+    let place = DelegationPlace::new();
+    place.repository_default().await;
+    place
+}
+
+#[tokio::test]
+async fn a_child_with_nothing_to_lose_is_discarded_and_its_report_stays_readable() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let look = research(&place, "look").await;
+    let (built, head) = place.reported_child("built", &[], Some(&place.repo())).await;
+    // Ignored files, a link to a folder elsewhere among them, hold no work: the link goes, what it points to stays.
+    let outside = place.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(Path::new(&outside).join("keep.txt"), "keep").unwrap();
+    std::fs::write(Path::new(&place.repo()).join(".git").join("info").join("exclude"), ".mighty-delegation/\nmodules\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, Path::new(&look.worktree_path).join("modules")).unwrap();
+    let f = over(place, vec![look.clone(), record_of(&built)], vec![]);
+
+    let gone = |id: &str| DelegationResponse {
+        discarded: Some(DelegationDiscarded { child: id.into(), parent_branch: "main".into() }),
+        ..DelegationResponse::default()
+    };
+    assert_eq!(f.discard("look").await, gone("look"));
+    assert!(!Path::new(&look.worktree_path).exists() && f.state("look") == ChildState::Discarded);
+    assert!(Path::new(&outside).join("keep.txt").exists(), "what a link points to is never removed");
+    assert_eq!(f.place.mighty_branches().await, "refs/heads/mighty/built", "only its own branch went");
+    assert!(f.host.calls().contains(&"toolDiscarded look".to_string()), "the app closes its pane");
+
+    // Merged by the human's own git: the child is reported still, and its head is in the parent's branch.
+    f.refuses("built", Code::DiscardHumanOnly).await;
+    f.place.fixture_git(&["merge", "-q", "--no-ff", "-m", "by hand", &head]).await;
+    assert_eq!(f.discard("built").await, gone("built"));
+    assert!(f.place.only_the_repository_is_listed().await && f.place.mighty_branches().await.is_empty());
+
+    for (id, words) in [("look", "Found it."), ("built", "Done.")] {
+        let status = f.call_as(caller("parent", "claude", "claude", true), "child_status", &[("child", id)]).await.status.unwrap();
+        assert!(status.state == ChildState::Discarded && status.report.is_some_and(|report| report.contains(words)), "{id}");
+    }
+    f.refuses("look", Code::ChildClosed).await;
+}
+
+#[tokio::test]
+async fn a_child_with_work_its_parent_does_not_have_is_kept() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let repo = place.repo();
+    let unmerged = record_of(&place.reported_child("unmerged", &[], Some(&repo)).await.0);
+    let edited = research(&place, "edited").await;
+    std::fs::write(Path::new(&edited.worktree_path).join("file-0.txt"), "edited\n").unwrap();
+    let staged = research(&place, "staged").await;
+    std::fs::write(Path::new(&staged.worktree_path).join("new.txt"), "new\n").unwrap();
+    place.git_in(&staged.worktree_path, &["add", "new.txt"]).await;
+    let untracked = research(&place, "untracked").await;
+    std::fs::write(Path::new(&untracked.worktree_path).join("notes.txt"), "notes\n").unwrap();
+    let nested = research(&place, "nested").await;
+    // Ignored, so only the worktree list tells of it.
+    std::fs::write(Path::new(&repo).join(".git").join("info").join("exclude"), ".mighty-delegation/\ninner\n").unwrap();
+    let inner = Path::new(&nested.worktree_path).join("inner").to_string_lossy().into_owned();
+    place.fixture_git(&["worktree", "add", "-q", "-b", "side", &inner, "main"]).await;
+    let elsewhere = research(&place, "elsewhere").await;
+    place.git_in(&elsewhere.worktree_path, &["checkout", "-q", "-b", "other"]).await;
+    let detached = research(&place, "detached").await;
+    place.git_in(&detached.worktree_path, &["checkout", "-q", "--detach"]).await;
+    place.commit(&detached.worktree_path, "loose.txt", "loose\n").await;
+    // Merged, and one more commit since.
+    let (went_on, head) = place.reported_child("went-on", &[], Some(&repo)).await;
+    place.fixture_git(&["merge", "-q", "--ff-only", &head]).await;
+    place.commit(&went_on.worktree_path, "more.txt", "more\n").await;
+    let went_on = ChildRecord { state: ChildState::Merged, ..record_of(&went_on) };
+    let f = over(place, vec![unmerged, edited, staged, untracked, nested, elsewhere, detached, went_on], vec![]);
+    for (id, code) in [
+        ("unmerged", Code::DiscardHumanOnly),
+        ("edited", Code::TrackedChanges),
+        ("staged", Code::TrackedChanges),
+        ("untracked", Code::DiscardHumanOnly),
+        ("nested", Code::DiscardHumanOnly),
+        ("elsewhere", Code::HeadMoved),
+        ("detached", Code::HeadMoved),
+        ("went-on", Code::DiscardHumanOnly),
+    ] {
+        f.refuses(id, code).await;
+    }
+}
+
+#[tokio::test]
+async fn a_child_that_is_not_finished_is_kept() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let mut children = vec![];
+    for (id, state) in [
+        ("creating", ChildState::Creating),
+        ("running", ChildState::Running),
+        ("waiting", ChildState::Waiting),
+        ("ended", ChildState::Ended),
+        ("interrupted", ChildState::Interrupted),
+        ("failed", ChildState::Failed),
+        ("closed", ChildState::Closed),
+        ("busy", ChildState::Reported),
+        ("ending", ChildState::Reported),
+        ("held", ChildState::Reported),
+        ("handed", ChildState::Reported),
+    ] {
+        children.push(ChildRecord { state, ..research(&place, id).await });
+    }
+    let handed = FollowUp::new("f2", "handed", "Go on.", DeliveryLane::Delivered).with_receipt(DeliveryReceipt::new(
+        "2026-12-31T00:00:00Z",
+        DeliveryRoute::Queue,
+        "",
+    ));
+    let f = over(place, children, vec![FollowUp::new("f1", "held", "Go on.", DeliveryLane::Held), handed]);
+    f.host.set(pane("busy", &f.coordinator.file().child("busy").unwrap().worktree_path, DelegationPaneActivity::Running));
+    f.coordinator.ending_runs().begin("ending");
+    for id in ["creating", "running", "waiting", "ended", "interrupted", "busy", "ending", "held", "handed"] {
+        f.refuses(id, Code::NotReported).await;
+    }
+    for id in ["failed", "closed"] {
+        f.refuses(id, Code::ChildClosed).await;
+    }
+}
+
+#[tokio::test]
+async fn only_the_childs_own_parent_with_the_merge_tools_permission_discards_it() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let mine = research(&place, "mine").await;
+    let human = ChildRecord { started_by_human: Some(true), ..research(&place, "human").await };
+    let f = over(place, vec![mine, human, record("theirs", ChildState::Reported, "other")], vec![]);
+    f.refuses("human", Code::HumanStarted).await;
+    let disk = f.place.disk().await;
+    for id in ["theirs", "nobody"] {
+        assert_eq!(f.discard(id).await, DelegationResponse::failure(not_your_child_message(id)));
+    }
+    let codex = |mode: &str| DelegationCaller { permission_mode: mode.into(), ..caller("parent", "claude", "codex", true) };
+    assert_eq!(f.call_as(codex("acceptEdits"), "discard", &[("child", "mine")]).await.refused, Some(Code::MergeHumanOnly));
+    assert_eq!(
+        f.call_as(caller("parent", "claude", "claude", true), "discard", &[("child", "mine"), ("force", "true")]).await.error.as_deref(),
+        Some("discard takes exactly these string arguments: child.")
+    );
+    assert!(f.place.disk().await == disk && f.state("mine") == ChildState::Reported, "nothing changed");
+    assert!(f.call_as(codex("fullAccess"), "discard", &[("child", "mine")]).await.discarded.is_some(), "as the merge tool allows it");
+}
+
+#[tokio::test]
+async fn a_discard_git_cannot_answer_for_is_refused() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let repo = place.repo();
+    let gone = research(&place, "gone").await;
+    remove_folder(Path::new(&gone.worktree_path));
+    let broken = research(&place, "broken").await;
+    std::fs::write(Path::new(&repo).join(".git").join("worktrees").join("broken").join("index"), "no index").unwrap();
+    let fine = research(&place, "fine").await;
+    let f = over(place, vec![gone, broken, fine], vec![]);
+    f.refuses("gone", Code::WorktreeMissing).await;
+    f.refuses("broken", Code::GitTimedOut).await;
+    // Another line of work is checked out on the parent's side.
+    f.place.fixture_git(&["checkout", "-q", "--orphan", "unrelated"]).await;
+    f.place.fixture_git(&["commit", "-q", "--allow-empty", "-m", "unrelated"]).await;
+    f.refuses("fine", Code::BranchNotCheckedOut).await;
+    f.place.fixture_git(&["checkout", "-q", "main"]).await;
+
+    // Without the report's copy on disk, nothing is removed.
+    let path = DelegationFileStore::new(f.place.profile()).file_path();
+    let aside = path.with_extension("aside");
+    std::fs::rename(&path, &aside).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let disk = f.place.disk().await;
+    assert!(
+        f.discard("fine").await.error.is_some_and(|error| error.starts_with("The child is not discarded; its worktree and branch stay"))
+    );
+    assert!(f.place.disk().await == disk && f.state("fine") == ChildState::Reported);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
+    assert!(f.discard("fine").await.discarded.is_some());
+}
+
+/// Between the first look and the removal the child starts a run, or gets a follow-up: the last look keeps it.
+#[tokio::test]
+async fn a_child_that_goes_on_while_it_is_checked_is_kept() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let (starts, told) = (research(&place, "starts").await, research(&place, "told").await);
+    let f = over(place, vec![starts, told], vec![]);
+    for id in ["starts", "told"] {
+        let looks = Arc::new(AtomicUsize::new(0));
+        let (coordinator, seen) = (f.coordinator.clone(), looks.clone());
+        f.host.set_state_gate(Some(move |asked: String| -> mighty_platform::BoxFuture<'static, ()> {
+            let (coordinator, seen) = (coordinator.clone(), seen.clone());
+            Box::pin(async move {
+                // The second look at the child itself is the last before git removes anything.
+                if asked == id && seen.fetch_add(1, Ordering::SeqCst) == 1 {
+                    if id == "starts" {
+                        coordinator.child_run_started(id, "r2").await;
+                    } else {
+                        let follow_up = request("follow_up", &[("child", id), ("text", "One more thing.")]);
+                        coordinator.handle_call(follow_up, caller("parent", "claude", "claude", true)).await;
+                    }
+                }
+            })
+        }));
+        let disk = f.place.disk().await;
+        assert_eq!(f.discard(id).await.refused, Some(Code::NotReported), "{id}");
+        assert!(looks.load(Ordering::SeqCst) >= 2 && f.place.disk().await == disk, "{id}: nothing was removed");
+    }
+    assert_eq!(f.state("starts"), ChildState::Running);
+}
+
+/// Even after the last look git itself keeps what is new: the removal never forces.
+#[tokio::test]
+async fn the_removal_itself_keeps_what_is_not_merged() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let (git, paths, repo) = (place.git(), place.paths(), place.repo());
+    // A person's setting that hides untracked files hides none from it.
+    place.fixture_git(&["config", "status.showUntrackedFiles", "no"]).await;
+    let (noted, committed) = (research(&place, "noted").await, research(&place, "committed").await);
+    for child in [&noted, &committed] {
+        assert_eq!(cleanup::check_finished(&git, &paths, &child.git(), "main", &repo).await, Ok(()), "{}", child.id);
+    }
+    std::fs::write(Path::new(&noted.worktree_path).join("notes.txt"), "notes\n").unwrap();
+    assert!(matches!(cleanup::remove_finished(&git, &noted.git(), &repo).await, Err(CleanupStop::Failed(_))));
+    assert_eq!(std::fs::read_to_string(Path::new(&noted.worktree_path).join("notes.txt")).unwrap(), "notes\n");
+    let head = place.commit(&committed.worktree_path, "late.txt", "late\n").await;
+    assert!(matches!(cleanup::remove_finished(&git, &committed.git(), &repo).await, Err(CleanupStop::BranchKept(_))));
+    assert_eq!(place.fixture_git(&["rev-parse", "refs/heads/mighty/committed"]).await, head, "the commit stays on its branch");
+}
+
+#[tokio::test]
+async fn the_merge_tool_tells_the_app_only_of_a_saved_merge() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let (one, one_head) = place.reported_child("one", &[], Some(&place.repo())).await;
+    let f = over(place, vec![record_of(&one)], vec![]);
+    let merge = |head: String| {
+        let f = &f;
+        async move { f.call_as(caller("parent", "claude", "claude", true), "merge", &[("child", "one"), ("expected_head", &head)]).await }
+    };
+    let told = || f.host.calls().iter().filter(|call| *call == "toolMerged one").count();
+    assert!(merge("a".repeat(40)).await.refused.is_some() && told() == 0, "a refused merge cleans nothing up");
+    assert!(merge(one_head).await.merged.is_some() && told() == 1, "a saved merge is told once");
+    assert!(f.state("one") == ChildState::Merged && Path::new(&one.worktree_path).exists(), "the tool itself removes nothing");
+
+    let place = self::place().await;
+    let (one, one_head) = place.reported_child("one", &[], Some(&place.repo())).await;
+    let f = over(place, vec![record_of(&one)], vec![]);
+    let path = DelegationFileStore::new(f.place.profile()).file_path();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let answer = f.call_as(caller("parent", "claude", "claude", true), "merge", &[("child", "one"), ("expected_head", &one_head)]).await;
+    assert!(answer.error.is_some_and(|error| error.starts_with("The child is merged")) && f.state("one") == ChildState::Merged);
+    assert!(!f.host.calls().contains(&"toolMerged one".to_string()), "a merge that is not on disk discards nothing");
+}
+
+/// The window's part that hears what the tools did.
+#[derive(Default)]
+struct Heard(Mutex<Vec<String>>);
+
+impl DelegationWindow for Heard {
+    fn queued_merge_done(&self, child_id: &str) {
+        self.0.lock().unwrap().push(format!("merged {child_id}"));
+    }
+    fn tool_discarded(&self, child_id: &str) {
+        self.0.lock().unwrap().push(format!("discarded {child_id}"));
+    }
+}
+
+/// The app's half: a tool's merge takes the way a card's queued merge takes, the cleanup closes the pane, and a child that went on since
+/// its merge is left alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_app_cleans_up_after_the_tools_and_leaves_a_child_that_went_on() {
+    Box::pin(async {
+        let _lane = lane::enter().await;
+        let place = place().await;
+        let repo = place.repo();
+        let look = research(&place, "look").await;
+        let (first, first_head) = place.reported_child("first", &[], Some(&repo)).await;
+        place.fixture_git(&["merge", "-q", "--ff-only", &first_head]).await;
+        let (second, second_head) = place.reported_child("second", &[], Some(&repo)).await;
+        place.fixture_git(&["reset", "-q", "--hard", "HEAD~1"]).await;
+        let children = vec![look, record_of(&first), record_of(&second)];
+        let folders: Vec<(String, String)> = children.iter().map(|child| (child.id.clone(), child.worktree_path.clone())).collect();
+        DelegationFileStore::new(place.profile()).save(&DelegationFile::of(children, vec![], vec![], vec![], vec![])).unwrap();
+        let heard = Arc::new(Heard::default());
+        let s = DelegationLaunch::start_with(
+            Path::new(&place.profile()),
+            &Path::new(&place.base()).join("fake"),
+            &repo,
+            &place.root(),
+            place.git(),
+            "auto",
+            true,
+            Duration::from_millis(100),
+            heard.clone(),
+        )
+        .await;
+        let panes: Vec<_> = folders
+            .iter()
+            .map(|(id, folder)| {
+                let child = DelegationChildPane {
+                    session_id: id.clone(),
+                    parent_session_id: PARENT.into(),
+                    mode: "auto".into(),
+                    folder: folder.clone(),
+                    started_by_human: false,
+                    provider: "claude".into(),
+                };
+                Arc::new(app_host::child_session(&child, s.workspace.id(), "Child", None, None))
+            })
+            .collect();
+        s.service
+            .update(|state| {
+                let mut next = state.clone();
+                next.sessions_mut().extend(panes.clone());
+                next
+            })
+            .unwrap();
+        let call = |tool: &'static str, arguments: Vec<(&'static str, String)>| {
+            let coordinator = s.coordinator();
+            async move {
+                let arguments: Vec<(&str, &str)> = arguments.iter().map(|(name, value)| (*name, value.as_str())).collect();
+                coordinator.handle_call(request(tool, &arguments), caller(PARENT, "claude", "claude", true)).await
+            }
+        };
+        let said = |what: &str| heard.0.lock().unwrap().iter().any(|said| said == what);
+
+        assert!(call("discard", vec![("child", "look".into())]).await.discarded.is_some());
+        awaited("the discarded child's pane closed", || said("discarded look").then_some(())).await;
+        assert!(s.snapshot().session("look").is_none(), "its pane is closed");
+
+        assert!(call("merge", vec![("child", "first".into()), ("expected_head", first_head)]).await.merged.is_some());
+        awaited("the window told of the merge", || said("merged first").then_some(())).await;
+        assert!(s.app.merge_holds_all("first").await);
+        assert_eq!(s.app.clean_up_merged("first").await, MergedCleanup::Discarded);
+        assert!(s.snapshot().session("first").is_none() && !Path::new(&first.worktree_path).exists());
+
+        assert!(call("merge", vec![("child", "second".into()), ("expected_head", second_head)]).await.merged.is_some());
+        let more = place.commit(&second.worktree_path, "more.txt", "more\n").await;
+        assert!(!s.app.merge_holds_all("second").await, "no question says its work is merged");
+        assert_eq!(s.app.clean_up_merged("second").await, MergedCleanup::Kept);
+        assert_eq!(
+            s.coordinator().discard_finished("second").await,
+            FinishedDiscardOutcome::Kept(FinishedDiscardHold::Rule(ChildCleanupHold::NotInParent))
+        );
+        assert!(
+            s.snapshot().session("second").is_some() && place.fixture_git(&["rev-parse", "refs/heads/mighty/second"]).await == more,
+            "its pane, worktree and new commit stay"
+        );
+        s.dispose().await;
+    })
+    .await;
+}
