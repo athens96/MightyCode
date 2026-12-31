@@ -15,6 +15,7 @@
 //! - MC-602: whether the bot ran is asked of when the file itself last changed ([`changed_at`]) as well as of when its events came:
 //!   on a busy computer they can come after the bot's time is over.
 //! - MC-605: a file that came before the run it was held for is the person's too, unless that run names it ([`run_told_by`]).
+//!   What a run left in the folder is noted as it ends ([`note_left_files`]): a tag or a mode set on it later does not make it theirs.
 //! - MC-103: with 앱이 꺼져 있어도 예약·트리거 실행 on, the app's quit keeps what each folder held ([`keep_baselines`]) and the next
 //!   start compares: files that arrived while the app was closed fire then. Not kept while the bot runs, on in the daemon too, or
 //!   has just ended (what it writes after the quit is its own) nor after a crash: the start then only learns what is there, as with
@@ -82,6 +83,17 @@ struct BotRunTracker {
     left_background: Option<Instant>,
     /// MC-605: up to here a run may be missing from `windows`: one whose start was not seen, or one dropped for newer ones.
     unsure_until: Option<Instant>,
+    /// MC-605: the files its tools left in the watched folders, as they were when the run ended ([`note_left_files`]).
+    left: HashMap<PathBuf, LeftFile>,
+}
+
+/// MC-605: a file as a bot's run left it.
+#[derive(Debug, Clone, Copy)]
+struct LeftFile {
+    modified: SystemTime,
+    size: u64,
+    /// When it had last changed by then.
+    changed: Instant,
 }
 
 fn bot_runs() -> &'static Mutex<HashMap<String, BotRunTracker>> {
@@ -261,21 +273,72 @@ fn bot_run_start_at(bot_key: &str, at: Instant) -> Option<Instant> {
 }
 
 /// MC-605: the run whose tool calls tell of a held file that came and changed outside every run: when it started, and whether a
-/// command it left in the background may have made the file. That is the next run to start, which the file was held for, or an
-/// earlier one that left such a command. None where a run may be missing, none followed, or it started within [`CHANGE_TICK`]: the
-/// change may be its.
+/// command it left in the background may have made the file. That is the next run to start, or an earlier one that left such a
+/// command. Without either the file was held only because the watch still counted the bot as busy: no tool call since it came tells
+/// of it. None where a run may be missing, or one started within [`CHANGE_TICK`] of the change, which may be its.
 fn run_told_by(bot_key: &str, first: Instant, changed: Instant) -> Option<(Instant, bool)> {
     let map = super::lock(bot_runs());
     let entry = map.get(bot_key)?;
     if entry.unsure_until.is_some_and(|until| first.min(changed) <= until) {
         return None;
     }
-    let came = first.max(changed);
-    let next = entry.windows.iter().map(|&(start, _)| start).chain(entry.active_since).filter(|start| *start > came).min()?;
-    if next - came <= CHANGE_TICK {
+    let starts = || entry.windows.iter().map(|&(start, _)| start).chain(entry.active_since);
+    if starts().any(|start| start > changed && start - changed <= CHANGE_TICK) {
         return None;
     }
-    Some(entry.left_background.filter(|start| *start <= came).map_or((next, false), |start| (start, true)))
+    let came = first.max(changed);
+    if let Some(start) = entry.left_background.filter(|start| *start <= came) {
+        return Some((start, true));
+    }
+    Some((starts().filter(|start| *start > came).min().unwrap_or(came), false))
+}
+
+/// MC-605: notes the files the bot's tools left in its watched folders by the run's `end`: those both modified and put there while a
+/// tool ran. One the person puts in later is not among them, whatever modification time it has.
+fn note_left_files(bot_key: &str, end: Instant) {
+    let watched: Vec<(PathBuf, bool)> = {
+        let open = super::lock(open_folders());
+        open.iter().filter(|open| open.bot.as_deref() == Some(bot_key)).map(|open| (open.root.clone(), open.carried.recursive)).collect()
+    };
+    if watched.is_empty() {
+        return;
+    }
+    let now = Now::read();
+    let by_a_tool = |time: SystemTime| {
+        let at = now.at.checked_sub(now.since(time))?;
+        (at + CHANGE_TICK <= end && tool_ran_between(bot_key, at, at)).then_some(at)
+    };
+    let files: Vec<FileIn> =
+        watched.iter().flat_map(|(root, recursive)| files_in(root, None, if *recursive { MAX_SEED_DEPTH } else { 0 })).collect();
+    let found: Vec<(FileIn, Option<Instant>)> = files
+        .into_iter()
+        .map(|file| {
+            let changed = file.modified.and_then(by_a_tool).and(file.came.and_then(by_a_tool));
+            (file, changed)
+        })
+        .collect();
+    let mut map = super::lock(bot_runs());
+    let Some(entry) = map.get_mut(bot_key) else { return };
+    let mut before = std::mem::take(&mut entry.left);
+    entry.left = found
+        .into_iter()
+        .filter_map(|(file, changed)| {
+            let earlier = before.remove(&file.path).filter(|left| file.modified == Some(left.modified) && file.size == left.size);
+            let left = match changed {
+                Some(changed) => LeftFile { modified: file.modified?, size: file.size, changed },
+                // An earlier run's, its attributes changed since.
+                None => earlier?,
+            };
+            Some((file.path, left))
+        })
+        .collect();
+}
+
+/// MC-605: when the file at `path` had last changed as a run of the bot's left it. None for any other file, or one written since.
+fn left_by_run(bot_key: &str, path: &Path) -> Option<Instant> {
+    let left = super::lock(bot_runs()).get(bot_key)?.left.get(path).copied()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    (meta.len() == left.size && meta.modified().ok()? == left.modified).then_some(left.changed)
 }
 
 /// When a file's first and last event came, and when the file itself last changed.
@@ -345,7 +408,7 @@ impl Now {
 fn run_facts(bot_key: &str, path: &Path, root: &Path, times: Times, now: Now) -> Option<RunFacts> {
     let (started_at, during_tool) = match times.run_start(bot_key) {
         Some(started_at) => (started_at, times.during_tool(bot_key)),
-        // From before the run: none of its tools made it, however close one ran.
+        // From outside the runs: none of their tools made it, however close one ran.
         None => run_told_by(bot_key, times.first, times.changed)?,
     };
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -405,7 +468,10 @@ pub(crate) fn on_bot_run_started(host: &Host, session_id: &str) {
 pub(crate) fn on_bot_run_finished(host: &Host, session_id: &str) {
     let running = super::lock(run_sessions()).remove(session_id);
     if let Some(key) = running.or_else(|| bot_key_for_session(host, session_id)) {
-        record_bot_run_finished(&key, Instant::now(), Duration::from_millis(SELF_WRITE_GRACE_MS));
+        let end = Instant::now();
+        record_bot_run_finished(&key, end, Duration::from_millis(SELF_WRITE_GRACE_MS));
+        // Off the runs' one event task (MC-127): it reads the disk.
+        drop(tauri::async_runtime::spawn_blocking(move || note_left_files(&key, end)));
     }
 }
 
@@ -499,6 +565,8 @@ fn watch_goes_on(asleep: Option<bool>, waiting_request: bool) -> bool {
 /// MC-103: a folder being watched, for [`keep_baselines`].
 struct Open {
     key: String,
+    /// The key of the bot it wakes.
+    bot: Option<String>,
     root: PathBuf,
     guard: Arc<Mutex<LoopGuard>>,
     /// The files whose events are not settled yet, their times counted from `epoch`.
@@ -521,11 +589,13 @@ impl Open {
                 kept.unread.extend(rel(&std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())));
             }
         }
-        // MC-602: nor what the bot's time changed whose event has not come yet.
+        // MC-602: nor what the bot's time changed whose event has not come yet, its attributes changed since or not (MC-605).
         let now = Now::read();
         let in_a_run = |time: SystemTime| now.at.checked_sub(now.since(time)).is_some_and(|at| bot_was_active_at(bot_key, at));
         for file in files_in(&self.root, None, if kept.recursive { MAX_SEED_DEPTH } else { 0 }) {
-            if !file.changed.is_some_and(in_a_run) && !file.came.is_some_and(in_a_run) {
+            let of_a_run =
+                file.changed.is_some_and(in_a_run) || file.came.is_some_and(in_a_run) || left_by_run(bot_key, &file.path).is_some();
+            if !of_a_run {
                 continue;
             }
             let Some(rel) = rel(&file.path).filter(|rel| !kept.unread.contains(rel)) else { continue };
@@ -822,12 +892,13 @@ pub(crate) async fn watch(
     if !carried.files.is_empty() || !carried.unread.is_empty() {
         host.log.line(&format!("automation: folder trigger '{}': part of the folder could not be read", job.name()));
     }
+    let bot_key = job.action().bot().map(|h| PaneBot::key(&h));
     let epoch = Instant::now();
     let queue = Arc::new(Mutex::new(DebounceQueue::default()));
     {
         let mut open = super::lock(open_folders());
         let (key, root) = (job.key.clone(), canon_root.clone());
-        open.push(Open { key, root, guard: guard.clone(), queue: queue.clone(), epoch, carried });
+        open.push(Open { key, bot: bot_key.clone(), root, guard: guard.clone(), queue: queue.clone(), epoch, carried });
         // Compared: from here on the open folder's own list is the one to keep.
         super::lock(waiting_baselines(&host)).remove(&job.key);
     }
@@ -838,7 +909,6 @@ pub(crate) async fn watch(
     drop(host);
 
     let debounce_ms = u64::from(debounce_secs.clamp(folder_watch::MIN_DEBOUNCE_SECS, folder_watch::MAX_DEBOUNCE_SECS)) * 1_000;
-    let bot_key = job.action().bot().map(|h| PaneBot::key(&h));
     for (path, kind) in arrived {
         let size = std::fs::metadata(&path).ok().map(|m| m.len());
         super::lock(&queue).record(path, kind, 0, size);
@@ -957,7 +1027,9 @@ pub(crate) async fn watch(
             let Ok(Ok((size, hash))) = tauri::async_runtime::spawn_blocking(move || fingerprint_file(&fp_path)).await else {
                 continue;
             };
-            let times = [ready_file.first_event_ms, ready_file.last_event_ms, ready_file.changed_ms];
+            let left = bot_key.as_deref().and_then(|key| left_by_run(key, &canon_file));
+            let changed_ms = left.map_or(ready_file.changed_ms, |at| at.saturating_duration_since(epoch).as_millis() as u64);
+            let times = [ready_file.first_event_ms, ready_file.last_event_ms, changed_ms];
             let of_a_run = bot_running || bot_key.as_deref().is_some_and(|key| Times::of(epoch, times).in_a_run(key));
             let Some(kind) = super::lock(&guard).observe_changed(&canon_file, &hash, times, now_ms, of_a_run) else {
                 continue;
@@ -1034,6 +1106,7 @@ fn ingest_notify_event(
 struct FileIn {
     path: PathBuf,
     size: u64,
+    modified: Option<SystemTime>,
     /// When it last changed itself.
     changed: Option<SystemTime>,
     /// When it or a folder it lies in did, whichever is later: the files of a folder moved in keep their own times.
@@ -1058,7 +1131,7 @@ fn files_in(dir: &Path, came: Option<SystemTime>, depth: usize) -> Vec<FileIn> {
             if meta.is_dir() && depth > 0 {
                 stack.push((path, came, depth - 1));
             } else if meta.is_file() {
-                files.push(FileIn { path, size: meta.len(), changed, came });
+                files.push(FileIn { path, size: meta.len(), modified: meta.modified().ok(), changed, came });
                 if files.len() >= MAX_SEED_FILES {
                     return files;
                 }
@@ -1121,7 +1194,9 @@ pub(super) mod notices {
     /// The run of `session_id`'s bot ends, and its grace period with it.
     pub fn end_run(session_id: &str) {
         let key = super::super::lock(run_sessions()).remove(session_id).expect("a bot's run");
-        record_bot_run_finished(&key, Instant::now(), Duration::ZERO);
+        let end = Instant::now();
+        record_bot_run_finished(&key, end, Duration::ZERO);
+        note_left_files(&key, end);
     }
 }
 
@@ -1428,7 +1503,8 @@ mod tests {
         assert!(!bot.persons("read.md", [99.7, 99.7, 99.7], 99.7), "the run names it");
         assert!(!bot.persons("rewritten.md", [99.7, 102.0, 102.0], 102.0), "a tool changed it");
         assert!(!bot.persons("tick.md", [90.0, 99.995, 99.995], 99.995), "changed as the run began, its time rounded down");
-        assert!(!bot.persons("after.md", [140.0, 140.0, 140.0], 140.0), "no run followed");
+        assert!(bot.persons("after.md", [135.0, 135.0, 135.0], 135.0), "no run followed: held only as the watch was busy");
+        assert!(bot.persons("before-late.md", [135.0, 135.0, 99.0], 99.0), "nor for one whose notice came after the run");
     }
 
     /// MC-605: what a run wrote at its very end is its own, whether the next one starts in its grace period or just after; what the
@@ -1460,8 +1536,61 @@ mod tests {
         bot.run(200.0, 210.0, &[]);
         assert!(!bot.persons("report.csv", [149.0, 149.0, 149.0], 149.0));
         assert!(!bot.persons("much-later.csv", [199.0, 199.0, 199.0], 199.0), "it may still run");
+        assert!(!bot.persons("after-all.csv", [215.0, 215.0, 215.0], 215.0), "also with no run after it");
         assert!(bot.persons("moved.md", [149.0, 149.0, 149.0], 5.0), "older than the run that left it");
         assert!(bot.persons("before.md", [99.0, 99.0, 99.0], 99.0), "from before that run");
+    }
+
+    /// MC-605: of what is in the folder as a run ends, only what was both modified and put there while a tool ran is noted as left by
+    /// it; it stays so through later runs until it is written again.
+    #[test]
+    fn only_what_the_tools_made_is_noted_as_left() {
+        let made = BotRuns::new();
+        let (key, root) = (made.key.clone(), std::fs::canonicalize(&made.root).unwrap());
+        let guard = Arc::new(Mutex::new(LoopGuard::default()));
+        super::super::lock(open_folders()).push(Open {
+            key: key.clone(),
+            bot: Some(key.clone()),
+            root: root.clone(),
+            guard: guard.clone(),
+            queue: Arc::default(),
+            epoch: made.t0,
+            carried: FolderBaseline::default(),
+        });
+        let _opened = Opened(guard);
+        let start = Instant::now();
+        let ago = |secs: u64| (start.checked_sub(Duration::from_secs(secs)).unwrap(), SystemTime::now() - Duration::from_secs(secs));
+        // A tool ran twenty seconds ago; the person put two files in just now, one with a time of that tool's.
+        record_bot_run_started(&key, ago(30).0);
+        record_tool_activity(&key, "early", true, "python3 make.py", ago(21).0);
+        record_tool_activity(&key, "early", false, "python3 make.py", ago(19).0);
+        write_at(&root.join("moved.md"), b"the person's", ago(20).1);
+        std::fs::write(root.join("saved.md"), b"the person's").unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        record_bot_run_finished(&key, end, Duration::ZERO);
+        note_left_files(&key, end);
+        assert_eq!(left_by_run(&key, &root.join("moved.md")), None, "put there while no tool ran");
+        assert_eq!(left_by_run(&key, &root.join("saved.md")), None);
+
+        // A tool runs now and makes two files.
+        record_bot_run_started(&key, Instant::now());
+        record_tool_activity(&key, "now", true, "python3 make.py", Instant::now());
+        for name in ["own.md", "edited.md"] {
+            std::fs::write(root.join(name), b"the bot's").unwrap();
+        }
+        record_tool_activity(&key, "now", false, "python3 make.py", Instant::now());
+        let end = Instant::now() + Duration::from_secs(1);
+        record_bot_run_finished(&key, end, Duration::ZERO);
+        note_left_files(&key, end);
+        let own = left_by_run(&key, &root.join("own.md"));
+        assert!(own.is_some());
+        write_at(&root.join("edited.md"), b"the person's", SystemTime::now());
+        assert_eq!(left_by_run(&key, &root.join("edited.md")), None, "written since");
+        // A later run in which nothing was made.
+        super::super::lock(bot_runs()).get_mut(&key).unwrap().tool_windows.clear();
+        note_left_files(&key, end);
+        assert_eq!(left_by_run(&key, &root.join("own.md")), own);
+        assert_eq!(left_by_run(&key, &root.join("edited.md")), None);
     }
 
     /// MC-605: where a run may be missing from what is known, a file from that time stays the bot's.

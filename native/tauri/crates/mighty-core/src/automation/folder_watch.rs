@@ -475,7 +475,9 @@ pub struct HeldFile {
 /// before it, so the person's unless a tool call names it (one that only read it too). Limits: once a run left a command in the
 /// background, a file that comes between later runs may be that command's and counts as made while a tool ran; a process left running
 /// that the host did not see as one is not told from the person, as when no run follows; a file from before the last 64 runs, or from
-/// a run whose start the host did not see, stays the bot's.
+/// a run whose start the host did not see, stays the bot's. A file one of the run's tools made whose attributes change (a tag, a mode)
+/// before its events come is still the run's if it was in the folder, unchanged since that tool, when the run ended; one whose
+/// attributes changed earlier, or before the folder was read at the run's end, is taken for the person's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeldEvidence {
     /// Its modification time is from before the run started.
