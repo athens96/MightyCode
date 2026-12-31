@@ -317,7 +317,11 @@ struct StatusState {
     asked: HashMap<String, Asked>,
     running: HashMap<String, BTreeSet<String>>,
     providers: Vec<String>,
-    refreshing: bool,
+    /// A read is under way.
+    reading: bool,
+    /// The user waits for one: it is the read under way, or it follows that one (`again`).
+    asked_for: bool,
+    again: bool,
     direct: bool,
     snapshots: HashMap<String, AccountUsageSnapshot>,
     stopped: bool,
@@ -345,9 +349,9 @@ impl AccountUsageStatus {
         lock(&self.state).providers.clone()
     }
 
-    /// `Refreshing`.
+    /// `Refreshing`: a read the user asked for is under way. The app's own reads change nothing on screen until their values do (MC-601).
     pub fn refreshing(&self) -> bool {
-        lock(&self.state).refreshing
+        lock(&self.state).asked_for
     }
 
     /// `DirectClaudeLookupEnabled`: the saved switch.
@@ -438,24 +442,62 @@ impl AccountUsageStatus {
 
     /// [`AccountUsageStatus::refresh_as`] for `targets` alone ([`AccountUsageStatus::due`]).
     pub async fn refresh_of(&self, targets: Vec<String>, force: bool, interactive: bool) {
-        {
-            let mut state = lock(&self.state);
-            if state.stopped || targets.is_empty() || state.refreshing {
-                return;
-            }
-            state.refreshing = true;
+        if self.begin(&targets, interactive) {
+            self.run(targets, force, interactive).await;
         }
-        struct Done(Arc<Mutex<StatusState>>);
+    }
+
+    /// Takes the one read at a time: true when the caller is to [`AccountUsageStatus::run`] it. A read the user asks for during one of
+    /// the app's own shows as under way from here on and follows it.
+    pub fn begin(&self, targets: &[String], interactive: bool) -> bool {
+        let mut state = lock(&self.state);
+        if state.stopped || targets.is_empty() {
+            return false;
+        }
+        if state.reading {
+            if interactive && !state.asked_for {
+                (state.asked_for, state.again) = (true, true);
+            }
+            return false;
+        }
+        (state.reading, state.asked_for) = (true, interactive);
+        true
+    }
+
+    /// The read [`AccountUsageStatus::begin`] gave, and the one the user asked for meanwhile.
+    pub async fn run(&self, targets: Vec<String>, force: bool, interactive: bool) {
+        /// However the read ends, the next one may start.
+        struct Done(Option<Arc<Mutex<StatusState>>>);
         impl Drop for Done {
             fn drop(&mut self) {
-                lock(&self.0).refreshing = false;
+                if let Some(state) = self.0.take() {
+                    let mut state = lock(&state);
+                    (state.reading, state.asked_for, state.again) = (false, false, false);
+                }
             }
         }
-        let _done = Done(self.state.clone());
+        let mut done = Done(Some(self.state.clone()));
+        self.read_each(targets, force, interactive).await;
+        loop {
+            {
+                // Looked at and ended under one lock, so a press in between is never lost.
+                let mut state = lock(&self.state);
+                if !std::mem::take(&mut state.again) || state.stopped {
+                    (state.reading, state.asked_for) = (false, false);
+                    done.0 = None;
+                    return;
+                }
+            }
+            self.read_each(self.targets(), true, true).await;
+        }
+    }
+
+    async fn read_each(&self, targets: Vec<String>, force: bool, interactive: bool) {
         for provider in targets {
             {
                 let mut state = lock(&self.state);
-                if state.stopped {
+                // The read the user asked for asks the rest too.
+                if state.stopped || state.again {
                     break;
                 }
                 let running = state.running.get(&provider).cloned().unwrap_or_default();
@@ -529,7 +571,7 @@ impl AccountUsageStatus {
                 }
                 let text = if provider == "claude" && !state.direct {
                     copy::chip_before_first_run()
-                } else if state.refreshing {
+                } else if state.asked_for || (state.reading && !state.snapshots.contains_key(provider)) {
                     copy::chip_checking()
                 } else {
                     copy::chip_empty()
@@ -559,7 +601,7 @@ impl AccountUsageStatus {
                 let Some(usage) = state.snapshots.get(provider) else {
                     let note = if provider == "claude" && !state.direct {
                         copy::claude_before_first_run_note()
-                    } else if state.refreshing {
+                    } else if state.reading {
                         copy::card_checking()
                     } else {
                         copy::card_not_checked_yet()

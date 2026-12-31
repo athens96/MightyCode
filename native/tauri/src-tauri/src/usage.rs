@@ -9,7 +9,6 @@
 //! refused).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use mighty_accounts::usage::{self, AccountUsageService, AccountUsageStatus, ClaudeResetEntitlements, Finder, RuntimeProbe, copy};
 use mighty_core::model::AppSnapshot;
@@ -22,10 +21,9 @@ use tauri::Manager as _;
 
 use crate::host::Host;
 
-/// The window's account usage (C# `usage`, `usageRefreshQueued`).
+/// The window's account usage (C# `usage`).
 pub struct Usage {
     pub status: AccountUsageStatus,
-    queued: AtomicBool,
 }
 
 /// The app's probe (C# `AccountUsageRuntime.Probe`): the CLIs found through the run engine's catalog, its CLI environment, the user's
@@ -96,7 +94,7 @@ pub fn of(host: &Host) -> Arc<Usage> {
     let clock = usage::system_clock();
     let service = AccountUsageService::with_interactive_probe(probe(host), clock.clone());
     // Managed once: a second maker (two passes at once) leaves the first one's in place.
-    host.app.manage(Arc::new(Usage { status: AccountUsageStatus::new(service, clock), queued: AtomicBool::new(false) }));
+    host.app.manage(Arc::new(Usage { status: AccountUsageStatus::new(service, clock) }));
     host.app.state::<Arc<Usage>>().inner().clone()
 }
 
@@ -171,7 +169,7 @@ pub fn shell(host: &Host, snapshot: &AppSnapshot) -> Option<UsageModel> {
         .collect();
     let details = UsageDetails {
         title: copy::title(),
-        refreshing: status.refreshing() || usage.queued.load(Ordering::SeqCst),
+        refreshing: status.refreshing(),
         refresh_label: copy::refresh_accessibility_label(),
         refresh_tooltip: copy::refresh_tooltip(),
         cards,
@@ -198,17 +196,27 @@ pub fn shell(host: &Host, snapshot: &AppSnapshot) -> Option<UsageModel> {
     Some(UsageModel { chips, details, bars })
 }
 
-/// `QueueAccountUsageRefresh`: one read of every target at a time, off the state's lock; none in a smoke, while one is queued, or
-/// with nothing to ask (Claude is among the targets only once the direct lookup is on).
+/// `QueueAccountUsageRefresh`: one read of every target at a time, off the state's lock; none in a smoke, or with nothing to ask
+/// (Claude is among the targets only once the direct lookup is on). Only one the user asked for shows as under way, one asked for
+/// during another read too (MC-601); the frame is told when it starts and when any read ends.
 fn queue(host: &Host, usage: &Arc<Usage>, only: Option<Vec<String>>, force: bool, interactive: bool) {
-    let targets = only.unwrap_or_else(|| usage.status.targets());
-    if host.smoke.is_some() || host.closing() || targets.is_empty() || usage.queued.swap(true, Ordering::SeqCst) {
+    if host.smoke.is_some() || host.closing() {
         return;
     }
-    let usage = usage.clone();
+    let targets = only.unwrap_or_else(|| usage.status.targets());
+    let begun = usage.status.begin(&targets, interactive);
+    if interactive {
+        host.shell_dirty();
+    }
+    if !begun {
+        return;
+    }
+    let (usage, app) = (usage.clone(), host.app.clone());
     tauri::async_runtime::spawn(async move {
-        usage.status.refresh_of(targets, force, interactive).await;
-        usage.queued.store(false, Ordering::SeqCst);
+        usage.status.run(targets, force, interactive).await;
+        if let Some(host) = app.try_state::<Arc<Host>>() {
+            host.shell_dirty();
+        }
     });
 }
 
