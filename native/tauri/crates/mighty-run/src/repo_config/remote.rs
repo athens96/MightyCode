@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use mighty_core::ssh::command::sh;
-use mighty_core::ssh::repo_config as script;
 use mighty_platform::ProcessHost;
 
 use super::*;
@@ -50,8 +49,8 @@ impl Files for Sent {
         }
     }
 
-    fn head(&self, path: &Path) -> Option<Vec<u8>> {
-        self.files.get(&there(path)).cloned().flatten()
+    fn front(&self, path: &Path) -> Read {
+        self.read(path)
     }
 
     fn is_file(&self, path: &Path) -> bool {
@@ -184,6 +183,41 @@ mod tests {
         write(&format!("{tree}/.claude/commands/plain.md"), "---\nname: a\n---\n");
         write(&format!("{tree}/.codex/config.toml"), "[mcp_servers.m]\ncommand = \"run\"\n");
         write(&format!("{tree}/.codex/rules/a.rules"), "rule");
+        write(&format!("{tree}/.codex/rules/.b.rules"), "hidden rule");
+        write(&format!("{tree}/.codex/rules/it's/c d.rules"), "deeper rule");
+        write(&format!("{tree}/.codex/rules/.rules"), "no name");
+        let limit = 64 * 1024;
+        for (name, text) in [
+            ("hooks", "---\nname: a\nhooks:\n  Stop: []\n---\nbody\n---\n".to_string()),
+            ("merge", "\n ---\r\nx: &h {hooks: {}}\r\n<<: *h\r\n---\r\nbody".into()),
+            ("blank", "---\nname: \\a\n--- \nhooks: {}\n---".into()),
+            ("words", "---\ndescription: git hooks\n---\nhooks: {}".into()),
+            ("open", "---\nname: a\n".into()),
+            ("none", "# T\n---\nhooks: {}\n---\n".into()),
+            ("list", "- a\n---\nhooks: {}\n---\n".into()),
+            ("line", "-----\nhooks: {}\n---\n".into()),
+            ("dash", "-".into()),
+            ("empty", String::new()),
+            ("korean", "\u{feff}한글\n---\nhooks: {}\n---\n".into()),
+            ("mark", "\u{feff}---\nhooks: {}\n---\n".into()),
+            ("return", "---\rhooks: {}\r---\r".into()),
+            ("zero", "---\nname: \0\n---\nbody".into()),
+            ("spaces", " ".repeat(limit + 10)),
+            ("late", format!("{}---\nhooks: {{}}\n---\n", " ".repeat(limit))),
+            ("long", format!("---\nname: {}\nhooks: {{}}\n---\n", "a".repeat(limit))),
+            ("last", format!("---\nhooks: {}\n---\nbody", "a".repeat(limit - 16))),
+            ("past", format!("---\nhooks: {}\n---\nbody", "a".repeat(limit - 15))),
+            ("cut", format!("---\nhooks: {}\n---x\n---\n", "a".repeat(limit - 15))),
+        ] {
+            write(&format!("{tree}/.claude/skills/{name}/SKILL.md"), &text);
+            write(&format!("{tree}/.agents/skills/{name}/SKILL.md"), &text);
+        }
+        let wide: Vec<u8> = "\u{feff}---\nhooks: {}\n---\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(base.join(tree).join(".claude/commands/wide.md"), wide).unwrap();
+        std::fs::write(base.join(tree).join(".claude/commands/bytes.md"), b"---\nname: \xff\n---\nbody").unwrap();
+        write(&format!("{tree}/.claude/skills/hooks/notes.md"), "---\nhooks: {}\n---\n");
+        write(&format!("{tree}/.claude/agents/names.md"), "---\nmcpServers:\n  - github\n---\n");
+        write(&format!("{tree}/.claude/agents/a b/.own.md"), "---\nmcpServers:\n  - own:\n      command: x\n---\n");
         write(&format!("{tree}/AGENTS.md"), "words");
         std::fs::create_dir_all(base.join(tree).join("sub/.codex/hooks.json")).unwrap();
         write(&format!("{tree}/.agents/mcp_config.json"), server);
@@ -217,9 +251,35 @@ mod tests {
             assert!(!String::from_utf8_lossy(&answer.stdout).contains(&hex("s3cret")), "only the project lines of Codex's own settings");
             let (place, files, trust) = parse(&answer.stdout).expect("a whole answer");
             let (there, here) = (scan_place(agent, &place, &files, trust.as_deref()), super::super::scan(agent, &folder, &own));
-            assert!(here.sources.len() >= if agent == Agent::Antigravity { 9 } else { 3 }, "{here:?}");
+            assert!(
+                here.sources.len()
+                    >= if agent == Agent::Antigravity {
+                        20
+                    } else if agent == Agent::Codex {
+                        5
+                    } else {
+                        20
+                    },
+                "{here:?}"
+            );
             assert_eq!(there, here);
         }
+        // Many files of a skill's own are nothing to ask about; too many commands are not read, there as here.
+        for n in 0..script::MAXIMUM_SKILL_FILES + 1 {
+            write(&format!("{tree}/.claude/skills/pdf/packages/{}/{n}.js", n % 40), "x");
+        }
+        let both = || {
+            let (place, files, _) = parse(&over_there(Agent::Claude, folder.to_str().unwrap()).stdout).unwrap();
+            (scan_place(Agent::Claude, &place, &files, None), super::super::scan(Agent::Claude, &folder, &own))
+        };
+        let (there, here) = both();
+        assert!(there == here && here.sources.iter().all(|source| !source.path.ends_with(".claude/skills")), "{there:?}");
+        for n in 0..script::MAXIMUM_SKILL_FILES + 1 {
+            write(&format!("{tree}/.claude/commands/{}/{n}.md", n % 40), "x");
+        }
+        let (there, here) = both();
+        let unread = |found: &Found| found.sources.iter().any(|source| source.path.ends_with(".claude/commands") && source.hash.is_none());
+        assert!(there == here && unread(&here), "{here:?}");
         // A path the script cannot follow (written with an escape) counts as one that could not be read.
         write(&format!("{tree}/more.json"), "{\"entries\": [{\"path\": \"tools\\/last\"}]}");
         let (place, files, _) = parse(&over_there(Agent::Antigravity, folder.to_str().unwrap()).stdout).unwrap();

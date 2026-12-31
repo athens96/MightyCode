@@ -12,7 +12,8 @@
 //! opencode 2.7.0 (the same): it reads `opencode.json(c)`, `.opencode/opencode.json(c)` and `.opencode/plugin(s)` of the folder and of
 //! every folder above it, past the repository's root, and never asks. A model provider those files define may name a package or a file
 //! (`npm`, `package`), whose code runs as the model is chosen. The switch: `OPENCODE_DISABLE_PROJECT_CONFIG=1`. It drops the
-//! repository's `AGENTS.md` too, which goes back in as `instructions` of the run's own configuration.
+//! repository's `AGENTS.md` too, which goes back in as `instructions` of the run's own configuration. `.opencode/tool` and
+//! `.opencode/tools` are not read: a file there did not run in a session in which one in `plugin(s)` did, nor was its tool offered.
 
 use super::*;
 

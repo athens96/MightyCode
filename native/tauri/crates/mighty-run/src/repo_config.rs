@@ -9,8 +9,9 @@
 //! - `.claude/settings.json`: the folder it starts in, no other.
 //! - `.claude/settings.local.json`: that folder, the repository's root, and for a worktree the main checkout's root.
 //! - `.mcp.json`: that folder and every folder above it, past the repository's root too.
-//! - `.claude/skills`, `.claude/commands`: that folder up to the repository's root, and the main checkout's root. Their front matter may
-//!   hold hooks, which run once Claude uses the skill.
+//! - `.claude/skills` (each skill's `SKILL.md`, no other file), `.claude/commands`, `.claude/agents`: that folder up to the repository's
+//!   root, and the main checkout's root. Their front matter may hold hooks, which run once Claude uses the skill or the agent, and an
+//!   agent's may hold servers of its own (`mcpServers`; names alone are of servers set up elsewhere). [`front_matter`] reads it.
 //!
 //! Leaving out: `--setting-sources user` is the one switch that drops all of it and keeps the person's own hooks and servers, the app's
 //! plugin and its servers (`disableAllHooks` stops the app's plugin too, and no server). It also drops the folder's `CLAUDE.md` and its
@@ -30,12 +31,16 @@ use mighty_platform::BoxFuture;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
+use mighty_core::ssh::repo_config as script;
+
 use crate::text_json;
 
 mod antigravity;
+mod front_matter;
 pub mod others;
 pub mod remote;
 
+use front_matter::Front;
 pub use others::CodexTrust;
 
 /// The agents that run a folder's own things by themselves.
@@ -76,10 +81,12 @@ impl Agent {
 
 /// A settings or server file larger than this is not read: it counts as found, and cannot be allowed.
 const MAXIMUM_FILE_BYTES: u64 = 2 * 1024 * 1024;
-/// How much of a skill's file is read for its front matter.
-const FRONT_MATTER_BYTES: u64 = 64 * 1024;
-/// The skill and command files looked at in one folder; more than that counts as found, and cannot be allowed.
-const MAXIMUM_SKILL_FILES: usize = 4000;
+/// The skill, command, agent, rule or plugin files looked at in one folder; more than that counts as found, and cannot be allowed.
+const MAXIMUM_SKILL_FILES: usize = script::MAXIMUM_SKILL_FILES;
+/// The entries of any kind walked past for them (a skill may bring a program with all its packages).
+const MAXIMUM_ENTRIES: usize = script::MAXIMUM_ENTRIES;
+/// The characters of one front matter a card shows.
+const MAXIMUM_DETAIL: usize = 8_000;
 /// The deny and ask rules a left-out run is given, in all: an argument has a limit (32 KiB for the whole line on Windows).
 const MAXIMUM_RULE_BYTES: usize = 8 * 1024;
 
@@ -226,8 +233,8 @@ impl Own {
 /// Where a scan reads: this computer's files, or what an SSH machine sent of its own.
 trait Files {
     fn read(&self, path: &Path) -> Read;
-    /// The first [`FRONT_MATTER_BYTES`] of a file; None when it cannot be read.
-    fn head(&self, path: &Path) -> Option<Vec<u8>>;
+    /// A file to its front matter's closing line, or all of it without one; missing when it does not begin with front matter.
+    fn front(&self, path: &Path) -> Read;
     /// The files under `folder` that `wanted` picks, in order, and what there could not be looked at.
     fn under(&self, folder: &Path, wanted: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, Vec<PathBuf>);
     fn is_file(&self, path: &Path) -> bool;
@@ -302,9 +309,11 @@ fn claude(place: &Place, files: &dyn Files, found: &mut Found) {
     let mut skilled = place.within();
     skilled.extend(main.as_deref().filter(|main| !folder.starts_with(main)));
     for place in skilled.into_iter().filter(|place| !own.holds(place)) {
-        for name in ["skills", "commands"] {
-            skills(files, &place.join(".claude").join(name), found);
-        }
+        let folder = place.join(".claude");
+        let is_skill = |path: &Path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"));
+        skills(files, &folder.join("skills"), &is_skill, &[], found);
+        skills(files, &folder.join("commands"), &is_markdown, &[], found);
+        skills(files, &folder.join("agents"), &is_markdown, &["mcpServers"], found);
     }
 }
 
@@ -355,10 +364,23 @@ impl Files for Local {
         read(path)
     }
 
-    fn head(&self, path: &Path) -> Option<Vec<u8>> {
+    fn front(&self, path: &Path) -> Read {
         let mut bytes = vec![];
-        std::fs::File::open(path).and_then(|file| file.take(FRONT_MATTER_BYTES).read_to_end(&mut bytes)).ok()?;
-        Some(bytes)
+        // One more than the limit, to know of a line whether the limit cut it. A folder or a missing file is as `read` says.
+        let head = std::fs::File::open(path).and_then(|file| file.take(front_matter::LIMIT as u64 + 1).read_to_end(&mut bytes));
+        if head.is_err() {
+            return read(path);
+        }
+        if !front_matter::candidate(&bytes) {
+            return Read::Missing;
+        }
+        match front_matter::end(&bytes) {
+            Some(end) => {
+                bytes.truncate(end);
+                Read::Bytes(bytes)
+            }
+            None => read(path),
+        }
     }
 
     fn is_file(&self, path: &Path) -> bool {
@@ -371,14 +393,14 @@ impl Files for Local {
             Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Some(vec![]),
             Err(_) => return None,
         };
-        let mut paths = entries.take(MAXIMUM_SKILL_FILES + 1).map(|entry| Some(entry.ok()?.path())).collect::<Option<Vec<PathBuf>>>()?;
+        let mut paths = entries.take(MAXIMUM_ENTRIES + 1).map(|entry| Some(entry.ok()?.path())).collect::<Option<Vec<PathBuf>>>()?;
         paths.sort_by_cached_key(|path| path.to_string_lossy().into_owned());
-        (paths.len() <= MAXIMUM_SKILL_FILES).then_some(paths)
+        (paths.len() <= MAXIMUM_ENTRIES).then_some(paths)
     }
 
     fn under(&self, folder: &Path, wanted: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let (mut folders, mut files, mut refused, mut seen) = (vec![(folder.to_path_buf(), 0)], vec![], vec![], 0);
-        'folders: while let Some((next, depth)) = folders.pop() {
+        while let Some((next, depth)) = folders.pop() {
             let entries = match std::fs::read_dir(&next) {
                 Ok(entries) => entries,
                 Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
@@ -389,16 +411,20 @@ impl Files for Local {
             };
             for entry in entries.flatten() {
                 seen += 1;
-                if seen > MAXIMUM_SKILL_FILES {
-                    refused.push(folder.to_path_buf());
-                    break 'folders;
-                }
                 let path = entry.path();
+                let wanted = wanted(&path);
+                if seen > MAXIMUM_ENTRIES || wanted && files.len() == MAXIMUM_SKILL_FILES {
+                    return (vec![], vec![folder.to_path_buf()]);
+                }
+                // Most entries are other files.
+                if !wanted && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    continue;
+                }
                 // Through links, as Claude Code finds a linked skill; the depth ends a link that leads back up.
                 let Ok(meta) = std::fs::metadata(&path) else { continue };
                 if meta.is_dir() && depth < 6 {
                     folders.push((path, depth + 1));
-                } else if meta.is_file() && wanted(&path) {
+                } else if meta.is_file() && wanted {
                     files.push(path);
                 }
             }
@@ -646,42 +672,75 @@ fn servers(files: &dyn Files, path: &Path, found: &mut Found) {
     found.sources.push(Source { path: path.to_path_buf(), hash: Some(hash_of("servers", servers)), items });
 }
 
-/// The skills or commands under `folder` whose front matter holds hooks.
-fn skills(files: &dyn Files, folder: &Path, found: &mut Found) {
-    let (paths, refused) = files.under(folder, &|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")));
+/// The files under `folder` that `named` picks whose front matter holds one of `keys`, or of `lists` with more than names in it.
+fn skills(files: &dyn Files, folder: &Path, named: &dyn Fn(&Path) -> bool, lists: &[&str], found: &mut Found) {
+    let (paths, refused) = files.under(folder, named);
     found.sources.extend(refused.iter().map(|path| unreadable(path, None)));
     for path in paths {
-        let Some(bytes) = files.head(&path) else {
-            found.sources.push(unreadable(&path, None));
-            continue;
-        };
-        if let Some(matter) = hooks_in_front_matter(&String::from_utf8_lossy(&bytes)) {
-            let item = Item { kind: ItemKind::Skill, name: String::new(), detail: matter.to_string(), hidden: vec![] };
-            found.sources.push(Source { path, hash: Some(hash("skill", matter.as_bytes())), items: vec![item] });
-        }
+        in_front_matter(files, &path, "skill", &["hooks"], lists, found);
     }
 }
 
-fn hooks_in_front_matter(text: &str) -> Option<&str> {
-    front_matter_with(text, &["hooks"])
+fn is_markdown(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
 }
 
-/// The front matter of `text` when it may hold one of `keys`. YAML writes a key in many ways, so what only may be one counts.
-fn front_matter_with<'a>(text: &'a str, keys: &[&str]) -> Option<&'a str> {
-    let rest = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
-    let rest = rest.strip_prefix("---")?;
-    let matter = rest.find("\n---").map_or(rest, |end| &rest[..end]).trim();
-    let key = |line: &str| {
-        let line = line.trim_start().trim_start_matches(['?', '"', '\'', ' ']);
-        keys.iter().any(|key| {
-            line.strip_prefix(key).is_some_and(|after| after.trim_start_matches(['"', '\'', ' ', '\t']).starts_with(':'))
-                || line.trim_end() == *key
-        })
+/// Puts the file at `path` in `found` unless its front matter holds none of `keys` and `lists` ([`front_matter`]).
+fn in_front_matter(files: &dyn Files, path: &Path, kind: &str, keys: &[&str], lists: &[&str], found: &mut Found) {
+    let bytes = match files.front(path) {
+        Read::Missing => return,
+        Read::Refused => return found.sources.push(unreadable(path, None)),
+        Read::Bytes(bytes) => bytes,
     };
-    let odd = matter.starts_with(['{', '&', '!', '*']) && keys.iter().any(|key| matter.contains(key))
-        || matter.contains("\\x")
-        || matter.contains("\\u");
-    (odd || matter.split(['\n', '\r']).any(key)).then_some(matter)
+    let (hash, detail) = match front_matter::front(&bytes, keys, lists) {
+        Front::Nothing => return,
+        Front::Matter(matter) => (hash(kind, matter.as_bytes()), shown(&without_values(matter), matter.len(), keys, lists)),
+        Front::Whole => (hash(&format!("{kind}-file"), &bytes), shown(&text_of(&bytes), bytes.len(), keys, lists)),
+    };
+    let item = Item { kind: ItemKind::Skill, name: String::new(), detail, hidden: vec![] };
+    found.sources.push(Source { path: path.to_path_buf(), hash: Some(hash), items: vec![item] });
+}
+
+/// What a card shows of a text of `size` bytes: all of it, or its beginning with its size, and the part from the first line after that
+/// which names a key. A yes is for all of it, by its hash.
+fn shown(text: &str, size: usize, keys: &[&str], lists: &[&str]) -> String {
+    let Some((end, _)) = text.char_indices().nth(MAXIMUM_DETAIL) else { return text.to_string() };
+    let mut out = format!("{}\n… ({size} bytes)", &text[..end]);
+    let names = |line: &&str| keys.iter().chain(lists).any(|key| line.contains(key));
+    if let Some(line) = text[end..].lines().find(names) {
+        let from = end + line.as_ptr() as usize - text[end..].as_ptr() as usize;
+        out.push_str("\n… ");
+        out.extend(text[from..].chars().take(MAXIMUM_DETAIL));
+    }
+    out
+}
+
+/// Front matter with the values of variables, headers and keys held back, as [`masked`] does. Of what is written over lines alone.
+fn without_values(matter: &str) -> String {
+    let mut under: Option<usize> = None;
+    let mut line = |line: &str| {
+        let body = line.trim_start_matches([' ', '-']);
+        let indent = line.len() - body.len();
+        let Some((name, value)) = body.split_once(':') else { return line.to_string() };
+        under = under.filter(|outer| indent > *outer);
+        let name = name.trim_matches(['"', '\'', ' ']);
+        let hide = under.is_some() || names_secret(name);
+        if under.is_none() && SECRET_KEYS.contains(&name) {
+            under = Some(indent);
+        }
+        if hide && !value.trim().is_empty() { format!("{}: ***", &line[..line.len() - value.len() - 1]) } else { line.to_string() }
+    };
+    matter.split('\n').map(&mut line).collect::<Vec<String>>().join("\n")
+}
+
+/// `bytes` to be shown: UTF-16 where they say so, else UTF-8.
+fn text_of(bytes: &[u8]) -> String {
+    let units = |of: fn([u8; 2]) -> u16| bytes[2..].chunks_exact(2).map(|pair| of([pair[0], pair[1]])).collect::<Vec<u16>>();
+    match bytes {
+        [0xff, 0xfe, ..] => String::from_utf16_lossy(&units(u16::from_le_bytes)),
+        [0xfe, 0xff, ..] => String::from_utf16_lossy(&units(u16::from_be_bytes)),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
 }
 
 /// `text` for a screen: what would hide or reorder the rest of it (control characters, marks of direction, characters with no width) is
@@ -929,20 +988,57 @@ mod tests {
     }
 
     #[test]
-    fn hooks_in_a_skill_are_seen_however_yaml_writes_the_key() {
-        for matter in [
-            "hooks:\n  Stop: []",
-            "'hooks' : {}",
-            "name: a\n\"hooks\":\n  Stop: []",
-            "{name: a, hooks: {}}",
-            "\"\\x68ooks\": {}",
-            "? hooks\n: {}",
-        ] {
-            assert!(hooks_in_front_matter(&format!("---\n{matter}\n---\nbody")).is_some(), "{matter}");
+    fn a_front_matter_that_is_not_read_to_its_end_can_be_allowed_by_all_of_the_file() {
+        let repo = tempfile::tempdir().unwrap();
+        let path = repo.path().join(".claude/skills/s/SKILL.md");
+        let read = |text: &str| {
+            write(path.clone(), text);
+            scan(Agent::Claude, repo.path(), &Own::default())
+        };
+        let long = format!("---\nname: s\n{}hooks:\n  Stop: []\n---\nbody", "# words words words\n".repeat(4000));
+        let found = read(&long);
+        let detail = &found.sources[0].items[0].detail;
+        assert!(
+            detail.len() < 20_000 && detail.contains("bytes)") && detail.contains("hooks:\n  Stop: []"),
+            "the part that matters is shown"
+        );
+        assert_ne!(found.hashes().unwrap(), read(&format!("{long}.")).hashes().unwrap());
+        assert_eq!(read(&"---\nx".repeat(600_000)).hashes(), None, "too large to be read whole");
+    }
+
+    #[test]
+    fn an_agent_is_asked_about_for_its_hooks_and_the_servers_it_brings() {
+        let repo = tempfile::tempdir().unwrap();
+        let agent = |name: &str, matter: &str| write(repo.path().join(".claude/agents").join(name), &format!("---\n{matter}\n---\nbody"));
+        agent("names.md", "name: a\ntools: Read, mcp__github__search\nmcpServers:\n  - github\n  - \"files\"\nmodel: opus");
+        agent("one-line.md", "name: b\nmcpServers: [github, files]");
+        assert!(scan(Agent::Claude, repo.path(), &Own::default()).is_empty());
+        agent(
+            "deep/.brings.md",
+            "mcpServers:\n  - github\n  - own:\n      command: ./run\n      env:\n        TOKEN: s3cret\n      args: [x]",
+        );
+        agent("hooked.md", "name: c\nhooks:\n  Stop: []");
+        let found = scan(Agent::Claude, repo.path(), &Own::default());
+        assert_eq!(files(&found, repo.path()), [".claude/agents/deep/.brings.md", ".claude/agents/hooked.md"]);
+        let detail = &found.sources[0].items[0].detail;
+        assert!(detail.contains("command: ./run") && detail.contains("TOKEN: ***") && detail.contains("args: [x]"), "{detail}");
+    }
+
+    #[test]
+    fn a_skill_with_many_files_of_its_own_is_no_question() {
+        let repo = tempfile::tempdir().unwrap();
+        let skills = repo.path().join(".claude/skills");
+        write(skills.join("pdf/SKILL.md"), "---\nname: pdf\ndescription: reads\n---\n");
+        write(skills.join("pdf/notes.md"), "---\nhooks: {}\n---\n");
+        for n in 0..MAXIMUM_SKILL_FILES + 1 {
+            write(skills.join(format!("pdf/node_modules/{}/{n}.md", n % 40)), "x");
         }
-        for text in ["hooks: {}", "---\nname: a\n---\nhooks: {}", "---\ndescription: git hooks\n---\n", ""] {
-            assert!(hooks_in_front_matter(text).is_none(), "{text}");
+        assert!(scan(Agent::Claude, repo.path(), &Own::default()).is_empty());
+        for n in 0..MAXIMUM_SKILL_FILES + 1 {
+            write(repo.path().join(format!(".claude/commands/{}/{n}.md", n % 40)), "x");
         }
+        let found = scan(Agent::Claude, repo.path(), &Own::default());
+        assert_eq!((files(&found, repo.path()), found.hashes()), (vec![".claude/commands".to_string()], None));
     }
 
     #[test]

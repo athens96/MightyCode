@@ -137,20 +137,7 @@ impl Look<'_> {
     }
 
     fn front_matter(&mut self, path: &Path) {
-        let bytes = match self.files.read(path) {
-            Read::Missing => return,
-            Read::Refused => return self.unknown(path),
-            Read::Bytes(bytes) => bytes,
-        };
-        let head = &bytes[..bytes.len().min(FRONT_MATTER_BYTES as usize)];
-        if let Some(matter) = front_matter_with(&String::from_utf8_lossy(head), &FRONT_MATTER_KEYS) {
-            let item = Item { kind: ItemKind::Skill, name: String::new(), detail: matter.to_string(), hidden: vec![] };
-            self.found.sources.push(Source {
-                path: path.to_path_buf(),
-                hash: Some(hash("agy-skill", matter.as_bytes())),
-                items: vec![item],
-            });
-        }
+        in_front_matter(self.files, path, "agy-skill", &FRONT_MATTER_KEYS, &[], self.found);
     }
 
     /// The plugins that the list at `path` names. `owner`: the folder whose layer it began in.
