@@ -187,7 +187,10 @@ async fn steered<F: Future<Output = ()>>(world: Arc<World>, run_next: impl FnOnc
         item
     };
     run_next(world.clone(), item).await;
-    assert!(world.said("bot").contains("Yes, merge it"), "{}", world.said("bot"));
+    // Recorded before `run_next` answers; the page's copy, which `said` reads, takes it with the event after.
+    let state = service.snapshot();
+    assert!(state.session("bot").unwrap().logs().iter().any(|entry| entry.text().contains("Yes, merge it")), "{}", world.said("bot"));
+    until("the answer in the page's copy", || world.said("bot").contains("Yes, merge it")).await;
     assert_eq!(phone.nth(1).await, format!("resolved:{question}"));
     service.stop("bot").await.unwrap();
 }
