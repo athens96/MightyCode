@@ -5,6 +5,7 @@
 //! recursive removal. Owner: W7-B.
 
 mod cache;
+mod cargo;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -589,12 +590,13 @@ fn generated_file(name: &str, path: &Path, meta: &std::fs::Metadata, notes: bool
 /// links. Inspect individual files even in a read-only Go module directory.
 fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>) -> Option<()> {
     let name = name.strip_suffix('/').unwrap_or(name);
-    let mut pending = vec![(name.to_owned(), checked_path(root, name)?)];
+    let mut pending = vec![(name.to_owned(), checked_path(root, name)?, false)];
     let mut cache = cache::Cache::Unknown;
-    // For large unknown trees a directory in the question is enough. Bound both the walk and its queue.
+    // For large unknown trees a directory in the question is enough. Bound both the walk and its queue: what a tool is known to
+    // have made does not count, so a whole build of a big workspace is still inspected (MC-629).
     let mut remaining = 4096;
     let directory = name;
-    while let Some((name, path)) = pending.pop() {
+    while let Some((name, path, known)) = pending.pop() {
         let meta = std::fs::symlink_metadata(&path).ok()?;
         if reparse_point(&meta) {
             if !matches!(name.as_str(), "modules" | "node_modules") || !is_directory_link(&path, &meta) {
@@ -613,18 +615,22 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                 let child = format!("{name}/{}", entry.file_name().to_str()?);
                 // Object files are often numerous. Count only entries still needing inspection.
                 let kind = entry.file_type().ok()?;
-                if module == Some(cache::Go::Local) && cache::local_go_entry(&entry.path(), kind)
-                    || build_object(&child) && kind.is_file()
-                    || cache.generated(&child[directory.len() + 1..], &entry.path(), kind)
+                if module == Some(cache::Go::Local) && cache::local_go_entry(&entry.path(), kind) || build_object(&child) && kind.is_file()
                 {
                     continue;
                 }
-                if remaining == 0 {
-                    changed.push(format!("{directory}/"));
-                    return Some(());
+                let seen = cache.entry(&child[directory.len() + 1..], &entry.path(), kind, known);
+                if seen == cache::Entry::Generated {
+                    continue;
                 }
-                remaining -= 1;
-                pending.push((child, entry.path()));
+                if seen == cache::Entry::Unknown {
+                    if remaining == 0 {
+                        changed.push(format!("{directory}/"));
+                        return Some(());
+                    }
+                    remaining -= 1;
+                }
+                pending.push((child, entry.path(), seen == cache::Entry::Folder));
             }
         } else if !generated_file(&name, &path, &meta, notes)? {
             changed.push(name);

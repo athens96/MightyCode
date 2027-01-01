@@ -8,13 +8,14 @@ use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::cargo::Target;
 use super::reparse_point;
 
-fn plain(path: &Path) -> bool {
+pub(super) fn plain(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !reparse_point(&m))
 }
 
-fn json(path: &Path) -> Option<Value> {
+pub(super) fn json(path: &Path) -> Option<Value> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || reparse_point(&meta) || meta.len() > 8 << 20 {
         return None;
@@ -22,7 +23,7 @@ fn json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn hex(value: &str, size: usize) -> bool {
+pub(super) fn hex(value: &str, size: usize) -> bool {
     value.len() == size && value.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -200,8 +201,18 @@ fn vite_files(dir: &Path) -> Option<HashSet<String>> {
     Some(files)
 }
 
+/// What the walk does with an entry of an ignored folder. Only an unknown one counts against its limit.
+#[derive(Debug, PartialEq)]
+pub(super) enum Entry {
+    /// Passed over, with everything in it.
+    Generated,
+    /// A folder a tool made, whose entries are inspected one by one.
+    Folder,
+    Unknown,
+}
+
 pub(super) enum Cache<'a> {
-    Cargo(&'a Path, Option<String>),
+    Cargo(Target<'a>),
     Npm { lock: Value, vite: HashSet<String> },
     Tauri,
     Unknown,
@@ -210,19 +221,8 @@ pub(super) enum Cache<'a> {
 impl<'a> Cache<'a> {
     pub(super) fn at(root: &'a Path, dir: &Path) -> Self {
         let Some(project) = dir.parent() else { return Self::Unknown };
-        if dir.ends_with("target") && plain(&project.join("Cargo.toml")) {
-            let tag = dir.join("CACHEDIR.TAG");
-            if plain(&tag)
-                && fs::metadata(&tag).is_ok_and(|m| m.len() < 1024)
-                && fs::read_to_string(tag).is_ok_and(|s| {
-                    s.starts_with("Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n")
-                })
-            {
-                let package = small_text(&project.join("Cargo.toml"))
-                    .and_then(|text| text.parse::<toml::Table>().ok())
-                    .and_then(|manifest| Some(manifest.get("package")?.get("name")?.as_str()?.to_owned()));
-                return Self::Cargo(root, package);
-            }
+        if let Some(target) = Target::at(root, dir) {
+            return Self::Cargo(target);
         } else if dir.ends_with("node_modules")
             && let Some(lock) = npm_lock(project, dir)
         {
@@ -233,9 +233,10 @@ impl<'a> Cache<'a> {
         Self::Unknown
     }
 
-    pub(super) fn generated(&self, relative: &str, path: &Path, kind: fs::FileType) -> bool {
-        match self {
-            Self::Cargo(root, package) => cargo(root, relative, path, kind, package.as_deref()),
+    /// `known`: the folder it is in was an [`Entry::Folder`].
+    pub(super) fn entry(&self, relative: &str, path: &Path, kind: fs::FileType, known: bool) -> Entry {
+        let generated = match self {
+            Self::Cargo(target) => return target.entry(relative, path, kind, known),
             Self::Npm { lock, vite } => {
                 kind.is_file() && relative.strip_prefix(".vite/deps/").is_some_and(|file| vite.contains(file))
                     || npm(lock, relative, path, kind)
@@ -254,148 +255,18 @@ impl<'a> Cache<'a> {
                     && json(path).is_some_and(|v| v.is_object())
             }
             Self::Unknown => false,
-        }
+        };
+        if generated { Entry::Generated } else { Entry::Unknown }
     }
 }
 
-fn small_text(path: &Path) -> Option<String> {
+pub(super) fn text(path: &Path, limit: u64) -> Option<String> {
     let meta = fs::symlink_metadata(path).ok()?;
-    (meta.is_file() && !reparse_point(&meta) && meta.len() <= 65536).then(|| fs::read_to_string(path).ok())?
+    (meta.is_file() && !reparse_point(&meta) && meta.len() <= limit).then(|| fs::read_to_string(path).ok())?
 }
 
-fn header(path: &Path, magic: &[u8]) -> bool {
-    let mut bytes = [0; 16];
-    plain(path) && fs::File::open(path).and_then(|mut f| f.read_exact(&mut bytes)).is_ok() && bytes.starts_with(magic)
-}
-
-fn base36(value: &str, width: usize) -> bool {
-    value.len() == width && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-}
-
-// rustc names completed sessions after their lock and a content hash. Inspect each leaf independently.
-fn incremental(relative: &str, path: &Path, crate_name: &str) -> bool {
-    let Some((unit, rest)) = relative.split_once('/') else { return false };
-    if !unit.rsplit_once('-').is_some_and(|(name, hash)| name == crate_name && base36(hash, 13)) {
-        return false;
-    }
-    let session =
-        |name: &str| name.strip_prefix("s-").and_then(|s| s.split_once('-')).is_some_and(|(time, id)| base36(time, 10) && base36(id, 7));
-    let lock = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !reparse_point(&m) && m.len() == 0);
-    if let Some(stem) = rest.strip_suffix(".lock") {
-        return session(stem) && lock(path);
-    }
-    let Some((dir, file)) = rest.split_once('/') else { return false };
-    let Some((stem, hash)) = dir.rsplit_once('-') else { return false };
-    if !session(stem) || !base36(hash, 25) || file.contains('/') {
-        return false;
-    }
-    let Some(parent) = path.parent() else { return false };
-    if !lock(&parent.with_file_name(format!("{stem}.lock"))) || !header(&parent.join("dep-graph.bin"), b"RSIC\0\0") {
-        return false;
-    }
-    match file {
-        "dep-graph.bin" | "query-cache.bin" | "work-products.bin" => header(path, b"RSIC\0\0"),
-        "metadata.rmeta" => header(path, b"rust\0\0\0"),
-        _ => {
-            file.strip_suffix(".o").is_some_and(|id| base36(id, 25))
-                && (header(path, b"\x7fELF") || header(path, &[0xcf, 0xfa, 0xed, 0xfe]))
-        }
-    }
-}
-
-// Accept one Cargo rule. Protect escaped spaces while splitting the prerequisite list.
-fn library_sources(output: &Path, deps: &str) -> bool {
-    let Some(project) = output.ancestors().nth(3) else { return false };
-    let Some(rule) = deps.strip_suffix('\n').filter(|s| !s.contains(char::is_control)) else { return false };
-    let Some(output) = output.to_str() else { return false };
-    let Some(sources) = rule.strip_prefix(&format!("{}: ", output.replace(' ', "\\ "))) else { return false };
-    let mut has_lib = false;
-    for entry in sources.replace("\\ ", "\t").split(' ') {
-        let source = entry.replace('\t', " ");
-        let Ok(relative) = Path::new(&source).strip_prefix(project) else { return false };
-        if !relative.starts_with("src")
-            || !source.ends_with(".rs")
-            || !relative.to_str().and_then(|s| super::checked_path(project, s)).is_some_and(|p| plain(&p))
-        {
-            return false;
-        }
-        has_lib |= relative == Path::new("src/lib.rs");
-    }
-    has_lib
-}
-
-fn cargo_library(path: &Path) -> bool {
-    let lib = path.with_extension("rlib");
-    let Some(deps) = small_text(&path.with_extension("d")) else { return false };
-    if !plain(&lib) {
-        return false;
-    }
-    let Some(output) = fs::canonicalize(&lib).ok() else { return false };
-    let mut archive = Vec::new();
-    library_sources(&output, &deps)
-        && fs::File::open(lib).and_then(|f| f.take(65536).read_to_end(&mut archive)).is_ok()
-        && archive.starts_with(b"!<arch>\n")
-        && archive.windows(9).any(|w| w == b"lib.rmeta")
-}
-
-fn cargo(root: &Path, relative: &str, path: &Path, kind: fs::FileType, package: Option<&str>) -> bool {
-    if matches!(relative, "CACHEDIR.TAG" | ".rustc_info.json" | "nextest/default/junit.xml") {
-        return kind.is_file();
-    }
-    let Some((profile, artifact)) = relative.split_once('/') else { return false };
-    if !matches!(profile, "debug" | "release") {
-        return false;
-    }
-    // Cargo's per-crate build units have a hash, a fingerprint and a private output tree.
-    if kind.is_dir() {
-        return artifact.strip_prefix("build/").and_then(|s| s.split_once('/')).is_some_and(|(_, hash)| {
-            hex(hash, 16) && fs::symlink_metadata(path.join("fingerprint")).is_ok_and(|m| m.is_dir() && !reparse_point(&m))
-        });
-    }
-    if !kind.is_file() {
-        return false;
-    }
-    if let Some(package) = package.filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))) {
-        if let Some(unit) = artifact.strip_prefix(".fingerprint/").and_then(|s| s.strip_suffix("/invoked.timestamp")) {
-            return unit.rsplit_once('-').is_some_and(|(name, hash)| name == package && hex(hash, 16))
-                && small_text(path)
-                    .is_some_and(|s| s.strip_suffix('\n').unwrap_or(&s) == "This file has an mtime of when this was started.");
-        }
-        let crate_name = package.replace('-', "_");
-        if let Some(rest) = artifact.strip_prefix("incremental/") {
-            return incremental(rest, path, &crate_name);
-        }
-        if artifact == format!("lib{crate_name}.rlib") || artifact == format!("lib{crate_name}.d") {
-            return cargo_library(path);
-        }
-    }
-    if let Some(dep) = artifact.strip_prefix("deps/") {
-        return !dep.contains('/')
-            && dep.rsplit_once('-').is_some_and(|(_, suffix)| {
-                let (hash, ext) = suffix.split_once('.').unwrap_or((suffix, ""));
-                (hex(hash, 8) || hex(hash, 16)) && matches!(ext, "" | "rlib" | "rmeta" | "d" | "so" | "dylib" | "dll" | "exe")
-            });
-    }
-    if matches!(artifact, ".cargo-artifact-lock" | ".cargo-build-lock" | ".cargo-lock") {
-        return true;
-    }
-    // Tauri copies bundled resources into the profile. Only identical copies are expendable.
-    if artifact.starts_with("pets/") {
-        let Some(source) = super::checked_path(root, &format!("assets/{artifact}")) else { return false };
-        return plain(&source)
-            && fs::metadata(&source).is_ok_and(|m| m.len() <= 8 << 20 && fs::metadata(path).is_ok_and(|p| p.len() == m.len()))
-            && fs::read(source).is_ok_and(|bytes| fs::read(path).is_ok_and(|copy| copy == bytes));
-    }
-    let binary = artifact.strip_prefix("examples/").unwrap_or(artifact);
-    if binary.ends_with(".d") && !binary.contains('/') {
-        return plain(&path.with_extension(""));
-    }
-    // Only native executables in Cargo's output slots, never arbitrary files in the profile.
-    let mut magic = [0; 4];
-    !binary.contains('/')
-        && !binary.trim_end_matches(".exe").contains('.')
-        && fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic)).is_ok()
-        && (magic == *b"\x7fELF" || magic == [0xcf, 0xfa, 0xed, 0xfe] || magic.starts_with(b"MZ"))
+pub(super) fn small_text(path: &Path) -> Option<String> {
+    text(path, 65536)
 }
 
 fn npm(lock: &Value, relative: &str, path: &Path, kind: fs::FileType) -> bool {
@@ -433,24 +304,4 @@ fn npm(lock: &Value, relative: &str, path: &Path, kind: fs::FileType) -> bool {
         ) || relative.strip_prefix(".vitest-cache/").is_some_and(|s| hex(s, 40))
             || relative.strip_prefix(".vitest-cache/_manifest-web-").and_then(|s| s.strip_suffix(".json")).is_some_and(|s| hex(s, 8))
             || relative.strip_prefix(".vite/vitest/").and_then(|s| s.strip_suffix("/results.json")).is_some_and(|s| hex(s, 40)))
-}
-
-#[test]
-fn cargo_library_dependencies_stay_in_the_project() {
-    let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("book example");
-    fs::create_dir_all(project.join("src")).unwrap();
-    for file in ["src/lib.rs", "src/prices.rs", "src/notes.txt", "other.rs"] {
-        fs::write(project.join(file), "").unwrap();
-    }
-    let output = project.join("target/debug/libbook_example.rlib");
-    let root = project.to_str().unwrap().replace(' ', "\\ ");
-    let rule = format!("{}: {root}/src/lib.rs", output.to_str().unwrap().replace(' ', "\\ "));
-    assert!(!library_sources(&output.with_file_name("libother.rlib"), &format!("{rule}\n")));
-    assert!(library_sources(&output, &format!("{rule} {root}/src/prices.rs\n")));
-    for bad in ["src/../other.rs", "src/notes.txt", "src/missing.rs", "other.rs"] {
-        assert!(!library_sources(&output, &format!("{rule} {root}/{bad}\n")));
-    }
-    assert!(!library_sources(&output, &format!("{rule} /other/src/lib.rs\n")));
-    assert!(!library_sources(&output, &format!("{rule} savings notes\n")));
 }
