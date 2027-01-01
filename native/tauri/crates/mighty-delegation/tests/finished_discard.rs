@@ -570,6 +570,17 @@ async fn mode_changes_survive_even_when_the_repo_ignores_them() {
     assert_eq!(f.place.fixture_git(&["config", "core.fileMode"]).await, "false");
 }
 
+/// What an install leaves: the packages, and npm's own list of them written last. What comes after is later on every file system.
+fn npm_installs(modules: &Path, files: &[(&str, &str)], lock: &serde_json::Value) {
+    for (name, text) in files {
+        std::fs::create_dir_all(modules.join(name).parent().unwrap()).unwrap();
+        std::fs::write(modules.join(name), text).unwrap();
+    }
+    let _ = std::fs::remove_file(modules.join(".package-lock.json"));
+    std::fs::write(modules.join(".package-lock.json"), lock.to_string()).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+}
+
 #[tokio::test]
 async fn generated_caches_do_not_hide_their_neighbors() {
     let _lane = lane::enter().await;
@@ -591,9 +602,10 @@ async fn generated_caches_do_not_hide_their_neighbors() {
     };
     put("lib/target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n");
     put("lib/target/debug/deps/libexample-1234abcd.rlib", "compiled");
-    put("app/node_modules/.package-lock.json", r#"{"name":"app","lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"1.0.0"}}}"#);
-    put("app/node_modules/pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#);
-    put("app/node_modules/pkg/index.js", "dependency");
+    let modules = root.join("app/node_modules");
+    let lock = serde_json::json!({"name":"app","lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"1.0.0"}}});
+    let installed = [("pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#), ("pkg/index.js", "dependency")];
+    npm_installs(&modules, &installed, &lock);
     put("src-tauri/gen/schemas/macOS-schema.json", "{}");
     put(".go/pkg/mod/cache/download/example.org/dep/@v/v1.0.0.zip", "zip");
     let f = over(place, vec![child.clone()], vec![]);
@@ -629,7 +641,8 @@ async fn generated_caches_do_not_hide_their_neighbors() {
     }
     put("app/node_modules/pkg/package.json", r#"{"name":"pkg","version":"2.0.0"}"#);
     assert!(f.coordinator.worktree_leftovers("caches").await.unwrap().iter().any(|p| p == "app/node_modules/pkg/index.js"));
-    put("app/node_modules/pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#);
+    std::fs::remove_dir_all(&modules).unwrap();
+    npm_installs(&modules, &installed, &lock);
     assert!(f.discard("caches").await.discarded.is_some());
 }
 
@@ -715,10 +728,7 @@ async fn a_lockfile_only_install_keeps_unknown_files_and_mismatched_commands() {
     let child = research(&place, "web").await;
     let root = Path::new(&child.worktree_path);
     let modules = root.join("node_modules");
-    std::fs::create_dir_all(modules.join("@org/pkg")).unwrap();
-    std::fs::write(modules.join(".package-lock.json"), lock.to_string()).unwrap();
-    std::fs::write(modules.join("@org/pkg/package.json"), r#"{"name":"@org/pkg","version":"2"}"#).unwrap();
-    std::fs::write(modules.join("@org/pkg/cli.js"), "command").unwrap();
+    npm_installs(&modules, &[("@org/pkg/package.json", r#"{"name":"@org/pkg","version":"2"}"#), ("@org/pkg/cli.js", "command")], &lock);
     let f = over(place, vec![child.clone()], vec![]);
     assert_eq!(f.coordinator.worktree_leftovers("web").await, Some(vec![]));
     #[cfg(unix)]
@@ -744,6 +754,295 @@ async fn a_lockfile_only_install_keeps_unknown_files_and_mismatched_commands() {
     lock["version"] = "3".into();
     std::fs::write(modules.join(".package-lock.json"), lock.to_string()).unwrap();
     assert!(f.coordinator.worktree_leftovers("web").await.unwrap().iter().any(|p| p == "node_modules/@org/pkg/cli.js"));
+}
+
+/// A child whose project is `package.json`, `node_modules` ignored.
+async fn npm_project(id: &str, manifest: &str, tracked: &[(&str, &str)]) -> (Fixture, std::path::PathBuf) {
+    let place = place().await;
+    let repo = place.repo();
+    std::fs::write(Path::new(&repo).join(".git/info/exclude"), ".mighty-delegation/\nnode_modules\n").unwrap();
+    place.commit(&repo, "package.json", manifest).await;
+    for (name, text) in tracked {
+        place.commit(&repo, name, text).await;
+    }
+    let child = research(&place, id).await;
+    let root = Path::new(&child.worktree_path).to_owned();
+    (over(place, vec![child], vec![]), root)
+}
+
+/// MC-634: what changed in an installed package since npm wrote its list is a person's: an edit in place, a new file or folder, in a
+/// nested package too. Another install, which writes the list again, does not make it npm's.
+#[tokio::test]
+async fn an_edit_in_an_installed_package_keeps_the_child() {
+    let _lane = lane::enter().await;
+    let (f, root) = npm_project("npm", r#"{"name":"app"}"#, &[]).await;
+    let modules = root.join("node_modules");
+    let mut lock = serde_json::json!({"name":"app","lockfileVersion":3,"packages":{
+        "node_modules/pkg":{"version":"1.0.0"}, "node_modules/pkg/node_modules/inner":{"version":"2.0.0"}, "node_modules/@org/whole":{"version":"1.0.0"}
+    }});
+    let installed = [
+        ("pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#),
+        ("pkg/index.js", "dependency\n"),
+        ("pkg/lib/deep.js", "dependency\n"),
+        ("pkg/node_modules/inner/package.json", r#"{"name":"inner","version":"2.0.0"}"#),
+        ("pkg/node_modules/inner/main.js", "dependency\n"),
+        ("@org/whole/package.json", r#"{"name":"@org/whole","version":"1.0.0"}"#),
+        ("@org/whole/index.js", "dependency\n"),
+    ];
+    npm_installs(&modules, &installed, &lock);
+    assert_eq!(f.coordinator.worktree_leftovers("npm").await, Some(vec![]));
+
+    let edits = [
+        ("pkg/budget.csv", "month,total\n"),
+        ("pkg/index.js", "dependency\n// the agent's fix\n"),
+        ("pkg/lib/notes/plan.md", "plan\n"),
+        ("pkg/node_modules/inner/main.js", "fixed\n"),
+        ("pkg/node_modules/notes.txt", "notes\n"),
+        ("pkg/package.json", r#"{"name":"pkg","version":"1.0.0","main":"own.js"}"#),
+    ];
+    for (name, text) in edits {
+        std::fs::create_dir_all(modules.join(name).parent().unwrap()).unwrap();
+        std::fs::write(modules.join(name), text).unwrap();
+    }
+    let names = || Some(edits.map(|(name, _)| format!("node_modules/{name}")).to_vec());
+    assert_eq!(f.coordinator.worktree_leftovers("npm").await, names());
+    f.refuses("npm", Code::DiscardHumanOnly).await;
+
+    // `npm install more` leaves the packages it has and writes over its list.
+    std::thread::sleep(Duration::from_millis(50));
+    for (name, text) in [("more/package.json", r#"{"name":"more","version":"1.0.0"}"#), ("more/index.js", "dependency\n")] {
+        std::fs::create_dir_all(modules.join("more")).unwrap();
+        std::fs::write(modules.join(name), text).unwrap();
+    }
+    lock["packages"]["node_modules/more"] = serde_json::json!({"version":"1.0.0"});
+    std::fs::write(modules.join(".package-lock.json"), lock.to_string()).unwrap();
+    if std::fs::metadata(modules.join(".package-lock.json")).unwrap().created().is_err() {
+        return mighty_test_skip::skipped!("this file system keeps no time a file was made at");
+    }
+    assert_eq!(f.coordinator.worktree_leftovers("npm").await, names());
+    f.refuses("npm", Code::DiscardHumanOnly).await;
+    for (name, text) in edits {
+        assert_eq!(std::fs::read_to_string(modules.join(name)).unwrap(), text);
+    }
+}
+
+/// MC-634: a file or folder moved into a package keeps its old times, and a copy or an edit can be given them.
+#[tokio::test]
+async fn what_was_moved_into_a_package_keeps_the_child() {
+    let _lane = lane::enter().await;
+    let (f, root) = npm_project("moved", r#"{"name":"app"}"#, &[]).await;
+    let modules = root.join("node_modules");
+    let (notes, file) = (f.place.join("notes"), f.place.join("old.csv"));
+    std::fs::create_dir(&notes).unwrap();
+    std::fs::write(Path::new(&notes).join("plan.md"), "plan\n").unwrap();
+    std::fs::write(&file, "month,total\n").unwrap();
+    let lock = serde_json::json!({"name":"app","lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"1.0.0"}}});
+    let installed = [
+        ("pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#),
+        ("pkg/lib/index.js", "dependency\n"),
+        ("pkg/lib/gone.js", "dependency\n"),
+        ("pkg/dist/index.js", "dependency\n"),
+    ];
+    npm_installs(&modules, &installed, &lock);
+    assert_eq!(f.coordinator.worktree_leftovers("moved").await, Some(vec![]));
+
+    std::fs::rename(&notes, modules.join("pkg/lib/notes")).unwrap();
+    std::fs::rename(&file, modules.join("pkg/dist/old.csv")).unwrap();
+    let files = f.coordinator.worktree_leftovers("moved").await.unwrap();
+    // Windows tells only that something came to the two folders, so all that is in them is listed.
+    let moved = ["node_modules/pkg/dist/old.csv", "node_modules/pkg/lib/notes/plan.md"];
+    assert!(moved.iter().all(|name| files.iter().any(|file| file == name)), "{files:?}");
+    f.refuses("moved", Code::DiscardHumanOnly).await;
+    #[cfg(unix)]
+    {
+        assert_eq!(files, moved);
+        // An edit with the time set back.
+        let edited = modules.join("pkg/dist/index.js");
+        let before = std::fs::metadata(&edited).unwrap().modified().unwrap();
+        std::fs::write(&edited, "fixed\n").unwrap();
+        std::fs::File::options().write(true).open(&edited).unwrap().set_modified(before).unwrap();
+        // An empty folder made in the moved one does not hide the rest of it.
+        std::fs::create_dir(modules.join("pkg/lib/notes/empty")).unwrap();
+        let both = ["node_modules/pkg/dist/index.js", "node_modules/pkg/dist/old.csv", "node_modules/pkg/lib/notes/plan.md"];
+        let files = f.coordinator.worktree_leftovers("moved").await.unwrap();
+        assert!(both.iter().all(|name| files.iter().any(|file| file == name)), "{files:?}");
+        std::fs::remove_dir_all(modules.join("pkg/lib/notes")).unwrap();
+        std::fs::remove_file(modules.join("pkg/dist/old.csv")).unwrap();
+        // Nothing of a person's is in a folder that only lost a file.
+        std::fs::remove_file(modules.join("pkg/lib/gone.js")).unwrap();
+        assert_eq!(f.coordinator.worktree_leftovers("moved").await.unwrap(), ["node_modules/pkg/dist/index.js"]);
+        // A whole package put in the place of npm's.
+        let own = f.place.join("own");
+        std::fs::rename(modules.join("pkg"), &own).unwrap();
+        npm_installs(&modules, &[], &lock);
+        std::fs::rename(&own, modules.join("pkg")).unwrap();
+        assert_eq!(
+            f.coordinator.worktree_leftovers("moved").await.unwrap(),
+            ["node_modules/pkg/dist/index.js", "node_modules/pkg/lib/index.js", "node_modules/pkg/package.json"]
+        );
+    }
+}
+
+/// MC-634: a folder npm named otherwise than its package (`"a": "npm:b@1"`, as glob's `string-width-cjs`) is told by the name in the
+/// list; so are the packages and the commands in it. In a project without a name, npm takes one from elsewhere.
+#[tokio::test]
+async fn an_aliased_package_goes_and_one_under_a_wrong_name_stays() {
+    let _lane = lane::enter().await;
+    let (f, root) = npm_project("alias", r#"{"private":true}"#, &[]).await;
+    let modules = root.join("node_modules");
+    let lock = serde_json::json!({"name":"another-folder","lockfileVersion":3,"packages":{
+        "node_modules/width-cjs":{"name":"width","version":"4.2.3"},
+        "node_modules/width-cjs/node_modules/regex":{"version":"5.0.1","bin":{"regex":"cli.js"}},
+        "node_modules/@my/fork":{"name":"@their/thing","version":"1.0.0"},
+        "node_modules/other":{"name":"named","version":"1.0.0"}
+    }});
+    let mut installed = [
+        ("width-cjs/package.json", r#"{"name":"width","version":"4.2.3"}"#),
+        ("width-cjs/index.js", "dependency\n"),
+        ("width-cjs/node_modules/regex/package.json", r#"{"name":"regex","version":"5.0.1"}"#),
+        ("width-cjs/node_modules/regex/cli.js", "command\n"),
+        ("@my/fork/package.json", r#"{"name":"@their/thing","version":"1.0.0"}"#),
+        ("@my/fork/index.js", "dependency\n"),
+        ("other/package.json", r#"{"name":"other","version":"1.0.0"}"#),
+    ];
+    std::fs::create_dir_all(modules.join("width-cjs/node_modules/.bin")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../regex/cli.js", modules.join("width-cjs/node_modules/.bin/regex")).unwrap();
+    npm_installs(&modules, &installed, &lock);
+    assert_eq!(f.coordinator.worktree_leftovers("alias").await.unwrap(), ["node_modules/other/package.json"]);
+    std::fs::remove_dir_all(&modules).unwrap();
+    installed[6].1 = r#"{"name":"named","version":"1.0.0"}"#;
+    npm_installs(&modules, &installed, &lock);
+    assert!(f.discard("alias").await.discarded.is_some());
+}
+
+/// A folder link as npm makes one: relative, or on Windows a junction, which needs no right to make links.
+#[allow(clippy::disallowed_methods, reason = "the check's own mklink, no child of the app")]
+fn npm_links(at: &Path, text: &str) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(text, at).unwrap();
+    #[cfg(windows)]
+    {
+        let mut target = at.parent().unwrap().to_owned();
+        for part in text.split('/') {
+            if part == ".." {
+                target.pop();
+            } else {
+                target.push(part);
+            }
+        }
+        let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(at).arg(target).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// MC-634: npm links a workspace's members into `node_modules`, and keeps what only one of them uses in the member's own folder.
+#[tokio::test]
+async fn a_workspaces_links_go_only_where_the_lock_says() {
+    let _lane = lane::enter().await;
+    let tracked = [
+        ("packages/one/package.json", r#"{"name":"one","version":"1.0.0"}"#),
+        ("packages/one/cli.js", "command\n"),
+        ("packages/two/a.js", ""),
+    ];
+    let (f, root) = npm_project("members", r#"{"name":"app","workspaces":["packages/*"]}"#, &tracked).await;
+    let modules = root.join("node_modules");
+    let outside = f.place.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(Path::new(&outside).join("keep.txt"), "keep").unwrap();
+    let mut lock = serde_json::json!({"name":"app","lockfileVersion":3,"packages":{
+        "node_modules/one":{"resolved":"packages/one","link":true},
+        "node_modules/@my/two":{"resolved":"packages/two","link":true},
+        "packages/one":{"version":"1.0.0","bin":{"one-cli":"cli.js"}},
+        "packages/one/node_modules/dep":{"version":"6.0.0"},
+        "packages/two":{"name":"@my/two","version":"1.0.0"}
+    }});
+    npm_links(&modules.join("one"), "../packages/one");
+    npm_links(&modules.join("@my/two"), "../../packages/two");
+    #[cfg(unix)]
+    npm_links(&modules.join(".bin/one-cli"), "../one/cli.js");
+    let dep = root.join("packages/one/node_modules/dep");
+    std::fs::create_dir_all(&dep).unwrap();
+    std::fs::write(dep.join("package.json"), r#"{"name":"dep","version":"6.0.0"}"#).unwrap();
+    std::fs::write(dep.join("index.js"), "dependency\n").unwrap();
+    npm_installs(&modules, &[], &lock);
+    assert_eq!(f.coordinator.worktree_leftovers("members").await, Some(vec![]));
+
+    std::fs::write(dep.join("index.js"), "fixed\n").unwrap();
+    std::fs::write(root.join("packages/one/node_modules/notes.txt"), "notes\n").unwrap();
+    // One that leads elsewhere, one out of the worktree that the lock names, one it does not name.
+    npm_links(&modules.join("astray"), "../packages/two");
+    npm_links(&modules.join("out"), &format!("../../{}", relative_outside(&root, &outside)));
+    npm_links(&modules.join("own"), "../packages/one");
+    lock["packages"]["node_modules/astray"] = serde_json::json!({"resolved":"packages/one","link":true});
+    lock["packages"]["node_modules/out"] = serde_json::json!({"resolved":format!("../{}", relative_outside(&root, &outside)),"link":true});
+    std::fs::write(modules.join(".package-lock.json"), lock.to_string()).unwrap();
+    let left = ["node_modules/astray", "node_modules/out", "node_modules/own"];
+    let in_member = ["packages/one/node_modules/dep/index.js", "packages/one/node_modules/notes.txt"];
+    assert!(Path::new(&modules.join("out")).join("keep.txt").exists(), "the link leads outside");
+    assert_eq!(f.coordinator.worktree_leftovers("members").await.unwrap(), [&left[..], &in_member].concat());
+    f.refuses("members", Code::DiscardHumanOnly).await;
+
+    for name in left {
+        std::fs::remove_dir(root.join(name)).or_else(|_| std::fs::remove_file(root.join(name))).unwrap();
+    }
+    for name in in_member {
+        std::fs::remove_file(root.join(name)).unwrap();
+    }
+    npm_installs(&modules, &[], &lock);
+    assert!(f.discard("members").await.discarded.is_some());
+    assert!(!root.exists() && Path::new(&outside).join("keep.txt").exists());
+}
+
+/// `outside` seen from the folder `root` is in.
+fn relative_outside(root: &Path, outside: &str) -> String {
+    let outside = std::fs::canonicalize(outside).unwrap();
+    let from = std::fs::canonicalize(root.parent().unwrap()).unwrap();
+    let shared = from.ancestors().find(|folder| outside.starts_with(folder)).unwrap();
+    let up = from.strip_prefix(shared).unwrap().components().map(|_| "..".to_string());
+    let down = outside.strip_prefix(shared).unwrap().components().map(|part| part.as_os_str().to_str().unwrap().to_string());
+    up.chain(down).collect::<Vec<_>>().join("/")
+}
+
+/// MC-634: the app's own copies of `node_modules` (for a loop, and by `.mighty.yaml`) keep npm's order, its list last.
+#[tokio::test]
+async fn the_apps_copies_of_an_install_are_no_ones_work() {
+    let _lane = lane::enter().await;
+    let (f, _) = npm_project("carried", r#"{"name":"app"}"#, &[("packages/one/package.json", r#"{"name":"one"}"#)]).await;
+    let repo = f.place.repo();
+    let lock = serde_json::json!({"name":"app","lockfileVersion":3,"packages":{
+        "node_modules/pkg":{"version":"1.0.0"}, "packages/one":{}, "packages/one/node_modules/dep":{"version":"6.0.0"}
+    }});
+    let member = Path::new(&repo).join("packages/one/node_modules/dep");
+    std::fs::create_dir_all(&member).unwrap();
+    std::fs::write(member.join("package.json"), r#"{"name":"dep","version":"6.0.0"}"#).unwrap();
+    let wanted = mighty_delegation::dependencies::wanted([Some("packages/one")]);
+    let installed = [
+        ("pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#),
+        ("pkg/index.js", "dependency\n"),
+        ("pkg/lib/deep.js", "dependency\n"),
+    ];
+    npm_installs(&Path::new(&repo).join("node_modules"), &installed, &lock);
+    let rule = || mighty_delegation::mighty_yaml::CopyRule::mapped("node_modules", "node_modules");
+    for way in ["carry", "copy", "rules"] {
+        let child = research(&f.place, way).await;
+        let (source, target) = (repo.clone(), child.worktree_path.clone());
+        let copied = match way {
+            "carry" => {
+                let missing = mighty_delegation::dependencies::missing(&wanted, Path::new(&source), Path::new(&target));
+                assert_eq!(missing.len(), 2, "the project's and the member's: {missing:?}");
+                mighty_delegation::dependencies::carry(&missing, Path::new(&source), Path::new(&target)).copied
+            }
+            "copy" => mighty_delegation::pane_worktree::copy(&["node_modules".into()], &source, &target, &f.place.paths()).copied,
+            _ => mighty_delegation::pane_worktree::copy_mapped_rules(&[rule()], &source, &target, &f.place.paths()).copied,
+        };
+        assert_eq!(copied[0], "node_modules", "{way}");
+        assert_eq!(cleanup::changed_paths(&f.place.git(), &target).await, Some(vec![]), "{way}");
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(Path::new(&target).join("node_modules/pkg/index.js"), "fixed\n").unwrap();
+        assert_eq!(cleanup::changed_paths(&f.place.git(), &target).await.unwrap(), ["node_modules/pkg/index.js"], "{way}");
+    }
 }
 
 #[cfg(unix)]

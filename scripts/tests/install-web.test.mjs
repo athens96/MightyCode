@@ -1,7 +1,7 @@
 // node --test scripts/tests/install-web.test.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -33,5 +33,10 @@ for (const project of ['web', 'auth']) {
       const installed = join(dest, path, 'package.json')
       assert.equal(JSON.parse(readFileSync(installed, 'utf8')).version, packages[path].version, name)
     }
+    // MC-634: nothing npm installed is newer than its list, as after an ordinary npm ci.
+    const modules = join(dest, 'node_modules')
+    const written = lstatSync(join(modules, '.package-lock.json')).mtimeMs
+    const newer = readdirSync(modules, { recursive: true }).filter((entry) => lstatSync(join(modules, entry)).mtimeMs > written)
+    assert.deepEqual(newer, [])
   })
 }

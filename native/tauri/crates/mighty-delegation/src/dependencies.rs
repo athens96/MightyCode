@@ -17,6 +17,8 @@ const FOLDER: &str = "node_modules";
 const MARKER: &str = ".mighty-copying";
 /// Caches inside `node_modules` that name absolute paths of the folder they were made in.
 const CACHES: [&str; 3] = [".cache", ".vite", ".vitest"];
+/// npm writes its list last, and the cleanup takes what is newer for a person's work (MC-634): a copy gets it last as well.
+pub(crate) const NPM_LIST: &str = ".package-lock.json";
 
 /// Why a folder was not copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +95,14 @@ pub fn carry(relative: &[String], source: &Path, target: &Path) -> Carried {
                 let _ = std::fs::remove_dir_all(&to);
                 out.skipped.push((one.clone(), Skip::Failed));
             }
+        }
+    }
+    // Once every folder is there: the list at the top names what is in a workspace member's folder too. Written, not cloned: a clone
+    // keeps the original's time. Without its list a copy still works; the cleanup then asks about it.
+    for one in &out.copied {
+        let list = source.join(one).join(NPM_LIST);
+        if std::fs::symlink_metadata(&list).is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::read(&list).and_then(|text| std::fs::write(target.join(one).join(NPM_LIST), text));
         }
     }
     out
@@ -298,11 +308,11 @@ fn size_over(folder: &Path, limit: u64) -> bool {
     false
 }
 
-fn copy_folder(from: &Path, to: &Path, source: &Path, target: &Path, caches: bool) -> std::io::Result<()> {
+fn copy_folder(from: &Path, to: &Path, source: &Path, target: &Path, top: bool) -> std::io::Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
-        if caches && name.to_str().is_some_and(|n| CACHES.contains(&n)) {
+        if top && name.to_str().is_some_and(|n| n == NPM_LIST || CACHES.contains(&n)) {
             continue;
         }
         let (path, place) = (entry.path(), to.join(&name));

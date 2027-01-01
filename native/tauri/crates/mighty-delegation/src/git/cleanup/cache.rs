@@ -1,8 +1,9 @@
 //! Exceptions for generated content inside a Git-ignored directory. Unknown siblings still go on the list.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use base64::Engine as _;
 use serde_json::Value;
@@ -122,7 +123,9 @@ fn npm_lock(project: &Path, dir: &Path) -> Option<Value> {
     let manifest = project.join("package.json");
     match fs::symlink_metadata(&manifest) {
         Ok(_) => {
-            if json(&manifest)?["name"] != lock["name"] {
+            // npm takes the name of one without from the project's lock or folder, either made elsewhere.
+            let name = &json(&manifest)?["name"];
+            if !name.is_null() && name != &lock["name"] {
                 return None;
             }
         }
@@ -179,7 +182,7 @@ pub(super) enum Entry {
 
 pub(super) enum Cache<'a> {
     Cargo(Target<'a>),
-    Npm { lock: Value, vite: HashSet<String> },
+    Npm(Npm<'a>),
     Tauri,
     Unknown,
 }
@@ -189,10 +192,8 @@ impl<'a> Cache<'a> {
         let Some(project) = dir.parent() else { return Self::Unknown };
         if let Some(target) = Target::at(root, dir) {
             return Self::Cargo(target);
-        } else if dir.ends_with("node_modules")
-            && let Some(lock) = npm_lock(project, dir)
-        {
-            return Self::Npm { lock, vite: vite_files(dir).unwrap_or_default() };
+        } else if let Some(npm) = Npm::at(root, dir) {
+            return Self::Npm(npm);
         } else if dir.ends_with("src-tauri/gen") && plain(&project.join("tauri.conf.json")) {
             return Self::Tauri;
         }
@@ -203,10 +204,7 @@ impl<'a> Cache<'a> {
     pub(super) fn entry(&self, relative: &str, path: &Path, kind: fs::FileType, known: bool) -> Entry {
         let generated = match self {
             Self::Cargo(target) => return target.entry(relative, path, kind, known),
-            Self::Npm { lock, vite } => {
-                kind.is_file() && relative.strip_prefix(".vite/deps/").is_some_and(|file| vite.contains(file))
-                    || npm(lock, relative, path, kind)
-            }
+            Self::Npm(npm) => return npm.entry(relative, path, kind, known),
             Self::Tauri => {
                 kind.is_file()
                     && matches!(
@@ -235,17 +233,116 @@ pub(super) fn small_text(path: &Path) -> Option<String> {
     text(path, 65536)
 }
 
-fn npm(lock: &Value, relative: &str, path: &Path, kind: fs::FileType) -> bool {
-    if kind.is_dir() {
-        let packages = &lock["packages"];
-        let Some(version) = packages.get(format!("node_modules/{relative}")).and_then(|p| p["version"].as_str()) else { return false };
-        return !version.is_empty()
-            && json(&path.join("package.json")).is_some_and(|pkg| pkg["name"] == relative && pkg["version"] == version);
+/// A `node_modules` npm filled. npm keeps no list of a package's files, but writes its lock last, after it unpacked the packages and ran
+/// their scripts (npm itself trusts the lock only while no package folder is newer). So what changed in a package since is not npm's
+/// (MC-634); an edit in the same instant as the install may pass.
+pub(super) struct Npm<'a> {
+    root: &'a Path,
+    /// The project folder whose lock it is, and where in the lock this folder's packages are: `node_modules/`, or for what npm put in a
+    /// workspace member's own folder `packages/one/node_modules/`.
+    project: PathBuf,
+    base: String,
+    lock: Value,
+    written: SystemTime,
+    /// The packages that are the ones the lock names, by their place in this folder, each with the time npm last wrote in it.
+    packages: HashMap<String, SystemTime>,
+    vite: HashSet<String>,
+}
+
+impl<'a> Npm<'a> {
+    fn at(root: &'a Path, dir: &Path) -> Option<Self> {
+        let home = dir.parent().filter(|_| dir.ends_with("node_modules"))?;
+        let project =
+            home.ancestors().take_while(|at| at.starts_with(root)).find(|at| plain(&at.join("node_modules/.package-lock.json")))?;
+        let modules = project.join("node_modules");
+        let lock = npm_lock(project, &modules)?;
+        let member = slashed(home.strip_prefix(project).ok()?)?;
+        if !member.is_empty() && (!lock["packages"][&member].is_object() || reparse_point(&fs::symlink_metadata(&modules).ok()?)) {
+            return None;
+        }
+        let base = if member.is_empty() { "node_modules/".to_owned() } else { format!("{member}/node_modules/") };
+        let stamp = fs::symlink_metadata(modules.join(".package-lock.json")).ok()?;
+        let written = stamp.modified().ok()?;
+        // A later install writes over the same file, and would make an edit from before it look like npm's. The file's birth still tells the
+        // first install, and no later one writes in a package from then: another version is unpacked into a new folder.
+        let first = stamp.created().ok().filter(|first| *first < written);
+        let mut npm = Self { root, project: project.to_owned(), base, lock, written, packages: HashMap::new(), vite: HashSet::new() };
+        npm.vite = vite_files(dir).unwrap_or_default();
+        for (key, package) in npm.lock["packages"].as_object()? {
+            let Some(place) = key.strip_prefix(&npm.base) else { continue };
+            let path = dir.join(place);
+            let Some(meta) = npm.package(place, package, &path) else { continue };
+            let since = first.filter(|first| meta.created().is_ok_and(|made| made <= *first)).unwrap_or(written);
+            npm.packages.insert(place.to_owned(), since);
+        }
+        Some(npm)
     }
-    if kind.is_symlink()
-        && let Some(command) = relative.strip_prefix(".bin/")
-    {
-        return fs::read_link(path).is_ok_and(|link| {
+
+    /// The folder at `path`, when it holds the package and version the lock has there. An alias's folder has another name than its package,
+    /// which the lock then gives.
+    fn package(&self, place: &str, package: &Value, path: &Path) -> Option<fs::Metadata> {
+        let folder = place.rsplit_once("node_modules/").map_or(place, |(_, name)| name);
+        let (name, version) = (package["name"].as_str().unwrap_or(folder), package["version"].as_str().filter(|v| !v.is_empty())?);
+        let meta = fs::symlink_metadata(path).ok().filter(|meta| meta.is_dir() && !reparse_point(meta))?;
+        let manifest = json(&path.join("package.json"))?;
+        let scope = path.parent().filter(|_| folder.starts_with('@'));
+        (manifest["name"] == name && manifest["version"] == version && !brought(path, self.written))
+            .then_some(meta)
+            .filter(|_| scope.is_none_or(|scope| !brought(scope, self.written)))
+    }
+
+    fn entry(&self, relative: &str, path: &Path, kind: fs::FileType, known: bool) -> Entry {
+        let listed = &self.lock["packages"][format!("{}{relative}", self.base)];
+        if kind.is_dir() && listed.is_object() {
+            return if self.packages.contains_key(relative) { Entry::Folder } else { Entry::Unknown };
+        }
+        if kind.is_symlink() && (self.member(listed, path) || self.command(relative, path)) || kind.is_file() && self.tool_file(relative) {
+            return Entry::Generated;
+        }
+        // The package it is in. Packages a bundle brought along without the lock naming them count as part of the one they came with.
+        let package = relative.rmatch_indices('/').find_map(|(end, _)| self.packages.get(&relative[..end]));
+        let Some(since) = package.filter(|_| known) else { return Entry::Unknown };
+        if !kind.is_dir() {
+            let same = fs::symlink_metadata(path).ok().and_then(|meta| changed(&meta)).is_some_and(|at| at <= *since);
+            return if same { Entry::Generated } else { Entry::Unknown };
+        }
+        // A later install does change the folders that hold packages.
+        let mut above = relative.rsplit('/');
+        let holds = above.next() == Some("node_modules") || above.next() == Some("node_modules");
+        if brought(path, if holds { self.written } else { *since }) { Entry::Unknown } else { Entry::Folder }
+    }
+
+    /// npm links a workspace member, or a folder the project depends on, and has nothing of its own there. The link goes when it leads to
+    /// the folder the lock names, in this worktree.
+    fn member(&self, listed: &Value, path: &Path) -> bool {
+        let same = |place: PathBuf| Some(fs::canonicalize(path).ok()? == fs::canonicalize(place).ok()?);
+        self.linked(listed).filter(|place| place.is_dir()).and_then(same).unwrap_or(false)
+    }
+
+    /// The place in this worktree a link of the lock names, reached through real folders only and no link itself.
+    fn linked(&self, listed: &Value) -> Option<PathBuf> {
+        let resolved = listed["resolved"].as_str().filter(|_| listed["link"] == true)?;
+        let mut place = PathBuf::new();
+        for part in self.project.strip_prefix(self.root).ok()?.join(resolved).components() {
+            match part {
+                Component::Normal(part) => place.push(part),
+                Component::ParentDir if place.pop() => {}
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        let place = super::checked_path(self.root, &slashed(&place)?)?;
+        fs::symlink_metadata(&place).is_ok_and(|meta| !reparse_point(&meta)).then_some(place)
+    }
+
+    /// A command's link, in this folder's `.bin` or that of a package's own `node_modules`, goes when it leads to the file the lock has for
+    /// the command.
+    fn command(&self, relative: &str, path: &Path) -> bool {
+        let Some((modules, command)) = relative.rsplit_once(".bin/") else { return false };
+        if !modules.is_empty() && !modules.ends_with("/node_modules/") {
+            return false;
+        }
+        fs::read_link(path).is_ok_and(|link| {
             let Some(target) = link.to_str().and_then(|s| s.strip_prefix("../")) else { return false };
             if command.is_empty() || command.contains('/') || target.split('/').any(|p| matches!(p, "" | "." | "..")) {
                 return false;
@@ -258,16 +355,77 @@ fn npm(lock: &Value, relative: &str, path: &Path, kind: fs::FileType) -> bool {
             } else {
                 (first.to_owned(), rest)
             };
-            let Some(modules) = path.parent().and_then(Path::parent) else { return false };
-            lock["packages"][format!("node_modules/{package}")]["bin"][command] == file
-                && super::checked_path(modules, target).is_some_and(|p| plain(&p))
-        });
+            let Some(folder) = path.parent().and_then(Path::parent) else { return false };
+            let packages = &self.lock["packages"];
+            let listed = &packages[format!("{}{modules}{package}", self.base)];
+            // A member's commands are with the folder its link leads to.
+            let (listed, place) = match self.linked(listed) {
+                Some(member) => (&packages[listed["resolved"].as_str().unwrap_or_default()], super::checked_path(&member, file)),
+                None => (listed, super::checked_path(folder, target)),
+            };
+            listed["bin"][command] == file && place.is_some_and(|p| plain(&p))
+        })
     }
-    kind.is_file()
-        && (matches!(
+
+    fn tool_file(&self, relative: &str) -> bool {
+        matches!(
             relative,
             ".package-lock.json" | ".vite/vitest/CACHEDIR.TAG" | ".vitest-cache/CACHEDIR.TAG" | ".vitest-cache/_metadata.json"
-        ) || relative.strip_prefix(".vitest-cache/").is_some_and(|s| hex(s, 40))
+        ) || relative.strip_prefix(".vite/deps/").is_some_and(|file| self.vite.contains(file))
+            || relative.strip_prefix(".vitest-cache/").is_some_and(|s| hex(s, 40))
             || relative.strip_prefix(".vitest-cache/_manifest-web-").and_then(|s| s.strip_suffix(".json")).is_some_and(|s| hex(s, 8))
-            || relative.strip_prefix(".vite/vitest/").and_then(|s| s.strip_suffix("/results.json")).is_some_and(|s| hex(s, 40)))
+            || relative.strip_prefix(".vite/vitest/").and_then(|s| s.strip_suffix("/results.json")).is_some_and(|s| hex(s, 40))
+    }
+}
+
+/// `path` with `/` between its parts, as in a lock.
+fn slashed(path: &Path) -> Option<String> {
+    Some(path.components().map(|part| part.as_os_str().to_str()).collect::<Option<Vec<_>>>()?.join("/"))
+}
+
+/// When what is at a path last changed. On Unix that is also the ctime, which a move, a `cp -p` or a time set back does not hide;
+/// elsewhere a copy keeps its original's mtime, but not its birth.
+fn changed(meta: &fs::Metadata) -> Option<SystemTime> {
+    #[cfg(unix)]
+    let other = {
+        use std::os::unix::fs::MetadataExt as _;
+        SystemTime::UNIX_EPOCH + std::time::Duration::new(meta.ctime().try_into().ok()?, meta.ctime_nsec().try_into().ok()?)
+    };
+    #[cfg(not(unix))]
+    let other = meta.created().ok()?;
+    Some(meta.modified().ok()?.max(other))
+}
+
+fn changed_since(path: &Path, since: SystemTime) -> bool {
+    fs::symlink_metadata(path).ok().and_then(|meta| changed(&meta)).is_none_or(|at| at > since)
+}
+
+/// Whether the folder at `path` was put there after `since`, or something was put in it that does not say so: what is moved keeps the
+/// times of all that is in it.
+fn brought(path: &Path, since: SystemTime) -> bool {
+    let entries_changed = |path: &Path| fs::symlink_metadata(path).and_then(|meta| meta.modified()).is_ok_and(|at| at > since);
+    if !changed_since(path, since) {
+        return false;
+    }
+    if cfg!(unix) {
+        // What is moved has a new ctime itself. With no change to its entries the folder was; with one it may have been too, unless the
+        // folder above had none: then it only lost something, and what came to it is listed by its own name.
+        if !entries_changed(path) {
+            return true;
+        }
+        if !path.parent().is_some_and(entries_changed) {
+            return false;
+        }
+    }
+    !has_changed_file(path, since)
+}
+
+/// Whether a file that says itself that it is newer than `since` explains why the folder at `path` changed.
+fn has_changed_file(path: &Path, since: SystemTime) -> bool {
+    fs::read_dir(path).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            changed_since(&path, since) && (!entry.file_type().is_ok_and(|kind| kind.is_dir()) || has_changed_file(&path, since))
+        })
+    })
 }

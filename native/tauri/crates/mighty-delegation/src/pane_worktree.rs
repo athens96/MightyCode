@@ -1369,6 +1369,7 @@ pub fn copy(paths_to_copy: &[String], source: &str, destination: &str, paths: &D
             result.skip(&path, "failed");
             continue;
         }
+        items.sort_by_key(|(from, _)| from.ends_with(Path::new("node_modules").join(crate::dependencies::NPM_LIST)));
         let destination_path = Path::new(destination);
         let copied: std::io::Result<()> = (|| {
             for (item, target) in &items {
@@ -1590,6 +1591,7 @@ pub fn copy_mapped_rules(rules: &[crate::mighty_yaml::CopyRule], source: &str, d
             result.skip(&label, "failed");
             continue;
         }
+        items.sort_by_key(|(from, _)| from.ends_with(Path::new("node_modules").join(crate::dependencies::NPM_LIST)));
         let destination_path = Path::new(destination);
         let copied: std::io::Result<()> = (|| {
             for (item, target) in &items {

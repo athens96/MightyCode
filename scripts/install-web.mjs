@@ -26,7 +26,12 @@ try {
   // Only replace this project's generated dependencies after npm has verified the lock.
   const modules = join(root, 'node_modules')
   rmSync(modules, { recursive: true, force: true })
+  // npm writes its own list last, and the app takes a file that is newer for a person's work (MC-634): so does this copy.
+  const list = join(stage, 'node_modules', '.package-lock.json')
+  const installed = readFileSync(list)
+  rmSync(list)
   cpSync(join(stage, 'node_modules'), modules, { recursive: true, verbatimSymlinks: true })
+  writeFileSync(join(modules, '.package-lock.json'), installed)
 } finally {
   rmSync(stage, { recursive: true, force: true })
 }
