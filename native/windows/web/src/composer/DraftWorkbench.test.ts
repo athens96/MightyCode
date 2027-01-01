@@ -1,0 +1,310 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import en from '@locales/en.json';
+import ko from '@locales/ko.json';
+import { ServicesContext, type AppServices } from '../app/context';
+import { OffersContext, type Offers } from '../app/offers';
+import { translator } from '../i18n/locale';
+import { PaneShownContext } from '../pane/shown';
+import type { RunSession } from '../store/models';
+import { Store } from '../store/store';
+import { Composer } from './Composer';
+import { maximumDraft } from './keys';
+import type { ComposerState } from './types';
+
+const query = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const editor = () => query<HTMLTextAreaElement>('.composer-input');
+const button = (text: string) => Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith(text))!;
+const click = async (text: string) => { await act(async () => button(text).click()); };
+const input = (field: HTMLTextAreaElement, text: string) => act(() => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+});
+let unmount: () => void;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+});
+afterEach(() => {
+  act(() => unmount());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+function mount(draft: string, offers?: Offers) {
+  const store = new Store();
+  const session = { id: 'a', kind: 'claude', provider: 'claude', workspaceId: 'ws', draft, logs: [], graphRuns: [] } as unknown as RunSession;
+  const state = { paneId: 'a', kind: 'claude', attachments: [], attachmentsAllowed: true, primary: 'send', primaryEnabled: true, worktreeAgents: [],
+    placeholderKey: 'composer.placeholder.idle', queue: { held: [], items: [] } } as unknown as ComposerState;
+  store.dispatch({ kind: 'composer', state });
+  store.dispatch({ kind: 'choose', paneId: 'a' });
+  const call = vi.fn(async (method: string, _options: unknown) => {
+    if (method === 'slashCommands') return { scanned: [{ invocation: 'design', description: 'secret' }] };
+    if (method === 'agentContextGet') return { builtinMcpServers: [], externalMcpServers: [
+      { provider: 'claude', name: 'figma', target: 'secret' }, { provider: 'codex', name: 'other' },
+    ] };
+    if (method === 'send') return { state, outcome: 'started', draft: '' };
+    return null;
+  });
+  const services = { store, bridge: { call }, t: translator([en]) } as unknown as AppServices;
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  unmount = () => root.unmount();
+  const show = (shown: boolean, current = session) => act(() => root.render(
+    createElement(ServicesContext.Provider, { value: services },
+      createElement(OffersContext.Provider, { value: offers ?? { has: () => true, off: () => false } },
+        createElement(PaneShownContext.Provider, { value: shown }, createElement(Composer, { key: current.id, session: current })))),
+
+  ));
+  show(true);
+  const switchTo = (id: string, text: string) => {
+    act(() => {
+      store.dispatch({ kind: 'composer', state: { ...state, paneId: id } });
+      store.dispatch({ kind: 'choose', paneId: id });
+    });
+    show(true, { ...session, id, draft: text });
+  };
+  return { store, call, show, switchTo };
+}
+
+describe('composer draft workbench', () => {
+  it('compares quota layouts, uses configured names only, and waits for an explicit send', async () => {
+    const original = '  Quota and remote tasks\n ';
+    const { call } = mount(original);
+    await click('AI design studio');
+    expect(query('.wb-mock').textContent).toContain('72%');
+    await click('Quota first');
+    expect(document.querySelectorAll('.wb-mock circle')).toHaveLength(6);
+    await click('Tasks first');
+    await click('Light');
+    expect(query('.wb-2').firstChild?.textContent).toContain('Remote tasks');
+    const tools = query<HTMLSelectElement>('.wb-tools select');
+    expect(tools.textContent).toContain('design');
+    expect(tools.textContent).not.toMatch(/secret|other/);
+    act(() => {
+      tools.value = 'MCP · figma';
+      tools.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click('Apply to draft');
+    const text = editor().value;
+    expect(text.startsWith(original + '\n\n')).toBe(true);
+    expect(text).toContain('Tasks first · Light');
+    expect(text).toContain('MCP · figma');
+    expect(text).not.toMatch(/72%|secret/);
+    expect(call.mock.calls.map(([key]) => key)).toEqual(['slashCommands', 'agentContextGet', 'updateDraft']);
+    await act(async () => query('[data-testid="composer-primary"]').click());
+    expect(call).toHaveBeenCalledWith('send', expect.objectContaining({ paneId: 'a', text }));
+  });
+
+  it('edits and reorders only intermediate steps, reviews and replaces the last plan', async () => {
+    const { call } = mount('One, Two');
+    await click('Work plan');
+    expect(query<HTMLButtonElement>('[aria-label="Move up"]').disabled).toBe(true);
+    act(() => query('[aria-label="Move down"]').click());
+    await click('Add step');
+    expect(button('Preview plan').disabled).toBe(true);
+    input(query('[aria-label="Step 4"]'), 'Three');
+    input(query('[aria-label="Scope"]'), 'src only');
+    await click('Preview plan');
+    expect(query('.wb-columns').textContent).toMatch(/Check target.*Two.*One.*Three.*Verify.*src only/);
+    await click('Edit again');
+    input(query('[aria-label="Step 3"]'), 'Changed');
+    await click('Preview plan');
+    await click('Apply to draft');
+    expect(editor().value).toContain('2. Two\n3. Changed\n4. Three');
+    await click('Work plan');
+    act(() => query('[aria-label="Remove step"]').click());
+    await click('Preview plan');
+    await click('Apply to draft');
+    expect(editor().value.match(/Work plan/g)).toHaveLength(1);
+    expect(editor().value).toContain('2. Changed\n3. Three');
+    expect(call).not.toHaveBeenCalledWith('send', expect.anything());
+  });
+
+  it('protects IME, cancel, hidden panes and external draft fills', async () => {
+    const { show, store } = mount('');
+    input(editor(), ko['composer.studio.title']);
+    act(() => { editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); });
+    expect(button('Work plan').disabled).toBe(true);
+    act(() => { editor().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
+    await click('AI design studio');
+    expect(query('.wb-generic').textContent).toContain(ko['composer.studio.title']);
+    await click('Cancel');
+    expect(editor().value).toBe(ko['composer.studio.title']);
+    await click('Work plan');
+    act(() => store.dispatch({ kind: 'choose', paneId: 'b' }));
+    expect(button('Preview plan').disabled).toBe(true);
+    show(false);
+    show(true);
+    expect(query('.wb-dialog')).toBeNull();
+    act(() => store.dispatch({ kind: 'choose', paneId: 'a' }));
+    await click('AI design studio');
+    act(() => store.dispatch({ kind: 'fill', paneId: 'a', text: 'new draft', quiet: true }));
+    expect(button('Apply to draft').disabled).toBe(true);
+    await click('Cancel');
+    expect(editor().value).toBe('new draft');
+  });
+
+  it('keeps composition Enter in the plan and cancels unsaved changes', async () => {
+    const { call } = mount('Keep this');
+    await click('Work plan');
+    const field = query<HTMLTextAreaElement>('[aria-label="Step 2"]');
+    act(() => { field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); });
+    input(field, ko['composer.sequence.title']);
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })); });
+    expect(button('Preview plan').disabled).toBe(true);
+    act(() => { field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
+    await click('Preview plan');
+    expect(query('.wb-columns').textContent).toContain(ko['composer.sequence.title']);
+    await click('Cancel');
+    expect(editor().value).toBe('Keep this');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('opens only the current workspace settings without submitting the design', async () => {
+    const { call } = mount('Search, results');
+    const open = vi.fn();
+    window.addEventListener('mighty:open-agent-context', open, { once: true });
+    await click('AI design studio');
+    await click('List');
+    expect(query('.wb-generic').textContent).toContain('results');
+    await click('Close and open MCP settings');
+    expect(open.mock.calls[0]?.[0].detail).toEqual({ workspaceId: 'ws', paneId: 'a' });
+    expect(editor().value).toBe('Search, results');
+    expect(query('.wb-dialog')).toBeNull();
+    expect(call.mock.calls.map(([key]) => key)).toEqual(['slashCommands', 'agentContextGet']);
+  });
+
+  it.each([true, false])('keeps both selections across tab changes and removes them independently (studio first %s)', async studioFirst => {
+    const original = '  Make a widget\n';
+    const { show, call } = mount(original);
+    const design = async () => {
+      await click('AI design studio');
+      expect(query('.wb-mock').textContent).toContain('Folder access');
+      await click('Tasks first');
+      await click('Light');
+      const tools = query<HTMLSelectElement>('.wb-tools select');
+      act(() => {
+        tools.value = 'MCP · figma';
+        tools.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await click('Apply to draft');
+    };
+    const plan = async () => {
+      await click('Work plan');
+      input(query('[aria-label="Scope"]'), 'Widget only');
+      await click('Preview plan');
+      await click('Apply to draft');
+    };
+    await (studioFirst ? design() : plan());
+    await (studioFirst ? plan() : design());
+    show(false);
+    show(true);
+    const first = editor().value;
+    expect(first.startsWith(original)).toBe(true);
+    expect(first).not.toMatch(/Folder access|72%|Mobile check/);
+    await click('AI design studio');
+    expect(query('.wb-request').textContent).toBe(original);
+    expect(button('Tasks first').getAttribute('aria-pressed')).toBe('true');
+    expect(button('Light').getAttribute('aria-pressed')).toBe('true');
+    expect(query<HTMLSelectElement>('.wb-tools select').value).toBe('MCP · figma');
+    await click('Balanced');
+    await click('Cancel');
+    expect(editor().value).toBe(first);
+    await click('AI design studio');
+    await click('Balanced');
+    await click('Dark');
+    await click('Apply to draft');
+    await click('Work plan');
+    expect(query<HTMLTextAreaElement>('[aria-label="Scope"]').value).toBe('Widget only');
+    input(query('[aria-label="Scope"]'), 'New scope');
+    await click('Preview plan');
+    await click('Apply to draft');
+    expect(editor().value).toContain('Balanced · Dark');
+    expect(editor().value).toContain('New scope');
+    expect(editor().value).not.toMatch(/Tasks first|Widget only/);
+    expect(editor().value.match(/Work plan/g)).toHaveLength(1);
+    expect(editor().value.match(/MCP · figma/g)).toHaveLength(1);
+    await click('AI design studio');
+    await click('Remove layout');
+    expect(editor().value).not.toMatch(/Balanced|figma/);
+    expect(editor().value).toContain('New scope');
+    await click('Work plan');
+    await click('Remove plan');
+    expect(editor().value).toBe(original);
+    expect(call).not.toHaveBeenCalledWith('send', expect.anything());
+  });
+
+  it('does not infer selections from matching words in another pane or from an edited draft', async () => {
+    const { switchTo } = mount('Widget');
+    await click('AI design studio');
+    await click('Tasks first');
+    await click('Apply to draft');
+    const saved = editor().value;
+    switchTo('b', saved);
+    await click('AI design studio');
+    expect(button('Remove layout')).toBeUndefined();
+    await click('Cancel');
+    switchTo('a', saved);
+    await click('AI design studio');
+    expect(button('Remove layout')).toBeDefined();
+    await click('Cancel');
+    input(editor(), saved + ' user edit');
+    await click('AI design studio');
+    expect(button('Remove layout')).toBeUndefined();
+    expect(query('.wb-request').textContent).toBe(saved + ' user edit');
+    await click('Cancel');
+    expect(editor().value).toBe(saved + ' user edit');
+  });
+
+  it.each(['Work plan', 'AI design studio'])('isolates file drops, paste and keyboard events in %s', async title => {
+    const { call } = mount('Keep this');
+    await click(title);
+    const field = query('.wb-step textarea') ?? query('.wb-mock');
+    const files = [new File(['hello'], 'sample.txt')];
+    const fileEvent = (type: string) => Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+      dataTransfer: { types: ['Files'], files }, clipboardData: { files },
+    });
+    for (const type of ['dragenter', 'dragover', 'drop', 'paste']) {
+      const event = fileEvent(type);
+      await act(async () => { field.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+      expect(query('.composer-card.dropping')).toBeNull();
+    }
+    const paste = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData: { files: [] } });
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    act(() => {
+      field.dispatchEvent(paste);
+      field.dispatchEvent(enter);
+    });
+    expect(paste.defaultPrevented).toBe(false);
+    expect(enter.defaultPrevented).toBe(false);
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(query('.wb-dialog')).toBeNull();
+    expect(editor().value).toBe('Keep this');
+    expect(query('.composer-chip')).toBeNull();
+    expect(call).not.toHaveBeenCalledWith('addAttachments', expect.anything());
+    expect(call).not.toHaveBeenCalledWith('send', expect.anything());
+  });
+
+  it('works with web-only permissions and never requests desktop tools', async () => {
+    const { call } = mount('Quota', { has: method => ['updateDraft', 'send', 'composerMenu'].includes(method), off: () => false });
+    await click('AI design studio');
+    expect(query('.wb-tools')).toBeNull();
+    await click('Apply to draft');
+    expect(call.mock.calls).toEqual([['updateDraft', { paneId: 'a', text: editor().value }]]);
+    await click('Work plan');
+    await click('Cancel');
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a partial insertion at the draft limit', async () => {
+    const original = 'x'.repeat(maximumDraft);
+    mount(original);
+    await click('AI design studio');
+    expect(button('Apply to draft').disabled).toBe(true);
+    await click('Cancel');
+    expect(editor().value).toBe(original);
+  });
+});
