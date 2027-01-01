@@ -37,6 +37,33 @@ describe('work relationships', () => {
     expect(jobs).toHaveLength(3);
   });
 
+  it('shows a pane under way as running while its loop is paused, and puts a waiting answer before both', () => {
+    const paused = { ...loop, state: 'paused' } as LoopRecord;
+    const asks = { ...paused, proposals: { items: [{ id: 'q', status: 'waiting', at: start }] } } as LoopRecord;
+    const of = (pane: Partial<PaneInfo>, record: LoopRecord, state: Partial<ShellModel> = {}) => {
+      const jobs = jobsOf({ shell: { ...shell, ...state, panes: [{ ...shell.panes[0]!, ...pane }] }, snapshot: null, loops: { enabled: true, loops: [record] } });
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]!.loopKey).toBe('L');
+      return jobs[0]!.status;
+    };
+    const run: Partial<PaneInfo> = { tone: 'run', now: { done: 0, total: 0 } };
+    expect(of(run, paused)).toBe('running');
+    expect(of({}, paused)).toBe('paused');
+    expect(of({ tone: 'done' }, paused)).toBe('paused');
+    expect(of({}, loop)).toBe('running');
+    expect(of(run, asks)).toBe('waiting');
+    expect(of({}, asks)).toBe('waiting');
+    expect(of({ ...run, pendingPermissions: 1 }, paused)).toBe('waiting');
+    expect(of({ ...run, pendingPermissions: 1 }, loop)).toBe('waiting');
+  });
+
+  it('keeps a mirror whose computer went away offline, whatever its last rows said', () => {
+    const jobs = (live: boolean) => jobsOf({ shell: { ...shell, panes: [{ ...shell.panes[1]!, tone: 'run' }] }, snapshot: null,
+      loops: { enabled: true, loops: [] }, remoteLoops: [{ ...remote(live), loops: [{ ...loop, state: 'paused', remotePaneId: 'mirror' }] }] });
+    expect(jobs(true).map(job => job.status)).toEqual(['running']);
+    expect(jobs(false).map(job => job.status)).toEqual(['offline']);
+  });
+
   it('resolves a deep chain and a cycle without recursion', () => {
     const jobs = Array.from({ length: 10000 }, (_, i): Job => ({ ...base, key: String(i) }));
     jobs.forEach((job, i) => { job.parent = jobs[i + 1]; });

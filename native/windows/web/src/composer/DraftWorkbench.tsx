@@ -5,6 +5,7 @@ import { DialogShell } from '../dialogs/DialogShell';
 import { Icon } from '../icons/Icon';
 import { activeSessionId } from '../store/store';
 import { usePageOverlay } from '../shell/overlay';
+import { useComposition } from './composition';
 import { DesignPreview, DesignTools, type Target } from './DesignPreview';
 import { maximumDraft } from './keys';
 import { draftText, recall, remember, type Mode, type Plan, type Selection } from './workbenchDraft';
@@ -17,18 +18,36 @@ function blockFiles(event: DragEvent) {
 
 const icons = { studio: 'sparkles', sequence: 'clipboard-list' } as const satisfies Record<Mode, string>;
 
+/** Where one clause of a request ends. A comma or full stop right between two digits is the number's own (1,000), never an end. */
+const clauseEnd = /(?:[\n、;；]|(?<!\p{Nd})[,，。]|[,，。](?!\p{Nd}))+|\.\s+| (?:and|then) /iu;
+
 interface Props {
   target: Target;
   draft: string;
   blocked: boolean;
+  /** The last syllable is still being composed in the editor. */
+  composing: boolean;
+  endComposition: () => void;
   apply: (text: string) => void;
 }
 
 /** Two of the toolbar's pills. They keep their place while the draft is empty, so the first letter never moves the editor (MC-631). */
-export function DraftWorkbench({ draft, blocked, target, apply }: Props) {
+export function DraftWorkbench({ draft, blocked, composing, endComposition, target, apply }: Props) {
   const { t, store } = useServices();
   const [mode, setMode] = useState<Mode | null>(null);
   const empty = !draft.trim();
+  // A composition never turns the buttons off (the press that ends it would be lost): the dialog waits for its end, and then
+  // opens with the whole text.
+  const [asked, setAsked] = useState<Mode | null>(null);
+  useEffect(() => {
+    if (!asked || composing) return;
+    setAsked(null);
+    if (!blocked && !empty) setMode(asked);
+  }, [asked, composing, blocked, empty]);
+  const open = (next: Mode) => {
+    if (composing) endComposition();
+    setAsked(next);
+  };
   // The dialog works on the draft it opened with: one emptied from outside closes it.
   useEffect(() => { if (empty) setMode(null); }, [empty]);
   return <span className="wb-entry">
@@ -39,12 +58,12 @@ export function DraftWorkbench({ draft, blocked, target, apply }: Props) {
       // A disabled button takes no pointer, so the words around it are what the pointer finds.
       return <span key={key} className="wb-entry-slot" title={off ? tip : undefined}>
         <button type="button" className="composer-pill compact" data-testid={'composer-' + key} aria-label={name} title={tip}
-          disabled={off} aria-haspopup="dialog" onClick={() => setMode(key)}>
+          disabled={off} aria-haspopup="dialog" onClick={() => open(key)}>
           <Icon name={icons[key]} size={14} weight={1.75} /><span className="wb-entry-name">{name}</span>
         </button>
       </span>;
     })}
-    {mode && <WorkbenchDialog mode={mode} target={target} blocked={blocked} draft={draft} close={() => setMode(null)}
+    {mode && <WorkbenchDialog mode={mode} target={target} blocked={blocked || composing} draft={draft} close={() => setMode(null)}
       apply={selection => {
         remember(store, target, selection);
         setMode(null);
@@ -53,7 +72,7 @@ export function DraftWorkbench({ draft, blocked, target, apply }: Props) {
   </span>;
 }
 
-function WorkbenchDialog({ mode, target, draft, blocked, apply, close }: Omit<Props, 'apply'> & {
+function WorkbenchDialog({ mode, target, draft, blocked, apply, close }: Pick<Props, 'target' | 'draft' | 'blocked'> & {
   mode: Mode; close: () => void; apply: (selection: Selection) => void;
 }) {
   const { t, store } = useServices();
@@ -64,7 +83,7 @@ function WorkbenchDialog({ mode, target, draft, blocked, apply, close }: Omit<Pr
   const { saved } = opening;
   const previous = saved.studio;
   const [parts] = useState(() => {
-    const lines = saved.source.split(/(?:[\n,，、;；。]+|\.\s+| (?:and|then) )/i)
+    const lines = saved.source.split(clauseEnd)
       .map(line => line.trim()).filter(Boolean);
     // Keep every clause without mounting thousands of fields for a pasted document.
     return lines.length > 12 ? [...lines.slice(0, 11), lines.slice(11).join('\n')] : lines;
@@ -76,7 +95,7 @@ function WorkbenchDialog({ mode, target, draft, blocked, apply, close }: Omit<Pr
   });
   const nextId = useRef(plan.steps.reduce((max, step) => Math.max(max, step.id + 1), 0));
   const [review, setReview] = useState(false);
-  const [composing, setComposing] = useState(false);
+  const { composing, handlers: composition } = useComposition();
   const [widget, setWidget] = useState(() => previous?.widget ?? [
     t('composer.studio.quotaLabel'), t('composer.studio.jobs'), ...t('composer.studio.keywords').split(','),
     'remote tasks', 'quota', 'widget',
@@ -129,7 +148,7 @@ function WorkbenchDialog({ mode, target, draft, blocked, apply, close }: Omit<Pr
     icon={<Icon name={icons[mode]} size={18} />}
     onKeyDown={event => event.stopPropagation()}
     backdrop={{
-      'data-page-overlay': '', onCompositionStart: () => setComposing(true), onCompositionEnd: () => setComposing(false),
+      'data-page-overlay': '', ...composition,
       onDragEnter: blockFiles, onDragOver: blockFiles, onDragLeave: blockFiles, onDrop: blockFiles,
       onPaste: (event: React.ClipboardEvent) => {
         event.stopPropagation();

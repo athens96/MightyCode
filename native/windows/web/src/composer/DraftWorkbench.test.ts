@@ -158,12 +158,22 @@ describe('composer draft workbench', () => {
     expect(call).not.toHaveBeenCalledWith('send', expect.anything());
   });
 
+  it.each([
+    ['Render 1,000 rows without jank, then 2,500,000', ['Render 1,000 rows without jank', '2,500,000']],
+    ['Add 1.5 px. Keep 10. 20 rows stay', ['Add 1.5 px', 'Keep 10', '20 rows stay']],
+    ['行を1，000件，列を１，０００件。余白は1。5倍。確認', ['行を1，000件', '列を１，０００件', '余白は1。5倍', '確認']],
+    ['Steps 1, 2,, 3; v2,last,4 and 5\n6', ['Steps 1', '2', '3', 'v2', 'last', '4', '5', '6']],
+    ['5개, 1、2', ['5개', '1', '2']],
+  ])('splits %j into its clauses and never inside a number', async (draft, steps) => {
+    mount(draft);
+    await click('Work plan');
+    expect(Array.from(document.querySelectorAll<HTMLTextAreaElement>('.wb-step textarea'), field => field.value)).toEqual(steps);
+    await click('Cancel');
+  });
+
   it('protects IME, cancel, hidden panes and external draft fills', async () => {
     const { show, store } = mount('');
     input(editor(), ko['composer.studio.title']);
-    act(() => { editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); });
-    expect(button('Work plan').disabled).toBe(true);
-    act(() => { editor().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
     await click('AI design studio');
     expect(query('.wb-generic').textContent).toContain(ko['composer.studio.title']);
     await click('Cancel');
@@ -180,6 +190,110 @@ describe('composer draft workbench', () => {
     expect(button('Apply to draft').disabled).toBe(true);
     await click('Cancel');
     expect(editor().value).toBe('new draft');
+  });
+
+  describe('while the last syllable is still composed', () => {
+    const fire = (type: string, target: HTMLElement = editor()) => act(() => { target.dispatchEvent(new CompositionEvent(type, { bubbles: true })); });
+    const turn = () => act(async () => { await new Promise(done => setTimeout(done)); });
+    const studio = () => query<HTMLButtonElement>('[data-testid="composer-studio"]');
+    /** Types 디자 and leaves 인 in composition, as the editor shows it: the value has the syllable from its first letter. */
+    const compose = () => {
+      input(editor(), '디자');
+      act(() => editor().focus());
+      fire('compositionstart');
+      for (const text of ['디자ㅇ', '디자이', '디자인']) input(editor(), text);
+    };
+    const expectOpened = (text: string) => {
+      expect(query('.wb-request').textContent).toBe(text);
+      expect(query('.wb-dialog [role="alert"]')).toBeNull();
+      expect(button('Apply to draft').disabled).toBe(false);
+    };
+
+    it('leaves both buttons on through every composition', () => {
+      mount('');
+      const seen: boolean[] = [];
+      const watch = new MutationObserver(() => seen.push(studio().disabled));
+      compose();
+      watch.observe(query('.wb-entry'), { attributes: true, subtree: true });
+      fire('compositionend');
+      compose();
+      fire('compositionend');
+      expect(watch.takeRecords()).toEqual([]);
+      expect(seen).toEqual([]);
+      expect(studio().disabled).toBe(false);
+      expect(studio().title).toBe('AI design studio');
+    });
+
+    // What a press does before its click, by engine: the focus leaves the editor and the composition is committed.
+    it.each<[string, () => void | Promise<void>]>([
+      ['the end, then the blur (Chromium)', () => { fire('compositionend'); act(() => editor().blur()); }],
+      ['the text taken out and put back, the end, the blur', () => { input(editor(), '디자'); input(editor(), '디자인'); fire('compositionend'); act(() => editor().blur()); }],
+      ['the blur, then the end', () => { act(() => editor().blur()); fire('compositionend'); }],
+      ['the blur, and the end told to another element (WebKit)', async () => { act(() => editor().blur()); fire('compositionend', document.body); await turn(); }],
+      ['neither: a click that moves no focus', () => {}],
+    ])('opens on one click with the whole text: %s', async (_, press) => {
+      const { call } = mount('');
+      compose();
+      await press();
+      act(() => studio().click());
+      await turn();
+      expectOpened('디자인');
+      expect(document.activeElement).not.toBe(editor());
+      await click('Apply to draft');
+      expect(editor().value.split('\n\n')[0]).toBe('디자인');
+      expect(editor().value.split('\n\n')).toHaveLength(2);
+      expect(call).toHaveBeenCalledWith('updateDraft', { paneId: 'a', text: editor().value });
+      // The composition is over for the next one too.
+      await click('Work plan');
+      expect(query('.wb-dialog')).not.toBeNull();
+    });
+
+    it('waits for a composition the click does not end, and takes the text it ends with', async () => {
+      mount('');
+      compose();
+      // An editor that goes on composing for a moment after it lost the focus.
+      const blur = vi.spyOn(editor(), 'blur').mockImplementation(() => {});
+      act(() => studio().click());
+      expect(query('.wb-dialog')).toBeNull();
+      input(editor(), '디자인실');
+      fire('compositionend');
+      blur.mockRestore();
+      expectOpened('디자인실');
+    });
+
+    it('opens nothing for a composition that ends in no words, and applies nothing over one begun behind the dialog', async () => {
+      const { call } = mount('');
+      compose();
+      act(() => studio().click());
+      input(editor(), '');
+      await turn();
+      expect(query('.wb-dialog')).toBeNull();
+      input(editor(), '디자인');
+      await turn();
+      expect(query('.wb-dialog')).toBeNull();
+      await click('AI design studio');
+      fire('compositionstart');
+      expect(button('Apply to draft').disabled).toBe(true);
+      await click('Apply to draft');
+      expect(query('.wb-dialog')).not.toBeNull();
+      expect(editor().value).toBe('디자인');
+      expect(call).not.toHaveBeenCalledWith('updateDraft', expect.objectContaining({ text: expect.stringContaining('\n\n') }));
+    });
+
+    it('lets a step of the plan go on when its composition ended unheard', async () => {
+      mount('One, Two');
+      await click('Work plan');
+      const field = query<HTMLTextAreaElement>('[aria-label="Step 2"]');
+      act(() => field.focus());
+      fire('compositionstart', field);
+      input(field, '하나');
+      expect(button('Preview plan').disabled).toBe(true);
+      act(() => field.blur());
+      await turn();
+      await click('Preview plan');
+      await click('Apply to draft');
+      expect(editor().value).toContain('2. 하나\n3. Two');
+    });
   });
 
   it('keeps composition Enter in the plan and cancels unsaved changes', async () => {

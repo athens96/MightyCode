@@ -116,8 +116,14 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     if (earlier !== archive) setArchive(earlier);
   }, [earlier, archive]);
   const allLogs = useMemo(() => earlier ? [...earlier.rows, ...session.logs] : session.logs, [earlier, session.logs]);
+  /** What is unfolded: a tool's output by its entry, a report history by its request's key (reports.ts). */
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const { logs, summaries, owners } = useMemo(() => reportRows(allLogs, expanded), [allLogs, expanded]);
+  const requestKeys = useRef<ReadonlyMap<string, string>>(new Map());
+  const { logs, summaries, requests: reportKeys, owners } = useMemo(() => {
+    const next = reportRows(allLogs, expanded, requestKeys.current);
+    requestKeys.current = next.keys;
+    return next;
+  }, [allLogs, expanded]);
   // MC-329: the host's entries older than the window the page holds.
   const logsBefore = session.logsBefore ?? 0;
   const diskAvailable = shown && logsBefore === 0 && session.logs.length >= 400 && !earlier?.end;
@@ -246,8 +252,8 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   );
   const [start, end] = visibleRange(offsets, view.top - bodyTop, view.height);
   const total = offsets[offsets.length - 1] ?? 0;
-  const latest = useRef({ logs, offsets, bodyTop, logsBefore, shown });
-  latest.current = { logs, offsets, bodyTop, logsBefore, shown };
+  const latest = useRef({ logs, reportKeys, offsets, bodyTop, logsBefore, shown });
+  latest.current = { logs, reportKeys, offsets, bodyTop, logsBefore, shown };
 
   // MC-329: more of the log from the host (`extendLogWindow`): one ask at a time, until the window grows or it times out.
   const loadOlder = useCallback(() => {
@@ -279,12 +285,28 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     if (element && shown && logsBefore > 0 && nearTop(element.scrollTop, element.clientHeight)) askNearTop();
   }, [askNearTop, shown, logsBefore, total, view.height]);
 
+  // A report card that moved to a newer row leaves a much shorter one. It is measured before this draw is seen, so the answer
+  // read under it does not jump.
+  const cards = [...summaries.keys()].join();
+  const cardsSeen = useRef(cards);
+  useLayoutEffect(() => {
+    if (cardsSeen.current === cards) return;
+    cardsSeen.current = cards;
+    let changed = false;
+    for (const row of scroller.current?.querySelectorAll<HTMLElement>('[data-entry-id]') ?? []) {
+      const height = Math.ceil(row.getBoundingClientRect().height);
+      // None in a pane that is not laid out now.
+      if (height > 0 && heights.set(row.dataset.entryId!, width.current, height)) changed = true;
+    }
+    if (changed) setVersion((value) => value + 1);
+  }, [cards, heights]);
+
   // MC-329: entries put before the first one (older ones loaded) or taken from the front (a full window that slid) keep the
   // entry on screen where it stood, and again as the new rows are measured; a view at the bottom keeps to the bottom instead.
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
-    const top = anchor.settle(logs, offsets, bodyTop, element.scrollTop, following.current, performance.now());
+    const top = anchor.settle(logs, offsets, bodyTop, element.scrollTop, following.current, performance.now(), cards);
     if (top === null) return;
     element.scrollTop = top;
     setView((current) => (current.top === element.scrollTop ? current : { ...current, top: element.scrollTop }));
@@ -328,9 +350,10 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   }, [askNearTop, anchor]);
 
   const onToggle = useCallback((id: string) => {
+    const key = latest.current.reportKeys.get(id) ?? id;
     setExpanded((current) => {
       const next = new Set(current);
-      if (!next.delete(id)) next.add(id);
+      if (!next.delete(key)) next.add(key);
       return next;
     });
   }, []);
@@ -409,7 +432,7 @@ export const Conversation = memo(function Conversation({ session }: { session: R
             provider={session.provider}
             shell={shell}
             live={live && !!entry.activity && (entry.activity.state === 'running' || entry.activity.state === 'waiting')}
-            expanded={expanded.has(entry.id)}
+            expanded={expanded.has(reportKeys.get(entry.id) ?? entry.id)}
             onToggle={onToggle}
           />
         ))}

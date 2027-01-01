@@ -120,8 +120,8 @@ export function nearTop(scrollTop: number, clientHeight: number): boolean {
 }
 
 /**
- * MC-329: keeps the entry on screen in place when entries come or go before it (older ones loaded, a full window sliding), for
- * `holdMs` after such a change, as the new rows are measured too. It writes the scroll top only on a draw that moved the anchor's
+ * MC-329: keeps the entry on screen in place when entries come or go before it (older ones loaded, a full window sliding) or a
+ * report card leaves its row for a newer one (`cards`, the rows that hold one), for `holdMs` after such a change, as the new rows are measured too. It writes the scroll top only on a draw that moved the anchor's
  * entry (MC-333: what changed before it, not a new offsets table, so a delta that grows a later entry leaves the view alone); any
  * other draw, and every scroll, takes the anchor from where the view stands, so a scroll of the reader's own (momentum included,
  * its scroll event not yet dispatched) is never pulled back.
@@ -130,17 +130,17 @@ export class AnchorKeeper {
   private anchor: ScrollAnchor | null = null;
   /** Where the anchor's entry started (from the content's top) when the anchor was taken. */
   private anchorTop = 0;
-  private seen: { first: string | undefined; bodyTop: number } | null = null;
+  private seen: { first: string | undefined; bodyTop: number; cards: string } | null = null;
   private holdUntil = 0;
 
   constructor(private readonly holdMs: number) {}
 
   /** After a draw: the scroll top to write, or null to leave it. */
-  settle(entries: readonly LogEntry[], offsets: Float64Array, bodyTop: number, scrollTop: number, following: boolean, now: number): number | null {
+  settle(entries: readonly LogEntry[], offsets: Float64Array, bodyTop: number, scrollTop: number, following: boolean, now: number, cards = ''): number | null {
     const first = entries[0]?.id;
     const seen = this.seen;
-    if (seen && (seen.first !== first || seen.bodyTop !== bodyTop)) this.holdUntil = now + this.holdMs;
-    this.seen = { first, bodyTop };
+    if (seen && (seen.first !== first || seen.bodyTop !== bodyTop || seen.cards !== cards)) this.holdUntil = now + this.holdMs;
+    this.seen = { first, bodyTop, cards };
     const anchor = this.anchor;
     if (seen && !following && anchor && now < this.holdUntil) {
       const index = entries.findIndex((entry) => entry.id === anchor.id);

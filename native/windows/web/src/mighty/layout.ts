@@ -1,5 +1,6 @@
 // The Mighty diagram's layout, ported from Core/MightyGraphLayout.cs (itself the macOS MightyGraphLayout): pure, checked
 // against native/contracts/graph-vectors.json (splitsExecution off) and the Windows rules (splitsExecution on).
+import type { ReportSummary } from '../conversation/reports';
 import { reportGroups } from './reportGroups';
 import { newestRequestRun, quietNotice, reopenedWithReply, shownAgents, shownRuns } from './notice';
 import {
@@ -155,6 +156,19 @@ export function latestResultID(runs: readonly MightyGraphRun[]): string | null {
 }
 
 /**
+ * The block each request's report card is drawn in, by node id. A run under way has no result block, so the card stays on the
+ * request's last one until the newest report's answer takes its place; before the first there is only the request's own block.
+ */
+export function reportCards(runs: readonly MightyGraphRun[], { summaries, requests }: ReturnType<typeof reportGroups>): Map<string, ReportSummary> {
+  const results = new Map<string, string>();
+  for (const run of runs) {
+    const request = requests.get(run.id);
+    if (request && hasResult(run)) results.set(request.summary, runNodeId(run, 'result'));
+  }
+  return new Map([...summaries].map(([id, reports]) => [results.get(id) ?? nodeId(id, 'request'), reports]));
+}
+
+/**
  * The result blocks with nothing to show (no answer, no transcript, settled, no 알림 대기 rows, no file list open beside them): each is drawn as its
  * header alone, ResultHeadHeight tall, in place of a block holding only "별도의 응답 내용이 없습니다". `copyOf` reads a block's copy (its status and
  * awaiting rows); a block whose status says it is still under way keeps its body (its "응답을 기다리는 중").
@@ -162,12 +176,12 @@ export function latestResultID(runs: readonly MightyGraphRun[]): string | null {
 export function emptyResultIds(runs: readonly MightyGraphRun[], copyOf: (id: string) => { status?: string; awaiting?: unknown } | undefined,
   resultFilesRunID: string | null = null): Set<string> {
   const empty = new Set<string>();
-  const { summaries } = reportGroups(runs);
+  const cards = reportCards(runs, reportGroups(runs));
   for (const run of shownRuns(runs)) {
-    if (summaries.has(run.id)) continue;
     if (!hasResult(run) || run.id === resultFilesRunID) continue;
     if ((run.finalOutput ?? '').trim() !== '' || run.resultEntries.some((e) => e.kind !== 'user')) continue;
     const id = runNodeId(run, 'result');
+    if (cards.has(id)) continue;
     const copy = copyOf(id);
     const status = copy?.status ?? '';
     if (copy?.awaiting || (status !== '' && !['completed', 'error', 'stopped'].includes(status))) continue;
