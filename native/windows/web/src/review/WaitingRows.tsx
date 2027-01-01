@@ -1,5 +1,5 @@
 // The same decisions in Work status and Review. Only the expanded pane fetches its current card.
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { workText } from '@mobile/api/my-work';
 import { useServices, useStoreSelector } from '../app/context';
 import { closeLoopDetail } from '../loops/events';
@@ -61,10 +61,39 @@ function Preview({ pane, expanded }: { pane: PaneInfo; expanded: boolean }) {
 }
 
 // The selected row initially contains only the loading message. Reveal the
-// full detail once, after the host returns, without moving keyboard focus.
+// full detail after the host returns, without moving keyboard focus.
 function revealDecision(heading: HTMLDivElement | null) {
   const detail = heading?.closest('.decision-detail');
-  if (detail && document.activeElement === detail) detail.scrollIntoView?.({ block: 'start' });
+  if (!detail || document.activeElement !== detail) return;
+  detail.scrollIntoView?.({ block: 'start' });
+
+  // If Review stacks the columns while the detail still has neutral focus,
+  // keep it visible. A scroll or focus change leaves positioning to the user.
+  const area = detail.closest('.review-waiting');
+  const row = detail.closest('.decision-row');
+  if (!area || !row || typeof ResizeObserver === 'undefined' || getComputedStyle(row).display !== 'contents') return;
+  const observer = new ResizeObserver(() => {
+    if (getComputedStyle(row).display === 'contents') return;
+    observer.disconnect();
+    if (document.activeElement !== detail) return;
+    const bounds = area.getBoundingClientRect();
+    const box = detail.getBoundingClientRect();
+    if (box.bottom > bounds.bottom) area.scrollTop += Math.min(box.top - bounds.top, box.bottom - bounds.bottom);
+  });
+  const stop = () => observer.disconnect();
+  observer.observe(area);
+  area.addEventListener('scroll', stop, true);
+  detail.addEventListener('blur', stop);
+  return () => {
+    stop();
+    area.removeEventListener('scroll', stop, true);
+    detail.removeEventListener('blur', stop);
+  };
+}
+
+// Defer returns focus to its row before the Enter key is released.
+function preventRepeat(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.key === 'Enter' && event.repeat) event.preventDefault();
 }
 
 function rowKey(pane: PaneInfo) {
@@ -113,7 +142,7 @@ export function WaitingRows({ panes, onGone, close }: { panes: readonly PaneInfo
           const open = t('tooltip.dashboard.openPane', { title: pane.title });
           return (
             <div key={key} className="decision-row" data-pane-id={pane.id}>
-              <button type="button" className="review-decision" aria-expanded={pane.pendingRepoConfig ? undefined : expanded}
+              <button type="button" className="review-decision" onKeyDown={preventRepeat} aria-expanded={pane.pendingRepoConfig ? undefined : expanded}
                 onClick={pane.pendingRepoConfig ? go : (event) => {
                   trigger.current = event.currentTarget;
                   select(expanded ? null : { id: pane.id, requestId: pane.pendingRequestId });
@@ -141,7 +170,7 @@ export function WaitingRows({ panes, onGone, close }: { panes: readonly PaneInfo
                       return <>
                         <div className="decision-heading" ref={revealDecision}>
                           <strong>{[chosen.title, source].filter(Boolean).join(' · ')}</strong>
-                          <button type="button" className="work-link decision-hold" disabled={sending} title={t('review.held')} onClick={() => {
+                          <button type="button" className="work-link decision-hold" onKeyDown={preventRepeat} disabled={sending} title={t('review.held')} onClick={() => {
                             if (chosen.pendingRequestId && !held.includes(key)) setHeld([...held, key]);
                             select(null);
                             trigger.current?.focus();

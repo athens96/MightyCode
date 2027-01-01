@@ -31,6 +31,13 @@ const find = (selector: string) => host.querySelector<HTMLButtonElement>(selecto
 const click = (selector: string) => act(async () => find(selector).click());
 const row = '[data-pane-id="a"] .review-decision';
 
+// jsdom does not perform the native button click on keydown.
+const enter = (repeat: boolean) => {
+  const event = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true });
+  document.activeElement!.dispatchEvent(event);
+  if (!event.defaultPrevented) (document.activeElement as HTMLButtonElement).click();
+};
+
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   document.body.appendChild(host);
@@ -204,11 +211,6 @@ it('requires a new Enter press after picking the last radio answer', async () =>
   ] }]);
   await click(row);
   find('[role=radio]').focus();
-  const enter = (repeat: boolean) => {
-    const event = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true });
-    document.activeElement!.dispatchEvent(event);
-    if (!event.defaultPrevented) (document.activeElement as HTMLButtonElement).click();
-  };
   await act(async () => enter(false));
   expect(document.activeElement).toBe(find('[data-answer=submit]'));
   await act(async () => enter(true));
@@ -239,4 +241,38 @@ it('keeps the original field and shows each permission detail only once', async 
   for (const word of ['a.md', '오타 수정', '한 번만 적용']) expect(detail.textContent?.split(word)).toHaveLength(2);
   expect(find('.card-field-code').textContent).toBe('a.md');
   expect(find('.decision-facts').textContent).toContain('한 번만 적용');
+});
+
+it('keeps the detail deferred across Enter repeats and reopens only on a fresh press', async () => {
+  find(row).focus();
+  await act(async () => enter(false));
+  const hold = find('.decision-hold');
+  hold.focus();
+  await act(async () => enter(true));
+  expect(document.activeElement).toBe(hold);
+  hold.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+  await act(async () => enter(false));
+  expect(document.activeElement).toBe(find(row));
+  await act(async () => enter(true));
+  expect(find('.decision-detail')).toBeNull();
+  expect(find('.decision-held')).not.toBeNull();
+  expect(call.mock.calls).toEqual([['cards', { paneId: 'a' }]]);
+  find(row).dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+  await act(async () => enter(false));
+  expect(document.activeElement).toBe(find('.decision-detail'));
+  expect(call.mock.calls.map(([method]) => method)).toEqual(['cards', 'cards']);
+});
+
+it('still prevents repeated Enter on the original pane card and accepts a fresh press', async () => {
+  const services = { store, bridge: { call }, t: translator([ko]) } as unknown as AppServices;
+  await act(async () => root.render(createElement(ServicesContext.Provider, { value: services },
+    createElement(Cards, { paneId: 'a' }))));
+  const deny = find('[data-answer=deny]');
+  deny.focus();
+  await act(async () => enter(true));
+  expect(call.mock.calls).toEqual([['cards', { paneId: 'a' }]]);
+  deny.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+  await act(async () => enter(false));
+  expect(call.mock.calls[1]).toEqual(['permissionAnswer', { paneId: 'a', requestId: 'a', allow: false }]);
+  expect(call).toHaveBeenCalledTimes(2);
 });
