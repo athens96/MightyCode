@@ -15,7 +15,7 @@
 //!   read ([`Allowed::carry`]), within [`CARRY_DAYS`], stands for it.
 //! - A yes on one machine says nothing about another: an SSH folder is kept under its host and path together.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -315,6 +315,7 @@ async fn decide(host: &Arc<Host>, ask: RepoAsk) -> bool {
     let (answer, answered) = oneshot::channel();
     let _card = Shown { host: host.clone(), trust: trust.clone(), pane: ask.session_id.clone(), id: card.id.clone() };
     lock(&trust.waiting).insert(ask.session_id, Waiting { card, key, found: ask.found, answer });
+    host.shell_dirty();
     crate::panes::mark_all(host);
     answered.await.unwrap_or(false)
 }
@@ -344,10 +345,12 @@ impl Drop for Shown {
     fn drop(&mut self) {
         {
             let mut waiting = lock(&self.trust.waiting);
-            if waiting.get(&self.pane).is_some_and(|w| w.card.id == self.id) {
-                waiting.remove(&self.pane);
+            if waiting.get(&self.pane).is_none_or(|w| w.card.id != self.id) {
+                return;
             }
+            waiting.remove(&self.pane);
         }
+        self.host.shell_dirty();
         crate::panes::mark_all(&self.host);
     }
 }
@@ -397,6 +400,12 @@ fn card(allowed: &Allowed, key: &str, ask: &RepoAsk, folder: &str) -> RepoConfig
     }
 }
 
+/// Only the pane ids belong in desktop navigation. The decisions stay in the composer.
+pub fn waiting_panes(host: &Host) -> HashSet<String> {
+    let Some(trust) = host.app.try_state::<Arc<Trust>>() else { return Default::default() };
+    lock(&trust.waiting).keys().cloned().collect()
+}
+
 /// The pane's card while its run waits for the answer.
 pub fn input(host: &Host, pane: &str) -> Option<RepoConfigCard> {
     let trust = host.app.try_state::<Arc<Trust>>()?;
@@ -417,6 +426,8 @@ pub async fn answer(host: Arc<Host>, args: Value) -> Reply {
         waiting.remove(pane)
     };
     let Some(waiting) = waiting else { return Ok(Value::Null) };
+    host.shell_dirty();
+    crate::panes::mark_all(&host);
     if allow {
         let hashes = waiting.found.hashes().unwrap_or_default();
         lock(&trust.allowed).add(&waiting.key, hashes);

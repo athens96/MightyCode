@@ -128,6 +128,24 @@ afterEach(() => {
 describe('작업 현황 by state', () => {
   const page = () => show(createElement(Dashboard, { model, onUsage() {} }));
 
+  it('opens the folder card in its pane from both lists, once per list even while running', async () => {
+    put({ panes: [busy('folder', 100, { tone: 'wait', waiting: 1, pendingRepoConfig: true })] }, []);
+    await show(createElement(Dashboard, { model, onUsage() {} }), createElement(NowList));
+    expect(rowKeys('sidebar-now-row')).toEqual(['folder']);
+    expect(all('.review-decision')).toHaveLength(1);
+    expect(all('.review-decision')[0]!.textContent).toContain(ko['repoConfig.title']);
+    expect(id('dashboard-stat-running')!.querySelector('.dashboard-tile-count')!.textContent).toBe('0');
+    await click(all('.review-decision')[0]);
+    expect(asked()).toEqual(['hideDashboard', 'selectSession']);
+    expect(call).toHaveBeenLastCalledWith('selectSession', { id: 'folder' });
+    call.mockClear();
+    await click(id('sidebar-now-row'));
+    expect(call).toHaveBeenCalledWith('selectSession', { id: 'folder' });
+    await act(async () => put({ panes: [busy('folder', 100)] }, []));
+    expect(all('.review-decision')).toHaveLength(0);
+    expect(rowKeys('sidebar-now-row')).toEqual(['folder']);
+  });
+
   it('opens on the work by state, folds the panes at rest, and shows only the figure’s rows when it is pressed', async () => {
     await page();
     expect(all('.dashboard-tile-count').map((count) => count.textContent)).toEqual(['3', '4', '2', '2']);
@@ -370,5 +388,10 @@ describe('a failure looked at', () => {
     await show(createElement(Watch, { covered: false }), createElement(NowList));
     expect(rowKeys('sidebar-now-row')).toEqual([]);
     expect(JSON.parse(kept.get('mighty.now.seenFailures')!)).toEqual({ failed: 50 });
+    const update = (failedAt: number) => put({ panes: [pane('failed', { tone: 'err', failedAt, activity: 'verification complete' })] }, []);
+    await act(async () => update(50));
+    expect(rowKeys('sidebar-now-row')).toEqual([]);
+    await act(async () => update(60));
+    expect(rowKeys('sidebar-now-row')).toEqual(['failed']);
   });
 });

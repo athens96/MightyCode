@@ -887,11 +887,13 @@ impl AppLoopHost {
     /// Waits for the turn under way, told by `receiver`.
     async fn turn_end(&mut self, mut receiver: oneshot::Receiver<TurnOutcome>) -> TurnOutcome {
         let (host, pane) = (self.host.clone(), self.ctx.pane.clone());
+        let poll = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(5) };
         let outcome = loop {
             tokio::select! {
                 outcome = &mut receiver => break outcome.unwrap_or(TurnOutcome::Ended { run_id: None, cost_usd: None }),
-                () = tokio::time::sleep(Duration::from_secs(5)) => {
-                    if !crate::panes::alive(&host.view(), &pane) {
+                () = tokio::time::sleep(poll) => {
+                    // MC-616: a daemon turn can be taken back before its workspace ever creates a PaneUi.
+                    if host.view().snapshot.session(&pane).is_none() {
                         break TurnOutcome::PaneClosed;
                     }
                     if host.closing() {

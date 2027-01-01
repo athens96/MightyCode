@@ -4,6 +4,8 @@
 //! Never `worktree prune`, `reset --hard`, push or fetch. A directory link is unlinked by itself, never followed and never left to a
 //! recursive removal. Owner: W7-B.
 
+mod cache;
+
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -579,7 +581,7 @@ fn generated_file(name: &str, path: &Path, meta: &std::fs::Metadata, notes: bool
     Some(match name {
         ".mighty-delegation/TASK.md" | ".mighty-delegation/REPORT.md" => notes,
         ".mighty-delegation/.gitignore" => notes && meta.len() == 2 && std::fs::read(path).ok()? == b"*\n",
-        _ => build_object(name),
+        _ => build_object(name) || cache::go_download(name),
     })
 }
 
@@ -588,6 +590,7 @@ fn generated_file(name: &str, path: &Path, meta: &std::fs::Metadata, notes: bool
 fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>) -> Option<()> {
     let name = name.strip_suffix('/').unwrap_or(name);
     let mut pending = vec![(name.to_owned(), checked_path(root, name)?)];
+    let mut cache = cache::Cache::Unknown;
     // For large unknown trees a directory in the question is enough. Bound both the walk and its queue.
     let mut remaining = 4096;
     let directory = name;
@@ -598,21 +601,18 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                 changed.push(name);
             }
         } else if meta.is_dir() {
-            if meta.permissions().readonly()
-                && name.starts_with(".go/pkg/mod/")
-                && path
-                    .file_name()?
-                    .to_str()?
-                    .split_once("@v")
-                    .is_some_and(|(module, version)| !module.is_empty() && version.starts_with(|c: char| c.is_ascii_digit()))
-            {
+            if meta.permissions().readonly() && cache::go_module(&name) {
                 continue;
+            }
+            if name == directory {
+                cache = cache::Cache::at(root, &path);
             }
             for entry in std::fs::read_dir(&path).ok()? {
                 let entry = entry.ok()?;
                 let child = format!("{name}/{}", entry.file_name().to_str()?);
                 // Object files are often numerous. Count only entries still needing inspection.
-                if build_object(&child) && entry.file_type().ok()?.is_file() {
+                let kind = entry.file_type().ok()?;
+                if build_object(&child) && kind.is_file() || cache.generated(&child[directory.len() + 1..], &entry.path(), kind) {
                     continue;
                 }
                 if remaining == 0 {
@@ -649,15 +649,21 @@ async fn changes(git: &Git, worktree: &str, notes: bool) -> Option<(bool, Vec<St
     }
     let mut changed = hidden_changes(git, worktree).await?;
     let mut tracked = !changed.is_empty();
-    let status = git
-        .run_long(
-            &["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=none", "--untracked-files=normal", "--ignored=matching"],
-            root,
-            LIST_TIMEOUT,
-            LIST_BYTES,
-        )
-        .await
-        .ok()?;
+    // On Unix a repository may have been initialized on a filesystem without executable bits.
+    let args = [
+        #[cfg(unix)]
+        "-c",
+        #[cfg(unix)]
+        "core.fileMode=true",
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--untracked-files=normal",
+        "--ignored=matching",
+    ];
+    let status = git.run_long(&args, root, LIST_TIMEOUT, LIST_BYTES).await.ok()?;
     if status.exit_code != 0 || !status.stderr.is_empty() {
         return None;
     }

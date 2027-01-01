@@ -752,9 +752,13 @@ pub async fn changed_paths(git: &dyn Machine, worktree: &str) -> Option<Vec<Stri
     if listed.exit_code != 0 || !listed.stderr.is_empty() || listed.stdout.split_terminator('\0').any(|row| !row.starts_with("H ")) {
         return None;
     }
-    let status =
-        run(git, &["status", "--porcelain", "--ignored", "--untracked-files=normal", "--ignore-submodules=none"], worktree, STEP_TIMEOUT)
-            .await?;
+    let status = run(
+        git,
+        &["-c", "core.fileMode=true", "status", "--porcelain", "--ignored", "--untracked-files=normal", "--ignore-submodules=none"],
+        worktree,
+        STEP_TIMEOUT,
+    )
+    .await?;
     let paths = crate::git::cleanup::porcelain_paths(&status.stdout);
     (status.exit_code == 0 && status.stderr.is_empty() && (status.stdout.is_empty() || !paths.is_empty())).then_some(paths)
 }

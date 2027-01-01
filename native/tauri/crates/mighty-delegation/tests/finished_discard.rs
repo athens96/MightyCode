@@ -539,6 +539,81 @@ async fn ignored_results_among_managed_files_and_build_output_need_confirmation(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn mode_changes_survive_even_when_the_repo_ignores_them() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let child = research(&place, "permissions").await;
+    place.fixture_git(&["config", "--local", "core.fileMode", "false"]).await;
+    let file = Path::new(&child.worktree_path).join("file-0.txt");
+    let mode = file.metadata().unwrap().permissions().mode();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode ^ 0o100)).unwrap();
+    let f = over(place, vec![child], vec![]);
+    assert_eq!(f.coordinator.worktree_leftovers("permissions").await, Some(vec!["file-0.txt".into()]));
+    f.refuses("permissions", Code::TrackedChanges).await;
+    assert_eq!(file.metadata().unwrap().permissions().mode(), mode ^ 0o100);
+    assert_eq!(f.place.fixture_git(&["config", "core.fileMode"]).await, "false");
+}
+
+#[tokio::test]
+async fn generated_caches_do_not_hide_their_neighbors() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let repo = place.repo();
+    std::fs::write(Path::new(&repo).join(".git/info/exclude"), "target/\nnode_modules/\nsrc-tauri/gen/\n.go/\n").unwrap();
+    for (name, text) in
+        [("lib/Cargo.toml", "[workspace]\n"), ("app/package.json", r#"{"name":"app"}"#), ("src-tauri/tauri.conf.json", "{}")]
+    {
+        std::fs::create_dir_all(Path::new(&repo).join(name).parent().unwrap()).unwrap();
+        place.commit(&repo, name, text).await;
+    }
+    let child = research(&place, "caches").await;
+    let root = Path::new(&child.worktree_path);
+    let put = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    put("lib/target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n");
+    put("lib/target/debug/deps/libexample-1234abcd.rlib", "compiled");
+    put("app/node_modules/.package-lock.json", r#"{"name":"app","lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"1.0.0"}}}"#);
+    put("app/node_modules/pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#);
+    put("app/node_modules/pkg/index.js", "dependency");
+    put("src-tauri/gen/schemas/macOS-schema.json", "{}");
+    put(".go/pkg/mod/cache/download/example.org/dep/@v/v1.0.0.zip", "zip");
+    let f = over(place, vec![child.clone()], vec![]);
+    assert_eq!(f.coordinator.worktree_leftovers("caches").await, Some(vec![]));
+    let keep = [
+        ".go/pkg/mod/cache/download/example.org/dep/@v/report.csv",
+        ".go/pkg/mod/project@v1-notes/report.csv",
+        "app/node_modules/personal/notes.csv",
+        "lib/target/debug/deps/report.csv",
+        "lib/target/final.csv",
+        "src-tauri/gen/schemas/own.json",
+    ];
+    for name in keep {
+        put(name, "result");
+    }
+    #[cfg(unix)]
+    let notes = root.join(".go/pkg/mod/project@v1-notes");
+    #[cfg(unix)]
+    std::fs::set_permissions(&notes, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    let files = f.coordinator.worktree_leftovers("caches").await.unwrap();
+    f.refuses("caches", Code::DiscardHumanOnly).await;
+    #[cfg(unix)]
+    std::fs::set_permissions(&notes, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(files, keep);
+    for name in keep {
+        std::fs::remove_file(root.join(name)).unwrap();
+    }
+    put("app/node_modules/pkg/package.json", r#"{"name":"pkg","version":"2.0.0"}"#);
+    assert!(f.coordinator.worktree_leftovers("caches").await.unwrap().iter().any(|p| p == "app/node_modules/pkg/index.js"));
+    put("app/node_modules/pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#);
+    assert!(f.discard("caches").await.discarded.is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn hidden_mode_and_kind_changes_keep_identical_blobs() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     let _lane = lane::enter().await;
