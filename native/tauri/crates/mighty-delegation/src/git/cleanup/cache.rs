@@ -273,6 +273,27 @@ fn incremental(relative: &str, path: &Path, crate_name: &str) -> bool {
     }
 }
 
+// Accept one Cargo rule. Protect escaped spaces while splitting the prerequisite list.
+fn library_sources(output: &Path, deps: &str) -> bool {
+    let Some(project) = output.ancestors().nth(3) else { return false };
+    let Some(rule) = deps.strip_suffix('\n').filter(|s| !s.contains(char::is_control)) else { return false };
+    let Some(output) = output.to_str() else { return false };
+    let Some(sources) = rule.strip_prefix(&format!("{}: ", output.replace(' ', "\\ "))) else { return false };
+    let mut has_lib = false;
+    for entry in sources.replace("\\ ", "\t").split(' ') {
+        let source = entry.replace('\t', " ");
+        let Ok(relative) = Path::new(&source).strip_prefix(project) else { return false };
+        if !relative.starts_with("src")
+            || !source.ends_with(".rs")
+            || !relative.to_str().and_then(|s| super::checked_path(project, s)).is_some_and(|p| plain(&p))
+        {
+            return false;
+        }
+        has_lib |= relative == Path::new("src/lib.rs");
+    }
+    has_lib
+}
+
 fn cargo_library(path: &Path) -> bool {
     let lib = path.with_extension("rlib");
     let Some(deps) = small_text(&path.with_extension("d")) else { return false };
@@ -280,9 +301,8 @@ fn cargo_library(path: &Path) -> bool {
         return false;
     }
     let Some(output) = fs::canonicalize(&lib).ok() else { return false };
-    let Some(project) = output.ancestors().nth(3) else { return false };
     let mut archive = Vec::new();
-    deps == format!("{}: {}\n", output.display(), project.join("src/lib.rs").display())
+    library_sources(&output, &deps)
         && fs::File::open(lib).and_then(|f| f.take(65536).read_to_end(&mut archive)).is_ok()
         && archive.starts_with(b"!<arch>\n")
         && archive.windows(9).any(|w| w == b"lib.rmeta")
@@ -383,4 +403,24 @@ fn npm(lock: &Value, relative: &str, path: &Path, kind: fs::FileType) -> bool {
         ) || relative.strip_prefix(".vitest-cache/").is_some_and(|s| hex(s, 40))
             || relative.strip_prefix(".vitest-cache/_manifest-web-").and_then(|s| s.strip_suffix(".json")).is_some_and(|s| hex(s, 8))
             || relative.strip_prefix(".vite/vitest/").and_then(|s| s.strip_suffix("/results.json")).is_some_and(|s| hex(s, 40)))
+}
+
+#[test]
+fn cargo_library_dependencies_stay_in_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("book example");
+    fs::create_dir_all(project.join("src")).unwrap();
+    for file in ["src/lib.rs", "src/prices.rs", "src/notes.txt", "other.rs"] {
+        fs::write(project.join(file), "").unwrap();
+    }
+    let output = project.join("target/debug/libbook_example.rlib");
+    let root = project.to_str().unwrap().replace(' ', "\\ ");
+    let rule = format!("{}: {root}/src/lib.rs", output.to_str().unwrap().replace(' ', "\\ "));
+    assert!(!library_sources(&output.with_file_name("libother.rlib"), &format!("{rule}\n")));
+    assert!(library_sources(&output, &format!("{rule} {root}/src/prices.rs\n")));
+    for bad in ["src/../other.rs", "src/notes.txt", "src/missing.rs", "other.rs"] {
+        assert!(!library_sources(&output, &format!("{rule} {root}/{bad}\n")));
+    }
+    assert!(!library_sources(&output, &format!("{rule} /other/src/lib.rs\n")));
+    assert!(!library_sources(&output, &format!("{rule} savings notes\n")));
 }
