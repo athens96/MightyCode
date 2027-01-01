@@ -18,6 +18,8 @@ const names = ['권한 검토', '루프 복구', '작업 현황', '모바일 상
 const notice = (id: string, child: string, revision: number) => `[Mighty Code notice ${id}] Your child ${child} reported revision ${revision}.`;
 const sequence = names.map((name, i) => notice('n' + i, 'c' + names.indexOf(name), names.slice(0, i + 1).filter((other) => other === name).length));
 const row = (id: string, text: string, kind: LogEntry['kind'] = 'user'): LogEntry => ({ id, text, kind, timestamp: '' });
+/** The rows drawn once the history under the card of row `at` is opened. */
+const reopened = (entries: LogEntry[], at: string) => reportRows(entries, new Set([reportRows(entries, new Set()).requests.get(at)!])).logs;
 const run = (id: string, input: string): MightyGraphRun => ({
   id, input, status: 'completed', finalOutput: 'answer ' + id, agents: [], rootEntries: [], resultEntries: [],
 });
@@ -39,7 +41,7 @@ describe('request reports', () => {
     expect(html).toContain('창 8개에서 받은 알림 14건');
     expect(html).toContain('3차 보고');
     expect([...html.split('<ol>')[1]!.matchAll(/class="notice-chip-title">([^<]+)/g)].map((m) => m[1])).toEqual(names);
-    expect(reportRows(entries, new Set(['n13'])).logs).toEqual(entries);
+    expect(reopened(entries, 'n13')).toEqual(entries);
   });
 
   it('keeps mixed sends, images, failures, tool output and new requests separate', () => {
@@ -50,11 +52,11 @@ describe('request reports', () => {
       row('ask', 'new request'), row('tool', sequence[0]!, 'output'), row('next', sequence[4]!),
       { ...row('human', sequence[5]!), source: { kind: 'phone' } },
     ];
-    const { logs, summaries, owners } = reportRows(entries, new Set());
+    const { logs, summaries, requests, owners } = reportRows(entries, new Set());
     expect([...summaries.keys()]).toEqual(['b', 'more', 'next']);
     expect(logs).toEqual(entries.slice(2));
-    expect(owners.get('old')).toBe('b');
-    expect(reportRows(entries, new Set(['b'])).logs).toEqual(entries);
+    expect(owners.get('old')).toBe(requests.get('b'));
+    expect(reopened(entries, 'b')).toEqual(entries);
     expect(reportRows([row('x', sequence[1] + ' my prompt')], new Set()).summaries.size).toBe(0);
   });
 
@@ -77,7 +79,7 @@ describe('request reports', () => {
     const { logs, summaries } = reportRows(entries, new Set());
     expect(logs.map((e) => e.id)).toEqual(['other', 'wait', 'ok', 'b', 'new', 'late']);
     expect(JSON.stringify(summaries.get('b'))).not.toContain('sensitive');
-    expect(reportRows(entries, new Set(['b'])).logs).toEqual(entries);
+    expect(reopened(entries, 'b')).toEqual(entries);
   });
 
   it('keeps earlier attempts of a repeated test available without treating another command as recovery', () => {
@@ -87,7 +89,7 @@ describe('request reports', () => {
       test('second', 'npm test', 'error', 'passed'), test('different', 'npm test -- auth', 'error'),
       test('passed', 'npm test', 'completed'), row('text', 'next'), test('new', 'npm test -- auth', 'completed')];
     expect(reportRows(entries, new Set()).logs.map((e) => e.id)).toEqual(['ask', 'n', 'different', 'passed', 'text', 'new']);
-    expect(reportRows(entries, new Set(['n'])).logs).toEqual(entries);
+    expect(reopened(entries, 'n')).toEqual(entries);
   });
 
   it('does not treat the same command in another call as a retry of an earlier failure', () => {
@@ -105,7 +107,34 @@ describe('request reports', () => {
     const { logs, summaries } = reportRows(entries, new Set());
     expect(logs.map((e) => e.id)).toEqual(['ask', 'result', 'blank', 'comment', 'c', 'refusal', 'error', 'ask2']);
     expect(summaries.get('c')!.history).toHaveLength(3);
-    expect(reportRows(entries, new Set(['c'])).logs).toEqual(entries);
+    expect(reopened(entries, 'c')).toEqual(entries);
+  });
+
+  it('names an opened history by its request, whichever rows come or leave', () => {
+    const all = [row('ask', 'split'), row('a0', 'delegated', 'assistant'),
+      ...[1, 2, 3].flatMap((n) => [row('n' + n, sequence[n]!), row('a' + n, 'merged ' + n, 'assistant')]),
+      row('ask2', 'else'), row('b0', 'on it', 'assistant'), row('n4', sequence[4]!), row('b1', 'merged 4', 'assistant')];
+    let opened = new Set<string>();
+    let keys: ReadonlyMap<string, string> | undefined;
+    const pass = (from: number, to: number) => {
+      const next = reportRows(all.slice(from, to), opened, keys);
+      keys = next.keys;
+      return { ...next, shown: next.logs.map((e) => e.id) };
+    };
+    const ids = (from: number, to: number) => all.slice(from, to).map((e) => e.id);
+    // Opened while the window begins in the middle of the request.
+    expect(pass(1, 4).shown).toEqual(['n1', 'a1']);
+    opened = new Set([pass(1, 4).requests.get('n1')!]);
+    expect(pass(1, 4).shown).toEqual(ids(1, 4));
+    expect(pass(1, 6).shown).toEqual(ids(1, 6));
+    // The request's own row comes with older ones, then the window leaves every row of a card behind.
+    expect(pass(0, 6).shown).toEqual(ids(0, 6));
+    expect(pass(5, 6).requests.size).toBe(0);
+    expect(pass(5, 8).shown).toEqual(ids(5, 8));
+    // Another request keeps its own state.
+    expect(pass(5, 12).shown).toEqual([...ids(5, 9), 'n4', 'b1']);
+    opened = new Set();
+    expect(pass(0, 12).shown).toEqual(['ask', 'n3', 'a3', 'ask2', 'n4', 'b1']);
   });
 
   it('uses one request per attachment or mixed prompt and retains the last real graph result', () => {
