@@ -1369,7 +1369,7 @@ mod tests {
             book.mark_deleted(&book.entries[0].id.clone()).unwrap();
             book.save(&dir).unwrap();
             assert!(!start_in(&dir, true, false, language));
-            assert!(SharedMemoryBook::load_or_new(&dir, "").entries[0].deleted);
+            assert!(SharedMemoryBook::load_or_new(&dir, "").entries.is_empty());
             std::fs::remove_dir_all(dir).unwrap();
         }
     }

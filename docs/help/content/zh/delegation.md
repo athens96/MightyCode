@@ -175,7 +175,7 @@ Claude 或 Codex 窗格（父窗格）也可以把工作拆开，交给其他窗
 - 其中也写明：作为子窗格、机器人或循环运行时，或无法使用 `delegate` 工具时（例如不是 git 仓库的文件夹），由代理自己完成交给它的工作。
 - 从[工作区标题栏](layout.md#header-tools)的{{ui:header.tools}}菜单打开{{ui:sharedMemory.open}}，可以修改或删除它。如果想保留但不传给代理，请关闭{{ui:sharedMemory.autoInject}}。删除后不会再次出现。
 - 内容使用首次启动时的应用语言，之后更改应用语言也不会改变。更新已在使用的应用时不会添加。
-- 与其他设备同步用户全局记忆时，如果你没有改动过这条说明，就会由你在那台设备上编写或删除的 `multi-agent` 取代它。
+- 与其他设备同步用户全局记忆时，如果你没有改动过这条说明，就会由你在那台设备上编写的 `multi-agent`（包括编写后又删除的）取代它。未经改动就删除这条说明时，只会从这台设备上删除。
 
 ## Codex 和 Antigravity {#agents}
 Mighty 编排也适用于 Codex 和 Antigravity 窗格。默认情况下，子窗格运行父窗格的代理：Codex 窗格的子窗格是 Codex 窗格，Antigravity 窗格的子窗格是 Antigravity 窗格。
