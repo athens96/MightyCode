@@ -6,6 +6,7 @@ import { useServices } from '../app/context';
 import { usePaneStoreSelector } from '../pane/shown';
 import { composing } from '../composer/keys';
 import { Markdown } from '../conversation/MarkdownView';
+import { decisionId, firstDecision, type Decision } from './decision';
 import { cardKey, forwardIndex, restoreIndex } from './keys';
 import * as draftOf from './questionnaire';
 import { usePageOverlay } from '../shell/overlay';
@@ -90,18 +91,28 @@ function usePaneCards(paneId: string, requireFresh: boolean) {
 
 const none: readonly Card[] = [];
 
+// Dashboard and Review may both be open, or one may reopen during an answer.
+const answering = new Set<string>();
+
+interface RequestOnly {
+  id?: string;
+  current(): boolean;
+  onGone(): void;
+  summary(request: Decision, sending: boolean): ReactNode;
+}
+
 /**
  * The cards over the composer, in the WinUI order (MainWindow.Composer.cs): next actions, the plan history, background work,
  * the permission host (a plan, a question, a tool permission or the Antigravity card) and the web-open prompts.
  */
 export const Cards = memo(function Cards({ paneId, hideBackground = false, requestOnly }: {
-  paneId: string; hideBackground?: boolean; requestOnly?: { id?: string; onGone(): void };
+  paneId: string; hideBackground?: boolean; requestOnly?: RequestOnly;
 }) {
-  const { t } = useServices();
-  const { cards, call, reply, error, read } = usePaneCards(paneId, !!requestOnly);
-  const request = cards.find((card) => card.kind === 'permission' || card.kind === 'questionnaire' || card.kind === 'plan' || card.kind === 'antigravity');
+  const { t, store } = useServices();
+  const { cards, call, reply: send, error, read } = usePaneCards(paneId, !!requestOnly);
+  const request = firstDecision(cards);
   // A cards push may precede the shell's updated counts. Do not put a different decision under the pointer.
-  const id = request?.kind === 'antigravity' ? request.cardId : request?.requestId;
+  const id = request && decisionId(request);
   const key = request && JSON.stringify([paneId, request.kind, id]);
   const [pinned, setPinned] = useState<string>();
   const gone = requestOnly && read === 'ready' && (pinned ? pinned !== key : !!id && !!requestOnly.id && requestOnly.id !== id);
@@ -109,15 +120,38 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
     if (gone) requestOnly.onGone();
     else if (requestOnly && read === 'ready' && !pinned && key) setPinned(key);
   }, [gone, requestOnly, read, pinned, key]);
+  const [sending, setSending] = useState(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, [key]);
   if (gone) return null;
   if (requestOnly && (read !== 'ready' || !request)) {
     return <div role="status" className="decision-message">{t(read === 'checking' ? 'myWork.checking' : 'myWork.desk.unavailable')}</div>;
   }
+  // Read the store again at the point of dispatch. A push can precede React's next commit.
+  const reply: Reply = requestOnly && request && key ? async (method, args) => {
+    const blocked = { ok: false as const, message: t('myWork.desk.unavailable') };
+    if (!active.current || !requestOnly.current() || firstDecision(store.getState().cards[paneId]) !== request) return blocked;
+    if (answering.has(key)) return blocked;
+    answering.add(key);
+    setSending(true);
+    try {
+      const result = await send(method, args);
+      if (active.current && result.ok && typeof result.value !== 'string') requestOnly.onGone();
+      return result;
+    } finally {
+      answering.delete(key);
+      if (active.current) setSending(false);
+    }
+  } : send;
   // `hideBackground`: the Mighty view shows the background work in its progress panel, so the strip over the composer would repeat it.
   const shown = cards.filter((card) => card.kind !== 'login' && card.kind !== 'statusLine' && !(hideBackground && card.kind === 'background'));
   if (!shown.length && !error) return null;
   return (
     <div className="cards" data-testid="cards">
+      {requestOnly && request && requestOnly.summary(request, sending)}
       {!requestOnly && cards.map((card) => {
         switch (card.kind) {
           case 'nextActions': return <NextActions key="next" paneId={paneId} card={card} call={call} />;
