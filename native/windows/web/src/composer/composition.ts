@@ -9,7 +9,7 @@ export function useComposition() {
     return {
       onCompositionStart: () => set(true),
       onCompositionEnd: () => set(false),
-      // No composition outlives the focus. WebKit can tell its end after the blur, or to the element focused next: one turn later it is over, heard or not.
+      // No composition outlives the focus. WebKit may tell its end after the blur, or to the element focused next: one turn later it is over, heard or not.
       onBlur: () => { clearTimeout(over); over = setTimeout(() => setComposing(false)); },
     };
   });
