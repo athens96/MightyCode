@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
 import { DialogShell } from '../dialogs/DialogShell';
@@ -15,6 +15,8 @@ function blockFiles(event: DragEvent) {
   if (event.dataTransfer.types.includes('Files') || event.dataTransfer.files.length) event.preventDefault();
 }
 
+const icons = { studio: 'sparkles', sequence: 'clipboard-list' } as const satisfies Record<Mode, string>;
+
 interface Props {
   target: Target;
   draft: string;
@@ -22,21 +24,33 @@ interface Props {
   apply: (text: string) => void;
 }
 
+/** Two of the toolbar's pills. They keep their place while the draft is empty, so the first letter never moves the editor (MC-631). */
 export function DraftWorkbench({ draft, blocked, target, apply }: Props) {
   const { t, store } = useServices();
   const [mode, setMode] = useState<Mode | null>(null);
-  return <div className="wb-entry">
-    {(['studio', 'sequence'] as const).map(key => <button type="button" key={key} className="composer-menu-button"
-      disabled={blocked} aria-haspopup="dialog" onClick={() => setMode(key)}>
-      <Icon name={key === 'studio' ? 'sparkles' : 'list-todo'} size={14} />{t('composer.' + key + '.title')}
-    </button>)}
+  const empty = !draft.trim();
+  // The dialog works on the draft it opened with: one emptied from outside closes it.
+  useEffect(() => { if (empty) setMode(null); }, [empty]);
+  return <span className="wb-entry">
+    {(['studio', 'sequence'] as const).map(key => {
+      const name = t('composer.' + key + '.title');
+      const tip = empty ? t('composer.workbench.empty', { name }) : name;
+      const off = blocked || empty;
+      // A disabled button takes no pointer, so the words around it are what the pointer finds.
+      return <span key={key} className="wb-entry-slot" title={off ? tip : undefined}>
+        <button type="button" className="composer-pill compact" data-testid={'composer-' + key} aria-label={name} title={tip}
+          disabled={off} aria-haspopup="dialog" onClick={() => setMode(key)}>
+          <Icon name={icons[key]} size={14} weight={1.75} /><span className="wb-entry-name">{name}</span>
+        </button>
+      </span>;
+    })}
     {mode && <WorkbenchDialog mode={mode} target={target} blocked={blocked} draft={draft} close={() => setMode(null)}
       apply={selection => {
         remember(store, target, selection);
         setMode(null);
         apply(draftText(selection));
       }} />}
-  </div>;
+  </span>;
 }
 
 function WorkbenchDialog({ mode, target, draft, blocked, apply, close }: Omit<Props, 'apply'> & {
@@ -112,7 +126,7 @@ function WorkbenchDialog({ mode, target, draft, blocked, apply, close }: Omit<Pr
   </div>;
   return createPortal(<DialogShell kind="panel" panel={mode} width={800} height={560} minWidth={310}
     title={title} label={title} subtitle={t('composer.studio.hint')} onCancel={close} focus="frame"
-    icon={<Icon name={studio ? 'sparkles' : 'list-todo'} size={18} />}
+    icon={<Icon name={icons[mode]} size={18} />}
     onKeyDown={event => event.stopPropagation()}
     backdrop={{
       'data-page-overlay': '', onCompositionStart: () => setComposing(true), onCompositionEnd: () => setComposing(false),

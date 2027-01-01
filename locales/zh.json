@@ -67,6 +67,7 @@
   "composer.studio.apply": "应用到草稿",
   "composer.studio.limit": "超出输入上限。请缩短请求或内容。",
   "composer.studio.changed": "输入或窗格状态已更改。请关闭后重新打开。",
+  "composer.workbench.empty": "{name} · 请先在输入框中写下请求",
   "composer.sequence.title": "执行计划",
   "composer.sequence.scope": "工作范围",
   "composer.sequence.defaultScope": "只修改相关文件。删除或对外发送前先确认，不部署。",

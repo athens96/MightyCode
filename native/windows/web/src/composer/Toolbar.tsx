@@ -12,7 +12,7 @@ import type { WorktreeAgent } from './types';
 import { runSettingsEnter } from './keys';
 
 /** A toolbar narrower than this folds effort, permission and Fast into one options menu (ArrangeComposer's overflow). */
-const narrowToolbar = 420;
+const narrowToolbar = 484;
 
 type Open = { kind: 'menu'; name: MenuName; rows: MenuRow[] } | { kind: 'runSettings'; info: RunSettingsInfo } | { kind: 'sessionInfo'; info: SessionInfo } | null;
 

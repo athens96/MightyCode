@@ -67,6 +67,7 @@
   "composer.studio.apply": "Apply to draft",
   "composer.studio.limit": "Draft too long. Shorten the request or selection.",
   "composer.studio.changed": "The draft or pane changed. Close and reopen.",
+  "composer.workbench.empty": "{name} · Write a request first",
   "composer.sequence.title": "Work plan",
   "composer.sequence.scope": "Scope",
   "composer.sequence.defaultScope": "Change only relevant files. Ask before deleting or sharing externally. Exclude deployment.",

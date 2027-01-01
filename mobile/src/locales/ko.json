@@ -67,6 +67,7 @@
   "composer.studio.apply": "초안에 반영",
   "composer.studio.limit": "입력 한도를 넘습니다. 요청이나 내용을 줄여 주세요.",
   "composer.studio.changed": "입력이나 창 상태가 바뀌었습니다. 닫고 다시 열어 주세요.",
+  "composer.workbench.empty": "{name} · 먼저 입력창에 요청을 적어 주세요",
   "composer.sequence.title": "실행 계획",
   "composer.sequence.scope": "작업 범위",
   "composer.sequence.defaultScope": "요청과 관련된 파일만 수정합니다. 삭제나 외부 전송 전에 확인을 받고 배포는 제외합니다.",

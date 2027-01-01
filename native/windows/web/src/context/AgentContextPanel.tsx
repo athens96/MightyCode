@@ -67,6 +67,47 @@ function ProviderBadge({ provider }: { provider: string }) {
   );
 }
 
+/** A field that may hold a key: its words are covered until its eye is pressed, and covered again whenever it is drawn anew (MC-631). */
+function CoveredField({ id, testId, label, placeholder, value, onChange }: {
+  id: string; testId: string; label: string; placeholder: string; value: string; onChange: (value: string) => void;
+}) {
+  const { t } = useServices();
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="agent-ctx-form-field">
+      <label htmlFor={id}>{label}</label>
+      <div className="agent-ctx-covered">
+        <input
+          id={id}
+          type={shown ? 'text' : 'password'}
+          // `new-password` keeps a covered field out of the saved passwords, `off` a shown one out of the typed words.
+          autoComplete={shown ? 'off' : 'new-password'}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          className="dialog-field mono"
+          data-testid={testId}
+          placeholder={placeholder}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <button
+          type="button"
+          className="agent-ctx-eye"
+          data-testid={testId + '-eye'}
+          aria-pressed={shown}
+          aria-controls={id}
+          aria-label={label + ' · ' + t('settings.remote.showKeyButton')}
+          title={t(shown ? 'settings.remote.hideKeyButton' : 'settings.remote.showKeyButton')}
+          onClick={() => setShown(!shown)}
+        >
+          <Icon name={shown ? 'eye-off' : 'eye'} size={14} weight={1.75} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function AgentContextPanel({
   open,
   workspaceId: propWorkspaceId,
@@ -107,6 +148,8 @@ export function AgentContextPanel({
   const [mcpScope, setMcpScope] = useState<McpScope>('user');
   const [mcpProviders, setMcpProviders] = useState<AgentProviderId[]>(['claude', 'codex', 'gemini']);
   const [saveToToolkit, setSaveToToolkit] = useState(false);
+  // Counts what was registered: the covered fields are drawn anew after each, and so covered again.
+  const [registered, setRegistered] = useState(0);
 
   const [loading, setLoading] = useState(false);
   const [working, setBusy] = useState(false);
@@ -401,6 +444,7 @@ export function AgentContextPanel({
       setMcpBearerEnv('');
       setMcpCommand('');
       setMcpArgsText('');
+      setRegistered((count) => count + 1);
       setNote(
         saveToToolkit
           ? t('agentContext.savedToolkit')
@@ -1004,19 +1048,8 @@ export function AgentContextPanel({
 
             {mcpTransport === 'http' ? (
               <>
-                <div className="agent-ctx-form-field">
-                  <label htmlFor="agent-ctx-mcp-url">{t('agentContext.field.url')}</label>
-                  <input
-                    id="agent-ctx-mcp-url"
-                    type="password"
-                    autoComplete="new-password"
-                    className="dialog-field mono"
-                    data-testid="mcp-field-url"
-                    placeholder="https://example.com/mcp"
-                    value={mcpUrl}
-                    onChange={(event) => setMcpUrl(event.target.value)}
-                  />
-                </div>
+                <CoveredField key={'url' + registered} id="agent-ctx-mcp-url" testId="mcp-field-url" label={t('agentContext.field.url')}
+                  placeholder="https://example.com/mcp" value={mcpUrl} onChange={setMcpUrl} />
                 <div className="agent-ctx-form-field">
                   <label htmlFor="agent-ctx-mcp-bearer">{t('agentContext.field.bearerEnv')}</label>
                   <input
@@ -1032,32 +1065,10 @@ export function AgentContextPanel({
               </>
             ) : (
               <>
-                <div className="agent-ctx-form-field">
-                  <label htmlFor="agent-ctx-mcp-cmd">{t('agentContext.field.command')}</label>
-                  <input
-                    id="agent-ctx-mcp-cmd"
-                    type="password"
-                    autoComplete="new-password"
-                    className="dialog-field mono"
-                    data-testid="mcp-field-command"
-                    placeholder="npx"
-                    value={mcpCommand}
-                    onChange={(event) => setMcpCommand(event.target.value)}
-                  />
-                </div>
-                <div className="agent-ctx-form-field">
-                  <label htmlFor="agent-ctx-mcp-args">{t('agentContext.field.args')}</label>
-                  <input
-                    id="agent-ctx-mcp-args"
-                    type="password"
-                    autoComplete="new-password"
-                    className="dialog-field mono"
-                    data-testid="mcp-field-args"
-                    placeholder="-y @upstash/context7-mcp"
-                    value={mcpArgsText}
-                    onChange={(event) => setMcpArgsText(event.target.value)}
-                  />
-                </div>
+                <CoveredField key={'command' + registered} id="agent-ctx-mcp-cmd" testId="mcp-field-command" label={t('agentContext.field.command')}
+                  placeholder="npx" value={mcpCommand} onChange={setMcpCommand} />
+                <CoveredField key={'args' + registered} id="agent-ctx-mcp-args" testId="mcp-field-args" label={t('agentContext.field.args')}
+                  placeholder="-y @upstash/context7-mcp" value={mcpArgsText} onChange={setMcpArgsText} />
               </>
             )}
 
