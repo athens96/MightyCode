@@ -21,7 +21,7 @@ section: agent-pane
 ![[composer]]
 
 ### 为请求添加布局或计划 {#workbench}
-输入请求后会出现两个按钮。
+输入框下方的工具栏里有两个按钮。先输入请求才能点击。窗格较窄时只显示图标。
 
 - 在{{ui:composer.studio.title}}中比较卡片和列表，或选择{{ui:composer.studio.widget}}试用三种布局及深浅主题。示例数值不会写入草稿。选择已配置的技能或 MCP 后，会要求代理仅在已连接时使用。打开设置会关闭工作室。
 - 在{{ui:composer.sequence.title}}中编辑范围和中间步骤，可添加步骤并用箭头调整顺序。开头的确认和最后的检查固定不动。选择{{ui:composer.sequence.review}}核对顺序和范围。

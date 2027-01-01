@@ -21,7 +21,7 @@ A request you sent shows where it came from beside its time: {{ui:transcript.sou
 ![[composer]]
 
 ### Add a layout or plan to a request {#workbench}
-Type a request to reveal two buttons.
+Two buttons sit in the toolbar under the text box. Write a request first to use them. In a narrow pane they show only their icons.
 
 - In {{ui:composer.studio.title}}, compare cards and lists or choose {{ui:composer.studio.widget}} to try three layouts and two themes. Sample values stay out of the draft. Choosing a configured skill or MCP server asks the agent to use it only if connected. Opening settings closes the studio.
 - In {{ui:composer.sequence.title}}, edit the scope, add steps and move them with the arrows. The initial check and final verification stay in place. Choose {{ui:composer.sequence.review}} to review the order and scope.
