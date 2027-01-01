@@ -579,7 +579,7 @@ fn merge_cache_memory_entries(
     }
     for entry in &book.entries {
         let relevant = match &entry.scope {
-            MemoryScope::User => book.settings.share_user_memory,
+            MemoryScope::User => book.settings.share_user_memory && !entry.is_untouched_default(),
             MemoryScope::Project { workspace_id, project_slug } => {
                 ws_ids.contains(workspace_id.as_str()) || (!project_slug.is_empty() && slugs.contains(&normalize_slug(project_slug)))
             }
@@ -1442,12 +1442,13 @@ mod tests {
         assert!(seeded.is_err());
     }
 
-    /// MC-630: a push leaves the untouched default entry out, and takes it along once the person edited it.
+    /// MC-630: a push and a connection's offline cache leave the untouched default entry out, and take it once the person edited it.
     #[test]
-    fn a_push_leaves_the_untouched_default_entry_out() {
+    fn a_push_and_the_cache_leave_the_untouched_default_entry_out() {
         let mut book = SharedMemoryBook::for_first_install("New Mac", "the app's text").unwrap();
         book.settings.share_user_memory = true;
         assert!(prepare_outgoing_for_host(&book, "conn:a", None, None).2.is_empty());
+        assert!(merge_cache_memory_entries(None, &book, &[]).is_empty());
         let mut edited = book.entries[0].clone();
         edited.content = "mine".into();
         book.upsert(UpsertMemoryInput {
@@ -1462,6 +1463,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(prepare_outgoing_for_host(&book, "conn:a", None, None).2.len(), 1);
+        assert_eq!(merge_cache_memory_entries(None, &book, &[]).len(), 1);
     }
 
     /// MC-526: only a saved loop point is switched or deleted from the loop screens; switching keeps the rest of it.
