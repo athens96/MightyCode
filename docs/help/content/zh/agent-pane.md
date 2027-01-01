@@ -20,6 +20,14 @@ section: agent-pane
 
 ![[composer]]
 
+### 为请求添加布局或计划 {#workbench}
+输入请求后会出现两个按钮。
+
+- 在{{ui:composer.studio.title}}中比较卡片和列表，或选择{{ui:composer.studio.widget}}试用三种布局及深浅主题。示例数值不会写入草稿。选择已配置的技能或 MCP 后，会要求代理仅在已连接时使用。打开设置会关闭工作室。
+- 在{{ui:composer.sequence.title}}中编辑范围和中间步骤，可添加步骤并用箭头调整顺序。开头的确认和最后的检查固定不动。选择{{ui:composer.sequence.review}}核对顺序和范围。
+
+{{ui:composer.studio.apply}}会将所选内容追加到当前窗格的原文后。取消会保留原草稿。请核对后手动发送。
+
 ### 运行时继续提出请求 {#queue}
 任务运行期间也可以写下一个请求。输入框中有文字时，停止按钮旁会出现与发送按钮相同的圆形按钮。
 - {{kbd:Enter}}或{{ui:queue.add}}按钮：作为下一个请求放入队列。当前任务结束后按顺序执行。每个窗格最多可放 16 个。如果在下面的{{ui:composer.busySend.title}}中选了代理，则改为立即用该代理在新的 worktree 中运行。
