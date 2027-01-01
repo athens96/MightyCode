@@ -36,6 +36,19 @@ async fn shown(world: &World) -> RepoConfigCard {
     input(&world.host, "p").unwrap()
 }
 
+fn check_wait(world: &World, waiting: bool) {
+    let mut view = world.host.view();
+    view.sync();
+    view.shows_dashboard = true;
+    let shell = world.host.shell_model(&mut view);
+    let pane = shell.panes.iter().find(|p| p.id == "p").unwrap();
+    assert_eq!(pane.pending_repo_config, waiting);
+    assert_eq!(pane.waiting, usize::from(waiting));
+    assert_eq!(shell.dashboard.unwrap().waiting, pane.waiting);
+    assert_eq!(pane.tone == "wait", waiting);
+    assert_eq!((pane.pending_permissions, pane.pending_questions, &pane.pending_request_id), (0, 0, &None));
+}
+
 async fn answers(world: &World, card: &RepoConfigCard, allow: bool) {
     let args = json!({"paneId": "p", "id": card.id, "allow": allow});
     world.page.call("repoConfigAnswer", args).await.unwrap();
@@ -89,8 +102,10 @@ host_test!(a_yes_is_kept_by_content_under_the_workspace, |world| {
     let card = shown(&world).await;
     assert!(card.changed && !card.sources[0].allowed);
     // A stopped run takes its card with it.
+    check_wait(&world, true);
     run.abort();
     until("the card gone", || input(&host, "p").is_none()).await;
+    check_wait(&world, false);
 });
 
 host_test!(a_no_is_not_asked_about_again_in_its_pane, |world| {
@@ -103,6 +118,7 @@ host_test!(a_no_is_not_asked_about_again_in_its_pane, |world| {
     let card = shown(&world).await;
     answers(&world, &card, false).await;
     assert!(!run.await.unwrap());
+    check_wait(&world, false);
     assert!(!decide(&host, ask(&folder, &workspace, true)).await, "answered at once");
     assert!(!lock(&of(&host).allowed).has(&canonical_workspace_key(workspace.path()), None));
     let advisor = left_out_arguments(&host, "claude", folder.to_str().unwrap()).await.unwrap();
@@ -147,7 +163,9 @@ host_test!(a_desktop_request_waits_for_the_card_and_a_loops_goes_on, |world| {
     let pushed = world.page.message("the card on the page", pushed).await;
     assert!(pushed.to_string().contains("./setup.sh"));
     assert!(!ended(), "the run waits");
+    check_wait(&world, true);
     answers(&world, &card, true).await;
+    check_wait(&world, false);
     until("the allowed run's end", ended).await;
     assert_eq!((said("run.notice.repoConfigLeftOut"), left_out()), (0, 0));
     assert!(world.agent_log(&folder).is_some(), "it ran");

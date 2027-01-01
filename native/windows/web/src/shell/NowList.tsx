@@ -28,7 +28,7 @@ export const NowList = memo(function NowList() {
   const { shell, groups, approvals, results, counts, now } = useNowGroups();
   // `open`: a row of approvals or results, which says how many and opens their list.
   const rows: { row: NowRow; tone: 'wait' | 'err' | 'run'; line: string; time: string; open?: () => void }[] = [
-    ...groups.waiting.map((pane) => ({ row: { key: pane.id, pane }, tone: 'wait' as const, line: text.breakdown(decisionCounts(pane)), time: '' })),
+    ...groups.waiting.map((pane) => ({ row: { key: pane.id, pane }, tone: 'wait' as const, line: pane.pendingRepoConfig ? t('repoConfig.title') : text.breakdown(decisionCounts(pane)), time: '' })),
     ...groups.stuck.map((row) => (row.loop
       ? { row, tone: 'wait' as const, line: t('loop.ui.state.paused'), time: '' }
       : { row, tone: 'err' as const, line: t('session.state.error'), time: '' })),

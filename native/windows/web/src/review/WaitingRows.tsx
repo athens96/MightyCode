@@ -43,20 +43,21 @@ export function WaitingRows({ panes, onGone, close }: { panes: readonly PaneInfo
   return (
     <div ref={list} tabIndex={-1} className="decision-list" aria-label={t('review.waiting')} role="group">
       {panes.map((pane) => {
-        const expanded = chosen?.id === pane.id;
+        const go = () => { close?.(); closeLoopDetail(); call('hideDashboard'); call('selectSession', { id: pane.id }); };
+        const expanded = !pane.pendingRepoConfig && chosen?.id === pane.id;
         const place = [workspaces?.find((w) => w.id === pane.workspaceId)?.name, pane.agentLabel || pane.provider].filter(Boolean).join(' · ');
         const open = t('tooltip.dashboard.openPane', { title: pane.title });
         return (
           <div key={pane.id} className="decision-row" data-pane-id={pane.id}>
-            <button type="button" className="review-decision" aria-expanded={expanded}
-              onClick={() => select(expanded ? null : { id: pane.id, requestId: pane.pendingRequestId })}>
-              <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} />
+            <button type="button" className="review-decision" aria-expanded={pane.pendingRepoConfig ? undefined : expanded}
+              onClick={pane.pendingRepoConfig ? go : () => select(expanded ? null : { id: pane.id, requestId: pane.pendingRequestId })}>
+              <Icon name={pane.pendingRepoConfig ? 'folder' : expanded ? 'chevron-down' : 'chevron-right'} size={14} />
               <span className="decision-source"><strong>{pane.title}</strong>{place && <small>{place}</small>}</span>
-              <span className="decision-count">{text.breakdown(decisionCounts(pane))}</span>
+              <span className="decision-count">{pane.pendingRepoConfig ? t('repoConfig.title') : text.breakdown(decisionCounts(pane))}</span>
             </button>
             {expanded && <Cards paneId={pane.id} requestOnly={{ id: pane.pendingRequestId, onGone: gone }} />}
             <button type="button" className="icon-button decision-open" title={open} aria-label={open}
-              onClick={() => { close?.(); closeLoopDetail(); call('hideDashboard'); call('selectSession', { id: pane.id }); }}>
+              onClick={go}>
               <Icon name="square-arrow-out-up-right" size={14} />
             </button>
           </div>

@@ -413,6 +413,9 @@ pub struct PaneInfo {
     pub pending_questions: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub pending_permissions: usize,
+    /// A local folder decision can only be answered in the pane.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending_repo_config: bool,
     /// First visible decision on the desktop. Its identity can change while the counts stay the same.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_request_id: Option<String>,
@@ -648,6 +651,7 @@ pub fn pane_info(locale: &Locale, s: &RunSession, attention: Attention, now: Dat
         waiting: attention.total(),
         pending_questions: attention.questions,
         pending_permissions: attention.permissions,
+        pending_repo_config: false,
         pending_request_id: None,
         dash_meta: dashboard_meta(locale, &card, now),
         activity: if s.status() == "running" { card.last_activity.clone() } else { None },

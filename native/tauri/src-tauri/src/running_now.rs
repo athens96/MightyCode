@@ -84,10 +84,22 @@ fn now_of(pane: &RunSession, now: DateTimeOffset, locale: &Locale) -> (PaneNow, 
     (state, steps)
 }
 
-/// When a pane's log last moved, when that is today.
+/// A verification or merge note can arrive long after the run. A saved finish before the newest request belongs to an older run.
 fn ended_at(pane: &RunSession, now: DateTimeOffset) -> Option<DateTimeOffset> {
-    let last = time::parse(pane.logs().last()?.timestamp.as_deref())?;
-    today(last, now).then_some(last)
+    let logs = pane.logs();
+    let request = logs.iter().rposition(|entry| entry.kind() == "user");
+    let start = request.and_then(|index| time::parse(logs[index].timestamp.as_deref()));
+    let finished = pane.run_timing.filter(|timing| timing.is_valid()).and_then(|timing| timing.finished_at);
+    let end = finished.filter(|at| start.is_none_or(|start| *at >= start)).or_else(|| {
+        // Older records have only the answer, error or activity. For a silent stop the request itself is all we have.
+        logs[request.map_or(0, |index| index + 1)..]
+            .iter()
+            .rev()
+            .filter(|entry| matches!(entry.kind(), "assistant" | "output" | "error") || entry.activity.is_some())
+            .find_map(|entry| time::parse(entry.timestamp.as_deref()).filter(|at| start.is_none_or(|start| *at >= start)))
+            .or(start)
+    })?;
+    today(end, now).then_some(end)
 }
 
 /// The first sentence of what the pane's last run said, or its error: nothing from a request before it.
@@ -363,6 +375,64 @@ mod tests {
         assert_eq!((ended[1].result.as_ref(), ended[0].age.as_str()), (None, "2분 전"));
         assert!(model.panes.iter().all(|pane| pane.now.is_none() && pane.failed_at.is_none()));
         assert!(frame(panes, false).dashboard.is_none());
+    }
+
+    fn finished(seconds: i64) -> Value {
+        json!({ "startedAt": stamp(seconds - 30), "lastObservedAt": stamp(seconds), "finishedAt": stamp(seconds), "isApproximate": false })
+    }
+
+    #[test]
+    fn the_finish_decides_the_day_even_after_verification() {
+        let midnight = -12 * 3600;
+        let note = Locale::new("ko").get_with("verify.note.passed", &[("count", "1"), ("rounds", "1")]);
+        for status in ["completed", "error", "stopped"] {
+            let work = |id: &str, end| {
+                pane(
+                    id,
+                    status,
+                    json!({
+                        "runTiming": finished(end),
+                        "logs": [entry("user", "run", midnight - 30), entry("assistant", "done", midnight - 2), entry("system", &note, -10)]
+                    }),
+                )
+            };
+            let model = frame(vec![work("before", midnight - 1), work("after", midnight)], true);
+            assert_eq!(info(&model, "before").failed_at, None);
+            assert_eq!(info(&model, "after").failed_at, (status == "error").then_some(unix_ms(at(midnight))));
+            let ended = model.dashboard.unwrap().ended;
+            assert_eq!(ended.len(), 1);
+            assert_eq!((ended[0].id.as_str(), ended[0].at), ("after", unix_ms(at(midnight))));
+        }
+    }
+
+    #[test]
+    fn older_runs_ignore_followups_and_never_reuse_a_previous_requests_finish() {
+        let merge = entry("system", "Merged into main", -1);
+        let old = finished(-86_400);
+        let panes = vec![
+            pane("yesterday", "completed", json!({"logs": [entry("assistant", "done", -86_400), merge]})),
+            pane(
+                "stopped",
+                "stopped",
+                json!({"runTiming": old, "logs": [
+                    entry("assistant", "old", -86_400), entry("user", "again", -300), merge
+                ]}),
+            ),
+            pane("failed", "error", json!({"logs": [entry("user", "try", -100), entry("error", "failed", -90), merge]})),
+            pane(
+                "retry",
+                "error",
+                json!({"runTiming": finished(-90), "logs": [
+                    entry("error", "failed", -90), entry("user", "retry", -60), entry("error", "failed", -50), merge
+                ]}),
+            ),
+        ];
+        let model = frame(panes, true);
+        assert_eq!(info(&model, "failed").failed_at, Some(unix_ms(at(-90))));
+        assert_eq!(info(&model, "retry").failed_at, Some(unix_ms(at(-50))));
+        let ended = model.dashboard.unwrap().ended;
+        assert_eq!(ended.len(), 3);
+        assert_eq!((ended[2].id.as_str(), ended[2].at, &ended[2].result), ("stopped", unix_ms(at(-300)), &None));
     }
 
     #[test]

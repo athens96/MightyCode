@@ -1372,6 +1372,7 @@ impl Host {
         // MC-612: every pane's clock moves at the same moment, whatever part of a second its run started at.
         let now = chrono::DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now);
         // Opening a pane clears its notification dot, but the decision stays pending.
+        let folders = crate::repo_trust::waiting_panes(self);
         let mut first_request = HashMap::new();
         let attention: HashMap<String, Attention> = view
             .snapshot
@@ -1379,6 +1380,10 @@ impl Host {
             .iter()
             .filter(|pane| pane.kind() == "claude")
             .filter_map(|pane| {
+                // Folder trust gates launch. Count it for the waiting tone, without exposing a reviewable request.
+                if folders.contains(pane.id()) {
+                    return Some((pane.id().to_owned(), Attention { questions: 0, permissions: 1 }));
+                }
                 // The Antigravity decision has its own board. Like a regular card, it stays pending after the dot is read.
                 let antigravity = self.runs().and_then(|runs| runs.service.antigravity_card(pane.id()));
                 let requests = crate::panes::requests(self, pane.id());
@@ -1431,9 +1436,15 @@ impl Host {
             app_update,
         };
         let mut model = shell_model(snapshot, &context, layout_defaults);
-        if !first_request.is_empty() {
+        if !first_request.is_empty() || !folders.is_empty() {
             for pane in &mut model.panes {
                 pane.pending_request_id = first_request.remove(&pane.id);
+                if folders.contains(&pane.id) {
+                    pane.pending_repo_config = true;
+                    pane.pending_permissions = 0;
+                    pane.wait = Some(self.locale.get("repoConfig.title"));
+                    pane.dash_wait.clone_from(&pane.wait);
+                }
             }
         }
         // The remote mirror's servers, strips and status words (mirror.rs, W9-J), read with the state locked.
