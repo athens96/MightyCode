@@ -33,6 +33,11 @@ pub struct ExcludePlace {
 
 /// The machine a pane worktree's git and files are on (module docs).
 pub trait Machine: GitRunner {
+    /// Only a local worktree may be inspected with the local filesystem during cleanup.
+    fn local_git(&self) -> Option<&Git> {
+        None
+    }
+
     /// A full path on the machine (`Path.IsPathFullyQualified` here; `/…` or under the home on an SSH machine).
     fn qualified(&self, path: &str) -> bool;
     /// `DelegationPaths.Standardized` with the machine's path rules.
@@ -133,6 +138,10 @@ impl GitRunner for Local {
 }
 
 impl Machine for Local {
+    fn local_git(&self) -> Option<&Git> {
+        Some(&self.git)
+    }
+
     fn qualified(&self, path: &str) -> bool {
         mighty_core::normalize::fully_qualified(path)
     }

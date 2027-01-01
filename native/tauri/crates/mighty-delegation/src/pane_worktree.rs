@@ -742,12 +742,21 @@ pub async fn in_own_place(machine: &dyn Machine, pane: &PaneWorktree, root: &str
         && machine.same(&machine.canonical_place(worktree), &machine.combine(&machine.canonical(root), id))
 }
 
-/// MC-80: what is left uncommitted in the pane's worktree after a merge ([`crate::git::cleanup::porcelain_paths`]); None when git
-/// could not tell.
+/// Ordinary panes have no managed notes. On SSH there is no local filesystem to verify hidden
+/// edits or generated files against, so keep the worktree when Git has been told to skip a file.
 pub async fn changed_paths(git: &dyn Machine, worktree: &str) -> Option<Vec<String>> {
+    if let Some(local) = git.local_git() {
+        return crate::git::cleanup::pane_changes(local, worktree).await;
+    }
+    let listed = run(git, &["ls-files", "-v", "-z"], worktree, STEP_TIMEOUT).await?;
+    if listed.exit_code != 0 || !listed.stderr.is_empty() || listed.stdout.split_terminator('\0').any(|row| !row.starts_with("H ")) {
+        return None;
+    }
     let status =
-        run(git, &["status", "--porcelain", "--untracked-files=normal"], worktree, STEP_TIMEOUT).await.filter(|s| s.exit_code == 0)?;
-    Some(crate::git::cleanup::porcelain_paths(&status.stdout))
+        run(git, &["status", "--porcelain", "--ignored", "--untracked-files=normal", "--ignore-submodules=none"], worktree, STEP_TIMEOUT)
+            .await?;
+    let paths = crate::git::cleanup::porcelain_paths(&status.stdout);
+    (status.exit_code == 0 && status.stderr.is_empty() && (status.stdout.is_empty() || !paths.is_empty())).then_some(paths)
 }
 
 /// `PaneWorktreeGit.Discard`: the worktree, every worktree nested in it, a leftover folder at its place and its branch

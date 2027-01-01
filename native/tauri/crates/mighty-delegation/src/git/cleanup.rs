@@ -9,7 +9,7 @@ use std::path::Path;
 
 use mighty_core::locale::Locale;
 
-use super::merge::{checked_out_head, has_tracked_changes, head};
+use super::merge::{checked_out_head, head};
 use super::paths::{DelegationPaths, is_inside, is_link, same};
 use super::worktree::is_safe_session_id;
 use super::{ChildGit, Git, branch_name, exists, is_folder, is_object_name, line, message, run, usable_folder};
@@ -37,7 +37,7 @@ pub enum ChildCleanupHold {
     HeadMoved,
     /// Tracked files in the worktree differ from its head, staged or not.
     TrackedChanges,
-    /// The worktree holds files that are neither tracked nor ignored.
+    /// The worktree holds untracked work, including ignored files.
     UntrackedFiles,
     /// Another registered worktree lies inside the child's.
     NestedWorktree,
@@ -108,8 +108,8 @@ pub enum ChildDiscardOutcome {
 /// child's merge, `parent_checkout` the parent's side and `child_activity` the child pane's (None once it is closed, which counts as
 /// idle). The first rule that applies keeps everything, and every rule is checked before anything is removed:
 /// 1. `not_merged`; 2. `child_busy`; 3. `worktree_missing` (gone, or not listed by the parent's repository); 4. `branch_not_checked_out`;
-/// 5. `head_moved`; 6. `tracked_changes`; 7. `untracked_files` (ignored files, TASK.md and REPORT.md among them, go with the worktree);
-/// 8. `nested_worktree`; 9. `link` (Windows: a directory link inside); 10. `not_in_parent`. `branch_elsewhere` comes after 5.
+/// 5. `head_moved`; 6. `branch_elsewhere`; 7. `nested_worktree`; 8. `link` (a directory link inside);
+/// 9. `tracked_changes`; 10. `untracked_files` (including ignored work); 11. `not_in_parent`.
 ///
 /// Otherwise the worktree goes by plain `git worktree remove`, which checks for changes again itself, and then the branch
 /// ([`remove_branch`]). Never `--force`.
@@ -162,8 +162,7 @@ pub enum CleanupStop {
 
 /// MC-590: whether everything the child has is in `parent_branch`, checked out in `parent_checkout`, so that removing the child loses
 /// nothing: its worktree is on its own branch, its head (whatever it is now) is in that branch, nothing in it is uncommitted, tracked or
-/// not, and no other worktree lies inside. The rules of [`clean_up`] but the first two and the directory links, which hold no work: a
-/// link that is not ignored counts as an untracked file, and one that is goes by itself, never followed.
+/// not, and no other worktree lies inside. Shared dependency links go by themselves, never followed.
 pub async fn check_finished(
     git: &Git,
     paths: &DelegationPaths,
@@ -299,31 +298,20 @@ async fn contained(
     if listed.iter().any(|(path, branch)| !same(path, &own) && branch.as_deref() == Some(reference.as_str())) {
         return Err(Held(ChildCleanupHold::BranchElsewhere));
     }
-    match has_tracked_changes(git, worktree).await {
-        None => return Err(Unread("Git could not read the child's changes.".into())),
-        Some(true) => return Err(Held(ChildCleanupHold::TrackedChanges)),
-        Some(false) => {}
-    }
-    match hidden_changes(git, worktree).await {
-        None => return Err(Unread("Git could not read the child's changes.".into())),
-        Some(hidden) if !hidden.is_empty() => return Err(Held(ChildCleanupHold::TrackedChanges)),
-        Some(_) => {}
-    }
-    // What plain `git worktree remove` checks itself: with tracked files clean, anything listed is a file no ignore rule covers.
-    let Some(status) = run(git, &["status", "--porcelain", "--ignore-submodules=none", "--untracked-files=normal"], worktree, STEP_TIMEOUT)
-        .await
-        .filter(|status| status.exit_code == 0)
-    else {
-        return Err(Unread("Git could not read the child's files.".into()));
-    };
-    if !status.stdout.is_empty() {
-        return Err(Held(ChildCleanupHold::UntrackedFiles));
-    }
     if listed.iter().any(|(path, _)| is_inside(path, &own)) {
         return Err(Held(ChildCleanupHold::NestedWorktree));
     }
     if hold_links && let Some(held) = link_hold(worktree).await {
         return Err(held);
+    }
+    let Some((tracked, paths)) = changes(git, worktree, true).await else {
+        return Err(Unread("Git could not read the child's files.".into()));
+    };
+    if tracked {
+        return Err(Held(ChildCleanupHold::TrackedChanges));
+    }
+    if !paths.is_empty() {
+        return Err(Held(ChildCleanupHold::UntrackedFiles));
     }
     in_parent(git, &own_head, &parent_head, parent_checkout).await?;
     Ok(own_head)
@@ -413,7 +401,7 @@ async fn remove_branch(git: &Git, child: &ChildGit<'_>, head: &str, parent_branc
     Ok(())
 }
 
-/// The files and links in `folder`, each as one number made of its path there, size and time: what a removal left, told apart from what
+/// The files and links in `folder`, identified by path, kind, executable bit, size and time: what a removal left, told apart from what
 /// came or changed since. No link is followed.
 pub fn files_in(folder: &str) -> std::io::Result<HashSet<u64>> {
     use std::hash::{Hash as _, Hasher as _};
@@ -432,7 +420,7 @@ pub fn files_in(folder: &str) -> std::io::Result<HashSet<u64>> {
                 continue;
             }
             let mut hasher = std::hash::DefaultHasher::new();
-            (path.strip_prefix(root).unwrap_or(&path), meta.len(), meta.modified().ok()).hash(&mut hasher);
+            (path.strip_prefix(root).unwrap_or(&path), meta.file_type(), executable(&meta), meta.len(), meta.modified()?).hash(&mut hasher);
             found.insert(hasher.finish());
         }
     }
@@ -446,40 +434,54 @@ const LIST_BYTES: usize = 256 << 20;
 const HASHED_AT_ONCE: usize = 4_000;
 
 /// MC-607: the tracked files `git status` was told not to look at (`skip-worktree`, `assume-unchanged`) that are on disk and not as the
-/// index has them: edits it does not list. One that is not on disk, as in a sparse checkout, holds nothing. Only the marked files are
+/// index has them: edits it does not list. A missing skip-worktree file is normal for sparse checkout. Only the marked files are
 /// read, through the checkout's own line endings and filters. None when git could not tell.
 async fn hidden_changes(git: &Git, worktree: &str) -> Option<Vec<String>> {
     let listed = git.run_long(&["ls-files", "-v", "-s", "-z"], Path::new(worktree), LIST_TIMEOUT, LIST_BYTES).await.ok()?;
-    if listed.exit_code != 0 {
+    if listed.exit_code != 0 || !listed.stderr.is_empty() {
         return None;
     }
     let mut changed = vec![];
     let mut to_hash: Vec<(&str, &str)> = vec![];
-    for entry in listed.stdout.split('\0') {
-        // `<tag> <mode> <object> <stage>\t<path>`
-        let Some((facts, path)) = entry.split_once('\t') else { continue };
+    for entry in records(&listed.stdout)? {
+        let (facts, path) = entry.split_once('\t')?;
         let mut facts = facts.split(' ');
-        let (Some(tag), Some(mode), Some(object)) = (facts.next(), facts.next(), facts.next()) else { continue };
-        // A submodule is git's own to refuse.
-        if !(tag == "S" || tag.starts_with(|c: char| c.is_ascii_lowercase())) || mode == "160000" {
+        let (tag, mode, object, stage) = (facts.next()?, facts.next()?, facts.next()?, facts.next()?);
+        if path.is_empty() || facts.next().is_some() || !is_object_name(object) || !matches!(tag, "H" | "S" | "s" | "h" | "M" | "m") {
+            return None;
+        }
+        if stage != "0" || mode == "160000" && tag != "H" {
+            changed.push(path.to_string());
             continue;
         }
-        let place = Path::new(worktree).join(path);
-        // A name that is no UTF-8 cannot be looked for, so it counts as changed.
-        let named = !path.contains('\u{FFFD}');
-        let Ok(meta) = std::fs::symlink_metadata(&place) else {
-            if !named {
-                changed.push(path.to_string());
-            }
+        if tag == "H" {
             continue;
+        }
+        let place = checked_path(Path::new(worktree), path)?;
+        let meta = match std::fs::symlink_metadata(&place) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !matches!(tag, "S" | "s") {
+                    changed.push(path.to_string());
+                }
+                continue;
+            }
+            Err(_) => return None,
         };
         if meta.file_type().is_symlink() && mode == "120000" {
-            let target = std::fs::read_link(&place).ok()?.to_string_lossy().into_owned();
-            let hashed = git.run_detailed(&["hash-object", "--stdin"], Path::new(worktree), STEP_TIMEOUT, Some(&target));
-            if line(&hashed.await.ok()?.stdout) != object {
+            let target = std::fs::read_link(&place).ok()?;
+            let hashed =
+                git.run_detailed(&["hash-object", "--stdin"], Path::new(worktree), STEP_TIMEOUT, Some(target.to_str()?)).await.ok()?;
+            if hashed.exit_code != 0 || line(&hashed.stdout) != object {
                 changed.push(path.to_string());
             }
-        } else if !named || !meta.is_file() || path.contains(['\n', '\r']) || path.starts_with('"') {
+        } else if !meta.is_file()
+            || reparse_point(&meta)
+            || !matches!(mode, "100644" | "100755")
+            || (cfg!(unix) && executable(&meta) != (mode == "100755"))
+            || path.contains(['\n', '\r'])
+            || path.starts_with('"')
+        {
             // `--stdin-paths` takes a name a line, and reads one in quotes as escaped.
             changed.push(path.to_string());
         } else {
@@ -528,21 +530,169 @@ fn nested(listed: &[String], own: &str) -> Vec<String> {
     inside
 }
 
-/// MC-80: what is left uncommitted in a merged child's worktree (changed tracked files and untracked files no ignore rule covers,
-/// TASK.md and REPORT.md being ignored), the edits git was told to hide among them; empty when nothing is, None when git could not tell.
-pub async fn changed_paths(git: &Git, worktree: &str) -> Option<Vec<String>> {
-    let status =
-        run(git, &["status", "--porcelain", "--untracked-files=normal"], worktree, STEP_TIMEOUT).await.filter(|s| s.exit_code == 0)?;
-    let mut changed = porcelain_paths(&status.stdout);
-    for hidden in hidden_changes(git, worktree).await? {
-        if !changed.contains(&hidden) {
-            changed.push(hidden);
-        }
+fn executable(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o100 != 0
     }
-    Some(changed)
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
 }
 
-/// MC-80: the files `git status --porcelain` lists in `output` (tracked changes and untracked files no ignore rule covers), as paths.
+fn records(output: &str) -> Option<impl Iterator<Item = &str>> {
+    (output.is_empty() || output.ends_with('\0')).then(|| output.split_terminator('\0'))
+}
+
+// Git names files relative to the root. Never hash or inspect a path through a replaced directory.
+fn checked_path(root: &Path, path: &str) -> Option<std::path::PathBuf> {
+    let relative = Path::new(path);
+    if path.is_empty() || path.contains('\u{fffd}') || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let mut place = root.to_owned();
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        place.push(part);
+        if parts.peek().is_some() {
+            match std::fs::symlink_metadata(&place) {
+                Ok(meta) if meta.is_dir() && !reparse_point(&meta) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(root.join(relative)),
+                _ => return None,
+            }
+        }
+    }
+    Some(place)
+}
+
+fn build_object(name: &str) -> bool {
+    name.starts_with("build/") && name.ends_with(".o")
+}
+
+fn generated_file(name: &str, path: &Path, meta: &std::fs::Metadata, notes: bool) -> Option<bool> {
+    if !meta.is_file() {
+        return Some(false);
+    }
+    Some(match name {
+        ".mighty-delegation/TASK.md" | ".mighty-delegation/REPORT.md" => notes,
+        ".mighty-delegation/.gitignore" => notes && meta.len() == 2 && std::fs::read(path).ok()? == b"*\n",
+        _ => build_object(name),
+    })
+}
+
+/// MC-615: Git can collapse an entire ignored directory into one record. Inspect its children without following
+/// links. Skip versioned Go module trees, never the whole .go, build or notes directory.
+fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>) -> Option<()> {
+    let name = name.strip_suffix('/').unwrap_or(name);
+    let mut pending = vec![(name.to_owned(), checked_path(root, name)?)];
+    // For large unknown trees a directory in the question is enough. Bound both the walk and its queue.
+    let mut remaining = 4096;
+    let directory = name;
+    while let Some((name, path)) = pending.pop() {
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if reparse_point(&meta) {
+            if !matches!(name.as_str(), "modules" | "node_modules") || !is_directory_link(&path, &meta) {
+                changed.push(name);
+            }
+        } else if meta.is_dir() {
+            if meta.permissions().readonly()
+                && name.starts_with(".go/pkg/mod/")
+                && path
+                    .file_name()?
+                    .to_str()?
+                    .split_once("@v")
+                    .is_some_and(|(module, version)| !module.is_empty() && version.starts_with(|c: char| c.is_ascii_digit()))
+            {
+                continue;
+            }
+            for entry in std::fs::read_dir(&path).ok()? {
+                let entry = entry.ok()?;
+                let child = format!("{name}/{}", entry.file_name().to_str()?);
+                // Object files are often numerous. Count only entries still needing inspection.
+                if build_object(&child) && entry.file_type().ok()?.is_file() {
+                    continue;
+                }
+                if remaining == 0 {
+                    changed.push(format!("{directory}/"));
+                    return Some(());
+                }
+                remaining -= 1;
+                pending.push((child, entry.path()));
+            }
+        } else if !generated_file(&name, &path, &meta, notes)? {
+            changed.push(name);
+        }
+    }
+    Some(())
+}
+
+/// The list and both automatic removals use the same inspection. A warning (e.g. a directory Git could
+/// not open) or an incomplete record leaves the result unknown. No quoting, trimming or rename pairs.
+async fn changes(git: &Git, worktree: &str, notes: bool) -> Option<(bool, Vec<String>)> {
+    let root = Path::new(worktree);
+    if reparse_point(&std::fs::symlink_metadata(root).ok()?) {
+        return None;
+    }
+    let (top, admin, _) = crate::pane_worktree::resolve_worktree_git_dirs(root)?;
+    if top != root {
+        return None;
+    }
+    for marker in
+        ["index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"]
+    {
+        if admin.join(marker).try_exists().ok()? {
+            return None;
+        }
+    }
+    let mut changed = hidden_changes(git, worktree).await?;
+    let mut tracked = !changed.is_empty();
+    let status = git
+        .run_long(
+            &["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=none", "--untracked-files=normal", "--ignored=matching"],
+            root,
+            LIST_TIMEOUT,
+            LIST_BYTES,
+        )
+        .await
+        .ok()?;
+    if status.exit_code != 0 || !status.stderr.is_empty() {
+        return None;
+    }
+    let root = root.to_owned();
+    tokio::task::spawn_blocking(move || {
+        for entry in records(&status.stdout)? {
+            let (code, path) = entry.split_at_checked(3)?;
+            if path.is_empty() || path.contains('\u{fffd}') || !code.ends_with(' ') {
+                return None;
+            }
+            if code == "!! " {
+                ignored_paths(&root, path, notes, &mut changed)?;
+            } else {
+                tracked |= code != "?? ";
+                changed.push(path.to_string());
+            }
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        Some((tracked, changed))
+    })
+    .await
+    .ok()?
+}
+
+/// What an automatic cleanup would lose, including ignored results and edits hidden from git status.
+pub async fn changed_paths(git: &Git, worktree: &str) -> Option<Vec<String>> {
+    Some(changes(git, worktree, true).await?.1)
+}
+
+pub(crate) async fn pane_changes(git: &Git, worktree: &str) -> Option<Vec<String>> {
+    Some(changes(git, worktree, false).await?.1)
+}
+
+/// MC-80: the paths from Git's line-oriented porcelain output.
 pub fn porcelain_paths(output: &str) -> Vec<String> {
     output.lines().filter(|l| l.len() > 3).map(|l| l[3..].trim().trim_matches('"').to_string()).filter(|p| !p.is_empty()).collect()
 }

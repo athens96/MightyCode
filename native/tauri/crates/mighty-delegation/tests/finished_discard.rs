@@ -99,7 +99,7 @@ async fn a_child_with_nothing_to_lose_is_discarded_and_its_report_stays_readable
     let place = place().await;
     let look = research(&place, "look").await;
     let (built, head) = place.reported_child("built", &[], Some(&place.repo())).await;
-    // Ignored files, a link to a folder elsewhere among them, hold no work: the link goes, what it points to stays.
+    // A shared dependency directory goes by its link only, what it points to stays.
     let outside = place.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(Path::new(&outside).join("keep.txt"), "keep").unwrap();
@@ -245,6 +245,11 @@ async fn a_discard_git_cannot_answer_for_is_refused() {
     let f = over(place, vec![gone, broken, fine], vec![]);
     f.refuses("gone", Code::WorktreeMissing).await;
     f.refuses("broken", Code::GitTimedOut).await;
+    let lock = Path::new(&repo).join(".git/worktrees/fine/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    assert_eq!(f.coordinator.worktree_leftovers("fine").await, None);
+    f.refuses("fine", Code::GitTimedOut).await;
+    std::fs::remove_file(lock).unwrap();
     // Another line of work is checked out on the parent's side.
     f.place.fixture_git(&["checkout", "-q", "--orphan", "unrelated"]).await;
     f.place.fixture_git(&["commit", "-q", "--allow-empty", "-m", "unrelated"]).await;
@@ -424,6 +429,13 @@ async fn the_app_cleans_up_after_the_tools_and_leaves_a_child_that_went_on() {
         assert!(call("merge", vec![("child", "first".into()), ("expected_head", first_head)]).await.merged.is_some());
         awaited("the window told of the merge", || said("merged first").then_some(())).await;
         assert!(s.app.merge_holds_all("first").await);
+        std::fs::write(Path::new(&repo).join(".git/info/exclude"), "*.csv\n").unwrap();
+        let csv = Path::new(&first.worktree_path).join("my-report.csv");
+        std::fs::write(&csv, "result\n").unwrap();
+        assert_eq!(s.app.child_leftovers("first").await, Some(vec!["my-report.csv".into()]));
+        assert_eq!(s.app.clean_up_merged("first").await, MergedCleanup::Kept);
+        assert_eq!(std::fs::read_to_string(&csv).unwrap(), "result\n");
+        std::fs::remove_file(csv).unwrap();
         assert_eq!(s.app.clean_up_merged("first").await, MergedCleanup::Discarded);
         assert!(s.snapshot().session("first").is_none() && !Path::new(&first.worktree_path).exists());
 
@@ -497,6 +509,60 @@ async fn a_read_only_ignored_folder_goes_with_its_worktree() {
     assert!(!Path::new(&child.worktree_path).exists() && f.place.mighty_branches().await.is_empty());
     let mode = std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
     assert!(mode == 0o555 && Path::new(&outside).join("keep.txt").exists(), "what a link points to is not touched: {mode:o}");
+}
+
+#[tokio::test]
+async fn ignored_results_among_managed_files_and_build_output_need_confirmation() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let child = research(&place, "results").await;
+    let root = Path::new(&child.worktree_path);
+    std::fs::write(Path::new(&place.repo()).join(".git/info/exclude"), ".mighty-delegation/\nbuild/\n*.csv\n").unwrap();
+    std::fs::create_dir(root.join("build")).unwrap();
+    std::fs::write(root.join("build/out.o"), "object").unwrap();
+    let f = over(place, vec![child.clone()], vec![]);
+    assert_eq!(f.coordinator.worktree_leftovers("results").await, Some(vec![]));
+    // In an ordinary pane the same files belong to the user.
+    let local = mighty_delegation::machine::Local::new(f.place.git(), f.place.paths(), None);
+    let files = mighty_delegation::pane_worktree::changed_paths(&local, &child.worktree_path).await.unwrap();
+    assert!(files.iter().any(|name| name == ".mighty-delegation/REPORT.md"));
+    for name in [".mighty-delegation/.private", "build/summary.csv", " 요약.csv"] {
+        let path = root.join(name);
+        std::fs::write(&path, "keep").unwrap();
+        assert_eq!(f.coordinator.worktree_leftovers("results").await, Some(vec![name.into()]));
+        f.refuses("results", Code::DiscardHumanOnly).await;
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep");
+        std::fs::remove_file(path).unwrap();
+    }
+    assert!(f.discard("results").await.discarded.is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hidden_mode_and_kind_changes_keep_identical_blobs() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let repo = place.repo();
+    symlink("file-0.txt", Path::new(&repo).join("link")).unwrap();
+    place.fixture_git(&["add", "link"]).await;
+    place.fixture_git(&["commit", "-qm", "link"]).await;
+    let child = research(&place, "mode").await;
+    let folder = &child.worktree_path;
+    let root = Path::new(folder);
+    place.git_in(folder, &["update-index", "--assume-unchanged", "file-0.txt"]).await;
+    place.git_in(folder, &["update-index", "--skip-worktree", "link"]).await;
+    let f = over(place, vec![child.clone()], vec![]);
+    let file = root.join("file-0.txt");
+    let mode = file.metadata().unwrap().permissions().mode();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode ^ 0o100)).unwrap();
+    assert_eq!(f.coordinator.worktree_leftovers("mode").await, Some(vec!["file-0.txt".into()]));
+    f.refuses("mode", Code::TrackedChanges).await;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    std::fs::remove_file(root.join("link")).unwrap();
+    std::fs::write(root.join("link"), "file-0.txt").unwrap();
+    assert_eq!(f.coordinator.worktree_leftovers("mode").await, Some(vec!["link".into()]));
+    f.refuses("mode", Code::TrackedChanges).await;
 }
 
 /// MC-607: an edit git was told not to look at is an uncommitted edit all the same.
