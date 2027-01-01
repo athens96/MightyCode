@@ -19,8 +19,9 @@ import { EndedPaneRow, RestRow, RunningRow, StuckRow } from './NowRows';
 import type { NowState } from './nowGroups';
 import { useNowGroups } from './useNowGroups';
 import './now.css';
+import { WorkViews, type WorkMode } from './WorkViews';
 
-type By = 'state' | 'workspace';
+type By = 'state' | 'workspace' | WorkMode;
 const byKey = 'mighty.dashboard.by';
 
 function Section({ state, title, count, note, children }: { state: NowState; title: string; count: number; note?: string; children: ReactNode }) {
@@ -48,7 +49,7 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
   const [filter, setFilter] = useState<NowState | null>(null);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [restOpen, setRestOpen] = useState(false);
-  const look = (next: By) => { setBy(next); setFilter(null); keepPref(byKey, next); };
+  const look = (next: By) => { setBy(next); setFilter(null); if (next === 'state' || next === 'workspace') keepPref(byKey, next); };
   // A figure is the way to its own rows: they stand by state, whichever way the page is shown.
   const only = (state: NowState) => { setFilter(by === 'state' && filter === state ? null : state); setBy('state'); };
   const toggle = (key: string) => setOpen((keys) => {
@@ -74,13 +75,16 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
         <SidebarToggle />
         <div>
           <h1 className="dashboard-title">{t('phone.dashboard.title')}</h1>
-          <div className="dashboard-subtitle">{model.subtitle}</div>
+          <div className="dashboard-subtitle">{by === 'workspace' || by === 'state' ? model.subtitle : t('dashboard.scope')}</div>
         </div>
         <span className="mighty-switch dashboard-by" role="group" aria-label={t('dashboard.by.label')}>
-          <button type="button" className={by === 'state' ? 'on' : ''} aria-pressed={by === 'state'} data-testid="dashboard-by-state" onClick={() => look('state')}>{t('dashboard.by.state')}</button>
-          <button type="button" className={by === 'workspace' ? 'on' : ''} aria-pressed={by === 'workspace'} data-testid="dashboard-by-workspace" onClick={() => look('workspace')}>{t('dashboard.by.workspace')}</button>
+          {(['state', 'workspace', 'map', 'time', 'all'] as const).map(mode => (
+            <button key={mode} type="button" className={by === mode ? 'on' : ''} aria-pressed={by === mode}
+              data-testid={'dashboard-by-' + mode} onClick={() => look(mode)}>{t('dashboard.by.' + mode)}</button>
+          ))}
         </span>
       </div>
+      {by !== 'state' && by !== 'workspace' ? <WorkViews mode={by} switchTo={look} /> : <>
       <div className={'dashboard-tiles' + (model.usage ? ' with-usage' : '')}>
         {tiles.map(({ key, state, count, label, tip }) => (
           <button key={key} type="button" className={'dashboard-tile ' + key + (count === 0 ? ' zero' : '')} title={tip} data-testid={'dashboard-stat-' + key}
@@ -193,6 +197,7 @@ export function Dashboard({ model, onUsage }: { model: DashboardModel; onUsage: 
           )}
         </section>
       ))}
+      </>}
     </div>
   );
 }

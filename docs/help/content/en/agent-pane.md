@@ -20,6 +20,16 @@ A request you sent shows where it came from beside its time: {{ui:transcript.sou
 
 ![[composer]]
 
+### Add a layout or plan to a request {#workbench}
+Type a request to reveal two buttons.
+
+- In {{ui:composer.studio.title}}, compare cards and lists or choose {{ui:composer.studio.widget}} to try three layouts and two themes. Sample values stay out of the draft. Choosing a configured skill or MCP server asks the agent to use it only if connected. Opening settings closes the studio.
+- In {{ui:composer.sequence.title}}, edit the scope, add steps and move them with the arrows. The initial check and final verification stay in place. Choose {{ui:composer.sequence.review}} to review the order and scope.
+
+{{ui:composer.studio.apply}} appends the selection to the original request in this pane. Cancel keeps the draft unchanged. Review it and send it yourself.
+
+Reopen the unchanged draft in this pane to edit or remove the layout or plan. A draft you edit yourself becomes a new request.
+
 ### Keep asking while it runs {#queue}
 You can write the next request while a task is running. Once the composer holds text, round buttons like send appear beside stop.
 - {{kbd:Enter}} or the {{ui:queue.add}} button: queue it as the next request. Queued requests run in order once the current task ends. A pane holds up to 16. If you picked an agent under {{ui:composer.busySend.title}} below, it runs right away in a new worktree with that agent instead.

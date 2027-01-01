@@ -67,6 +67,10 @@ Click {{ui:phone.dashboard.title}} under the search field in the sidebar to see 
 
 Click a number at the top to see only that state, and click it again to see everything. Choose {{ui:dashboard.by.workspace}} at the top right to see every pane under its workspace. Your choice is kept. In this view each workspace has a {{ui:files.pane.title}} button and an {{ui:workspace.addPane}} menu.
 
+- In {{ui:dashboard.by.map}}, choose a parent pane or loop to see its delegated panes in the same workspace. Child agents can work between loop rounds, so the loop and active agent counts can differ. Select a pane for its owner, latest status and a link to open it. Child results count completed and unfinished panes. Open the parent pane to check which reports arrived.
+- In {{ui:dashboard.by.time}}, compare elapsed times and recorded waits for approvals or replies within the group. Select an interval for timestamps and duration. Missing times leave gaps. Row labels show rounds and elapsed time. Stripes mark waits for human decisions. Automatic approvals are excluded.
+- Filter {{ui:dashboard.by.all}} by status to see the latest task per pane and loops on this computer and remote computers. Offline panes cannot be opened. Use {{ui:dashboard.edit}} when the failed local request was sent manually in this app session, its receipt matches the transcript and the composer has no text or attachments. Review and send it yourself.
+
 - Expand a row with a question or permission request to answer its first request. After you answer here or on another device, expand it again for the next request. Reading them leaves them pending. The arrow beside the row opens the original window.
 - Bot approvals and results have separate counts. Select either to open the approvals list or the [review queue](#review).
 - If a mirrored computer disconnects, its requests show as pending verification until it reconnects. You can still answer requests on this computer.
