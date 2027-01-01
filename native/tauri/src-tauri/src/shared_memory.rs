@@ -1329,8 +1329,11 @@ mod tests {
         entry
     }
 
-    /// A profile folder holding `files`, and what a start that may write finds and does there.
-    fn start(files: &[(&str, &[u8])], writes: bool, smoke: bool, language: &str) -> (std::path::PathBuf, bool) {
+    /// A file's name and what it holds.
+    type Given<'a> = (&'a str, &'a [u8]);
+
+    /// A profile folder holding `files`, and whether a start there added the first install's entry.
+    fn start(files: &[Given], writes: bool, smoke: bool, language: &str) -> (std::path::PathBuf, bool) {
         let dir = std::env::temp_dir().join(format!("mighty-first-install-{}", mighty_core::wire::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (name, bytes) in files {
@@ -1375,7 +1378,7 @@ mod tests {
     fn no_other_start_touches_the_shared_memory() {
         let state = br#"{"version":1,"workspaces":[],"sessions":[]}"#.as_slice();
         let (nul, junk) = (b"\0\0\0".as_slice(), b"{".as_slice());
-        let used: [(&str, &[(&str, &[u8])]); 9] = [
+        let used: [(&str, &[Given]); 9] = [
             ("a state", &[("workspace-state.json", state)]),
             ("a state's backup", &[("workspace-state.json.bak", state)]),
             ("a damaged state", &[("workspace-state.json", nul)]),
