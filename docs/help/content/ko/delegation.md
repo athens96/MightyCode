@@ -175,7 +175,7 @@ Claude나 Codex 창(부모)이 일을 나눠 다른 창(자식)에게 맡길 수
 - 자식 창, 봇, 루프로 실행 중이거나 `delegate` 도구를 쓸 수 없을 때(예: git 저장소가 아닌 폴더)는 맡은 일을 직접 하라고 적혀 있습니다.
 - [워크스페이스 머리](layout.md#header-tools)의 {{ui:header.tools}} 메뉴에서 {{ui:sharedMemory.open}}를 열어 내용을 고치거나 지웁니다. 남겨 두되 전달하지 않으려면 {{ui:sharedMemory.autoInject}}을 끕니다. 지운 안내는 다시 생기지 않습니다.
 - 처음 실행할 때의 앱 언어로 들어가고, 앱 언어를 바꿔도 내용은 그대로입니다. 이미 쓰던 앱을 업데이트할 때는 넣지 않습니다.
-- 사용자 공통 메모리를 다른 기기와 맞추면, 그 기기에서 쓰거나 지운 `multi-agent`가 손대지 않은 이 안내를 대신합니다.
+- 사용자 공통 메모리를 다른 기기와 맞추면, 그 기기에서 쓴 `multi-agent`(썼다가 지운 것도)가 손대지 않은 이 안내를 대신합니다. 손대지 않은 이 안내를 지우면 이 기기에서만 지워집니다.
 
 ## Codex와 Antigravity {#agents}
 마이티 오케스트레이션은 Codex와 Antigravity 창에서도 됩니다. 기본으로 자식은 부모의 에이전트로 실행됩니다. Codex 창의 자식은 Codex 창이고, Antigravity 창의 자식은 Antigravity 창입니다.
