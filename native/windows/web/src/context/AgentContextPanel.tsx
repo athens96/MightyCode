@@ -112,7 +112,7 @@ export function AgentContextPanel({
   const [working, setBusy] = useState(false);
   const [oauthBusyKey, setOauthBusyKey] = useState<string | null>(null);
   const busy = working || Boolean(oauthBusyKey);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | { targetConflict: true } | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   const applyPayload = useCallback(
@@ -406,8 +406,9 @@ export function AgentContextPanel({
           ? t('agentContext.savedToolkit')
           : t('agentContext.saved', { name: submittedName }),
       );
-    } catch {
-      setError(t('agentContext.link.error'));
+    } catch (reason) {
+      const conflict = reason instanceof Error && reason.message === 'MCP_TARGET_CONFLICT';
+      setError(conflict ? { targetConflict: true } : t('agentContext.link.error'));
     } finally {
       setBusy(false);
     }
@@ -454,7 +455,7 @@ export function AgentContextPanel({
     }
   };
 
-  const statusNode = error ? (
+  const statusNode = typeof error === 'string' ? (
     <span className="tone-text-err selectable" data-testid="agent-context-error">
       {tab === 'mcp' ? t('agentContext.link.error') : error}
     </span>
@@ -1110,6 +1111,9 @@ export function AgentContextPanel({
             </label>
 
             <div className="agent-ctx-add-actions">
+              {typeof error === 'object' && error?.targetConflict && (
+                <p role="alert" className="agent-ctx-section-note tone-text-err">{t('agentContext.link.conflict')}</p>
+              )}
               {mcpTransport === 'http' && isValidMcpHttpUrl(mcpUrl) && mcpName.trim().length > 0 && (
                 <button
                   type="button"

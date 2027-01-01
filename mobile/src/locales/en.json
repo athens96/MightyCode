@@ -4230,6 +4230,7 @@
   "agentContext.link.noCount": "Tool count unknown",
   "agentContext.link.configured": "{count} configured",
   "agentContext.link.hidden": "{count} commands hidden",
+  "agentContext.link.conflict": "A different server is registered under this name. Edit its settings directly or remove it before registering the new server.",
   "agentContext.link.error": "Could not load or change the settings. Check configuration and permissions.",
   "agentContext.link.next.ready": "The server responded. Only distinct tools called successfully in this request are counted.",
   "agentContext.link.next.starting": "The server is starting. Refresh shortly.",

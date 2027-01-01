@@ -181,3 +181,54 @@ it('uses only the selected provider and destination for login and confirmed remo
     await act(async () => root.unmount());
   }
 });
+
+it('never assigns an ambiguous combined name to either possible server', () => {
+  const observed = (provider: string, label: string, serverName: string) => {
+    const session = pane({ ...log('done'), activity: { id: 't', provider, kind: 'tool', state: 'completed', summary: '', toolName: label } });
+    session.provider = provider;
+    session.logs.forEach((entry) => { entry.provider = provider; });
+    return requestStatus(session, serverName, provider);
+  };
+  for (const serverName of ['build', 'build.repo']) {
+    expect(observed('codex', 'build.repo.read', serverName)).toMatchObject({ connection: 'unknown', tools: 0, turn: 'unconfirmed' });
+  }
+  expect(observed('codex', 'build.read', 'build').turn).toBe('used');
+  expect(observed('codex', 'mcp__build__repo.read', 'mcp__build__repo').turn).toBe('unconfirmed');
+  for (const provider of ['claude', 'gemini']) {
+    for (const serverName of ['build', 'build__repo']) {
+      expect(observed(provider, 'mcp__build__repo__read', serverName).turn).toBe('unconfirmed');
+    }
+    expect(observed(provider, 'mcp__build___read', 'build_').turn).toBe('unconfirmed');
+    expect(observed(provider, 'build.read', 'build').turn).toBe('unconfirmed');
+    expect(observed(provider, 'mcp__build.repo__read', 'build.repo').turn).toBe('used');
+    expect(observed(provider, 'mcp__build__repo.read', 'build').turn).toBe('used');
+  }
+});
+
+it('gives safe instructions for a refused destination change without logging in or removing a registration', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('div'));
+  const call = vi.fn().mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('MCP_TARGET_CONFLICT'))
+    .mockRejectedValueOnce(new Error('/private/sensitive-path'));
+  const services = { bridge: { call }, store: new Store(emptyState), t: translator([ko]) } as unknown as AppServices;
+  try {
+    await act(async () => root.render(createElement(ServicesContext.Provider, { value: services },
+      createElement(AgentContextPanel, { open: true, workspaceId: 'w', initialTab: 'mcp', onClose: () => {} }))));
+    const fill = (field: string, value: string) => {
+      const node = document.querySelector<HTMLInputElement>(`[data-testid="mcp-field-${field}"]`)!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(node, value);
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    await act(async () => { fill('name', server.name); fill('url', 'https://other.invalid/new'); });
+    const submit = document.querySelector<HTMLButtonElement>('[data-testid="mcp-register-submit"]')!;
+    await act(async () => submit.click());
+    expect(document.querySelector('[role=alert]')?.textContent).toContain(ko['agentContext.link.conflict']);
+    expect(document.body.textContent).not.toMatch(/MCP_TARGET_CONFLICT|other.invalid|secret/);
+    await act(async () => submit.click());
+    expect(document.body.textContent).toContain(ko['agentContext.link.error']);
+    expect(document.body.textContent).not.toContain('sensitive-path');
+    expect(call.mock.calls.map(([method]) => method)).toEqual(['agentContextGet', 'agentContextMcpUpsert', 'agentContextMcpUpsert']);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

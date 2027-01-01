@@ -4230,6 +4230,7 @@
   "agentContext.link.noCount": "도구 수 미확인",
   "agentContext.link.configured": "설정상 {count}개",
   "agentContext.link.hidden": "명령 {count}개 숨김",
+  "agentContext.link.conflict": "같은 이름으로 다른 서버가 등록돼 있습니다. 기존 서버 설정을 직접 수정하거나 등록을 해제한 뒤 다시 등록해 주세요.",
   "agentContext.link.error": "정보를 불러오거나 변경하지 못했습니다. 설정과 권한을 확인해 주세요.",
   "agentContext.link.next.ready": "서버가 응답했습니다. 도구 수는 이번 요청에서 호출에 성공한 도구만 셉니다.",
   "agentContext.link.next.starting": "서버가 시작 중입니다. 잠시 후 새로고침해 주세요.",

@@ -4230,6 +4230,7 @@
   "agentContext.link.noCount": "工具数量未确认",
   "agentContext.link.configured": "已配置 {count} 个",
   "agentContext.link.hidden": "已隐藏 {count} 条命令",
+  "agentContext.link.conflict": "此名称已用于其他服务器。请直接修改现有配置，或先移除原有注册再重新注册。",
   "agentContext.link.error": "无法读取或修改设置。请检查配置和权限。",
   "agentContext.link.next.ready": "服务器已响应。仅统计本次请求中调用成功的不同工具。",
   "agentContext.link.next.starting": "服务器正在启动。请稍后刷新。",

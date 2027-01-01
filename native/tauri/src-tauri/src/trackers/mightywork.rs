@@ -35,7 +35,14 @@ fn trusted_credential(saved: &StoredMcpOAuthToken) -> bool {
 }
 
 pub(crate) fn hub_token(host: &Host) -> Option<StoredMcpOAuthToken> {
-    agent_context::hub_oauth_token(&host.data_dir, SERVER, ENDPOINT).filter(trusted_credential)
+    trusted_hub_token(&host.data_dir)
+}
+
+fn trusted_hub_token(data_dir: &std::path::Path) -> Option<StoredMcpOAuthToken> {
+    // Only this fixed tracker historically accepts the slash-suffixed address.
+    agent_context::hub_oauth_token(data_dir, SERVER, ENDPOINT)
+        .filter(trusted_credential)
+        .or_else(|| agent_context::hub_oauth_token(data_dir, SERVER, &format!("{ENDPOINT}/")).filter(trusted_credential))
 }
 
 pub(crate) struct MightyWorkTracker {
@@ -363,6 +370,29 @@ mod tests {
         let item = summary("MC", &json!({"key":"MC-42","title":"Capture","stage":"qa","tags":["desktop"],"version":"v1"})).unwrap();
         assert!(matches_query(&item, &IssueQuery { filter: "open".into(), text: "mc-42 cap desk qa v1".into() }));
         assert!(!matches_query(&item, &IssueQuery { filter: "open".into(), text: "mc-42 missing".into() }));
+    }
+
+    #[test]
+    fn only_the_fixed_tracker_accepts_its_trusted_slash_alias() {
+        let dir = std::env::temp_dir().join(format!("mc626-tracker-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut saved = StoredMcpOAuthToken {
+            server_name: SERVER.into(),
+            server_url: format!("{ENDPOINT}/"),
+            access_token: "synthetic".into(),
+            ..Default::default()
+        };
+        agent_context::save_mcp_oauth_token(&dir, saved.clone()).unwrap();
+        assert!(agent_context::hub_oauth_token(&dir, SERVER, ENDPOINT).is_none());
+        assert!(trusted_hub_token(&dir).is_some());
+        saved.expires_at_ms = Some(0);
+        agent_context::save_mcp_oauth_token(&dir, saved.clone()).unwrap();
+        assert!(trusted_hub_token(&dir).is_none());
+        saved.expires_at_ms = None;
+        saved.server_url = format!("{ENDPOINT}?project=other");
+        agent_context::save_mcp_oauth_token(&dir, saved).unwrap();
+        assert!(trusted_hub_token(&dir).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

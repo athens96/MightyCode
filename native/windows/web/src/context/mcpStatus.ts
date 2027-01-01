@@ -45,6 +45,19 @@ function diagnostic(line: string, name: string, provider: string): Signal | unde
   return failure(status);
 }
 
+// Codex flattens server and tool into a single display string. Multiple possible
+// boundaries (including overlapping underscores in CLI aliases) cannot identify a server.
+function observedTool(label: string, server: string, provider: string): string | undefined {
+  const codex = provider === 'codex';
+  const separator = codex ? '.' : '__';
+  if (codex === label.startsWith('mcp__')) return;
+  const pair = codex ? label : label.slice('mcp__'.length);
+  const boundary = pair.indexOf(separator);
+  if (boundary <= 0 || boundary !== pair.lastIndexOf(separator) || pair.slice(0, boundary) !== server) return;
+  const tool = pair.slice(boundary + separator.length);
+  return /^[\w.-]+$/.test(tool) ? tool : undefined;
+}
+
 // Count distinct successful calls as a lower bound. A ready notification alone cannot establish
 // inclusion in a turn whose tool list was already frozen.
 export function requestStatus(session: RunSession | undefined, name: string, provider: string): McpStatus {
@@ -69,10 +82,9 @@ export function requestStatus(session: RunSession | undefined, name: string, pro
     let signal: Signal | undefined;
     if (activity) {
       if (activity.provider !== provider || activity.state !== 'completed') continue;
-      const tool = activity.toolName ?? '';
-      const prefix = [`mcp__${name}__`, ...(provider === 'codex' ? [name + '.'] : [])].find((p) => tool.startsWith(p));
-      if (!prefix || (tool.startsWith('mcp__') && tool.slice(prefix.length).includes('__')) || !/^[\w-]+$/.test(tool.slice(prefix.length))) continue;
-      tools.add(tool.slice(prefix.length));
+      const tool = observedTool(activity.toolName ?? '', name, provider);
+      if (!tool) continue;
+      tools.add(tool);
       signal = 'ready';
     } else {
       signal = diagnostic(entry.text, name, provider);

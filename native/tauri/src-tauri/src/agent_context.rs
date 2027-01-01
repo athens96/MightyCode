@@ -572,7 +572,7 @@ fn same_endpoint(left: &str, right: &str) -> bool {
     !left.trim().is_empty() && left.trim() == right.trim()
 }
 
-// Claude's legacy records allow aliases with different host case or a final slash.
+// Claude aliases can differ in host case. Only the empty root path is equivalent to '/'.
 // Never trim slashes from a query value or canonicalize the path.
 fn same_claude_endpoint(left: &str, right: &str) -> bool {
     fn parts(raw: &str) -> Option<(&str, &str)> {
@@ -586,7 +586,7 @@ fn same_claude_endpoint(left: &str, right: &str) -> bool {
             return None;
         }
         let (origin, tail) = raw.split_at(scheme.len() + 3 + end);
-        let path = if tail.contains(['?', '#']) { tail } else { tail.strip_suffix('/').unwrap_or(tail) };
+        let path = if tail.is_empty() { "/" } else { tail };
         Some((origin, path))
     }
     matches!((parts(left), parts(right)), (Some((a, p)), Some((b, q))) if a.eq_ignore_ascii_case(b) && p == q)
@@ -947,33 +947,58 @@ fn write_json_object(path: &Path, obj: &Map<String, Value>, mode_0600: bool) -> 
     atomic_write_bytes(path, &bytes, mode_0600)
 }
 
+// A destination change could hand the old server's headers, environment or other
+// provider-specific options to a different service. Require explicit removal first.
+const MCP_TARGET_CONFLICT: &str = "MCP_TARGET_CONFLICT";
+
+fn check_json_target(existing: &Value, new: &Value) -> Result<(), String> {
+    let mut urls = ["url", "httpUrl", "serverUrl"].into_iter().filter_map(|k| existing.get(k)).peekable();
+    let same = if let Some(url) = new.get("url") {
+        existing.get("command").is_none() && urls.peek().is_some() && urls.all(|old| old == url)
+    } else {
+        urls.peek().is_none() && existing.get("command") == new.get("command") && existing.get("args").unwrap_or(&json!([])) == &new["args"]
+    };
+    same.then_some(()).ok_or_else(|| MCP_TARGET_CONFLICT.into())
+}
+
+fn check_toml_target(existing: &toml_edit::Item, spec: &McpUpsertSpec) -> Result<(), String> {
+    let table = existing.as_table_like().ok_or(MCP_TARGET_CONFLICT)?;
+    let same = match spec {
+        McpUpsertSpec::Http { url, .. } => {
+            table.get("command").is_none() && table.get("url").and_then(toml_edit::Item::as_str) == Some(url.as_str())
+        }
+        McpUpsertSpec::Stdio { command, args } => {
+            table.get("url").is_none()
+                && table.get("command").and_then(toml_edit::Item::as_str) == Some(command.as_str())
+                && match table.get("args") {
+                    None => args.is_empty(),
+                    Some(item) => {
+                        item.as_array().is_some_and(|a| a.iter().map(toml_edit::Value::as_str).eq(args.iter().map(|s| Some(s.as_str()))))
+                    }
+                }
+        }
+    };
+    same.then_some(()).ok_or_else(|| MCP_TARGET_CONFLICT.into())
+}
+
 fn upsert_json_mcp_entry(path: &Path, name: &str, entry: Value, mode_0600: bool) -> Result<(), String> {
     let mut root = read_existing_json_for_edit(path)?;
     let servers_val = root.entry("mcpServers".to_string()).or_insert_with(|| Value::Object(Map::new()));
     let Some(servers_obj) = servers_val.as_object_mut() else {
         return Err(format!("'mcpServers' in {} is not a JSON object.", path.display()));
     };
-    // A server already there keeps what this form does not set (its env, headers, timeouts, enabled tools); only how it is reached
-    // (its transport, address, command and arguments) is replaced.
-    let merged = match (servers_obj.get(name).and_then(Value::as_object), entry) {
-        (Some(existing), Value::Object(new)) => {
-            let mut kept = existing.clone();
-            for key in TRANSPORT_KEYS {
-                kept.remove(*key);
-            }
-            for (key, value) in new {
-                kept.insert(key, value);
-            }
-            Value::Object(kept)
+    if let Some(existing) = servers_obj.get_mut(name) {
+        check_json_target(existing, &entry)?;
+        if let Some(variable) = entry.get("bearerTokenEnvVar") {
+            existing["bearerTokenEnvVar"] = variable.clone();
+        } else {
+            return Ok(());
         }
-        (_, entry) => entry,
-    };
-    servers_obj.insert(name.to_string(), merged);
+    } else {
+        servers_obj.insert(name.to_string(), entry);
+    }
     write_json_object(path, &root, mode_0600)
 }
-
-/// The keys that say how an MCP server is reached, replaced together when it is registered again.
-const TRANSPORT_KEYS: &[&str] = &["type", "url", "httpUrl", "serverUrl", "bearerTokenEnvVar", "command", "args"];
 
 fn remove_json_mcp_entry(path: &Path, name: &str, mode_0600: bool) -> Result<bool, String> {
     if !path.exists() {
@@ -1032,16 +1057,18 @@ fn upsert_toml_mcp_entry(path: &Path, name: &str, spec: &McpUpsertSpec) -> Resul
     let Some(servers_table) = servers.as_table_like_mut() else {
         return Err(format!("'mcp_servers' in {} is not a TOML table.", path.display()));
     };
-    if servers_table.get(name).is_none() {
-        servers_table.insert(name, toml_edit::Item::Table(toml_edit::Table::new()));
+    if let Some(existing) = servers_table.get_mut(name) {
+        check_toml_target(existing, spec)?;
+        if let McpUpsertSpec::Http { bearer_token_env_var: Some(variable), .. } = spec {
+            existing["bearer_token_env_var"] = toml_edit::value(variable.as_str());
+            return atomic_write_bytes(path, doc.to_string().as_bytes(), false);
+        }
+        return Ok(());
     }
+    servers_table.insert(name, toml_edit::Item::Table(toml_edit::Table::new()));
     let Some(server) = servers_table.get_mut(name).and_then(toml_edit::Item::as_table_like_mut) else {
         return Err(format!("'mcp_servers.{name}' in {} is not a TOML table.", path.display()));
     };
-    // What this form does not set (env, http_headers, timeouts, enabled_tools) stays; only how the server is reached changes.
-    for key in ["url", "bearer_token_env_var", "command", "args"] {
-        server.remove(key);
-    }
     match spec {
         McpUpsertSpec::Http { url, bearer_token_env_var } => {
             server.insert("url", toml_edit::value(url.as_str()));
@@ -1105,12 +1132,22 @@ fn mcp_target_files(providers: &[String], scope: &str, root: Option<&Path>, path
 
 /// Reads every file a change would write before writing any: one that does not parse stops the change with nothing written, so a
 /// failure never leaves some agents changed and others not.
-fn preflight_mcp_files(files: &[PathBuf]) -> Result<(), String> {
+fn preflight_mcp_files(files: &[PathBuf], upsert: Option<(&str, &McpUpsertSpec)>) -> Result<(), String> {
     for file in files.iter().filter(|f| f.exists()) {
         if file.extension().is_some_and(|e| e == "toml") {
-            read_toml_for_edit(file)?;
+            let doc = read_toml_for_edit(file)?;
+            if let Some((name, spec)) = upsert
+                && let Some(entry) = doc.get("mcp_servers").and_then(|servers| servers.get(name))
+            {
+                check_toml_target(entry, spec)?;
+            }
         } else {
-            read_existing_json_for_edit(file)?;
+            let doc = read_existing_json_for_edit(file)?;
+            if let Some((name, spec)) = upsert
+                && let Some(entry) = doc.get("mcpServers").and_then(|servers| servers.get(name))
+            {
+                check_json_target(entry, &claude_mcp_json_value(spec))?;
+            }
         }
     }
     Ok(())
@@ -1136,7 +1173,10 @@ pub fn upsert_mcp_configs(
         _ => None,
     };
 
-    preflight_mcp_files(&mcp_target_files(&valid_providers, valid_scope, canonical_root.as_deref(), paths, false))?;
+    preflight_mcp_files(
+        &mcp_target_files(&valid_providers, valid_scope, canonical_root.as_deref(), paths, false),
+        Some((&valid_name, spec)),
+    )?;
 
     for provider in &valid_providers {
         match (provider.as_str(), valid_scope) {
@@ -1244,7 +1284,7 @@ pub fn remove_mcp_configs(
         _ => None,
     };
 
-    preflight_mcp_files(&mcp_target_files(&valid_providers, valid_scope, canonical_root.as_deref(), paths, true))?;
+    preflight_mcp_files(&mcp_target_files(&valid_providers, valid_scope, canonical_root.as_deref(), paths, true), None)?;
 
     for provider in &valid_providers {
         match (provider.as_str(), valid_scope) {
@@ -1327,7 +1367,7 @@ pub fn hub_oauth_token(data_dir: &Path, name: &str, url: &str) -> Option<StoredM
         .min_by_key(|t| t.server_name != name)
 }
 
-/// MC-98: an access token Claude Code itself keeps for the MCP server `name` (or its `url`) in `blob` (its credentials' JSON), still
+/// MC-98: an access token Claude Code keeps for this endpoint, preferring the matching server name, still
 /// good for a minute.
 pub fn claude_mcp_access_token(blob: &str, name: &str, url: &str) -> Option<String> {
     let root = serde_json::from_str::<Value>(blob).ok()?;
@@ -1338,8 +1378,7 @@ pub fn claude_mcp_access_token(blob: &str, name: &str, url: &str) -> Option<Stri
         .filter_map(|entry| {
             let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or("").trim();
             let named = text("serverName") == name;
-            // Legacy name-only inspection has no destination. HTTP callers always supply one.
-            let ours = if url.is_empty() { named } else { same_claude_endpoint(text("serverUrl"), url) };
+            let ours = same_claude_endpoint(text("serverUrl"), url);
             let expires = entry.get("expiresAt").and_then(Value::as_f64).map_or(i64::MAX, |n| n as i64);
             (ours && expires > now + 60_000 && !text("accessToken").is_empty()).then(|| (!named, text("accessToken")))
         })
@@ -1833,19 +1872,13 @@ mod tests {
         let dir = temp_dir("codex-toml");
         let config = dir.join("config.toml");
         std::fs::write(&config, "# my settings\nmodel = \"o5\"\n\n# servers\n[mcp_servers.github]\ncommand = \"old\"\nstartup_timeout_sec = 30\n\n[mcp_servers.github.env]\nGITHUB_TOKEN = \"x\"\n").unwrap();
-        upsert_toml_mcp_entry(
-            &config,
-            "github",
-            &McpUpsertSpec::Http { url: "https://api.example.com/mcp".into(), bearer_token_env_var: None },
-        )
-        .unwrap();
+        let different = McpUpsertSpec::Http { url: "https://api.example.com/mcp".into(), bearer_token_env_var: None };
+        assert_eq!(upsert_toml_mcp_entry(&config, "github", &different).unwrap_err(), MCP_TARGET_CONFLICT);
+        upsert_toml_mcp_entry(&config, "github", &McpUpsertSpec::Stdio { command: "old".into(), args: vec![] }).unwrap();
         let text = std::fs::read_to_string(&config).unwrap();
-        assert!(text.contains("# my settings") && text.contains("# servers"), "comments stay: {text}");
-        assert!(text.contains("startup_timeout_sec = 30") && text.contains("GITHUB_TOKEN"), "the server's own settings stay: {text}");
-        assert!(
-            text.contains("url = \"https://api.example.com/mcp\"") && !text.contains("command = \"old\""),
-            "only the transport changed: {text}"
-        );
+        assert!(text.contains("# my settings") && text.contains("# servers"));
+        assert!(text.contains("startup_timeout_sec = 30") && text.contains("GITHUB_TOKEN"));
+        assert!(text.contains("command = \"old\"") && !text.contains("url ="));
         assert!(remove_toml_mcp_entry(&config, "github").unwrap());
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.contains("# my settings") && !text.contains("github"), "{text}");
@@ -1858,20 +1891,18 @@ mod tests {
         let file = dir.join(".mcp.json");
         std::fs::write(&file, r#"{"mcpServers":{"gh":{"type":"stdio","command":"old","args":["a"],"env":{"T":"1"},"headers":{"X":"y"}}}}"#)
             .unwrap();
-        upsert_json_mcp_entry(
-            &file,
-            "gh",
-            claude_mcp_json_value(&McpUpsertSpec::Http { url: "https://h/mcp".into(), bearer_token_env_var: None }),
-            false,
-        )
-        .unwrap();
+        let different = McpUpsertSpec::Http { url: "https://h/mcp".into(), bearer_token_env_var: None };
+        assert_eq!(upsert_json_mcp_entry(&file, "gh", claude_mcp_json_value(&different), false).unwrap_err(), MCP_TARGET_CONFLICT);
+        let same = McpUpsertSpec::Stdio { command: "old".into(), args: vec!["a".into()] };
+        upsert_json_mcp_entry(&file, "gh", claude_mcp_json_value(&same), false).unwrap();
         let root: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let gh = &root["mcpServers"]["gh"];
-        assert_eq!(gh["url"], "https://h/mcp");
-        assert_eq!(gh["type"], "http");
+        assert_eq!(gh["type"], "stdio");
         assert_eq!(gh["env"]["T"], "1");
         assert_eq!(gh["headers"]["X"], "y");
-        assert!(gh.get("command").is_none() && gh.get("args").is_none());
+        assert_eq!(gh["command"], "old");
+        assert_eq!(gh["args"], json!(["a"]));
+        assert!(gh.get("url").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1993,6 +2024,58 @@ mod tests {
         assert_eq!(validate_bearer_env_var(Some("DOCS_TOKEN")).unwrap().as_deref(), Some("DOCS_TOKEN"));
         assert!(validate_bearer_env_var(Some("sk-live-secret-token")).is_err());
         assert!(validate_bearer_env_var(Some("9INVALID")).is_err());
+    }
+
+    #[test]
+    fn registration_never_moves_secrets_between_destinations_in_any_provider() {
+        let home = temp_dir("mcp-replacement");
+        let paths = ScanPaths { home_dir: Some(home.clone()), codex_home: None, data_dir: home.clone(), claude_keychain_blob: None };
+        let first = "https://a.invalid/Mcp?team=A";
+        let http = |url: &str| McpUpsertSpec::Http { url: url.into(), bearer_token_env_var: None };
+        let stdio = McpUpsertSpec::Stdio { command: "runner".into(), args: vec!["new".into()] };
+        for provider in ["claude", "gemini", "codex"] {
+            for scope in ["project", "user"] {
+                let providers = [provider.to_string()];
+                let file = mcp_target_files(&providers, scope, Some(&home), &paths, false).remove(0);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                let original = if provider == "codex" {
+                    format!(
+                        "[mcp_servers.docs]\nurl = '{first}'\nbearer_token_env_var = 'EXAMPLE'\nhttp_headers = {{ Authorization = 'synthetic' }}\nenv_http_headers = {{ Extra = 'EXAMPLE' }}\n"
+                    )
+                } else {
+                    let key = if provider == "claude" { "url" } else { "httpUrl" };
+                    json!({"mcpServers":{"docs":{(key):first,"headers":{"Authorization":"synthetic"},"env":{"EXAMPLE":"value"},"disabled":true}}}).to_string()
+                };
+                std::fs::write(&file, &original).unwrap();
+                let set = |spec: &McpUpsertSpec| upsert_mcp_configs("docs", spec, scope, &providers, Some(&home), &paths);
+                set(&http(first)).unwrap();
+                for spec in [&http("https://b.invalid/Mcp?team=A"), &http("https://a.invalid/Mcp?team=a"), &stdio] {
+                    assert_eq!(set(spec).unwrap_err(), MCP_TARGET_CONFLICT);
+                }
+                assert!(std::fs::read_to_string(&file).unwrap() == original);
+                remove_mcp_configs("docs", scope, &providers, Some(&home), &paths, true).unwrap();
+                set(&http("https://b.invalid/new")).unwrap();
+                let text = std::fs::read_to_string(&file).unwrap();
+                assert!(text.contains("https://b.invalid/new") && !text.contains("synthetic") && !text.contains("EXAMPLE"));
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_later_provider_conflict_blocks_the_entire_registration() {
+        let dir = temp_dir("mcp-preflight");
+        let paths = ScanPaths { home_dir: Some(dir.clone()), codex_home: None, data_dir: dir.clone(), claude_keychain_blob: None };
+        let providers = ["claude".into(), "codex".into()];
+        let config = dir.join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let original = "[mcp_servers.docs]\ncommand = 'run'\nargs = ['old']\nenv = { KEY = 'synthetic' }\n";
+        std::fs::write(&config, original).unwrap();
+        let changed = McpUpsertSpec::Stdio { command: "run".into(), args: vec!["new".into()] };
+        assert_eq!(upsert_mcp_configs("docs", &changed, "project", &providers, Some(&dir), &paths).unwrap_err(), MCP_TARGET_CONFLICT);
+        assert!(!dir.join(".mcp.json").exists());
+        assert!(std::fs::read_to_string(config).unwrap() == original);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

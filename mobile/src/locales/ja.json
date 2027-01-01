@@ -4230,6 +4230,7 @@
   "agentContext.link.noCount": "ツール数未確認",
   "agentContext.link.configured": "設定上 {count} 個",
   "agentContext.link.hidden": "コマンド {count} 件を非表示",
+  "agentContext.link.conflict": "同じ名前で別のサーバーが登録されています。既存の設定を直接編集するか、登録を解除してから再登録してください。",
   "agentContext.link.error": "読み込みまたは変更に失敗しました。設定と権限を確認してください。",
   "agentContext.link.next.ready": "サーバーから応答がありました。今回の呼び出しが成功したツールを重複なく数えます。",
   "agentContext.link.next.starting": "サーバーの起動中です。しばらくしてから更新してください。",
