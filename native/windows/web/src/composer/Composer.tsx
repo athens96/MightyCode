@@ -1,3 +1,4 @@
+import { DraftWorkbench } from './DraftWorkbench';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { atDraft, onFirstLine, onLastLine, requestHistory, walkDown, walkUp, type HistoryWalk } from './history';
 import { shallowEqual, useServices } from '../app/context';
@@ -100,6 +101,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   /** What the last send did (SendResult.outcome), on the card for the web smoke. */
   const [outcome, setOutcome] = useState<string | null>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const [composing, setComposing] = useState(false);
   const sending = useRef(false);
   /** The draft not yet written to the host, and its timer. */
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -727,6 +729,23 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           onDismissPermission={voice.dismissPermission}
           onDismissError={voice.dismissError}
         />
+        {shown && !usingComputer && session.kind !== 'shell' && offers.has('send') && offers.has('updateDraft') && text.trim() && (
+          <DraftWorkbench target={{ paneId, workspaceId: session.workspaceId, provider: session.provider }} draft={text}
+            blocked={heldDraft || accepting || composing || voice.phase !== 'idle'}
+            apply={value => {
+              walk.current = atDraft;
+              change(value);
+              flushDraft();
+              setCaret(value.length);
+              requestAnimationFrame(() => {
+                const input = editor.current;
+                if (input && input.value === value && input.getClientRects().length) {
+                  input.focus();
+                  input.setSelectionRange(value.length, value.length);
+                }
+              });
+            }} />
+        )}
         {usingComputer && <ComputerFields computer={computer} disabled={accepting} focusEditor={() => editor.current?.focus()} />}
         {offers.has('send') && (
           <textarea
@@ -743,6 +762,8 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
             title={t('composer.inputShortcuts')}
             onChange={(event) => { walk.current = atDraft; setCaret(event.target.selectionStart ?? event.target.value.length); change(event.target.value); }}
             onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
             onKeyDown={keyDown}
             onPaste={paste}
           />

@@ -9,7 +9,7 @@ const t = (key: string) => key;
 
 describe('delegation notices', () => {
   it('reads the child and what happened from each notice text', () => {
-    expect(parseDelegationNotice(reported)).toEqual({ childId: 'c-1', outcome: 'reported', raw: reported });
+    expect(parseDelegationNotice(reported)).toEqual({ childId: 'c-1', outcome: 'reported', revision: 2, raw: reported });
     expect(parseDelegationNotice(ended)).toMatchObject({ childId: 'c-2', outcome: 'endedWithoutReport' });
     expect(parseDelegationNotice(failed)).toMatchObject({ childId: 'c-3', outcome: 'failedToStart' });
     expect(parseDelegationNotice('[Mighty Claude notice x] Your child 8b1e5d93-2c47 reported revision 1.')).toMatchObject({ childId: '8b1e5d93-2c47' });

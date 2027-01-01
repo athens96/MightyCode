@@ -3,6 +3,20 @@
 export type AgentProviderId = 'claude' | 'codex' | 'gemini';
 export type InstructionFileName = 'CLAUDE.md' | 'AGENTS.md' | 'GEMINI.md';
 export type AgentContextTab = 'instructions' | 'mcp';
+export interface AgentContextTarget {
+  workspaceId?: string | null;
+  paneId?: string | null;
+  tab?: AgentContextTab;
+}
+
+export function agentContextTarget(detail: AgentContextTarget | undefined, workspaceId: string | null, paneId: string | null): Required<AgentContextTarget> {
+  return {
+    workspaceId: detail?.workspaceId ?? workspaceId,
+    paneId: detail?.paneId === undefined ? paneId : detail.paneId,
+    tab: detail?.tab === 'mcp' ? 'mcp' : 'instructions',
+  };
+}
+
 export type McpTransport = 'http' | 'stdio';
 export type McpScope = 'user' | 'project';
 
@@ -27,6 +41,7 @@ export interface ExternalMcpServer {
   scope: McpScope | string;
   transport: McpTransport | string;
   target: string;
+  targetId?: string;
   url?: string;
   command?: string;
   args?: string[];
@@ -57,13 +72,10 @@ export interface GroupedExternalMcpServer {
   name: string;
   scope: McpScope;
   transport: McpTransport;
-  target: string;
+  targetId?: string;
   url?: string;
-  command?: string;
-  args: string[];
-  bearerTokenEnvVar?: string;
   providers: AgentProviderId[];
-  sources: string[];
+  credentialProviders: AgentProviderId[];
   oauthConnected: boolean;
 }
 
@@ -214,49 +226,34 @@ export function canSubmitMcpUpsert(form: McpUpsertFormInput): boolean {
   return parseArgsInput(form.argsText).length <= 64;
 }
 
-/** Groups scanned external MCP server entries by `(scope, name)` across Claude, Codex, and Antigravity. */
+/** Only registrations for the same destination may share login and removal controls. */
 export function groupExternalMcpServers(servers: readonly ExternalMcpServer[]): GroupedExternalMcpServer[] {
   const map = new Map<string, GroupedExternalMcpServer>();
 
+  const counts = new Map<string, number>();
   for (const item of servers) {
-    const normalizedScope: McpScope = item.scope === 'project' ? 'project' : 'user';
-    const key = `${normalizedScope}:${item.name}`;
-    const provider = (
-      item.provider === 'claude' || item.provider === 'codex' || item.provider === 'gemini'
-        ? item.provider
-        : 'claude'
-    ) as AgentProviderId;
-    const transport: McpTransport = item.transport === 'http' || Boolean(item.url) ? 'http' : 'stdio';
-
-    const existing = map.get(key);
-    if (!existing) {
-      map.set(key, {
-        key,
-        name: item.name,
-        scope: normalizedScope,
-        transport,
-        target: item.target,
-        url: item.url,
-        command: item.command,
-        args: item.args ? [...item.args] : [],
-        bearerTokenEnvVar: item.bearerTokenEnvVar,
-        providers: [provider],
-        sources: [item.source],
-        oauthConnected: Boolean(item.oauthConnected),
-      });
-    } else {
-      if (!existing.providers.includes(provider)) {
-        existing.providers.push(provider);
-      }
-      if (!existing.sources.includes(item.source)) {
-        existing.sources.push(item.source);
-      }
-      if (!existing.url && item.url) existing.url = item.url;
-      if (!existing.command && item.command) existing.command = item.command;
-      if (!existing.bearerTokenEnvVar && item.bearerTokenEnvVar) {
-        existing.bearerTokenEnvVar = item.bearerTokenEnvVar;
-      }
-      if (item.oauthConnected) existing.oauthConnected = true;
+    const { scope, provider, name } = item;
+    if (scope !== 'project' && scope !== 'user') continue;
+    if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini') continue;
+    const transport: McpTransport = item.transport === 'http' || item.url ? 'http' : 'stdio';
+    const base = scope + ':' + name;
+    // Older hosts supply the target directly. Keep the comparison value out of DOM keys.
+    const identity = JSON.stringify([base, transport, item.targetId ?? (item.url || [item.command ?? item.target, item.args ?? []])]);
+    let row = map.get(identity);
+    if (!row) {
+      const index = counts.get(base) ?? 0;
+      counts.set(base, index + 1);
+      row = {
+        key: index ? base + ':' + index : base,
+        name, scope, transport, targetId: item.targetId, url: item.url,
+        providers: [], credentialProviders: [], oauthConnected: false,
+      };
+      map.set(identity, row);
+    }
+    if (!row.providers.includes(provider)) row.providers.push(provider);
+    if (item.oauthConnected && !row.credentialProviders.includes(provider)) {
+      row.credentialProviders.push(provider);
+      row.oauthConnected = true;
     }
   }
 

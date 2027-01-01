@@ -17,6 +17,9 @@ import type { DashboardModel, PaneInfo, ShellModel } from '../shell/types';
 import { setReviewOpen, setReviewQueue, type ReviewQueue } from '../review/queue';
 import type { AppSnapshot } from '../store/models';
 import { Store } from '../store/store';
+import { Composer } from '../composer/Composer';
+import type { ComposerState } from '../composer/types';
+import { newPendingRequest } from '../pending/requests';
 import { Dashboard } from './Dashboard';
 import { nowCounts, nowGroups, type SeenFailures } from './nowGroups';
 import { useWatchFailures } from './seenFailures';
@@ -393,5 +396,193 @@ describe('a failure looked at', () => {
     expect(rowKeys('sidebar-now-row')).toEqual([]);
     await act(async () => update(60));
     expect(rowKeys('sidebar-now-row')).toEqual(['failed']);
+  });
+});
+
+describe('parallel work views', () => {
+  const page = () => show(createElement(Dashboard, { model, onUsage() {} }));
+  const snapshot = (sessions: object[]) => store.dispatch({ kind: 'snapshot', snapshot: {
+    workspaces: [], sessions: sessions.map(s => ({ workspaceId: 'here', kind: 'claude', logs: [], draft: '', ...s })),
+  } as unknown as AppSnapshot });
+
+  it('keeps a delegated pane selected across views and opens only that pane', async () => {
+    snapshot([{ id: 'root' }, { id: 'sub', parentSessionId: 'root' }, { id: 'far', workspaceId: 'away', parentSessionId: 'root' }]);
+    put({ panes: [busy('root', 200), busy('sub', 100), busy('far', 300, { workspaceId: 'away' })] }, [loop('one','root')]);
+    await page();
+    await click(id('dashboard-by-map'));
+    expect(all('.job-node')).toHaveLength(2);
+    expect(all('.job-view')[0]!.textContent).toContain('루프 1개 · 에이전트 2개 작업 중');
+    await click(all('.job-branches button')[0]);
+    await click(id('dashboard-by-time'));
+    expect(all('.job-span[aria-pressed=true]')[0]!.getAttribute('aria-label')).toContain('title sub');
+    await click(all('.job-span')[0]);
+    await click(id('dashboard-by-map'));
+    expect(all('.job-detail h3')[0]!.textContent).toBe('title root');
+    await click(all('.job-branches button')[0]);
+    await click(all('.job-detail button')[0]);
+    expect(call).toHaveBeenLastCalledWith('selectSession', { id: 'sub' });
+  });
+
+  it('highlights the selected ancestry and opens the parent for results without inferring delivery', async () => {
+    snapshot([{ id: 'root' }, { id: 'sub', parentSessionId: 'root' }, { id: 'leaf', parentSessionId: 'sub' }]);
+    put({ panes: [busy('root', 300), busy('sub', 200), pane('leaf', { tone: 'done' })] }, [loop('one', 'root')]);
+    await page();
+    await click(id('dashboard-by-map'));
+    expect(all('.job-results')[0]?.textContent).toContain('완료 1개 · 미완료 1개');
+    expect(all('.job-results')[0]?.textContent).toContain(ko['dashboard.reportNote']);
+    await click(all('.job-branches .job-node')[1]);
+    expect(all('.job-branches [data-path=true]')).toHaveLength(2);
+    await click(all('.job-ancestor')[0]);
+    expect(all('.job-detail h3')[0]?.textContent).toBe('title sub');
+    await click(all('.job-results button')[0]);
+    expect(call).toHaveBeenLastCalledWith('selectSession', { id: 'root' });
+  });
+
+  it('labels each round and human wait, with no stripe for an automatic decision', async () => {
+    const start = '2026-01-01T00:00:00Z', finish = '2026-01-01T01:00:00Z';
+    const record = { ...loop('one', 'root'), iterations: [{ n: 2, startedAt: start, finishedAt: finish, outcome: 'failed' }],
+      proposals: { items: [{ id: 'auto', auto: true, at: start, decidedAt: finish },
+        { id: 'manual', title: 'Review it', at: start, decidedAt: finish, status: 'accepted' }] } } as LoopRecord;
+    put({ panes: [busy('root', 300)] }, [record]);
+    await page();
+    await click(id('dashboard-by-time'));
+    expect(all('.job-axis span')).toHaveLength(5);
+    expect(all('.job-span-label').map(el => el.textContent)).toEqual(['반복 2 · 경과 시간', '승인·답변 대기']);
+    expect(all('.job-span[data-wait=true]')).toHaveLength(1);
+    await click(all('.job-span[data-wait=true]')[0]);
+    expect(all('.job-detail')[0]?.textContent).toContain('Review it');
+  });
+
+  it('keeps offline work separate, counts paused loops once and drops a removed selection', async () => {
+    await page();
+    await click(id('dashboard-by-all'));
+    expect(all('.job-line')).toHaveLength(11); // ten panes and one loop without a pane
+    const filter = (name: string) => all('.job-head button').find(button => button.textContent === name);
+    await click(filter('일시정지 1'));
+    expect(all('.job-line')).toHaveLength(1);
+    await click(filter('오프라인 1'));
+    await click(all('.job-line')[0]);
+    expect(all('.job-detail .dashboard-button')).toHaveLength(0);
+    await act(async () => put({ panes: [] }, []));
+    expect(all('.job-detail')).toHaveLength(0);
+    expect(host.textContent).toContain(ko['dashboard.noJobs']);
+  });
+
+  const composer = { paneId: 'failed', kind: 'claude', primary: 'send', attachmentsLoading: false, attachments: [],
+    placeholderKey: 'composer.placeholder.idle', queue: { items: [], held: [] } } as unknown as ComposerState;
+  const edit = () => all('.job-detail button').find(b => b.textContent === ko['dashboard.edit']);
+  const failedRequest = async (over: Partial<ComposerState> = {}) => {
+    const source = { kind: 'desktop' };
+    const text = 'Check @skill:review';
+    snapshot([{ id: 'failed', status: 'idle', provider: 'codex' }]);
+    store.dispatch({ kind: 'composer', state: composer });
+    store.dispatch({ kind: 'pending', action: 'add', paneId: 'failed',
+      request: newPendingRequest(store.getState().snapshot!.sessions[0]!, 'c', text, Date.now()) });
+    store.dispatch({ kind: 'pending', action: 'answer', paneId: 'failed', clientId: 'c', outcome: 'started',
+      entryId: 'user', runId: 'r', message: '', at: Date.now() });
+    snapshot([{ id: 'failed', status: 'error', provider: 'codex', logs: [{ id: 'user', kind: 'user', text, source }],
+      graphRuns: [{ id: 'r', status: 'error', input: text + ' generated instructions', source }] }]);
+    store.dispatch({ kind: 'composer', state: { ...composer, ...over } });
+    call.mockImplementation(async method => method === 'composerState' ? composer : true);
+    await page();
+    await click(id('dashboard-by-all'));
+    await click(all('.job-head button').find(b => b.textContent === '실패 1'));
+    await click(all('.job-line')[0]);
+  };
+  const mountEditor = async () => {
+    const session = store.getState().snapshot!.sessions[0]!;
+    await act(async () => {
+      store.dispatch({ kind: 'shell', shell: shell({ dashboard: undefined }) });
+      store.dispatch({ kind: 'choose', paneId: 'failed' });
+    });
+    await show(createElement('section', { className: 'pane', 'data-session-id': 'failed' }, createElement(Composer, { session })));
+  };
+  it('fills the actual editor once after navigation, with no send or direct draft write', async () => {
+    await failedRequest();
+    expect(all('.job-detail details p')[0]?.textContent).toBe('Check @skill:review');
+    await click(edit());
+    expect(call).toHaveBeenLastCalledWith('selectSession', { id: 'failed' });
+    expect(store.getState().fills.failed).toBeUndefined();
+    await mountEditor();
+    expect(store.getState().fills.failed).toEqual({ text: 'Check @skill:review', seq: 1 });
+    expect((id('composer-input') as HTMLTextAreaElement).value).toBe('Check @skill:review');
+    expect(asked()).not.toContain('send');
+    expect(asked()).not.toContain('updateDraft');
+  });
+
+  it('hides editing for attachments, loading, held deliveries and a draft known to the host', async () => {
+    await failedRequest({ attachmentsLoading: true });
+    expect(edit()).toBeUndefined();
+    for (const over of [{ attachments: [{ id: 'file' }] }, { canSend: true }, { queue: { held: [{ id: 'held', text: 'notice', runNow: null }], items: [] } }]) {
+      await act(async () => store.dispatch({ kind: 'composer', state: { ...composer, ...over } as ComposerState }));
+      expect(edit()).toBeUndefined();
+    }
+  });
+
+  it('rechecks host attachments before switching panes', async () => {
+    await failedRequest();
+    call.mockResolvedValue({ ...composer, attachmentsLoading: true });
+    await click(edit());
+    expect(asked()).not.toContain('selectSession');
+    expect(edit()).toBeUndefined();
+  });
+
+  it('does not touch a new attachment or locally typed text during navigation', async () => {
+    await failedRequest();
+    const button = edit()!;
+    const input = document.createElement('textarea');
+    const paneHost = document.createElement('section');
+    paneHost.className = 'pane';
+    paneHost.dataset.sessionId = 'failed';
+    input.className = 'composer-input';
+    input.value = 'unsaved draft';
+    paneHost.appendChild(input);
+    host.appendChild(paneHost);
+    await click(button);
+    expect(asked()).not.toContain('selectSession');
+    paneHost.remove();
+    await click(button);
+    call.mockResolvedValue({ ...composer, attachments: [{ id: 'next' }] });
+    await mountEditor();
+    expect(store.getState().fills.failed).toBeUndefined();
+  });
+
+  it('limits the initial list, exposes keyboard controls and drops the selected pane when removed', async () => {
+    const many = Array.from({ length: 1000 }, (_, i) => pane('item' + i, { tone: 'done' }));
+    put({ panes: many }, []);
+    await page();
+    await click(id('dashboard-by-all'));
+    expect(all('.job-line')).toHaveLength(80);
+    expect(all('.job-head button').some(b => b.textContent === '완료 1000')).toBe(true);
+    const first = all('.job-line')[0]!;
+    first.focus();
+    expect(document.activeElement).toBe(first);
+    await click(first);
+    expect(first.getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(all('.job-detail')[0]);
+    await click(all('.job-line').at(-1));
+    expect(document.activeElement).toBe(all('.job-detail')[0]);
+    expect(all('.job-detail h3')[0]?.textContent).toBe('title item79');
+    await click(first);
+    await act(async () => put({ panes: many.slice(1) }, []));
+    expect(all('.job-detail')).toHaveLength(0);
+    await click(all('.job-view > button')[0]);
+    expect(all('.job-line')).toHaveLength(160);
+  });
+
+  it('shows only a matching approval and leaves missing timestamps blank', async () => {
+    put({ panes: [pane('ask', { waiting: 1, pendingRequestId: 'current' })] }, []);
+    for (const key of ['old','current']) store.dispatch({ kind: 'permission', request: {
+      id: key, runId: 'ask', receivedAt: '2025-01-01T00:00:00Z', state: 'pending', summary: 'summary ' + key,
+      toolUseId: '', toolName: '', inputJson: '', canAllow: true, canAnswerQuestions: false, canAnswerPlan: false,
+    } });
+    await page();
+    await click(id('dashboard-by-time'));
+    expect(all('.job-span')).toHaveLength(1);
+    await click(all('.job-span')[0]);
+    expect(all('.job-detail')[0]!.textContent).toContain('summary current');
+    await act(async () => put({ panes: [pane('ask', { waiting: 1, pendingRequestId: 'next' })] }, []));
+    expect(all('.job-span')).toHaveLength(0);
+    expect(host.textContent).toContain(ko['dashboard.noTime']);
   });
 });

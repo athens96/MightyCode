@@ -310,6 +310,10 @@ triggers:
 
 ![[settings-tools]]
 
+### 도구 연결 {#mcp-connections}
+
+도구 메뉴에서 {{ui:agentContext.open}} → {{ui:agentContext.tab.mcp}}를 엽니다. 서버와 에이전트를 선택하면 이 창의 마지막 요청에서 확인한 연결 상태와 사용 여부를 볼 수 있습니다. 도구 수는 호출에 성공한 서로 다른 도구만 셉니다. 시작이 늦어 제외된 도구는 그 뒤 연결돼도 이번 요청에는 추가되지 않습니다. 인증이 필요하면 해당 에이전트나 HTTP 서버의 {{ui:agentContext.oauthLogin}}에서 로그인하세요. 새로고침은 설정을 다시 읽으며 서버를 실행하거나 요청을 다시 보내지 않습니다.
+
 ### 컴퓨터 유즈 도구 {#computer-use}
 {{ui:settings.components.groupTools}} 묶음에는 에이전트가 화면과 브라우저를 다루게 하는 공개 도구 넷이 있습니다. 도구마다 CLI와 스킬(에이전트에게 쓰는 법을 알려 주는 파일)로 이루어지고, 스킬은 Claude, Codex, Gemini의 스킬 폴더에 함께 놓입니다. {{platform:windows}} Windows에서는 고정한 커밋의 파일만 복사하고 스크립트는 돌리지 않습니다. 버전은 모두 고정되어 있어 `@latest`를 쓰지 않습니다. 같은 일을 하는 도구는 하나만 기본으로 설치합니다. 에이전트가 헷갈리기 때문입니다.
 

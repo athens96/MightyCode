@@ -152,6 +152,8 @@ verify:
 - The outcome is on the result card's [verification receipt](agent-pane.md#verify-receipt).
 
 ## Let Claude hand work over {#delegate}
+Look for **Report summary** in the parent conversation and run results. Each request shows the latest revision, approval waits and startup failures by child. Expand **Full history** for the original notices in receipt order. In chat, earlier replies reappear in place. A new request starts a separate summary.
+
 A Claude or Codex pane (the parent) can also split its work and hand parts of it to other panes (its children), of its own agent unless it names another. When a child reports, the parent gets a notice, reads the report and decides whether to merge the result. Claude and Codex parents work in the Mac app and the Windows app.
 
 1. Open a git repository folder as a workspace and open a Claude pane. That pane is the parent.

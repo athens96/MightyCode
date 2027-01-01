@@ -310,6 +310,10 @@ At the bottom of the same tab is the {{ui:settings.toolkit.sectionTitle}} box: a
 
 ![[settings-tools]]
 
+### Tool connections {#mcp-connections}
+
+In Tools, open {{ui:agentContext.open}} → {{ui:agentContext.tab.mcp}}. Select a server and agent to see connection status and usage for the latest request in this pane. The count includes distinct tools called successfully. A late connection cannot add omitted tools to the current request. If authentication is required, sign in through the agent or use {{ui:agentContext.oauthLogin}} for HTTP servers. Refresh rereads settings without starting servers or resending requests.
+
 ### Computer-use tools {#computer-use}
 The {{ui:settings.components.groupTools}} group holds four public tools that let an agent work a screen or a browser. Each is a CLI plus a skill (a file that tells the agent how to use it); the skill is placed in the skill folders of Claude, Codex and Gemini together. {{platform:windows}} On Windows only the files of a pinned commit are copied and no script runs. Every version is pinned, never `@latest`. Of two tools that do the same job only one is installed by default, because an agent confuses two.
 

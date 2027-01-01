@@ -5,6 +5,7 @@ import type { BlockExtra } from './Block';
 import { ImagesSuffix, PlanRecordSuffix, runOf, suffixOf, type Layout } from './layout';
 import { runSteps, stepEntries, stepSuffix } from './flow';
 import type { MightyInputs } from './types';
+import { reportGroups } from './reportGroups';
 import { rollUp } from './rollup';
 import { receiptForRun, type VerifyPane } from './verify';
 
@@ -34,6 +35,7 @@ export interface ExtrasInput {
 }
 
 export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSize, planText, latest, blockSizes, changedRuns, emptyResults, verify }: ExtrasInput, previous: ReadonlyMap<string, BlockExtra>): Map<string, BlockExtra> {
+  const { summaries, previous: intermediate, attachments } = reportGroups(runs);
   const byRun = new Map(runs.map((r) => [r.id, r]));
   // A run whose file lookup found nothing and one not looked up yet draw the same: an empty list is no list, so the lookup
   // coming back empty does not draw every settled result again.
@@ -44,7 +46,10 @@ export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSi
     const suffix = suffixOf(node.id) ?? '';
     let extra: BlockExtra = {};
     switch (node.kind) {
-      case 'request': extra = { input: run?.input }; break;
+      case 'request':
+        extra = { input: run?.input };
+        if (run && attachments.has(run.id)) extra.attachedRequest = attachments.get(run.id);
+        break;
       case 'work': extra = { entries: run?.rootEntries }; break;
       case 'step': {
         // What the main session recorded during the step: in the request and in the notice turns after it (macOS FlowSteps.entries).
@@ -66,6 +71,8 @@ export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSi
         const own = node.id !== latest && blockSizes?.[node.id] !== undefined;
         const fitted = node.id === latest ? layout.fittedResultID === node.id && !resultSize : !own;
         extra = { entries: run?.resultEntries, finalOutput: run?.finalOutput, files, filesOpen: inputs?.resultFilesRunID === run?.id, fitted, measure: !own };
+        if (run && summaries.has(run.id)) extra.reports = summaries.get(run.id);
+        if (run && intermediate.has(run.id)) extra.previousReport = true;
         // The request's last result gathers what each of its steps changed (its 결과물 list, rollup.ts).
         const progress = run && run.status === 'completed' ? rollUp(runs, run) : [];
         if (progress.length > 0) extra.progress = progress;
@@ -93,7 +100,7 @@ export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSi
     // The host's pushed data (files, an execution's card, the history state, a gallery) arrives as new objects whenever any
     // part of the inputs changed: a part equal by value keeps the object the block was drawn with.
     if (before) {
-      for (const key of ['files', 'images', 'execution', 'history', 'planRecord', 'progress'] as const) {
+      for (const key of ['reports', 'files', 'images', 'execution', 'history', 'planRecord', 'progress'] as const) {
         if (extra[key] !== undefined && before[key] !== undefined && extra[key] !== before[key] && JSON.stringify(extra[key]) === JSON.stringify(before[key])) extra = { ...extra, [key]: before[key] };
       }
     }

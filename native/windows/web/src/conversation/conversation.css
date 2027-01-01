@@ -216,3 +216,26 @@ ol.md-list > .md-item::before { content: attr(data-marker); left: 0; }
 .conversation-older-button:hover:not(:disabled) { color: var(--ink); }
 .conversation-older-button:disabled { cursor: default; }
 .conversation-older-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+
+.report-summary {
+  display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: var(--space-sm);
+  margin-block: var(--space-sm); padding: var(--space-md);
+  border: var(--stroke-line) solid var(--line); border-radius: var(--radius-row);
+  background: var(--card); color: var(--ink); overflow-wrap: anywhere;
+}
+.report-summary summary { cursor: pointer; color: var(--accent); font-size: var(--type-pill); }
+.report-summary ol { padding-inline-start: 2em; margin-bottom: 0; }
+.report-summary li { padding-block: var(--space-xs); color: var(--ink2); }
+.report-summary li details { margin-top: var(--space-xs); }
+.report-summary .notice-chip { flex-wrap: wrap; }
+.report-summary .notice-chip-words, .report-summary .notice-chip-title { white-space: normal; }
+.notice-chip.outcome-waitingForPermission .notice-chip-mark { color: var(--wait-text); }
+.report-attention { display: flex; flex-wrap: wrap; gap: var(--space-xs); color: var(--wait-text); }
+.report-attention strong {
+  padding: var(--space-xxs) var(--space-sm); border: var(--stroke-line) solid currentColor;
+  border-radius: var(--radius-segment); font-size: var(--type-pill);
+}
+.report-attention .report-failed { color: var(--err-text); }
+.report-summary .notice-chip.outcome-waitingForPermission .notice-chip-words,
+.report-summary .notice-chip.outcome-endedWithoutReport .notice-chip-words { color: var(--wait-text); }
+.report-summary .notice-chip.outcome-failedToStart .notice-chip-words { color: var(--err-text); }

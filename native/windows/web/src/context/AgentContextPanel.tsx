@@ -18,6 +18,7 @@ import {
   overwrittenBySync,
   groupExternalMcpServers,
   isValidMcpHttpUrl,
+  isValidExternalMcpName,
   parseArgsInput,
   type AgentContextSnapshot,
   type AgentContextTab,
@@ -30,10 +31,13 @@ import {
   type McpScope,
   type McpTransport,
 } from './agentContextModel';
+import { McpConnections } from './McpConnections';
 import './AgentContextPanel.css';
 
 export interface AgentContextPanelProps {
   open: boolean;
+  paneId?: string | null;
+  initialTab?: AgentContextTab;
   workspaceId?: string | null;
   onClose: () => void;
 }
@@ -66,6 +70,8 @@ function ProviderBadge({ provider }: { provider: string }) {
 export function AgentContextPanel({
   open,
   workspaceId: propWorkspaceId,
+  paneId,
+  initialTab = 'instructions',
   onClose,
 }: AgentContextPanelProps) {
   const { bridge, t } = useServices();
@@ -74,7 +80,8 @@ export function AgentContextPanel({
   const fallbackWorkspaceId = useStoreSelector((state) => state.snapshot?.activeWorkspaceId ?? null);
   const workspaceId = propWorkspaceId !== undefined ? propWorkspaceId : fallbackWorkspaceId;
 
-  const [tab, setTab] = useState<AgentContextTab>('instructions');
+  const [tab, setTab] = useState<AgentContextTab>(initialTab);
+  useEffect(() => setTab(initialTab), [initialTab]);
   const [workspacePath, setWorkspacePath] = useState<string>('');
   const [files, setFiles] = useState<InstructionFileItem[]>([...DEFAULT_FILE_SLOTS]);
   const [serverDiverged, setServerDiverged] = useState(false);
@@ -102,9 +109,10 @@ export function AgentContextPanel({
   const [saveToToolkit, setSaveToToolkit] = useState(false);
 
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
   const [oauthBusyKey, setOauthBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const busy = working || Boolean(oauthBusyKey);
+  const [error, setError] = useState<string | { targetConflict: true } | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   const applyPayload = useCallback(
@@ -116,6 +124,7 @@ export function AgentContextPanel({
       setServerDiverged(Boolean(res.diverged));
       setBuiltinServers(res.builtinMcpServers ?? []);
       setExternalServers(res.externalMcpServers ?? []);
+      setRemoveConfirmKey(null);
       setClaudeHooks(res.claudeHooks ?? []);
 
       const targetName = preserveSelected ?? selectedFile;
@@ -135,17 +144,20 @@ export function AgentContextPanel({
   const reload = useCallback(
     async (showSkeleton: boolean, keepFileName?: string, keepDraft = false) => {
       if (showSkeleton) setLoading(true);
+      setBusy(true);
+      setRemoveConfirmKey(null);
       try {
         const res = await bridge.call<AgentContextSnapshot>('agentContextGet', { workspaceId });
         applyPayload(res, keepFileName, keepDraft);
         setError(null);
-      } catch (reason: unknown) {
-        setError(reason instanceof Error ? reason.message : String(reason));
+      } catch {
+        setError(t('agentContext.link.error'));
       } finally {
+        setBusy(false);
         if (showSkeleton) setLoading(false);
       }
     },
-    [bridge, workspaceId, applyPayload],
+    [bridge, workspaceId, applyPayload, t],
   );
 
   useEffect(() => {
@@ -179,16 +191,16 @@ export function AgentContextPanel({
           }
           setLoading(false);
         },
-        (reason: unknown) => {
+        () => {
           if (!live) return;
-          setError(reason instanceof Error ? reason.message : String(reason));
+          setError(t('agentContext.link.error'));
           setLoading(false);
         },
       );
     return () => {
       live = false;
     };
-  }, [open, workspaceId, bridge]);
+  }, [open, workspaceId, bridge, t]);
 
   const currentFile: InstructionFileItem = useMemo(
     () => files.find((f) => f.name === selectedFile) ?? files[0] ?? DEFAULT_FILE_SLOTS[0]!,
@@ -218,7 +230,7 @@ export function AgentContextPanel({
   );
 
   const groupedServers: GroupedExternalMcpServer[] = useMemo(
-    () => groupExternalMcpServers(externalServers),
+    () => groupExternalMcpServers(externalServers.filter((s) => isValidExternalMcpName(s.name))),
     [externalServers],
   );
 
@@ -394,8 +406,9 @@ export function AgentContextPanel({
           ? t('agentContext.savedToolkit')
           : t('agentContext.saved', { name: submittedName }),
       );
-    } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+    } catch (reason) {
+      const conflict = reason instanceof Error && reason.message === 'MCP_TARGET_CONFLICT';
+      setError(conflict ? { targetConflict: true } : t('agentContext.link.error'));
     } finally {
       setBusy(false);
     }
@@ -412,21 +425,22 @@ export function AgentContextPanel({
         name: server.name,
         scope: server.scope,
         providers: server.providers,
+        targetId: server.targetId,
       });
       if (res?.files) {
         applyPayload(res, currentFile.name, true);
       } else {
         await reload(false, currentFile.name, true);
       }
-    } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+    } catch {
+      setError(t('agentContext.link.error'));
     } finally {
       setBusy(false);
     }
   };
 
   const handleOAuthLogin = async (name: string, url: string, busyKey: string) => {
-    if (busy || oauthBusyKey || !isValidMcpHttpUrl(url)) return;
+    if (busy || !isValidMcpHttpUrl(url)) return;
     setOauthBusyKey(busyKey);
     setError(null);
     setNote(null);
@@ -434,16 +448,16 @@ export function AgentContextPanel({
       await bridge.call('agentContextMcpOAuthLogin', { name, url });
       await reload(false, currentFile.name, true);
       setNote(t('agentContext.oauthConnected'));
-    } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+    } catch {
+      setError(t('agentContext.link.error'));
     } finally {
       setOauthBusyKey(null);
     }
   };
 
-  const statusNode = error ? (
+  const statusNode = typeof error === 'string' ? (
     <span className="tone-text-err selectable" data-testid="agent-context-error">
-      {error}
+      {tab === 'mcp' ? t('agentContext.link.error') : error}
     </span>
   ) : note ? (
     <span className="tone-text-done selectable" data-testid="agent-context-note">
@@ -458,7 +472,7 @@ export function AgentContextPanel({
       data-testid="agent-context-refresh"
       aria-label={t('integrations.refresh')}
       title={t('integrations.refresh')}
-      disabled={loading || busy || Boolean(oauthBusyKey)}
+      disabled={loading || busy}
       onClick={() => {
         void reload(false, currentFile.name, edited);
       }}
@@ -477,10 +491,10 @@ export function AgentContextPanel({
       minHeight={440}
       label={t('agentContext.title')}
       title={t('agentContext.title')}
-      subtitle={workspacePath ? <span className="mono">{workspacePath}</span> : undefined}
+      subtitle={tab === 'instructions' && workspacePath ? <span className="mono">{workspacePath}</span> : undefined}
       icon={<Icon name="brain" size={18} weight={1.8} />}
       tools={headerTools}
-      busy={busy || Boolean(oauthBusyKey)}
+      busy={busy}
       onCancel={onClose}
       testId="agent-context-panel"
       closeTestId="agent-context-close"
@@ -772,6 +786,9 @@ export function AgentContextPanel({
       ) : (
         <div className="agent-ctx-mcp-columns">
           <div className="agent-ctx-mcp-left">
+            <McpConnections workspaceId={workspaceId} paneId={paneId} builtin={builtinServers} external={externalServers}
+              disabled={busy} refresh={() => void reload(false, currentFile.name, edited)}
+              login={handleOAuthLogin} />
             {/* Built-in System MCP Servers */}
             <section className="agent-ctx-section" data-testid="agent-context-builtin-section">
               <header className="agent-ctx-section-head">
@@ -801,7 +818,7 @@ export function AgentContextPanel({
                       {srv.providers.map((p) => (
                         <ProviderBadge key={p} provider={p} />
                       ))}
-                      <span className="agent-ctx-tool-count mono">×{srv.toolCount}</span>
+                      <span className="agent-ctx-tool-count mono">{t('agentContext.link.configured', { count: srv.toolCount })}</span>
                     </div>
                   </div>
                 ))}
@@ -829,6 +846,13 @@ export function AgentContextPanel({
                   {groupedServers.map((srv) => {
                     const isHttp = srv.transport === 'http' && Boolean(srv.url);
                     const isOAuthBusy = oauthBusyKey === srv.key;
+                    const removeLabel = removeConfirmKey === srv.key
+                      ? t('agentContext.removeConfirm', {
+                          name: srv.name,
+                          providers: srv.providers.join(', '),
+                          target: t(srv.scope === 'project' ? 'agentContext.scope.project' : 'agentContext.scope.user'),
+                        })
+                      : t('agentContext.removeServer');
                     return (
                       <div
                         key={srv.key}
@@ -852,39 +876,31 @@ export function AgentContextPanel({
                           </div>
 
                           <div className="agent-ctx-srv-actions">
-                            {isHttp && srv.url && (
-                              srv.oauthConnected ? (
-                                <span
-                                  className="agent-ctx-oauth-pill connected"
-                                  data-testid={'mcp-oauth-connected-' + srv.name}
-                                >
-                                  <Icon name="circle-check" size={11} weight={2} />
-                                  <span>{t('agentContext.oauthConnected')}</span>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="btn small"
-                                  data-testid={'mcp-oauth-login-' + srv.name}
-                                  disabled={busy || Boolean(oauthBusyKey)}
-                                  onClick={() => {
-                                    void handleOAuthLogin(srv.name, srv.url!, srv.key);
-                                  }}
-                                >
-                                  <Icon name="globe" size={12} weight={2} />
-                                  <span>
-                                    {isOAuthBusy ? t('dialog.loading') : t('agentContext.oauthLogin')}
-                                  </span>
-                                </button>
-                              )
+                            {isHttp && srv.oauthConnected && (
+                              <span className="agent-ctx-oauth-pill connected" data-testid={'mcp-oauth-connected-' + srv.name}>
+                                <Icon name="circle-check" size={11} weight={2} />
+                                <span>{t('agentContext.oauthConnected')} · {srv.credentialProviders.map((p) => PROVIDER_DISPLAY_NAMES[p]).join(', ')}</span>
+                              </span>
+                            )}
+                            {isHttp && srv.url && srv.credentialProviders.length < srv.providers.length && (
+                              <button
+                                type="button"
+                                className="btn small"
+                                data-testid={'mcp-oauth-login-' + srv.name}
+                                disabled={busy || !isValidMcpHttpUrl(srv.url)}
+                                onClick={() => void handleOAuthLogin(srv.name, srv.url!, srv.key)}
+                              >
+                                <Icon name="globe" size={12} weight={2} />
+                                <span>{isOAuthBusy ? t('dialog.loading') : t('agentContext.oauthLogin')}</span>
+                              </button>
                             )}
                             <button
                               type="button"
                               className="btn small"
                               data-testid={'mcp-remove-' + srv.key}
-                              aria-label={t('agentContext.removeServer')}
-                              title={removeConfirmKey === srv.key ? t('agentContext.removeConfirm', { name: srv.name, providers: srv.providers.join(', '), target: srv.target }) : t('agentContext.removeServer')}
-                              disabled={busy || Boolean(oauthBusyKey)}
+                              aria-label={removeLabel}
+                              title={removeLabel}
+                              disabled={busy}
                               onClick={() => {
                                 // Removing changes every agent's file this row stands for: the first click says so, the second removes.
                                 if (removeConfirmKey !== srv.key) {
@@ -896,13 +912,9 @@ export function AgentContextPanel({
                               }}
                             >
                               <Icon name="trash" size={12} weight={2} />
-                              <span>{removeConfirmKey === srv.key ? t('agentContext.removeConfirm', { name: srv.name, providers: srv.providers.join(', '), target: srv.target }) : t('agentContext.removeServer')}</span>
+                              <span>{removeLabel}</span>
                             </button>
                           </div>
-                        </div>
-
-                        <div className="agent-ctx-srv-target mono selectable" title={srv.target}>
-                          {srv.target}
                         </div>
 
                         <div className="agent-ctx-srv-foot">
@@ -911,7 +923,6 @@ export function AgentContextPanel({
                               <ProviderBadge key={p} provider={p} />
                             ))}
                           </div>
-                          <span className="agent-ctx-srv-sources mono">{srv.sources.join(' · ')}</span>
                         </div>
                       </div>
                     );
@@ -936,14 +947,10 @@ export function AgentContextPanel({
                   {claudeHooks.map((hook, idx) => (
                     <div key={`${hook.scope}:${hook.event}:${idx}`} className="agent-ctx-hook-card">
                       <div className="agent-ctx-card-top">
-                        <strong className="mono agent-ctx-srv-name">{hook.event}</strong>
-                        <span className="agent-ctx-srv-sources mono">{hook.source}</span>
+                        <strong className="mono agent-ctx-srv-name">{/^[A-Za-z]+$/.test(hook.event) ? hook.event : t('agentContext.link.unknown')}</strong>
+                        <span className="agent-ctx-scope-pill">{t(hook.scope === 'user' ? 'agentContext.scope.user' : 'agentContext.scope.project')}</span>
                       </div>
-                      {hook.commands.map((cmd, cmdIdx) => (
-                        <div key={cmdIdx} className="agent-ctx-srv-target mono selectable">
-                          {cmd}
-                        </div>
-                      ))}
+                      <span className="agent-ctx-section-note">{t('agentContext.link.hidden', { count: hook.commands.length })}</span>
                     </div>
                   ))}
                 </div>
@@ -1001,7 +1008,8 @@ export function AgentContextPanel({
                   <label htmlFor="agent-ctx-mcp-url">{t('agentContext.field.url')}</label>
                   <input
                     id="agent-ctx-mcp-url"
-                    type="url"
+                    type="password"
+                    autoComplete="new-password"
                     className="dialog-field mono"
                     data-testid="mcp-field-url"
                     placeholder="https://example.com/mcp"
@@ -1028,7 +1036,8 @@ export function AgentContextPanel({
                   <label htmlFor="agent-ctx-mcp-cmd">{t('agentContext.field.command')}</label>
                   <input
                     id="agent-ctx-mcp-cmd"
-                    type="text"
+                    type="password"
+                    autoComplete="new-password"
                     className="dialog-field mono"
                     data-testid="mcp-field-command"
                     placeholder="npx"
@@ -1040,7 +1049,8 @@ export function AgentContextPanel({
                   <label htmlFor="agent-ctx-mcp-args">{t('agentContext.field.args')}</label>
                   <input
                     id="agent-ctx-mcp-args"
-                    type="text"
+                    type="password"
+                    autoComplete="new-password"
                     className="dialog-field mono"
                     data-testid="mcp-field-args"
                     placeholder="-y @upstash/context7-mcp"
@@ -1101,12 +1111,15 @@ export function AgentContextPanel({
             </label>
 
             <div className="agent-ctx-add-actions">
+              {typeof error === 'object' && error?.targetConflict && (
+                <p role="alert" className="agent-ctx-section-note tone-text-err">{t('agentContext.link.conflict')}</p>
+              )}
               {mcpTransport === 'http' && isValidMcpHttpUrl(mcpUrl) && mcpName.trim().length > 0 && (
                 <button
                   type="button"
                   className="btn"
                   data-testid="mcp-form-oauth-login"
-                  disabled={busy || Boolean(oauthBusyKey)}
+                  disabled={busy}
                   onClick={() => {
                     void handleOAuthLogin(mcpName.trim(), mcpUrl.trim(), 'form');
                   }}

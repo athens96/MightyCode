@@ -3,6 +3,7 @@
 // window's shortcuts (section 8) over them.
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { agentContextTarget, type AgentContextTarget } from '../context/agentContextModel';
 import type { ShellModel } from './types';
 import { escapeCssAttr } from '../app/cssEscape';
 import { ErrorBoundary } from '../app/ErrorBoundary';
@@ -255,7 +256,7 @@ export function Shell() {
     workspaceId: null,
     paneId: null,
   });
-  const [agentContextState, setAgentContextState] = useState<{ open: boolean; workspaceId: string | null }>({
+  const [agentContextState, setAgentContextState] = useState<AgentContextTarget & { open: boolean }>({
     open: false,
     workspaceId: null,
   });
@@ -343,11 +344,8 @@ export function Shell() {
       });
     };
     const onOpenContext = (event: Event) => {
-      const detail = (event as CustomEvent<{ workspaceId?: string | null }>).detail;
-      setAgentContextState({
-        open: true,
-        workspaceId: detail?.workspaceId ?? currentWorkspaceId(),
-      });
+      const detail = (event as CustomEvent<AgentContextTarget>).detail;
+      setAgentContextState({ open: true, ...agentContextTarget(detail, currentWorkspaceId(), currentPaneId()) });
     };
     const onOpenMemory = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string | null; draft?: string }>).detail;
@@ -517,6 +515,9 @@ export function Shell() {
       {agentContextState.open && (
         <Suspense fallback={null}>
           <LazyAgentContextPanel
+            key={JSON.stringify([agentContextState.workspaceId ?? activeWorkspaceId, agentContextState.paneId])}
+            paneId={agentContextState.paneId}
+            initialTab={agentContextState.tab}
             open={agentContextState.open}
             workspaceId={agentContextState.workspaceId ?? activeWorkspaceId}
             onClose={() => setAgentContextState((prev) => ({ ...prev, open: false }))}
