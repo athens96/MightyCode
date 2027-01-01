@@ -7,6 +7,8 @@ export interface HostLoops {
   /** The last `GET /m1/loops`, and the `loopsRevision` of `/m1/state` it was read for. */
   data?: MobileLoops;
   revision?: number;
+  /** Local actions since the last accepted list, independent of the desktop revision. */
+  changes?: number;
   loading: boolean;
   error?: string;
   /** The host has no loop routes (an older desktop app): the screen asks for an update instead. */
@@ -33,15 +35,19 @@ export function applyLoops(
   return { ...state, [hostId]: next };
 }
 
+function changed(held: HostLoops = EMPTY): HostLoops {
+  return { ...held, changes: (held.changes ?? 0) + 1 };
+}
+
 /** Replaces or inserts one updated loop immediately after pause/resume/stop/start. */
 export function applyLoopRecord(state: LoopsByHost, hostId: string, updated: MobileLoop): LoopsByHost {
-  const held = state[hostId];
-  const data = held?.data;
+  const held = changed(state[hostId]);
+  const data = held.data;
   if (!data) {
     return {
       ...state,
       [hostId]: {
-        ...(held ?? EMPTY),
+        ...held,
         data: { protocol: 1, enabled: true, loops: [updated] },
         unsupported: false,
       },
@@ -54,11 +60,11 @@ export function applyLoopRecord(state: LoopsByHost, hostId: string, updated: Mob
 
 /** Removes one forgotten/discarded loop immediately from the local store. */
 export function removeLoopRecord(state: LoopsByHost, hostId: string, loopId: string): LoopsByHost {
-  const held = state[hostId];
-  const data = held?.data;
-  if (!data) return state;
+  // Even a loop missing from the cache can still be in a pending list.
+  const held = changed(state[hostId]);
+  const data = held.data;
+  if (!data) return { ...state, [hostId]: held };
   const loops = data.loops.filter((l) => l.id !== loopId);
-  if (loops.length === data.loops.length) return state;
   return { ...state, [hostId]: { ...held, data: { ...data, loops } } };
 }
 

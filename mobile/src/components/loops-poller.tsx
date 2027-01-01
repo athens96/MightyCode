@@ -11,7 +11,7 @@ import { registerLoopsRefresh, useLoopsStore } from '@/store/loops';
 // sends one `GET /m1/loops` per host instead of duplicating E2EE requests.
 const inFlightByHost = new Map<
   string,
-  { client: MobileClient; revision: number | undefined; controller: AbortController }
+  { client: MobileClient; revision: number | undefined; controller: AbortController; turn: ReadTurn }
 >();
 const underWay = (hostId: string, client: MobileClient | undefined) => {
   const active = inFlightByHost.get(hostId);
@@ -61,11 +61,22 @@ export function LoopsPoller({ hostId, everyMs }: { hostId: string; everyMs?: num
       }
       turn.start(async (controller) => {
         const { signal } = controller;
-        inFlightByHost.set(hostId, { client, revision: asked, controller });
+        const changes = useLoopsStore.getState().hosts[hostId]?.changes;
+        inFlightByHost.set(hostId, { client, revision: asked, controller, turn });
+        // A newer poller owns loading. A local action invalidates both answers and errors,
+        // but the current read must still end its spinner before a queued refresh starts.
+        const current = () => {
+          if (signal.aborted || inFlightByHost.get(hostId)?.controller !== controller) return false;
+          const held = useLoopsStore.getState().hosts[hostId];
+          if (!held) return false;
+          if (held.changes === changes) return true;
+          mark(hostId, { loading: false });
+          return false;
+        };
         mark(hostId, { loading: true });
         try {
           const raw = await client.loops(signal);
-          if (signal.aborted) return;
+          if (!current()) return;
           const parsed = parseLoops(raw);
           const heldRevision = useLoopsStore.getState().hosts[hostId]?.revision;
           const liveRevision = useLiveStore.getState().states[hostId]?.loopsRevision;
@@ -82,7 +93,7 @@ export function LoopsPoller({ hostId, everyMs }: { hostId: string; everyMs?: num
           if (asked !== undefined) fetchedByHost.set(hostId, { client, revision: asked });
           apply(hostId, parsed, asked);
         } catch (error) {
-          if (signal.aborted) return;
+          if (!current()) return;
           if (error instanceof ApiError && error.status === 404) {
             mark(hostId, { loading: false, unsupported: true, error: undefined });
           } else {
@@ -102,7 +113,10 @@ export function LoopsPoller({ hostId, everyMs }: { hostId: string; everyMs?: num
 
   // The screen leaves or its computer changes: the read under way is no longer the one to wait for.
   useEffect(() => () => {
-    if (turn.stop()) mark(hostId, { loading: false });
+    if (turn.stop() && inFlightByHost.get(hostId)?.turn === turn) {
+      inFlightByHost.delete(hostId);
+      mark(hostId, { loading: false });
+    }
   }, [hostId, mark, read, turn]);
 
   useEffect(() => {
