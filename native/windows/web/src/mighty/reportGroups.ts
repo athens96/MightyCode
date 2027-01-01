@@ -39,7 +39,9 @@ export function reportGroups(runs: readonly MightyGraphRun[]) {
   }
   const summaries = new Map<string, ReportSummary>();
   const previous = new Set<string>();
-  for (const group of groups.values()) {
+  // The timeline keeps history open by request even when a later notice moves its summary.
+  const requests = new Map<string, { id: string; summary: string; answer?: string }>();
+  for (const [id, group] of groups) {
     const last = group.runs.at(-1);
     if (!last || !group.history.length) continue;
     summaries.set(last.id, summarizeReports(group.history));
@@ -51,6 +53,8 @@ export function reportGroups(runs: readonly MightyGraphRun[]) {
       if (answer) previous.add(answer);
       answer = run.id;
     }
+    const request = { id, summary: last.id, answer };
+    for (const run of group.runs) requests.set(run.id, request);
   }
-  return { summaries, previous, attachments };
+  return { summaries, previous, attachments, requests };
 }

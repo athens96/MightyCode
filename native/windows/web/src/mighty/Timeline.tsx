@@ -1,7 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useServices } from '../app/context';
 import { ReportCard, ReportInput } from '../conversation/ReportSummary';
-import type { ReportSummary } from '../conversation/reports';
+import { parseQuestionnaire } from '../conversation/questionnaire';
+import { reportInput, type ReportSummary } from '../conversation/reports';
 import { reportGroups } from './reportGroups';
 import { Entry, Pictures } from '../conversation/Entry';
 import { Markdown } from '../conversation/MarkdownView';
@@ -107,8 +108,8 @@ const Row = memo(function Row({ row, run, paneId, provider, open, onToggle, firs
   );
 });
 
-const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pending, reports, previous, attachedRequest }: {
-  reports?: ReportSummary; previous?: boolean; attachedRequest?: LogEntry;
+const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pending, reports, historyOpen, onHistory, attachedRequest }: {
+  reports?: ReportSummary; historyOpen?: boolean; onHistory?: () => void; attachedRequest?: LogEntry;
   group: TimelineGroup; run: MightyGraphRun | undefined; paneId: string; provider: string; onOpenRow?: (nodeId: string) => void;
   /** A sent request's group before the host's: its 전송 중 (or failure) in place of the pill, and nothing to open yet. */
   pending?: PendingState;
@@ -165,7 +166,7 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
           ))}
         </div>
       )}
-      {reports && <ReportCard reports={reports} />}
+      {reports && <ReportCard reports={reports} open={historyOpen} onToggle={onHistory} />}
       {(group.result !== undefined || (group.resultNodeId && answer)) && (
         <div className={'timeline-result tone-' + resultTone} data-node-id={group.resultNodeId}>
           <div className="timeline-result-head">
@@ -175,12 +176,61 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
             <span className="spacer" />
             {group.resultCaption && <span className="timeline-result-caption">{group.resultCaption}</span>}
           </div>
-          {previous && answer ? <details><summary>{t('queue.notice.previous')}</summary>{body}</details> : body}
+          {body}
         </div>
       )}
     </section>
   );
 });
+
+function needsAttention(entry: LogEntry) {
+  return entry.kind === 'error' || entry.kind === 'image' || !!entry.images?.length
+    || (entry.activity ? entry.activity.state !== 'completed' : !!parseQuestionnaire(entry.text));
+}
+
+function settledAnswer(group: TimelineGroup | undefined, run: MightyGraphRun) {
+  if (!group || group.status !== 'completed' || group.tone !== 'done' || (group.resultTone ?? 'done') !== 'done') return false;
+  const text = group.result || run.finalOutput;
+  if (group.result === undefined && !group.resultNodeId) return false;
+  return !!text?.trim() && !parseQuestionnaire(text);
+}
+
+// Only idle main rows and completed work are safe to put in history. A stale
+// "completed" group may still contain a running command or a failed child.
+function settledRow(row: TimelineRow) {
+  if (row.ring || row.kind === 'question') return false;
+  if (row.kind === 'main' && row.status === 'idle') return row.tone === 'idle';
+  return row.status === 'completed' && row.tone === 'done';
+}
+
+function foldedReports(
+  groups: readonly TimelineGroup[], runs: readonly MightyGraphRun[], reports: ReturnType<typeof reportGroups>,
+  opened: ReadonlySet<string>, aimedRunId?: string,
+) {
+  const hidden = new Set<string>();
+  if (!reports.previous.size) return hidden;
+  const host = new Map(groups.map((group) => [group.runId, group]));
+  const byId = new Map(runs.map((run) => [run.id, run]));
+  for (const id of reports.previous) {
+    const request = reports.requests.get(id);
+    if (!request?.answer || !host.has(request.summary) || opened.has(request.id) || id === aimedRunId) continue;
+    const run = byId.get(id);
+    const group = host.get(id);
+    if (!run || !group || group.open || !settledAnswer(group, run)) continue;
+    // Graph and timeline pushes can arrive separately. Never fold towards a result not yet on screen.
+    const answer = byId.get(request.answer);
+    if (!answer || !settledAnswer(host.get(request.answer), answer)) continue;
+    const user = run.rootEntries.find((e) => e.kind === 'user');
+    if ((run.source ?? user?.source)?.kind !== 'agent' || group.input !== run.input || !reportInput(run.input).automatic) continue;
+    if (!group.rows.every(settledRow) || run.rootEntries.some(needsAttention)) continue;
+    if (run.rootEntries.some((e) => e.kind === 'user' && (e.text !== run.input || (e.source && e.source.kind !== 'agent')))) continue;
+    if (run.steps?.some((step) => step.status !== 'completed')) continue;
+    if (run.agents.some((agent) => agent.status !== 'completed' || agent.kind === 'question' || agent.kind === 'steer'
+      || agent.entries.some(needsAttention))) continue;
+    hidden.add(id);
+  }
+  return hidden;
+}
 
 const terminalStatus = new Set(['completed', 'error', 'stopped']);
 
@@ -189,7 +239,8 @@ const terminalStatus = new Set(['completed', 'error', 'stopped']);
  * it first draws, when a new request arrives and when a request finishes; any other change (a row opened, older requests read
  * in at the top, a streamed line) keeps the first group in view where it was (anchor restore). The top reads older requests.
  */
-export function Timeline({ session, groups: hostGroups, older, history, onOpenRow, pending: sent, own = 0 }: {
+export function Timeline({ session, aimedRunId, groups: hostGroups, older, history, onOpenRow, pending: sent, own = 0 }: {
+  aimedRunId?: string;
   session: RunSession; groups: readonly TimelineGroup[] | null; older: readonly MightyGraphRun[]; history?: { text: string; acts: boolean } | undefined; onOpenRow?: (nodeId: string) => void;
   /** The request the composer sent that the host's group has not replaced yet: drawn as the newest group. */
   pending?: PendingRequest;
@@ -198,8 +249,10 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
 }) {
   const { bridge, t } = useServices();
   const scroller = useRef<HTMLDivElement>(null);
-  const runs = useMemo(() => new Map(shownRuns([...older, ...(session.graphRuns ?? [])]).map((r) => [r.id, r])), [older, session.graphRuns]);
-  const { summaries, previous, attachments } = useMemo(() => reportGroups([...runs.values()]), [runs]);
+  const allRuns = useMemo(() => [...older, ...(session.graphRuns ?? [])], [older, session.graphRuns]);
+  const runs = useMemo(() => new Map(shownRuns(allRuns).map((r) => [r.id, r])), [allRuns]);
+  const reports = useMemo(() => reportGroups([...runs.values()]), [runs]);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   // The stand-in group stays until the host's groups hold the request's run (they come a moment after the run itself).
   const arrived = sent && sent.phase !== 'failed' ? runsFor(sent, session) : [];
   const held = arrived.length > 0 && (hostGroups ?? []).some((group) => arrived.includes(group.runId));
@@ -219,6 +272,9 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
     return [...(shownGroups ?? []), group];
   }, [hostGroups, pending, heldBack, t]);
   const count = groups?.length ?? 0;
+  // Only project rendered rows. Host ordinals, flips, jump targets and follow decisions use the original groups.
+  const hidden = useMemo(() => foldedReports(groups ?? [], allRuns, reports, opened, aimedRunId),
+    [groups, allRuns, reports, opened, aimedRunId]);
   /** The view stood at its newest end before this draw (32 px), as the not-own follow rule reads it. */
   const atEnd = useRef(true);
   const ownSeen = useRef(own);
@@ -283,6 +339,26 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
     restoreFrame.current = requestAnimationFrame(() => { restoreFrame.current = 0; restoring.current = false; });
   }, [groups, own, pendingId]);
 
+  // History inserts older groups above its disclosure. Keep the disclosure under the user's pointer.
+  const disclosure = useRef<{ element: HTMLElement; top: number } | null>(null);
+  const toggleHistory = (requestId: string, runId: string) => {
+    const element = [...(scroller.current?.querySelectorAll<HTMLElement>('[data-run-id]') ?? [])]
+      .find((group) => group.dataset.runId === runId)?.querySelector<HTMLElement>('.report-summary summary');
+    if (element) disclosure.current = { element, top: element.getBoundingClientRect().top };
+    setOpened((current) => {
+      const next = new Set(current);
+      if (!next.delete(requestId)) next.add(requestId);
+      return next;
+    });
+  };
+  useLayoutEffect(() => {
+    const before = disclosure.current;
+    disclosure.current = null;
+    if (!before?.element.isConnected || !scroller.current) return;
+    scroller.current.scrollTop += before.element.getBoundingClientRect().top - before.top;
+    remember();
+  }, [opened]);
+
   const onScroll = () => {
     const element = scroller.current;
     if (!element) return;
@@ -308,9 +384,16 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
       )}
       {/* No groups yet for a pane that has requests: they are on their way (the web reads them when the view is chosen, MC-538). */}
       {count === 0 ? <div className="mighty-muted mighty-pad" role="status">{t(groups === null && runs.size > 0 ? 'graph.rollUp.loading' : 'graph.timeline.empty')}</div>
-        : groups!.map((group) => <Group key={group.runId} group={group} run={runs.get(group.runId)} paneId={session.id} provider={session.provider} onOpenRow={onOpenRow}
-          reports={summaries.get(group.runId)} previous={previous.has(group.runId)} attachedRequest={attachments.get(group.runId)}
-          pending={group.runId === pendingId ? pendingState : undefined} />)}
+        : groups!.map((group) => {
+          if (hidden.has(group.runId)) return null;
+          const request = reports.requests.get(group.runId);
+          const summary = reports.summaries.get(group.runId);
+          return <Group key={group.runId} group={group} run={runs.get(group.runId)} paneId={session.id} provider={session.provider} onOpenRow={onOpenRow}
+            reports={summary} attachedRequest={reports.attachments.get(group.runId)}
+            historyOpen={summary && request && opened.has(request.id)}
+            onHistory={summary && request ? () => toggleHistory(request.id, group.runId) : undefined}
+            pending={group.runId === pendingId ? pendingState : undefined} />;
+        })}
     </div>
   );
 }

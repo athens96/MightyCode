@@ -134,7 +134,7 @@ export function MightyView({ session, fixed = false }: {
         <span className="mighty-summary" title={mighty.inputs?.summaryHelp} data-testid="mighty-summary">{mighty.inputs?.summary ?? ''}</span>
       </div>
       {presentation === 'diagram' ? <Diagram session={session} mighty={mighty} memory={memory} aim={aim} onAimed={aimed} pending={pending} own={own} />
-        : <Timeline session={session} groups={mighty.timeline} older={mighty.older} history={mighty.inputs?.history} onOpenRow={aimAt} pending={pending} own={own} />}
+        : <Timeline session={session} aimedRunId={noticeAim?.runId} groups={mighty.timeline} older={mighty.older} history={mighty.inputs?.history} onOpenRow={aimAt} pending={pending} own={own} />}
       {/* MC-323: the read-aloud stop bar, as the conversation has it. */}
       <ReadAloudBar paneId={session.id} floating />
     </div>
