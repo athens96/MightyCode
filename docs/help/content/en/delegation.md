@@ -238,7 +238,7 @@ The parent's `discard` tool takes only a child with nothing to lose. It is for t
 - The parent handed the child its task. A child you started yourself is refused (`human_started`).
 - The child has reported or is merged, is not running, and has no follow-up waiting.
 - Every commit of the child is in the parent's branch; a child with no commits counts too. With unmerged commits it is refused with `discard_human_only`.
-- The worktree holds no uncommitted files and no other worktree. Edits hidden with `skip-worktree` or `assume-unchanged` count as uncommitted. Files git ignores go with the worktree.
+- The worktree holds no uncommitted files and no other worktree. Edits hidden with `skip-worktree` or `assume-unchanged` count as uncommitted. Of the files git ignores, only what a tool made, such as build output and installed packages, goes with the worktree; the rest count as uncommitted. So do files changed or added inside an installed npm package.
 - No other worktree has the child's branch checked out.
 - The parent is in a mode in which it may use the `merge` tool. For a Codex parent, its run must have started in {{ui:permission.label.fullAccess}}.
 

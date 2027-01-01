@@ -238,7 +238,7 @@ Claude나 Codex 창(부모)이 일을 나눠 다른 창(자식)에게 맡길 수
 - 그 부모가 맡긴 자식입니다. 직접 띄운 자식은 거절합니다(`human_started`).
 - 보고를 마쳤거나 병합되었고, 실행 중이 아니며 기다리는 후속 지시가 없습니다.
 - 자식의 커밋이 모두 부모 브랜치에 들어 있습니다. 커밋이 없는 자식도 됩니다. 병합하지 않은 커밋이 있으면 `discard_human_only`로 거절합니다.
-- worktree에 커밋하지 않은 파일이 없고, 안에 다른 worktree도 없습니다. `skip-worktree`나 `assume-unchanged`로 숨긴 수정도 커밋하지 않은 파일로 봅니다. git이 무시하는 파일은 worktree와 함께 지워집니다.
+- worktree에 커밋하지 않은 파일이 없고, 안에 다른 worktree도 없습니다. `skip-worktree`나 `assume-unchanged`로 숨긴 수정도 커밋하지 않은 파일로 봅니다. git이 무시하는 파일은 빌드 결과나 설치한 패키지처럼 도구가 만든 것만 worktree와 함께 지우고, 나머지는 커밋하지 않은 파일로 봅니다. 설치한 npm 패키지 안에서 고치거나 더한 파일도 그렇습니다.
 - 자식의 브랜치를 다른 worktree가 체크아웃하고 있지 않습니다.
 - 부모가 `merge` 도구를 쓸 수 있는 모드입니다. Codex 부모는 실행이 {{ui:permission.label.fullAccess}} 모드로 시작했을 때만 됩니다.
 

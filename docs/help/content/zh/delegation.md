@@ -238,7 +238,7 @@ Mighty 编排也适用于 Codex 和 Antigravity 窗格。默认情况下，子�
 - 子窗格的任务由这个父窗格交出。你自己打开的子窗格会被拒绝（`human_started`）。
 - 子窗格已报告或已合并，没有在运行，也没有等待中的后续指示。
 - 子窗格的提交全部在父窗格的分支中，没有提交的子窗格也可以。有未合并的提交时，以 `discard_human_only` 拒绝。
-- worktree 中没有未提交的文件，里面也没有其他 worktree。用 `skip-worktree` 或 `assume-unchanged` 隐藏的修改也算作未提交的文件。git 忽略的文件会随 worktree 一起删除。
+- worktree 中没有未提交的文件，里面也没有其他 worktree。用 `skip-worktree` 或 `assume-unchanged` 隐藏的修改也算作未提交的文件。git 忽略的文件中，只有构建结果、已安装的包等由工具生成的文件会随 worktree 一起删除，其余的算作未提交的文件。在已安装的 npm 包里修改或添加的文件也是如此。
 - 没有其他 worktree 检出子窗格的分支。
 - 父窗格处于可以使用 `merge` 工具的模式。Codex 父窗格只有在运行以{{ui:permission.label.fullAccess}}模式开始时才可以。
 
