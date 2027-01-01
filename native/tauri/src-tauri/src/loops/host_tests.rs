@@ -223,3 +223,98 @@ host_test!(a_judge_that_may_not_start_is_passed_over_for_the_next, |world| {
     let judged = ask_judge(&world.host, &ctx, "gemini", "met?", &place).await;
     assert!(judged.reason != why && !world.refused_starts(&agy).is_empty(), "{}", judged.reason);
 });
+
+// MC-616: the daemon offers the same run back before the workspace has necessarily been shown.
+async fn taken_back(world: &World, visible: bool) -> LoopRecord {
+    let workspace = project(world).await;
+    let mut pane = world.pane(&workspace, "kept");
+    pane.status = Some("running".into());
+    pane.graph_runs = Some(vec![mighty_core::graph::MightyGraphRun {
+        id: Some("original".into()),
+        input: Some(GOAL.into()),
+        status: Some("running".into()),
+        agents: Some(vec![]),
+        root_entries: Some(vec![]),
+        result_entries: Some(vec![]),
+        ..Default::default()
+    }]);
+    world.add_pane(pane);
+    if visible {
+        crate::panes::ensure(&mut world.host.view(), Some("kept")).unwrap();
+    }
+    let mut criterion = loops::command_criterion("state exists", "git ls-files --error-unmatch state.txt");
+    criterion.id = "state".into();
+    let mut record = LoopRecord::draft("restored".into(), "kept", workspace.id(), GOAL, vec![criterion]);
+    record.state = LoopState::Running;
+    record.started_at = Some(time::now_o());
+    record.criteria_hash = loops::criteria_hash(&record.criteria);
+    record.baseline = Some(loops::Baseline::default());
+    record
+        .iterations
+        .push(serde_json::from_value(json!({"n": 1, "kind": "build", "outcome": "running", "startedAt": time::now_o()})).unwrap());
+    save(&world.host, &record.clone().after_restart());
+    assert_eq!(take_back(&world.host, &record.pane_id).await.as_ref(), Some(&record.id));
+    until("waiting for the kept run", || lock(&LIVE).get(&record.id).is_some_and(|l| l.underway.is_none())).await;
+    record
+}
+
+async fn finish_kept_run(world: &World, visible: bool) {
+    let record = taken_back(world, visible).await;
+    let pane = &record.pane_id;
+    // Several turn_end polls (10 ms in tests).
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(world.host.view().panes.contains_key(pane), visible);
+    assert_eq!(world.session(pane).unwrap().status(), "running");
+    assert!(drives(pane));
+    assert_eq!(take_back(&world.host, pane).await, None);
+    world
+        .host
+        .view()
+        .update(|state| {
+            let session = Arc::make_mut(state.sessions_mut().iter_mut().find(|s| s.id() == pane).unwrap());
+            session.status = Some("completed".into());
+            let run = &mut session.graph_runs.as_mut().unwrap()[0];
+            run.status = Some("completed".into());
+            run.checkpoints =
+                Some(vec![mighty_core::graph::RunCheckpoint { kind: "end".into(), tree: "a".repeat(40), ..Default::default() }]);
+        })
+        .unwrap();
+    assert!(on_run_finished(&world.host, pane, "completed", Some(0.25), None, None, None));
+    let result = ended(world, &record.id).await;
+    assert_eq!((result.state, result.iterations.len(), result.cost_usd), (LoopState::Passed, 1, 0.25));
+    assert_eq!(result.iterations[0].run_id.as_deref(), Some("original"));
+    assert_eq!(result.criteria[0].status, loops::CriterionStatus::Passed);
+}
+
+host_test!(a_kept_run_finishes_and_is_checked_before_its_workspace_opens, |world| {
+    finish_kept_run(&world, false).await;
+});
+
+host_test!(a_kept_run_finishes_and_is_checked_in_an_open_pane, |world| {
+    finish_kept_run(&world, true).await;
+});
+
+host_test!(a_kept_run_loses_its_loop_when_the_session_is_removed, |world| {
+    let record = taken_back(&world, true).await;
+    world.host.view().update(|s| s.sessions_mut().retain(|p| p.id() != record.pane_id)).unwrap();
+    assert_eq!(ended(&world, &record.id).await.stop_reason, Some(LoopStop::PaneClosed));
+});
+
+host_test!(a_kept_run_that_cannot_be_adopted_stays_paused_until_taken_back, |world| {
+    let record = taken_back(&world, false).await;
+    not_taken_back(&record.id);
+    until("paused again", || !drives(&record.pane_id)).await;
+    let paused = find(&world.host, &record.id).unwrap();
+    assert_eq!((paused.state, paused.pause_reason.as_deref()), (LoopState::Paused, Some(loops::APP_CLOSED)));
+    assert_eq!(take_back(&world.host, &record.pane_id).await, Some(record.id.clone()));
+    stop(&world.host, &record.id).await.unwrap();
+    assert_eq!(ended(&world, &record.id).await.stop_reason, Some(LoopStop::Person));
+});
+
+host_test!(a_kept_run_pauses_on_the_next_quit_even_without_a_view, |world| {
+    let record = taken_back(&world, false).await;
+    world.host.begin_closing();
+    until("paused on quit", || !drives(&record.pane_id)).await;
+    let paused = find(&world.host, &record.id).unwrap();
+    assert_eq!((paused.state, paused.pause_reason.as_deref()), (LoopState::Paused, Some(loops::APP_CLOSED)));
+});
