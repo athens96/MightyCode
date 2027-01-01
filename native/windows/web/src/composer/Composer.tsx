@@ -735,6 +735,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
             apply={value => {
               walk.current = atDraft;
               change(value);
+              flushDraft();
               setCaret(value.length);
               requestAnimationFrame(() => {
                 const input = editor.current;

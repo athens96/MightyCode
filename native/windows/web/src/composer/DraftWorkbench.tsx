@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useServices, useStoreSelector } from '../app/context';
 import { DialogShell } from '../dialogs/DialogShell';
@@ -7,13 +7,14 @@ import { activeSessionId } from '../store/store';
 import { usePageOverlay } from '../shell/overlay';
 import { DesignPreview, DesignTools, type Target } from './DesignPreview';
 import { maximumDraft } from './keys';
+import { draftText, recall, remember, type Mode, type Plan, type Selection } from './workbenchDraft';
 import './draftWorkbench.css';
 
-type Mode = 'studio' | 'sequence';
-interface Plan {
-  steps: { id: number; text: string }[];
-  scope: string;
+function blockFiles(event: DragEvent) {
+  event.stopPropagation();
+  if (event.dataTransfer.types.includes('Files') || event.dataTransfer.files.length) event.preventDefault();
 }
+
 interface Props {
   target: Target;
   draft: string;
@@ -22,35 +23,34 @@ interface Props {
 }
 
 export function DraftWorkbench({ draft, blocked, target, apply }: Props) {
-  const { t } = useServices();
+  const { t, store } = useServices();
   const [mode, setMode] = useState<Mode | null>(null);
-  const [last, setLast] = useState<{ draft: string; source: string; plan: Plan } | null>(null);
-  const previous = mode === 'sequence' && last?.draft === draft ? last : null;
   return <div className="wb-entry">
     {(['studio', 'sequence'] as const).map(key => <button type="button" key={key} className="composer-menu-button"
       disabled={blocked} aria-haspopup="dialog" onClick={() => setMode(key)}>
       <Icon name={key === 'studio' ? 'sparkles' : 'list-todo'} size={14} />{t('composer.' + key + '.title')}
     </button>)}
-    {mode && <WorkbenchDialog mode={mode} target={target} source={previous?.source ?? draft}
-      existing={previous?.plan} blocked={blocked} draft={draft} close={() => setMode(null)}
-      apply={(text, plan) => {
-        if (plan) setLast({ draft: text, source: previous?.source ?? draft, plan });
+    {mode && <WorkbenchDialog mode={mode} target={target} blocked={blocked} draft={draft} close={() => setMode(null)}
+      apply={selection => {
+        remember(store, target, selection);
         setMode(null);
-        apply(text);
+        apply(draftText(selection));
       }} />}
   </div>;
 }
 
-function WorkbenchDialog({ mode, target, source, existing, draft, blocked, apply, close }: Omit<Props, 'apply'> & {
-  mode: Mode; source: string; existing?: Plan; close: () => void; apply: (text: string, plan?: Plan) => void;
+function WorkbenchDialog({ mode, target, draft, blocked, apply, close }: Omit<Props, 'apply'> & {
+  mode: Mode; close: () => void; apply: (selection: Selection) => void;
 }) {
   const { t, store } = useServices();
   usePageOverlay(true);
   const active = useStoreSelector(activeSessionId);
   const fill = useStoreSelector(state => state.fills[target.paneId]?.seq);
-  const [opening] = useState(() => ({ draft, source, active, fill, target }));
+  const [opening] = useState(() => ({ draft, active, fill, target, saved: recall(store, target, draft) }));
+  const { saved } = opening;
+  const previous = saved.studio;
   const [parts] = useState(() => {
-    const lines = opening.source.split(/(?:[\n,，、;；。]+|\.\s+| (?:and|then) )/i)
+    const lines = saved.source.split(/(?:[\n,，、;；。]+|\.\s+| (?:and|then) )/i)
       .map(line => line.trim()).filter(Boolean);
     // Keep every clause without mounting thousands of fields for a pasted document.
     return lines.length > 12 ? [...lines.slice(0, 11), lines.slice(11).join('\n')] : lines;
@@ -58,16 +58,18 @@ function WorkbenchDialog({ mode, target, source, existing, draft, blocked, apply
   const [plan, setPlan] = useState<Plan>(() => {
     const steps = parts.map((text, id) => ({ id, text }));
     if (steps.length < 2) steps.push({ id: steps.length, text: t('composer.sequence.related') });
-    return existing ?? { steps, scope: t('composer.sequence.defaultScope') };
+    return saved.sequence ?? { steps, scope: t('composer.sequence.defaultScope') };
   });
   const nextId = useRef(plan.steps.reduce((max, step) => Math.max(max, step.id + 1), 0));
   const [review, setReview] = useState(false);
   const [composing, setComposing] = useState(false);
-  const [widget, setWidget] = useState(() => [t('composer.studio.quotaLabel'), t('composer.studio.jobs'), 'remote tasks', 'quota']
-    .some(term => opening.source.toLowerCase().includes(term.toLowerCase())));
-  const [layout, setLayout] = useState(0);
-  const [light, setLight] = useState(() => document.documentElement.dataset.theme === 'light');
-  const [tool, setTool] = useState('');
+  const [widget, setWidget] = useState(() => previous?.widget ?? [
+    t('composer.studio.quotaLabel'), t('composer.studio.jobs'), ...t('composer.studio.keywords').split(','),
+    'remote tasks', 'quota', 'widget',
+  ].some(term => term.trim() && saved.source.toLowerCase().includes(term.trim().toLowerCase())));
+  const [layout, setLayout] = useState(previous?.layout ?? 0);
+  const [light, setLight] = useState(() => previous?.light ?? document.documentElement.dataset.theme === 'light');
+  const [tool, setTool] = useState(previous?.tool ?? '');
   const studio = mode === 'studio';
   const title = t('composer.' + mode + '.title');
   const choices = (widget ? ['balanced', 'quota', 'tasks'] : ['cards', 'focus', 'list']).map(key => ({
@@ -87,10 +89,18 @@ function WorkbenchDialog({ mode, target, source, existing, draft, blocked, apply
   const addition = studio
     ? t('composer.studio.reuse') + '\n' + design + (tool ? '\n' + t('composer.studio.use', { tool }) : '')
     : [title, ...[start, ...plan.steps.map(step => step.text), finish].map((text, i) => (i + 1) + '. ' + text), scope + ' · ' + plan.scope].join('\n');
-  const result = opening.source + '\n\n' + addition;
+  const selected: Selection = studio
+    ? { ...saved, studio: { widget, layout, light, tool, text: addition } }
+    : { ...saved, sequence: { ...plan, text: addition } };
+  const result = draftText(selected);
   const conflict = blocked || opening.draft !== draft || opening.active !== active || opening.fill !== fill ||
     opening.target.paneId !== target.paneId || opening.target.provider !== target.provider || opening.target.workspaceId !== target.workspaceId;
   const error = conflict ? t('composer.studio.changed') : result.length > maximumDraft ? t('composer.studio.limit') : '';
+  const commit = (selection: Selection) => {
+    const state = store.getState();
+    if (conflict || composing || activeSessionId(state) !== opening.active || state.fills[target.paneId]?.seq !== opening.fill) return;
+    apply(selection);
+  };
   const invalid = !studio && (!plan.scope.trim() || plan.steps.some(step => !step.text.trim()));
   const move = (index: number, offset: number) => {
     const steps = [...plan.steps];
@@ -103,23 +113,31 @@ function WorkbenchDialog({ mode, target, source, existing, draft, blocked, apply
   return createPortal(<DialogShell kind="panel" panel={mode} width={800} height={560} minWidth={310}
     title={title} label={title} subtitle={t('composer.studio.hint')} onCancel={close} focus="frame"
     icon={<Icon name={studio ? 'sparkles' : 'list-todo'} size={18} />}
-    backdrop={{ 'data-page-overlay': '', onCompositionStart: () => setComposing(true), onCompositionEnd: () => setComposing(false) }}
+    onKeyDown={event => event.stopPropagation()}
+    backdrop={{
+      'data-page-overlay': '', onCompositionStart: () => setComposing(true), onCompositionEnd: () => setComposing(false),
+      onDragEnter: blockFiles, onDragOver: blockFiles, onDragLeave: blockFiles, onDrop: blockFiles,
+      onPaste: (event: React.ClipboardEvent) => {
+        event.stopPropagation();
+        if (event.clipboardData.files.length) event.preventDefault();
+      },
+    }}
     bodyClassName="wb-body" className="wb-dialog"
     buttons={<>
+      {saved[mode] && <button type="button" className="btn" disabled={conflict || composing}
+        onClick={() => commit({ ...saved, [mode]: undefined })}>{t(studio ? 'composer.studio.detach' : 'composer.sequence.detach')}</button>}
       <button type="button" className="btn" onClick={close}>{t('common.cancel')}</button>
       {review && <button type="button" className="btn" onClick={() => setReview(false)}>{t('composer.sequence.edit')}</button>}
       <button type="button" className="btn primary" disabled={composing || invalid || !!error}
         onClick={() => {
-          const state = store.getState();
-          if (activeSessionId(state) !== opening.active || state.fills[target.paneId]?.seq !== opening.fill) return;
-          if (studio || review) apply(result, studio ? undefined : plan);
+          if (studio || review) commit(selected);
           else setReview(true);
         }}>
         {t(studio || review ? 'composer.studio.apply' : 'composer.sequence.review')}
       </button>
     </>}>
     <div className="wb-stack">
-      <div className="wb-request">{opening.source}</div>
+      <div className="wb-request">{saved.source}</div>
       {error && <div className="composer-error" role="alert">{error}</div>}
       {studio ? <>
         <div className="wb-flex">
@@ -137,6 +155,7 @@ function WorkbenchDialog({ mode, target, source, existing, draft, blocked, apply
           <div className="wb-stack">
             {choices.map(({ name, detail }, i) => <button type="button" key={name} className="wb-choice"
               aria-pressed={i === layout} onClick={() => setLayout(i)}>
+              <Icon name={i === 0 ? 'columns-2' : i === 1 ? 'layers' : 'list-todo'} size={22} />
               <strong>{name}</strong><small>{detail}</small>
             </button>)}
           </div>

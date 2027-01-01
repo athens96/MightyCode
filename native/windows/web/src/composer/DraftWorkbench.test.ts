@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import en from '@locales/en.json';
 import ko from '@locales/ko.json';
 import { ServicesContext, type AppServices } from '../app/context';
+import { OffersContext, type Offers } from '../app/offers';
 import { translator } from '../i18n/locale';
 import { PaneShownContext } from '../pane/shown';
 import type { RunSession } from '../store/models';
@@ -32,10 +33,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(draft: string) {
+function mount(draft: string, offers?: Offers) {
   const store = new Store();
   const session = { id: 'a', kind: 'claude', provider: 'claude', workspaceId: 'ws', draft, logs: [], graphRuns: [] } as unknown as RunSession;
-  const state = { paneId: 'a', kind: 'claude', attachments: [], primary: 'send', primaryEnabled: true, worktreeAgents: [],
+  const state = { paneId: 'a', kind: 'claude', attachments: [], attachmentsAllowed: true, primary: 'send', primaryEnabled: true, worktreeAgents: [],
     placeholderKey: 'composer.placeholder.idle', queue: { held: [], items: [] } } as unknown as ComposerState;
   store.dispatch({ kind: 'composer', state });
   store.dispatch({ kind: 'choose', paneId: 'a' });
@@ -50,12 +51,21 @@ function mount(draft: string) {
   const services = { store, bridge: { call }, t: translator([en]) } as unknown as AppServices;
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   unmount = () => root.unmount();
-  const show = (shown: boolean) => act(() => root.render(
+  const show = (shown: boolean, current = session) => act(() => root.render(
     createElement(ServicesContext.Provider, { value: services },
-      createElement(PaneShownContext.Provider, { value: shown }, createElement(Composer, { session }))),
+      createElement(OffersContext.Provider, { value: offers ?? { has: () => true, off: () => false } },
+        createElement(PaneShownContext.Provider, { value: shown }, createElement(Composer, { key: current.id, session: current })))),
+
   ));
   show(true);
-  return { store, call, show };
+  const switchTo = (id: string, text: string) => {
+    act(() => {
+      store.dispatch({ kind: 'composer', state: { ...state, paneId: id } });
+      store.dispatch({ kind: 'choose', paneId: id });
+    });
+    show(true, { ...session, id, draft: text });
+  };
+  return { store, call, show, switchTo };
 }
 
 describe('composer draft workbench', () => {
@@ -82,7 +92,7 @@ describe('composer draft workbench', () => {
     expect(text).toContain('Tasks first · Light');
     expect(text).toContain('MCP · figma');
     expect(text).not.toMatch(/72%|secret/);
-    expect(call.mock.calls.map(([key]) => key)).toEqual(['slashCommands', 'agentContextGet']);
+    expect(call.mock.calls.map(([key]) => key)).toEqual(['slashCommands', 'agentContextGet', 'updateDraft']);
     await act(async () => query('[data-testid="composer-primary"]').click());
     expect(call).toHaveBeenCalledWith('send', expect.objectContaining({ paneId: 'a', text }));
   });
@@ -164,6 +174,129 @@ describe('composer draft workbench', () => {
     expect(editor().value).toBe('Search, results');
     expect(query('.wb-dialog')).toBeNull();
     expect(call.mock.calls.map(([key]) => key)).toEqual(['slashCommands', 'agentContextGet']);
+  });
+
+  it.each([true, false])('keeps both selections across tab changes and removes them independently (studio first %s)', async studioFirst => {
+    const original = '  Make a widget\n';
+    const { show, call } = mount(original);
+    const design = async () => {
+      await click('AI design studio');
+      expect(query('.wb-mock').textContent).toContain('Folder access');
+      await click('Tasks first');
+      await click('Light');
+      const tools = query<HTMLSelectElement>('.wb-tools select');
+      act(() => {
+        tools.value = 'MCP · figma';
+        tools.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await click('Apply to draft');
+    };
+    const plan = async () => {
+      await click('Work plan');
+      input(query('[aria-label="Scope"]'), 'Widget only');
+      await click('Preview plan');
+      await click('Apply to draft');
+    };
+    await (studioFirst ? design() : plan());
+    await (studioFirst ? plan() : design());
+    show(false);
+    show(true);
+    const first = editor().value;
+    expect(first.startsWith(original)).toBe(true);
+    expect(first).not.toMatch(/Folder access|72%|Mobile check/);
+    await click('AI design studio');
+    expect(query('.wb-request').textContent).toBe(original);
+    expect(button('Tasks first').getAttribute('aria-pressed')).toBe('true');
+    expect(button('Light').getAttribute('aria-pressed')).toBe('true');
+    expect(query<HTMLSelectElement>('.wb-tools select').value).toBe('MCP · figma');
+    await click('Balanced');
+    await click('Cancel');
+    expect(editor().value).toBe(first);
+    await click('AI design studio');
+    await click('Balanced');
+    await click('Dark');
+    await click('Apply to draft');
+    await click('Work plan');
+    expect(query<HTMLTextAreaElement>('[aria-label="Scope"]').value).toBe('Widget only');
+    input(query('[aria-label="Scope"]'), 'New scope');
+    await click('Preview plan');
+    await click('Apply to draft');
+    expect(editor().value).toContain('Balanced · Dark');
+    expect(editor().value).toContain('New scope');
+    expect(editor().value).not.toMatch(/Tasks first|Widget only/);
+    expect(editor().value.match(/Work plan/g)).toHaveLength(1);
+    expect(editor().value.match(/MCP · figma/g)).toHaveLength(1);
+    await click('AI design studio');
+    await click('Remove layout');
+    expect(editor().value).not.toMatch(/Balanced|figma/);
+    expect(editor().value).toContain('New scope');
+    await click('Work plan');
+    await click('Remove plan');
+    expect(editor().value).toBe(original);
+    expect(call).not.toHaveBeenCalledWith('send', expect.anything());
+  });
+
+  it('does not infer selections from matching words in another pane or from an edited draft', async () => {
+    const { switchTo } = mount('Widget');
+    await click('AI design studio');
+    await click('Tasks first');
+    await click('Apply to draft');
+    const saved = editor().value;
+    switchTo('b', saved);
+    await click('AI design studio');
+    expect(button('Remove layout')).toBeUndefined();
+    await click('Cancel');
+    switchTo('a', saved);
+    await click('AI design studio');
+    expect(button('Remove layout')).toBeDefined();
+    await click('Cancel');
+    input(editor(), saved + ' user edit');
+    await click('AI design studio');
+    expect(button('Remove layout')).toBeUndefined();
+    expect(query('.wb-request').textContent).toBe(saved + ' user edit');
+    await click('Cancel');
+    expect(editor().value).toBe(saved + ' user edit');
+  });
+
+  it.each(['Work plan', 'AI design studio'])('isolates file drops, paste and keyboard events in %s', async title => {
+    const { call } = mount('Keep this');
+    await click(title);
+    const field = query('.wb-step textarea') ?? query('.wb-mock');
+    const files = [new File(['hello'], 'sample.txt')];
+    const fileEvent = (type: string) => Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+      dataTransfer: { types: ['Files'], files }, clipboardData: { files },
+    });
+    for (const type of ['dragenter', 'dragover', 'drop', 'paste']) {
+      const event = fileEvent(type);
+      await act(async () => { field.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+      expect(query('.composer-card.dropping')).toBeNull();
+    }
+    const paste = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData: { files: [] } });
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    act(() => {
+      field.dispatchEvent(paste);
+      field.dispatchEvent(enter);
+    });
+    expect(paste.defaultPrevented).toBe(false);
+    expect(enter.defaultPrevented).toBe(false);
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(query('.wb-dialog')).toBeNull();
+    expect(editor().value).toBe('Keep this');
+    expect(query('.composer-chip')).toBeNull();
+    expect(call).not.toHaveBeenCalledWith('addAttachments', expect.anything());
+    expect(call).not.toHaveBeenCalledWith('send', expect.anything());
+  });
+
+  it('works with web-only permissions and never requests desktop tools', async () => {
+    const { call } = mount('Quota', { has: method => ['updateDraft', 'send', 'composerMenu'].includes(method), off: () => false });
+    await click('AI design studio');
+    expect(query('.wb-tools')).toBeNull();
+    await click('Apply to draft');
+    expect(call.mock.calls).toEqual([['updateDraft', { paneId: 'a', text: editor().value }]]);
+    await click('Work plan');
+    await click('Cancel');
+    expect(call).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a partial insertion at the draft limit', async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import tokens from '@tokens/design-tokens.json';
 import { useServices } from '../app/context';
+import { Icon } from '../icons/Icon';
 import { useOffers } from '../app/offers';
 import type { AgentContextSnapshot } from '../context/agentContextModel';
 import { ProviderMark } from '../conversation/ProviderMark';
@@ -41,6 +42,7 @@ export function DesignTools({ target, selected, select, close }: {
     <label>{t('composer.studio.tools')}
       <select value={selected} onChange={event => select(event.target.value)}>
         <option value="">{t('composer.studio.none')}</option>
+        {selected && !names.includes(selected) && <option value={selected} disabled>{selected}</option>}
         {names.map(name => <option key={name}>{name}</option>)}
       </select>
     </label>
@@ -51,33 +53,52 @@ export function DesignTools({ target, selected, select, close }: {
   </div>;
 }
 
+const readings = [
+  { name: 'Codex', percent: 72, color: 'var(--accent)' },
+  { name: 'Claude', percent: 48, color: 'var(--agent-text)' },
+  { name: 'Gemini', percent: 85, color: 'var(--task-text)' },
+];
+const tasks = [
+  { icon: 'folder', name: 'folder', status: 'approval' },
+  { icon: 'shield', name: 'protect', status: 'running' },
+  { icon: 'smartphone', name: 'mobile', status: 'running' },
+] as const;
+
 function Widget({ layout }: { layout: number }) {
   const { t } = useServices();
-  const usage = <div className="wb-stack">
+  const usage = <div className="wb-stack wb-usage">
     <strong>{t('composer.studio.remaining')}</strong>
-    <div className={layout === 1 ? 'wb-flex' : 'wb-stack'}>
-      {['Codex', 'Claude', 'Gemini'].map((name, i) => {
-        const percent = [72, 48, 85][i]!;
-        return <div className="wb-reading" key={name}>
-          <span><ProviderMark provider={name.toLowerCase()} size={12} brand={false} /> {name}</span>
-          <b>{percent}%</b>
-          {layout === 0 && <span className="usage-bar"><span className="usage-bar-fill" style={{ width: percent + '%' }} /></span>}
-          {layout === 1 && <svg viewBox="0 0 50 50" aria-hidden="true">
-            <circle cx="25" cy="25" r="21" pathLength="100" stroke="var(--track)" />
-            <circle cx="25" cy="25" r="21" pathLength="100" stroke="var(--accent)" strokeDasharray={percent + ' 100'} />
-          </svg>}
-        </div>;
-      })}
+    <div className="wb-readings">
+      {readings.map(({ name, percent, color }) => <div className="wb-reading" key={name}>
+        <span><ProviderMark provider={name.toLowerCase()} size={12} brand={false} /> {name}</span>
+        <b>{percent}%</b>
+        {layout === 0 && <span className="usage-bar"><span className="usage-bar-fill" style={{ width: percent + '%', background: color }} /></span>}
+        {layout === 1 && <svg viewBox="0 0 50 50" aria-hidden="true">
+          <circle cx="25" cy="25" r="21" pathLength="100" stroke="var(--track)" />
+          <circle cx="25" cy="25" r="21" pathLength="100" stroke={color} strokeLinecap="round" strokeDasharray={percent + ' 100'} />
+        </svg>}
+      </div>)}
     </div>
   </div>;
-  const jobs = <div className="wb-stack">
-    <strong>{t('composer.studio.jobs')}</strong>
-    {['approval', 'running'].map(key => <span key={key}>● {t('composer.studio.' + key)}</span>)}
+  const jobs = <div className="wb-stack wb-jobs">
+    <strong>{t('composer.studio.jobs')} · {tasks.length}</strong>
+    {layout === 1 ? <div className="wb-flex">
+      {(['approval', 'running'] as const).map(status => <span className={'wb-status ' + status} key={status}>
+        {t('composer.studio.' + status)} · {tasks.filter(task => task.status === status).length}
+      </span>)}
+    </div> : tasks.map(({ name, status, icon }) => <div className="wb-job" key={name}>
+      <Icon name={icon} size={15} />
+      <span>{t('composer.studio.' + name)}</span>
+      <span className={'wb-status ' + status}>{t('composer.studio.' + status)}</span>
+    </div>)}
   </div>;
-  return <div className={'wb-layout wb-' + layout}>
-    {layout === 2 ? jobs : usage}
-    {layout === 2 ? usage : jobs}
-  </div>;
+  return <>
+    <div className="wb-banner"><Icon name="layers" size={16} /> Mighty Code</div>
+    <div className={'wb-layout wb-' + layout}>
+      {layout === 2 ? jobs : usage}
+      {layout === 2 ? usage : jobs}
+    </div>
+  </>;
 }
 
 export function DesignPreview({ widget, layout, light, topics }: {
@@ -86,8 +107,9 @@ export function DesignPreview({ widget, layout, light, topics }: {
   const { t } = useServices();
   const theme = light ? tokens.light : tokens.dark;
   return <div className="wb-canvas">
-    <div className="wb-mock" style={{
+    <div className="wb-mock" role="group" aria-label={t('composer.studio.example')} style={{
       background: theme.card, color: theme.ink, borderColor: theme.line,
+      '--agent-text': theme.agentText, '--task-text': theme.taskText, '--wait-text': theme.waitText, '--ink2': theme.ink2,
       '--accent': theme.accent, '--track': theme.track, '--line': theme.line, '--subtle': theme.cardRaised,
     } as React.CSSProperties}>
       {widget ? <Widget layout={layout} /> : <div className={'wb-generic wb-' + layout}>
