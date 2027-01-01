@@ -178,10 +178,22 @@ pub(crate) struct Flags {
     pub(crate) starting: HashSet<String>,
     /// The panes whose checkout a card's merge or undo is changing: delivery starts no run in them until it is over.
     pub(crate) card_panes: HashSet<String>,
+    /// MC-635: how many finished children are being looked into or discarded, which is not all in the merges' turn.
+    pub(crate) finished_discards: usize,
+    /// MC-635: the children whose folder a discard is removing with the merges' turn let go: until it is over delivery starts no run in
+    /// their panes, and a merge, undo or discard of theirs waits ([`Coordinator::turn_for`]).
+    pub(crate) removing: HashSet<String>,
     /// MC-607: the children whose removal began and left files in the worktree's folder, and those files
     /// ([`crate::git::cleanup::CleanupStop::Partly`]): a later discard goes on with them. Forgotten with the app; a human's discard
     /// needs none.
     pub(crate) leftovers: HashMap<String, HashSet<u64>>,
+}
+
+impl Flags {
+    /// Whether the checkout of the pane `id` is being changed or removed.
+    pub(crate) fn holds_pane(&self, id: &str) -> bool {
+        self.card_panes.contains(id) || self.removing.contains(id)
+    }
 }
 
 /// The state's lock: what the hold changed in the file is published to the rows' watchers after the lock is let go, so a watcher that
@@ -231,8 +243,11 @@ pub(crate) struct Inner {
     publishing: Mutex<()>,
     pub(crate) ending_runs: ChildRunsEnding,
     /// A merge (the tool's or a card's) or a card's undo or discard: they take turns, so two never run git in a parent's checkout at
-    /// once.
+    /// once, and what one found of a parent's branch still holds when it acts on it. Nothing that grows with a child's folder belongs in
+    /// a finished child's discard here but the second look at it (MC-635).
     pub(crate) merge_turns: tokio::sync::Mutex<()>,
+    /// Told each time a child leaves [`Flags::removing`].
+    pub(crate) removal_over: tokio::sync::Notify,
     /// A run event of a child's pane (its start, its end, the parent awaiting it, or the launch's sweep): each is recorded whole before
     /// the next.
     pub(crate) run_turns: tokio::sync::Mutex<()>,
@@ -300,6 +315,7 @@ impl Coordinator {
                 publishing: Mutex::new(()),
                 ending_runs: ChildRunsEnding::default(),
                 merge_turns: tokio::sync::Mutex::new(()),
+                removal_over: tokio::sync::Notify::new(),
                 run_turns: tokio::sync::Mutex::new(()),
                 adopted_runs: Mutex::new(std::collections::HashSet::new()),
                 permission_waits: Mutex::new(HashMap::new()),
@@ -360,7 +376,11 @@ impl Coordinator {
         let pending = file.notices.iter().filter(|n| n.lane == DeliveryLane::Pending).count()
             + file.follow_ups.iter().filter(|f| f.lane == DeliveryLane::Pending).count();
         let flags = self.flags();
-        pending + flags.starting.len() + flags.card_panes.len() + usize::from(self.inner.merge_turns.try_lock().is_err())
+        pending
+            + flags.starting.len()
+            + flags.card_panes.len()
+            + flags.finished_discards
+            + usize::from(self.inner.merge_turns.try_lock().is_err())
     }
 
     /// `IsStarting`: the child's start is still going (delegate answered; its worktree, pane and first run are not all settled yet).

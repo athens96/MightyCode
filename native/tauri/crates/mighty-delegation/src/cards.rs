@@ -223,7 +223,7 @@ impl Coordinator {
     /// branch_not_checked_out. A merge writes its MergeRecord and moves the child to merged.
     pub(crate) async fn merge_from_card_now(&self, id: &str) -> ChildMergeOutcome {
         let outcome = {
-            let _turn = self.inner.merge_turns.lock().await;
+            let _turn = self.turn_for(id).await;
             let _panes = CardPanes(self);
             Box::pin(self.card_merge(id)).await
         };
@@ -323,7 +323,7 @@ impl Coordinator {
     /// reported again, a closed one stays closed with its branch made again at its recorded head.
     pub(crate) async fn undo_merge_from_card_now(&self, id: &str) -> ChildUndoOutcome {
         let outcome = {
-            let _turn = self.inner.merge_turns.lock().await;
+            let _turn = self.turn_for(id).await;
             let _panes = CardPanes(self);
             Box::pin(self.card_undo(id)).await
         };
@@ -402,7 +402,7 @@ impl Coordinator {
             return failed("delegation.card.error.nestedUnlisted");
         }
         self.host_stop_run(id).await;
-        let _turn = self.inner.merge_turns.lock().await;
+        let _turn = self.turn_for(id).await;
         let Some(nested) = self.nested_worktrees(id).await else { return failed("delegation.card.error.nestedUnlisted") };
         let confirmed: HashSet<String> =
             confirmed_nested.unwrap_or_default().iter().map(|path| comparable(&paths::standardized(path))).collect();
@@ -505,13 +505,43 @@ impl Coordinator {
         outcome
     }
 
+    /// The merges' turn for a merge, undo or discard of the child `id`, once no discard is removing its folder.
+    pub(crate) async fn turn_for(&self, id: &str) -> tokio::sync::MutexGuard<'_, ()> {
+        loop {
+            self.folder_removed(id).await;
+            let turn = self.inner.merge_turns.lock().await;
+            // Only who has the turn begins a removal, so one not going now does not begin under this turn.
+            if !self.flags().removing.contains(id) {
+                return turn;
+            }
+        }
+    }
+
+    /// Waits until no discard is removing the folder of the child `id`.
+    async fn folder_removed(&self, id: &str) {
+        loop {
+            // Made before the look, so that a removal that ends right after it is heard.
+            let over = self.inner.removal_over.notified();
+            if !self.flags().removing.contains(id) {
+                return;
+            }
+            over.await;
+        }
+    }
+
     /// MC-590: the discard of a finished child that loses nothing, with no human's confirmation: the discard tool's, and the cleanup
     /// after a merge. The child must be reported or merged and open, with no run going in its pane and no follow-up waiting for it, and
     /// [`cleanup::check_finished`] must hold: its head is in its parent's branch and nothing in its worktree is uncommitted. Its state is
     /// looked at again right before the removal, which never forces, so a run that starts meanwhile loses nothing either. What an earlier
-    /// removal could not take (MC-607) it goes on with ([`cleanup::remove_rest`]). It takes its
-    /// turn with the merges, and meanwhile delivery starts no run in the child's pane. The child is discarded once its worktree and
-    /// branch are gone; otherwise it keeps its state and card.
+    /// removal could not take (MC-607) it goes on with ([`cleanup::check_rest`]). Meanwhile delivery starts no run in the child's pane. The
+    /// child is discarded once its worktree and branch are gone; otherwise it keeps its state and card.
+    ///
+    /// MC-635: its turn with the merges is for what the turn protects, the parent's branch and the child's record, and no merge waits for
+    /// what takes long in a big folder:
+    /// 1. without the turn, the whole check, which changes nothing;
+    /// 2. in the turn, every rule once more, and that the files the check read are as they were;
+    /// 3. without it, the removal of the folder, while the child is marked as going ([`Coordinator::turn_for`]);
+    /// 4. in the turn, its branch, if the parent's still holds it, and its record.
     pub async fn discard_finished(&self, id: &str) -> FinishedDiscardOutcome {
         let id = id.to_string();
         self.isolated(FinishedDiscardOutcome::Failed, move |coordinator| async move { coordinator.discard_finished_now(&id).await }).await
@@ -519,13 +549,7 @@ impl Coordinator {
 
     pub(crate) async fn discard_finished_now(&self, id: &str) -> FinishedDiscardOutcome {
         let outcome = {
-            let _turn = self.inner.merge_turns.lock().await;
-            let _panes = CardPanes(self);
-            {
-                let mut flags = self.flags();
-                flags.card_panes.clear();
-                flags.card_panes.insert(id.to_string());
-            }
+            let _going = FinishedDiscard::begin(self);
             Box::pin(self.finished_discard(id)).await
         };
         self.deliver_pending().await;
@@ -533,10 +557,11 @@ impl Coordinator {
     }
 
     async fn finished_discard(&self, id: &str) -> FinishedDiscardOutcome {
-        use FinishedDiscardOutcome::{Discarded, Failed, Kept};
+        use FinishedDiscardOutcome::{Discarded, Failed, Kept, Unread};
         let stopped = |stop: CleanupStop| match stop {
             CleanupStop::Held(hold) => Kept(FinishedDiscardHold::Rule(hold)),
-            CleanupStop::Unread(text) => FinishedDiscardOutcome::Unread(text),
+            CleanupStop::Unread(text) => Unread(text),
+            CleanupStop::Changed => Unread(cleanup::CHANGING.into()),
             CleanupStop::Failed(text) => Failed(text),
             CleanupStop::Partly { left, files } => {
                 self.flags().leftovers.insert(id.to_string(), files);
@@ -544,43 +569,73 @@ impl Coordinator {
                 FinishedDiscardOutcome::Partly(left)
             }
         };
-        if let Some(hold) = self.finished_hold(id).await {
-            return Kept(hold);
+        let (git, paths) = (self.inner.worktrees.git(), &self.inner.paths);
+        for _ in 0..FINISHED_LOOKS {
+            // While another discard removes its folder, what is left of it says nothing.
+            self.folder_removed(id).await;
+            if let Some(hold) = self.finished_hold(id).await {
+                return Kept(hold);
+            }
+            let Some(child) = self.file().child(id).cloned() else { return Kept(FinishedDiscardHold::NotFinished) };
+            let there = cleanup::worktree_exists(&child.worktree_path);
+            let not_checked_out = Kept(FinishedDiscardHold::Rule(if there {
+                ChildCleanupHold::BranchNotCheckedOut
+            } else {
+                ChildCleanupHold::WorktreeMissing
+            }));
+            let Some(checkout) = self.parent_checkout(&child).await else { return not_checked_out };
+            let Some(parent_branch) = merge::merge_branch(git, &child.git(), &checkout).await else { return not_checked_out };
+            // The worktree is no more, or not known to git: the rest of an earlier removal, if it is that.
+            let seen = match Box::pin(cleanup::check_finished(git, paths, &child.git(), &parent_branch, &checkout)).await {
+                Ok(seen) => Some(seen),
+                Err(CleanupStop::Held(ChildCleanupHold::WorktreeMissing)) => None,
+                Err(stop) => return stopped(stop),
+            };
+            let (child, cleared, _removing) = {
+                let _turn = self.turn_for(id).await;
+                let _panes = CardPanes(self);
+                {
+                    let mut flags = self.flags();
+                    flags.card_panes.clear();
+                    flags.card_panes.insert(id.to_string());
+                }
+                // The turn may have come late, after another discard of the child.
+                if let Some(hold) = self.finished_hold(id).await {
+                    return Kept(hold);
+                }
+                let context = self.prune_context().await;
+                let Some(child) = self.keep_report(id, &context) else {
+                    return Failed("The delegation file could not be saved.".into());
+                };
+                // Again right before git: a run may have started, or a follow-up come, since the first look.
+                if let Some(hold) = self.finished_hold(id).await {
+                    return Kept(hold);
+                }
+                let cleared = match &seen {
+                    Some(seen) => Box::pin(cleanup::check_again(git, paths, &child.git(), &parent_branch, &checkout, seen)).await,
+                    None => {
+                        let known = self.flags().leftovers.get(id).cloned();
+                        Box::pin(cleanup::check_rest(git, paths, &child.git(), &parent_branch, &checkout, known.as_ref())).await
+                    }
+                };
+                match cleared {
+                    Ok(cleared) => (child, cleared, Removing::begin(self, id)),
+                    Err(CleanupStop::Changed) => continue,
+                    Err(stop) => return stopped(stop),
+                }
+            };
+            if let Err(stop) = Box::pin(cleanup::remove_cleared(git, paths, &child.git(), &cleared, &checkout)).await {
+                return stopped(stop);
+            }
+            let _turn = self.inner.merge_turns.lock().await;
+            if let Err(stop) = cleanup::remove_cleared_branch(git, &child.git(), &cleared, &parent_branch, &checkout).await {
+                return stopped(stop);
+            }
+            self.flags().leftovers.remove(id);
+            self.mark_discarded(id).await;
+            return Discarded { parent_branch };
         }
-        let Some(child) = self.file().child(id).cloned() else { return Kept(FinishedDiscardHold::NotFinished) };
-        let there = cleanup::worktree_exists(&child.worktree_path);
-        let git = self.inner.worktrees.git();
-        let not_checked_out =
-            Kept(FinishedDiscardHold::Rule(if there { ChildCleanupHold::BranchNotCheckedOut } else { ChildCleanupHold::WorktreeMissing }));
-        let Some(checkout) = self.parent_checkout(&child).await else { return not_checked_out };
-        let Some(parent_branch) = merge::merge_branch(git, &child.git(), &checkout).await else { return not_checked_out };
-        let paths = &self.inner.paths;
-        // The worktree is no more, or not known to git: the rest of an earlier removal, if it is that.
-        let rest = match Box::pin(cleanup::check_finished(git, paths, &child.git(), &parent_branch, &checkout)).await {
-            Ok(()) => false,
-            Err(CleanupStop::Held(ChildCleanupHold::WorktreeMissing)) => true,
-            Err(stop) => return stopped(stop),
-        };
-        let context = self.prune_context().await;
-        let Some(child) = self.keep_report(id, &context) else {
-            return Failed("The delegation file could not be saved.".into());
-        };
-        // Again right before git: a run may have started, or a follow-up come, since the first look.
-        if let Some(hold) = self.finished_hold(id).await {
-            return Kept(hold);
-        }
-        let removed = if rest {
-            let known = self.flags().leftovers.get(id).cloned();
-            Box::pin(cleanup::remove_rest(git, paths, &child.git(), &parent_branch, &checkout, known.as_ref())).await
-        } else {
-            Box::pin(cleanup::remove_finished(git, paths, &child.git(), &parent_branch, &checkout)).await
-        };
-        if let Err(stop) = removed {
-            return stopped(stop);
-        }
-        self.flags().leftovers.remove(id);
-        self.mark_discarded(id).await;
-        Discarded { parent_branch }
+        stopped(CleanupStop::Changed)
     }
 
     /// Why the child `id` is not finished now, as far as its record and its pane say; None when it is.
@@ -702,9 +757,48 @@ impl Coordinator {
     }
 }
 
+/// How often a finished child whose files change while it is checked is looked at anew.
+const FINISHED_LOOKS: usize = 3;
+
 /// `DelegationPaths.Comparer`: paths compare without regard to case on Windows, exactly elsewhere.
 fn comparable(path: &str) -> String {
     if mighty_run::os::windows() { path.to_lowercase() } else { path.to_string() }
+}
+
+/// Counts a finished child's discard in [`Coordinator::pending_work`] for as long as it goes, in the merges' turn or not.
+struct FinishedDiscard<'a>(&'a Coordinator);
+
+impl<'a> FinishedDiscard<'a> {
+    fn begin(coordinator: &'a Coordinator) -> FinishedDiscard<'a> {
+        coordinator.flags().finished_discards += 1;
+        FinishedDiscard(coordinator)
+    }
+}
+
+impl Drop for FinishedDiscard<'_> {
+    fn drop(&mut self) {
+        self.0.flags().finished_discards -= 1;
+    }
+}
+
+/// MC-635: marks the child `id` as losing its folder ([`crate::coordinator::Flags::removing`]) until its discard is over, however it ends.
+struct Removing<'a> {
+    coordinator: &'a Coordinator,
+    id: String,
+}
+
+impl<'a> Removing<'a> {
+    fn begin(coordinator: &'a Coordinator, id: &str) -> Removing<'a> {
+        coordinator.flags().removing.insert(id.to_string());
+        Removing { coordinator, id: id.to_string() }
+    }
+}
+
+impl Drop for Removing<'_> {
+    fn drop(&mut self) {
+        self.coordinator.flags().removing.remove(&self.id);
+        self.coordinator.inner.removal_over.notify_waiters();
+    }
 }
 
 /// Clears the card panes once a card's merge or undo is over, however it ends (C#'s `finally`).

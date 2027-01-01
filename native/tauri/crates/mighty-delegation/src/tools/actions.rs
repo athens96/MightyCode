@@ -29,7 +29,7 @@ impl Coordinator {
         if !providers::agent_may_merge(&caller.provider, &caller.permission_mode) {
             return DelegationResponse::refusal(DelegationReasonCode::MergeHumanOnly);
         }
-        let _turn = self.inner.merge_turns.lock().await;
+        let _turn = self.turn_for(id).await;
         // Read again after the wait: an earlier merge may have taken this child.
         let Some(child) = self.file().child(id).cloned() else { return DelegationResponse::failure(not_your_child_message(id)) };
         let Some(checkout) = self.parent_checkout(&child).await else { return DelegationResponse::failure("The calling pane is closed.") };

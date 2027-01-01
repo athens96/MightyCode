@@ -19,7 +19,7 @@ use mighty_delegation::host::{DelegationChildPane, DelegationPaneActivity, Deleg
 use mighty_delegation::model::{ChildRecord, ChildState, DeliveryLane, DeliveryReceipt, DeliveryRoute, FollowUp};
 use mighty_delegation::request::{DelegationCaller, DelegationDiscarded, DelegationReasonCode as Code, DelegationResponse};
 use mighty_delegation::store::{DelegationFile, DelegationFileStore};
-use support::host::{self, TestHost, caller, record, record_of, request};
+use support::host::{self, Gate, TestHost, caller, record, record_of, request};
 use support::lane;
 use support::launch::{DelegationLaunch, PARENT, awaited};
 use support::place::{DelegationPlace, remove_folder};
@@ -302,7 +302,7 @@ async fn a_child_that_goes_on_while_it_is_checked_is_kept() {
     assert_eq!(f.state("starts"), ChildState::Running);
 }
 
-/// Even after the last look what is new is kept: the removal looks at every rule again and never forces.
+/// Even after the first look what is new is kept: the last one looks at every rule again, and the removal never forces.
 #[tokio::test]
 async fn the_removal_itself_keeps_what_is_not_merged() {
     let _lane = lane::enter().await;
@@ -311,15 +311,17 @@ async fn the_removal_itself_keeps_what_is_not_merged() {
     // A person's setting that hides untracked files hides none from it.
     place.fixture_git(&["config", "status.showUntrackedFiles", "no"]).await;
     let (noted, committed) = (research(&place, "noted").await, research(&place, "committed").await);
+    let mut seen = vec![];
     for child in [&noted, &committed] {
-        assert_eq!(cleanup::check_finished(&git, &paths, &child.git(), "main", &repo).await, Ok(()), "{}", child.id);
+        seen.push(cleanup::check_finished(&git, &paths, &child.git(), "main", &repo).await.unwrap());
     }
     let held = |hold| Err(CleanupStop::Held(hold));
     std::fs::write(Path::new(&noted.worktree_path).join("notes.txt"), "notes\n").unwrap();
     let head = place.commit(&committed.worktree_path, "late.txt", "late\n").await;
     let disk = place.disk().await;
-    assert_eq!(cleanup::remove_finished(&git, &paths, &noted.git(), "main", &repo).await, held(ChildCleanupHold::UntrackedFiles));
-    assert_eq!(cleanup::remove_finished(&git, &paths, &committed.git(), "main", &repo).await, held(ChildCleanupHold::NotInParent));
+    let again = async |child: &ChildRecord, seen| cleanup::check_again(&git, &paths, &child.git(), "main", &repo, seen).await;
+    assert_eq!(again(&noted, &seen[0]).await, held(ChildCleanupHold::UntrackedFiles));
+    assert_eq!(again(&committed, &seen[1]).await, held(ChildCleanupHold::NotInParent));
     assert!(place.disk().await == disk, "refused with nothing changed, the worktree too (MC-607)");
     assert_eq!(place.fixture_git(&["rev-parse", "refs/heads/mighty/committed"]).await, head, "the commit stays on its branch");
 }
@@ -575,7 +577,7 @@ async fn generated_caches_do_not_hide_their_neighbors() {
         std::fs::write(path, text).unwrap();
     };
     put("lib/target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n");
-    put("lib/target/debug/deps/libexample-1234abcd.rlib", "compiled");
+    put("lib/target/debug/deps/libexample-0123456789abcdef.rlib", "compiled");
     put("app/node_modules/.package-lock.json", r#"{"name":"app","lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"1.0.0"}}}"#);
     put("app/node_modules/pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#);
     put("app/node_modules/pkg/index.js", "dependency");
@@ -850,7 +852,11 @@ async fn the_rest_of_a_folder_goes_only_with_the_files_a_removal_left() {
     std::fs::write(file("cache/left.o"), "left\n").unwrap();
     let known = cleanup::files_in(&child.worktree_path).unwrap();
     std::fs::write(file("cache/new.txt"), "new\n").unwrap();
-    let rest = async |known| cleanup::remove_rest(&git, &paths, &child.git(), "main", &repo, known).await;
+    let rest = async |known| {
+        let cleared = cleanup::check_rest(&git, &paths, &child.git(), "main", &repo, known).await?;
+        cleanup::remove_cleared(&git, &paths, &child.git(), &cleared, &repo).await?;
+        cleanup::remove_cleared_branch(&git, &child.git(), &cleared, "main", &repo).await
+    };
     for known in [None, Some(&known)] {
         assert_eq!(rest(known).await, Err(CleanupStop::Held(ChildCleanupHold::FolderLeft)));
         assert!(file("cache/left.o").exists() && file("cache/new.txt").exists());
@@ -875,4 +881,222 @@ async fn a_human_discards_a_worktree_with_a_read_only_folder() {
     let f = over(place, vec![child.clone()], vec![]);
     assert_eq!(f.coordinator.discard_child("cached").await, ChildDiscardOutcome::Discarded);
     assert!(!Path::new(&child.worktree_path).exists() && f.place.mighty_branches().await.is_empty());
+}
+
+/// Far longer than any step of these checks takes: only one that waits for what the check itself holds is cut off.
+const STUCK: Duration = Duration::from_secs(60);
+
+/// A repository whose children have a `target` folder, and in it a program Cargo made.
+async fn place_with_builds() -> DelegationPlace {
+    let place = place().await;
+    std::fs::write(Path::new(&place.repo()).join(".git/info/exclude"), ".mighty-delegation/\ntarget/\n").unwrap();
+    place.commit(&place.repo(), "Cargo.toml", "[workspace]\n").await;
+    place
+}
+
+fn build(child: &ChildRecord) -> std::path::PathBuf {
+    let target = Path::new(&child.worktree_path).join("target");
+    std::fs::create_dir_all(target.join("debug")).unwrap();
+    std::fs::write(target.join("debug/app.exe"), b"MZ\x90\0 a program").unwrap();
+    let tag = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
+    std::fs::write(target.join("CACHEDIR.TAG"), tag).unwrap();
+    target
+}
+
+/// The merge of `other` stops with the merges' turn taken, where it asks for its parent's pane once it is made, until the check lets
+/// it go on. `at_look` is called at each look at the pane of the child `of`, with which look it is.
+struct HeldMerge {
+    /// The merge has the turn.
+    has_turn: Gate,
+    let_go: Gate,
+}
+
+impl HeldMerge {
+    fn on(f: &Fixture, of: &'static str, at_look: impl Fn(usize) + Send + Sync + 'static) -> HeldMerge {
+        let held = HeldMerge { has_turn: Gate::new(), let_go: Gate::new() };
+        let (has_turn, let_go, coordinator) = (held.has_turn.clone(), held.let_go.clone(), f.coordinator.clone());
+        let (looks, stopped) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        f.host.set_state_gate(Some(move |asked: String| -> mighty_platform::BoxFuture<'static, ()> {
+            if asked == of {
+                at_look(looks.fetch_add(1, Ordering::SeqCst) + 1);
+            }
+            let merged = coordinator.file().child("other").is_some_and(|other| other.state == ChildState::Merged);
+            if asked != "parent" || !merged || stopped.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Box::pin(async {});
+            }
+            let (has_turn, let_go) = (has_turn.clone(), let_go.clone());
+            Box::pin(async move {
+                has_turn.open();
+                let_go.wait().await;
+            })
+        }));
+        held
+    }
+}
+
+fn merge_other(coordinator: &Coordinator, head: &str) -> tokio::task::JoinHandle<DelegationResponse> {
+    let (coordinator, head) = (coordinator.clone(), head.to_string());
+    tokio::spawn(async move {
+        let merge = request("merge", &[("child", "other"), ("expected_head", &head)]);
+        coordinator.handle_call(merge, caller("parent", "claude", "claude", true)).await
+    })
+}
+
+/// MC-635: a child is looked into without the merges' turn, so no merge waits for it: here one has the turn all the while, and the
+/// answer still tells of a file only the whole walk finds.
+#[tokio::test]
+async fn a_child_is_checked_while_a_merge_has_the_turn() {
+    let _lane = lane::enter().await;
+    let place = place_with_builds().await;
+    let child = research(&place, "slow").await;
+    let (other, other_head) = place.reported_child("other", &[], Some(&place.repo())).await;
+    let notes = build(&child).join("debug/notes.txt");
+    std::fs::write(&notes, "notes\n").unwrap();
+    let f = over(place, vec![child, record_of(&other)], vec![]);
+    let held = HeldMerge::on(&f, "slow", |_| {});
+    let merge = merge_other(&f.coordinator, &other_head);
+    tokio::time::timeout(STUCK, held.has_turn.wait()).await.unwrap();
+    let answer = tokio::time::timeout(STUCK, f.coordinator.discard_finished("slow")).await.expect("the check waits for the merge");
+    assert_eq!(answer, FinishedDiscardOutcome::Kept(FinishedDiscardHold::Rule(ChildCleanupHold::UntrackedFiles)));
+    assert!(!merge.is_finished());
+    held.let_go.open();
+    assert!(merge.await.unwrap().merged.is_some());
+    std::fs::remove_file(notes).unwrap();
+    assert!(f.discard("slow").await.discarded.is_some());
+}
+
+/// MC-635: a big folder takes long to remove too, so it goes without the turn; its branch, which is what undoes a wrong step, only in
+/// it. Meanwhile no run starts in the pane that is losing its folder.
+#[tokio::test]
+async fn a_folder_goes_while_a_merge_has_the_turn_and_its_branch_after_it() {
+    let _lane = lane::enter().await;
+    let place = place_with_builds().await;
+    let child = research(&place, "slow").await;
+    let (other, other_head) = place.reported_child("other", &[], Some(&place.repo())).await;
+    build(&child);
+    let f = over(place, vec![child.clone(), record_of(&other)], vec![]);
+    let merge = Arc::new(Mutex::new(None));
+    let (coordinator, started) = (f.coordinator.clone(), merge.clone());
+    // From the second look on the discard has the turn: the merge gets it next.
+    let held = HeldMerge::on(&f, "slow", move |look| {
+        if look == 2 {
+            *started.lock().unwrap() = Some(merge_other(&coordinator, &other_head));
+        }
+    });
+    let coordinator = f.coordinator.clone();
+    let discard = tokio::spawn(async move { coordinator.discard_finished("slow").await });
+    tokio::time::timeout(STUCK, held.has_turn.wait()).await.unwrap();
+    assert!(host::eventually(60_000, || !Path::new(&child.worktree_path).exists()).await);
+    assert_eq!(f.place.mighty_branches().await, "refs/heads/mighty/other\nrefs/heads/mighty/slow");
+    assert!(f.state("slow") == ChildState::Reported && !discard.is_finished() && f.coordinator.pending_work() > 0);
+    f.call_as(caller("parent", "claude", "claude", true), "follow_up", &[("child", "slow"), ("text", "One more thing.")]).await;
+    held.let_go.open();
+    assert_eq!(discard.await.unwrap(), FinishedDiscardOutcome::Discarded { parent_branch: "main".into() });
+    let merge = merge.lock().unwrap().take().unwrap();
+    assert!(merge.await.unwrap().merged.is_some());
+    assert_eq!(f.place.mighty_branches().await, "refs/heads/mighty/other");
+    assert!(f.host.all_handed().iter().all(|handed| handed.session_id != "slow"), "no run started in its pane");
+    assert_eq!(f.coordinator.pending_work(), 0);
+}
+
+/// MC-635: in the turn the ignored files are not read again, so whatever came or changed since they were is told from their stamps.
+#[tokio::test]
+async fn what_changes_after_the_check_keeps_the_child() {
+    let _lane = lane::enter().await;
+    for change in ["new", "rewritten", "replaced"] {
+        let place = place_with_builds().await;
+        let child = research(&place, "slow").await;
+        let debug = build(&child).join("debug");
+        let f = over(place, vec![child.clone()], vec![]);
+        let changed = debug.join(if change == "new" { "notes.txt" } else { "app.exe" });
+        let (looks, path, coordinator) = (Arc::new(AtomicUsize::new(0)), changed.clone(), f.coordinator.clone());
+        f.host.set_state_gate(Some(move |asked: String| -> mighty_platform::BoxFuture<'static, ()> {
+            if asked == "slow" {
+                let look = looks.fetch_add(1, Ordering::SeqCst) + 1;
+                assert!(look > 1 || coordinator.pending_work() == 1, "an update of the app waits for the check too");
+                // The same length as the program that was there, and with its times.
+                let was = std::fs::metadata(debug.join("app.exe")).unwrap().modified().unwrap();
+                match change {
+                    _ if look != 2 => {}
+                    "replaced" => {
+                        std::fs::write(debug.join("mine"), "a person's text").unwrap();
+                        std::fs::rename(debug.join("mine"), &path).unwrap();
+                    }
+                    _ => std::fs::write(&path, "a person's text").unwrap(),
+                }
+                // Windows tells std of no time but this one.
+                if cfg!(unix) && look == 2 {
+                    std::fs::File::options().write(true).open(&path).unwrap().set_modified(was).unwrap();
+                }
+            }
+            Box::pin(async {})
+        }));
+        let kept = FinishedDiscardOutcome::Kept(FinishedDiscardHold::Rule(ChildCleanupHold::UntrackedFiles));
+        assert_eq!(f.coordinator.discard_finished("slow").await, kept, "{change}");
+        assert_eq!(std::fs::read_to_string(&changed).unwrap(), "a person's text", "{change}");
+    }
+}
+
+/// MC-635: a build that goes on in the child's folder is not chased for ever.
+#[tokio::test]
+async fn files_that_go_on_changing_keep_the_child() {
+    let _lane = lane::enter().await;
+    let place = place_with_builds().await;
+    let child = research(&place, "slow").await;
+    let debug = build(&child).join("debug");
+    let f = over(place, vec![child.clone()], vec![]);
+    let looks = Arc::new(AtomicUsize::new(0));
+    let looked = looks.clone();
+    f.host.set_state_gate(Some(move |asked: String| -> mighty_platform::BoxFuture<'static, ()> {
+        if asked == "slow" {
+            let look = looks.fetch_add(1, Ordering::SeqCst);
+            std::fs::write(debug.join(format!("app{look}.exe")), b"MZ\x90\0").unwrap();
+        }
+        Box::pin(async {})
+    }));
+    let answer = f.coordinator.discard_finished("slow").await;
+    assert!(matches!(&answer, FinishedDiscardOutcome::Unread(why) if why.contains("changing")), "{answer:?}");
+    assert!(Path::new(&child.worktree_path).join("target/debug/app.exe").exists() && f.state("slow") == ChildState::Reported);
+    assert!(looked.load(Ordering::SeqCst) > 3, "it was looked at again");
+    f.host.set_state_gate(None::<fn(String) -> mighty_platform::BoxFuture<'static, ()>>);
+    assert!(f.discard("slow").await.discarded.is_some());
+}
+
+/// MC-635: what this machine's own Cargo leaves in a `target` folder that was there before it, which it does not tag, goes too.
+#[tokio::test]
+async fn a_real_build_in_a_folder_made_before_cargo_goes() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let repo = place.repo();
+    std::fs::write(Path::new(&repo).join(".git/info/exclude"), ".mighty-delegation/\ntarget/\nCargo.lock\n").unwrap();
+    place.commit(&repo, "Cargo.toml", "[package]\nname = 'tiny'\nedition = '2024'\n[[bin]]\nname = 'tiny'\npath = 'main.rs'\n").await;
+    place.commit(&repo, "main.rs", "fn main() {}\n").await;
+    let child = research(&place, "built").await;
+    let root = Path::new(&child.worktree_path);
+    let report = root.join("target/nextest/default");
+    std::fs::create_dir_all(&report).unwrap();
+    std::fs::write(report.join("junit.xml"), "<testsuites/>\n").unwrap();
+    #[allow(clippy::disallowed_methods, reason = "a check builds its package")]
+    let build = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["build", "--offline"])
+        .current_dir(root)
+        .envs([("CARGO_INCREMENTAL", "1"), ("CARGO_TARGET_DIR", "target")])
+        .env_remove("CARGO_BUILD_TARGET")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .output();
+    let build = match build {
+        Ok(build) => build,
+        Err(error) => return mighty_test_skip::skipped!("cargo did not start: {error}"),
+    };
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    std::fs::remove_file(root.join("Cargo.lock")).unwrap();
+    let tagged = root.join("target/CACHEDIR.TAG").exists();
+    let f = over(place, vec![child.clone()], vec![]);
+    assert_eq!(f.coordinator.worktree_leftovers("built").await, Some(vec![]), "tagged: {tagged}");
+    let notes = root.join("target/debug/notes.txt");
+    std::fs::write(&notes, "notes\n").unwrap();
+    assert_eq!(f.coordinator.worktree_leftovers("built").await, Some(vec!["target/debug/notes.txt".into()]));
+    std::fs::remove_file(notes).unwrap();
+    assert!(f.discard("built").await.discarded.is_some());
 }
