@@ -70,14 +70,14 @@
 .composer-toggle { display: inline-grid; place-items: center; width: 16px; height: var(--layout-toolbar); flex: none; border: 0; padding: 0; background: transparent; color: var(--ink2); cursor: default; }
 .composer-toggle.on { color: var(--accent); }
 .composer-spacer { flex: 1; }
-.composer-icon-button, .composer-text-button, .composer-menu-button {
+.composer-icon-button, .composer-text-button {
   border: 0; background: transparent; color: var(--ink2); font: inherit; font-size: var(--type-small);
   border-radius: var(--radius-file-row); padding: var(--space-xxs) var(--space-xs); cursor: default;
 }
-.composer-icon-button:hover, .composer-text-button:hover, .composer-menu-button:hover { background: var(--track); }
+.composer-icon-button:hover, .composer-text-button:hover { background: var(--track); }
 .composer-text-button { color: var(--accent); font-weight: 500; }
-.composer-icon-button:disabled, .composer-menu-button:disabled { opacity: 0.45; }
-.composer-icon-button:focus-visible, .composer-text-button:focus-visible, .composer-menu-button:focus-visible { outline: var(--stroke-focus) solid var(--accent); }
+.composer-icon-button:disabled { opacity: 0.45; }
+.composer-icon-button:focus-visible, .composer-text-button:focus-visible { outline: var(--stroke-focus) solid var(--accent); }
 
 /* Send, queue and the new worktree: the toolbar-high run-blue disc (track grey while it cannot go); stop the red rounded square,
    4pt smaller beside them (M/SessionPaneView.swift roundSendDisc, stop). */
