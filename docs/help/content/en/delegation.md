@@ -169,6 +169,14 @@ A Claude or Codex pane (the parent) can also split its work and hand parts of it
 - A parent's `delegate` tool can make any number of open children. A child cannot delegate further. Close or discard finished child panes to tidy up. Delegation is refused when less than 10 GB of disk is free.
 - The parent learns of a child's report from a notice ([Notices and held items](#notices)), sends follow-ups with `follow_up` ([Follow-ups](#follow-up)) and merges with `merge` ([Merging](#merge)).
 
+### The coordination guide that comes with the app {#multi-agent}
+When you first install the app, the {{ui:sharedMemory.tab.user}} tab of {{ui:sharedMemory.open}} holds one entry, `multi-agent`. It tells an agent to hand new work to child panes instead of changing code itself, to check and merge what they report, and to discard a child pane once it is merged. It goes with every agent run, in every workspace.
+
+- It also says to do the work directly when the agent is a child pane, a bot or a loop, or cannot use the `delegate` tool (for example, in a folder that is not a git repository).
+- To edit or delete it, open {{ui:sharedMemory.open}} from the {{ui:header.tools}} menu in the [workspace header](layout.md#header-tools). To keep it without sending it, turn off {{ui:sharedMemory.autoInject}}. Once deleted, it does not come back.
+- It is written in the app's language at the first start, and changing the app's language later does not change it. Updating an app you already use does not add it.
+- If you sync user memory with another device, the `multi-agent` entry you wrote or deleted there replaces this one, as long as you have not touched this one.
+
 ## Codex and Antigravity {#agents}
 Mighty Orchestration works in Codex and Antigravity panes too. By default a child runs its parent's agent: a Codex pane's children are Codex panes, and an Antigravity pane's are Antigravity panes.
 

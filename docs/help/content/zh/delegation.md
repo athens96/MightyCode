@@ -169,6 +169,14 @@ Claude 或 Codex 窗格（父窗格）也可以把工作拆开，交给其他窗
 - 一个父窗格用 `delegate` 工具创建的打开子窗格数量没有限制。子窗格不能再委派。请关闭或丢弃已完成的子窗格来整理。磁盘剩余空间不足 10 GB 时，交出任务会被拒绝。
 - 父窗格通过通知得知子窗格的报告（[通知和保留](#notices)），用 `follow_up` 发送后续指示（[后续指示](#follow-up)），用 `merge` 合并（[合并](#merge)）。
 
+### 应用自带的协调说明 {#multi-agent}
+首次安装应用后，{{ui:sharedMemory.open}}的{{ui:sharedMemory.tab.user}}标签页中有一条 `multi-agent` 记忆。它让代理不直接修改代码，而是把新的工作交给子窗格，检查报告后合并，并丢弃已合并的子窗格。所有工作区的代理运行都会带上它。
+
+- 其中也写明：作为子窗格、机器人或循环运行时，或无法使用 `delegate` 工具时（例如不是 git 仓库的文件夹），由代理自己完成交给它的工作。
+- 从[工作区标题栏](layout.md#header-tools)的{{ui:header.tools}}菜单打开{{ui:sharedMemory.open}}，可以修改或删除它。如果想保留但不传给代理，请关闭{{ui:sharedMemory.autoInject}}。删除后不会再次出现。
+- 内容使用首次启动时的应用语言，之后更改应用语言也不会改变。更新已在使用的应用时不会添加。
+- 与其他设备同步用户全局记忆时，如果你没有改动过这条说明，就会由你在那台设备上编写或删除的 `multi-agent` 取代它。
+
 ## Codex 和 Antigravity {#agents}
 Mighty 编排也适用于 Codex 和 Antigravity 窗格。默认情况下，子窗格运行父窗格的代理：Codex 窗格的子窗格是 Codex 窗格，Antigravity 窗格的子窗格是 Antigravity 窗格。
 
