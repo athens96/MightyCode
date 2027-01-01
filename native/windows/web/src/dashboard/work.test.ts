@@ -1,3 +1,4 @@
+import type { ComposerState } from '../composer/types';
 import { describe, expect, it } from 'vitest';
 import type { LoopRecord, RemoteLoopGroup } from '../loops/types';
 import type { PaneInfo, ShellModel } from '../shell/types';
@@ -72,12 +73,36 @@ describe('recorded intervals', () => {
   });
 });
 
-it('does not prepare a retry for a draft, remote, notice or delegated run', () => {
-  const run = { status: 'error', input: 'prompt' };
-  const session = { kind: 'claude', status: 'error', graphRuns: [run] } as RunSession;
-  const job: Job = { ...base, pane: {} as PaneInfo, status: 'failed', session };
+it('requires matching editor words, user entry and run IDs, ignoring injected or clipped graph inputs', () => {
+  const source = { kind: 'desktop' };
+  const text = 'a'.repeat(20000) + ' keep everything';
+  const run = { id: 'r', status: 'error', input: text.slice(0, 16384), source };
+  const entry = { id: 'e', kind: 'user', text, source };
+  const session = { id: 'p', kind: 'claude', status: 'error', graphRuns: [run], logs: [entry] } as RunSession;
+  const job: Job = { ...base, pane: { id: 'p' } as PaneInfo, status: 'failed', session };
+  const composer = { paneId: 'p', kind: 'claude', primary: 'send', attachmentsLoading: false, attachments: [],
+    queue: { items: [], held: [] } } as unknown as ComposerState;
+  const sent = { clientId: 'c', text, entryId: 'e', runId: 'r' };
+  const state = { composers: { p: composer }, pending: {}, manualSends: { p: sent } };
+  expect(retryText(job, state)).toBe(text);
+  run.input = 'skill instructions';
+  expect(retryText(job, state)).toBe(text);
+  for (const changes of [{ entryId: 'old' }, { runId: 'old' }, { text: 'different' }]) {
+    expect(retryText(job, { ...state, manualSends: { p: { ...sent, ...changes } } })).toBeUndefined();
+  }
   for (const change of [{ remote: true }, { loop }, { session: { ...session, draft: 'editing' } },
     { session: { ...session, parentSessionId: 'other' } }, { session: { ...session, graphRuns: [{ ...session.graphRuns![0]!, noticeRun: true }] } }]) {
-    expect(retryText({ ...job, ...change })).toBeUndefined();
+    expect(retryText({ ...job, ...change }, state)).toBeUndefined();
   }
+  entry.text = 'held delivery\n\n' + text;
+  expect(retryText(job, state)).toBeUndefined();
+});
+
+it('skips automatic proposals, zero intervals and unrecorded round times', () => {
+  const record = { ...loop, iterations: [{ n: 2, startedAt: start, finishedAt: finish }, { n: 3, finishedAt: finish }],
+    proposals: { items: [
+      { id: 'auto', auto: true, at: start, decidedAt: finish },
+      { id: 'instant', at: start, decidedAt: start },
+    ] } } as LoopRecord;
+  expect(spans({ ...base, loop: record }, {}, Date.now())).toMatchObject([{ iteration: 2, wait: false }]);
 });

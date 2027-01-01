@@ -69,3 +69,33 @@
 .job-head > * { min-width: 0; max-width: 100%; }
 .job-head h2, .job-node strong, .job-node small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-detail h3 { overflow-wrap: anywhere; }
+.job-description { display: grid; gap: var(--space-xs); max-height: 22vh; overflow: auto; }
+.job-description:empty { display: none; }
+.job-results { display: grid; gap: var(--space-sm); border: 1px solid var(--line); background: var(--card); padding: var(--space-md); border-radius: var(--radius-row); }
+.job-results .work-link { white-space: normal; height: auto; min-height: var(--layout-hit-target); }
+.job-ancestor { max-width: 100%; color: var(--ink2); border: none; background: transparent; padding: var(--space-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.job-branches > [data-path=true] .job-ancestor { color: var(--accent); font-weight: 700; }
+.job-tree.grouped > .job-node, .job-branches > [data-path=true] .job-node { border-color: var(--accent); }
+.job-branches > [data-path=true]::before, .job-branches::before { background: var(--accent); opacity: 1; height: 2px; }
+.job-range { color: var(--ink2); text-align: end; font-size: var(--type-small); margin-bottom: var(--space-sm); }
+.job-axis { position: sticky; top: 0; z-index: 1; background: var(--card); padding-block: var(--space-xs); }
+.job-axis span { white-space: nowrap; }
+.job-span-label { color: var(--ink); font-size: var(--type-small); font-weight: 600; }
+.job-span[data-wait=true] { background: repeating-linear-gradient(135deg, var(--wait-soft) 0 5px, var(--card) 5px 9px); }
+@container jobs (min-width: 761px) {
+  .job-tree.grouped { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr); }
+  .job-join { position: absolute; right: -20px; top: 0; bottom: 0; width: 1px; background: var(--ink2); opacity: .6; }
+  .job-branches > div:first-child .job-join { top: 50%; }
+  .job-branches > div:last-of-type .job-join { bottom: 50%; }
+  .job-branches .job-node::after { content: ''; position: absolute; right: -20px; top: 50%; width: 20px; border-top: 1px dashed var(--ink2); }
+  .job-branches > div[data-path=true] .job-node::after { border-top: 2px solid var(--accent); }
+  .job-results { position: relative; }
+  .job-results::before { content: ''; position: absolute; top: 50%; left: -21px; width: 20px; height: 2px; background: var(--accent); }
+}
+@container jobs (max-width: 760px) {
+  .job-results { grid-column: 1 / -1; }
+  .job-axis span:nth-child(even) { display: none; }
+}
+@container jobs (max-width: 360px) {
+  .job-axis span:nth-child(3) { display: none; }
+}

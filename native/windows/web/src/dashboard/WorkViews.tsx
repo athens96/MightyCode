@@ -1,11 +1,13 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { useOffers } from '../app/offers';
+import type { Translate } from '../i18n/locale';
 import { openLoopDetail } from '../loops/events';
 import { formatElapsed, loopRowText } from '../loops/model';
 import { useNow } from '../loops/useNow';
 import { useOpenRow } from './NowRows';
-import { families, jobsOf, retryText, spans, states, type Job, type Span, type Status } from './work';
+import { useRetry } from './retry';
+import { families, jobsOf, spans, states, type Job, type Span, type Status } from './work';
 import './work.css';
 
 export type WorkMode = 'map' | 'time' | 'all';
@@ -34,45 +36,89 @@ function Node({ job, selected, pick, list }: { job: Job; selected: boolean; pick
   );
 }
 
+function spanLabel(span: Span, t: Translate) {
+  if (span.wait) return t('dashboard.job.waiting');
+  const round = span.iteration != null ? t('loop.ui.iterationNumber', { n: span.iteration })
+    : span.improvement != null ? t('loop.ui.improve.title') + ' ' + t('loop.ui.improve.round', { n: span.improvement }) : '';
+  return [round, t('dashboard.elapsed')].filter(Boolean).join(' · ');
+}
+
+function WorkMap({ root, children, current, pick, limit, more }: {
+  root: Job; children: Job[]; current: Job; pick: PickJob; limit: number; more: () => void;
+}) {
+  const { t } = useServices();
+  const open = useOpenRow();
+  const offers = useOffers();
+  const parent = root.pane;
+  const done = children.filter(job => job.status === 'done').length;
+  const path = new Set<Job>();
+  for (let job: Job | undefined = current; job && !path.has(job); job = job.parent) {
+    path.add(job);
+    if (job === root) break;
+  }
+  const visible = children.slice(0, limit);
+  if (current !== root && !visible.includes(current)) visible.unshift(current);
+  return <section className={'job-panel job-tree' + (children.length ? ' grouped' : '')}>
+    <Node job={root} selected={current === root} pick={pick} />
+    {children.length ? <>
+      <div className="job-branches">
+        {visible.map(job => <div key={job.key} data-path={path.has(job)}>
+          {job.parent && job.parent !== root && <button type="button" className="job-ancestor" onClick={() => pick(job.parent!)}>
+            ↳ {job.parent.title}
+          </button>}
+          <Node job={job} selected={current === job} pick={pick} />
+          <span className="job-join" aria-hidden="true" />
+        </div>)}
+        {children.length > limit && <button className="work-link" onClick={more}>{t('dashboard.more')}</button>}
+      </div>
+      <div className="job-results">
+        <strong>{t('dashboard.results')}</strong>
+        <span>{t('dashboard.children', { done, pending: children.length - done })}</span>
+        <small>{t('dashboard.reportNote')}</small>
+        {parent && root.status !== 'offline' && offers.has('selectSession', parent.id) && !offers.off('selectSession', parent.id)
+          && <button type="button" className="work-link" onClick={() => open(root)}>{t('dashboard.parentResult')}</button>}
+      </div>
+    </> : <small>{t('dashboard.single')}</small>}
+  </section>;
+}
+
 function Detail({ job, span, mode, switchTo }: { job: Job; span?: Span; mode: WorkMode; switchTo: (mode: WorkMode) => void }) {
-  const { t, store, bridge } = useServices();
+  const { t } = useServices();
   const open = useOpenRow();
   const { pane, loop, loopKey, status } = job;
   const offline = status === 'offline';
   const offers = useOffers();
   const canOpen = pane && offers.has('selectSession', pane.id) && !offers.off('selectSession', pane.id);
-  const retry = canOpen && offers.has('updateDraft', pane.id) && !offers.off('updateDraft', pane.id)
-    && offers.has('send', pane.id) && !offers.off('send', pane.id) ? retryText(job) : undefined;
+  const retry = useRetry(job);
+  const panel = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (mode !== 'all') return;
+    panel.current?.focus({ preventScroll: true });
+    panel.current?.scrollIntoView?.({ block: 'start' });
+  }, [job.key, mode]);
   const steps = useStoreSelector(state => pane && state.shell?.dashboard?.steps?.[pane.id]);
   const words = [loop && loopRowText(loop, t).detail, pane?.now?.line, pane?.activity, job.result, loop?.stopDetail?.message,
     !loop && status === 'failed' && job.session?.logs?.at(-1)?.kind === 'error' && job.session.logs.at(-1)?.text]
     .filter(Boolean);
-  function edit() {
-    if (!retry || !pane) return;
-    const state = store.getState();
-    const current = jobsOf(state).find(item => item.key === job.key);
-    if (!current || current.session !== job.session || retryText(current) !== retry) return;
-    void bridge.call('updateDraft', { paneId: pane.id, text: retry }).catch(() => {});
-    store.dispatch({ kind: 'fill', paneId: pane.id, text: retry, append: true });
-    open(current);
-  }
   return (
-    <section key={job.key} className="job-panel job-detail" aria-label={job.title}>
+    <section key={job.key} ref={panel} tabIndex={-1} className="job-panel job-detail" aria-label={job.title}>
       <div className="job-head"><Badge status={status} /><small>{[job.place, job.owner].filter(Boolean).join(' · ')}</small></div>
       <h3>{job.title}</h3>
-      {span && <p><b>{t(span.wait ? 'dashboard.job.waiting' : 'dashboard.elapsed')} · {formatElapsed(span.end - span.start, t)}</b>
+      {span && <p><b>{spanLabel(span, t)} · {formatElapsed(span.end - span.start, t)}</b>
         {'　'}{stamp(span.start)} – {stamp(span.end)} {span.live && t('dashboard.live')} {span.detail}</p>}
       {offline ? <p>{t('dashboard.disconnected')}</p> : <>
-        {Array.from(new Set(words)).map((line, i) => <p key={i}>{line}</p>)}
-        {steps && steps.length > 0 && <ol className="now-steps">{steps.map((step, index) =>
-          <li key={index} aria-current={step.tone === 'run' ? 'step' : undefined}>{step.text}</li>)}</ol>}
-        {retry && <details><summary>{t('dashboard.original')}</summary><p>{retry}</p></details>}
+        <div className="job-description">
+          {Array.from(new Set(words)).map((line, i) => <p key={i}>{line}</p>)}
+          {steps && steps.length > 0 && <ol className="now-steps">{steps.map((step, index) =>
+            <li key={index} aria-current={step.tone === 'run' ? 'step' : undefined}>{step.text}</li>)}</ol>}
+          {retry && <details><summary>{t('dashboard.original')}</summary><p>{retry.text}</p></details>}
+        </div>
         <div className="job-head">
           {canOpen && <button type="button" className="dashboard-button strong" onClick={() => open(job)}>
             {t(status === 'waiting' ? 'dashboard.decision' : status === 'done' ? 'dashboard.result' : 'dashboard.openPane')}
           </button>}
           {loopKey && <button type="button" className="dashboard-button" onClick={() => openLoopDetail(loopKey, true)}>{t('dashboard.openLoop')}</button>}
-          {retry && <button type="button" className="dashboard-button" onClick={edit}>{t('dashboard.edit')}</button>}
+          {retry && <button type="button" className="dashboard-button" onClick={retry.edit}>{t('dashboard.edit')}</button>}
         </div>
       </>}
       {mode === 'all' && <div className="job-head">{(['map','time'] as const).map(next =>
@@ -106,15 +152,22 @@ function Timeline({ group, selected, spanId, pick, detail }: {
   const current = rows.find(({ job, span }) => selected === job && (!spanId || span?.id === spanId))?.span;
   return <>
     <section className="job-panel job-chart">
-      {min <= max ? <div className="job-axis"><span>{stamp(min)}</span><span>{stamp(max)}</span></div> : <small>{t('dashboard.noTime')}</small>}
+      {min <= max ? <>
+        <div className="job-range">{stamp(min)} – {stamp(max)}</div>
+        <div className="job-axis">{[0, 1, 2, 3, 4].map(n => {
+          const time = stamp(min + (max - min) * n / 4);
+          return <span key={n} title={time}>{time.slice(width >= 86400000 ? 5 : 11, width >= 86400000 ? 16 : 19)}</span>;
+        })}</div>
+      </> : <small>{t('dashboard.noTime')}</small>}
       {rows.slice(0, limit).map(({ job, span }) => (
         <div key={job.key + '/' + (span?.id ?? '')} className="job-track">
           <button type="button" className="job-name" aria-pressed={job === selected && span === current} onClick={() => pick(job, span)}>
             <strong>{job.title}</strong><small>{job.owner}</small>
+            {span && <span className="job-span-label">{spanLabel(span, t)}</span>}
           </button>
           <div className="job-rail">
             {span ? <button type="button" className="job-span" data-wait={span.wait} aria-pressed={job === selected && span === current}
-              aria-label={[job.title, t(span.wait ? 'dashboard.job.waiting' : 'dashboard.elapsed'), stamp(span.start), stamp(span.end)].join(' · ')}
+              aria-label={[job.title, spanLabel(span, t), stamp(span.start), stamp(span.end)].join(' · ')}
               style={{ left: 'min(calc(100% - 3px), ' + (span.start - min) / width * 100 + '%)', width: (span.end - span.start) / width * 100 + '%' }}
               onClick={() => pick(job, span)}>{formatElapsed(span.end - span.start, t)}</button> : <small>{t('dashboard.noTime')}</small>}
           </div>
@@ -183,16 +236,7 @@ export function WorkViews({ mode, switchTo }: { mode: WorkMode; switchTo: (mode:
       done: group.filter(job => job.status === 'done').length,
     })}</small></div>
     {mode === 'time' ? <Timeline key={root.key} group={group} selected={current} pick={pick} spanId={choice?.spanId} detail={span => detail(current, span)} /> : <>
-      <section className="job-panel job-tree">
-        <Node job={root} selected={current === root} pick={pick} />
-        {children.length ? <div className="job-branches">
-          {children.slice(0, limit).map(job => <div key={job.key}>
-            {job.parent !== root && <small>↳ {job.parent?.title}</small>}
-            <Node job={job} selected={current === job} pick={pick} />
-          </div>)}
-          {children.length > limit && <button className="work-link" onClick={() => setLimit(limit + batch)}>{t('dashboard.more')}</button>}
-        </div> : <small>{t('dashboard.single')}</small>}
-      </section>
+      <WorkMap root={root} children={children} current={current} pick={pick} limit={limit} more={() => setLimit(limit + batch)} />
       {detail(current)}
     </>}
   </div>;

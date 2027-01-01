@@ -1,3 +1,5 @@
+import { maximumDraft } from '../composer/keys';
+import type { ComposerState } from '../composer/types';
 import { remoteLoopKey } from '../loops/remote';
 import type { LoopRecord, RemoteLoopGroup } from '../loops/types';
 import { desktopWork } from '../review/waiting';
@@ -78,7 +80,7 @@ export function jobsOf({ shell, snapshot, loops, remoteLoops }: Input): Job[] {
       ? space?.mirror && space.server === group.connectionId && (!mirror || mirror.workspaceId === loop.workspaceId && mirror.connectionId === group.connectionId)
       : !space?.mirror && !mirror && job?.pane?.workspaceId === loop.workspaceId;
     const disconnected = group && (!group.live || group.error);
-    const state = disconnected ? 'offline' : loop.proposals?.items?.some(item => item.status === 'waiting') && active(loop) ? 'waiting'
+    const state = disconnected ? 'offline' : loop.proposals?.items?.some(item => !item.auto && item.status === 'waiting') && active(loop) ? 'waiting'
       : loop.state === 'passed' ? 'done' : loop.state;
     const finish = date(loop.finishedAt);
     const latest = job?.session?.runTiming;
@@ -125,26 +127,37 @@ export function families(jobs: Job[]) {
   return { groups, roots };
 }
 
-// Only a failed request with its exact text still present can populate the composer.
-// Keep the user's draft intact. Never dispatch a send from the dashboard.
-export function retryText(job: Job) {
-  const s = job.session;
-  const run = s?.graphRuns?.at(-1);
-  if (job.status === 'failed' && !job.remote && !job.loop && !s?.ownerSessionId && !s?.askTarget && s?.kind === 'claude' && s.status === 'error'
-    && !s.draft && !s.parentSessionId && !s.compareMember && !run?.noticeRun && run?.status === 'error'
-    && (!run.source || run.source.kind === 'desktop') && run.input?.trim()) return run.input;
+export function emptyComposer(c: ComposerState | undefined, id: string) {
+  return c?.paneId === id && c.kind === 'claude' && c.primary === 'send' && !c.canSend && !c.primaryEnabled && !c.busy && !c.starting && !c.stopping
+    && !c.checkingRuntime && !c.checkingModels && !c.blocked && !c.hold && !c.attachmentError
+    && c.attachmentsLoading === false && c.attachments?.length === 0 && c.queue?.held.length === 0 && c.queue.items.length === 0;
 }
 
-export interface Span { id: string; start: number; end: number; wait: boolean; live: boolean; detail?: string }
+// The graph input can be truncated or contain instructions. The transcript itself
+// can include held deliveries. Require both receipt IDs and the actual editor words.
+export function retryText(job: Job, state: Pick<StoreState, 'composers' | 'pending' | 'manualSends'>) {
+  const s = job.session;
+  if (!s || !job.pane || job.status !== 'failed' || job.remote || job.loop || s.ownerSessionId || s.askTarget
+    || s.kind !== 'claude' || s.status !== 'error' || s.draft || s.parentSessionId || s.compareMember
+    || state.pending[s.id]?.length || !emptyComposer(state.composers[s.id], s.id)) return;
+  const sent = state.manualSends?.[s.id];
+  const run = s.graphRuns?.at(-1);
+  if (!sent?.entryId || !sent.runId || run?.id !== sent.runId || run.noticeRun || run.status !== 'error' || run.source?.kind !== 'desktop') return;
+  const entry = s.logs.findLast(item => item.kind === 'user');
+  if (entry?.id === sent.entryId && entry.source?.kind === 'desktop' && !entry.images?.length
+    && entry.text.length <= maximumDraft && entry.text.trim() === sent.text && sent.text.trim()) return entry.text;
+}
+
+export interface Span { id: string; start: number; end: number; wait: boolean; live: boolean; detail?: string; iteration?: number; improvement?: number }
 
 // Elapsed time includes decisions. Draw those separately, without inferring work
 // from silence or using a pane's creation date as the beginning of a request.
 export function spans(job: Job, permissions: StoreState['permissions'], now: number): Span[] {
   const { pane, session, loop, status } = job;
   const items: Span[] = [];
-  function add(id: string, start: number, end: number, live: boolean, wait = false, detail?: string) {
+  function add(id: string, start: number, end: number, live: boolean, wait = false, detail?: string, iteration?: number, improvement?: number) {
     if (live) end = now;
-    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) items.push({ id, start, end, live, wait, detail });
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) items.push({ id, start, end, live, wait, detail, iteration, improvement });
   }
   const timing = session?.runTiming;
   const running = status === 'running' || status === 'waiting';
@@ -153,13 +166,15 @@ export function spans(job: Job, permissions: StoreState['permissions'], now: num
   if (loop) {
     const rounds = [...loop.iterations, ...loop.improvements ?? [], ...loop.limitRuns ?? []];
     rounds.forEach((round, i) => add('round' + i, date(round.startedAt), date(round.finishedAt),
-      running && loop.state === 'running' && 'outcome' in round && round.outcome === 'running' && !round.finishedAt));
+      running && loop.state === 'running' && 'outcome' in round && round.outcome === 'running' && !round.finishedAt,
+      false, undefined, 'n' in round ? round.n : undefined, 'round' in round ? round.round : undefined));
     if (!items.length && loop.state === 'running' && running) {
       add('phase', pane?.now && !timing?.isApproximate ? start : date(loop.progress?.since), now, true);
     } else if (!rounds.length && !active(loop)) {
       add('loop', date(loop.startedAt), date(loop.finishedAt), false);
     }
     for (const item of loop.proposals?.items ?? []) {
+      if (item.auto) continue;
       add('proposal' + item.id, date(item.at), date(item.decidedAt), status === 'waiting' && item.status === 'waiting', true, item.title);
     }
   } else {

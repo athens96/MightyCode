@@ -61,6 +61,8 @@ export interface StoreState {
   picture?: OpenPicture;
   /** The requests each pane's composer sent that the host's blocks have not replaced yet (src/pending/requests.ts), oldest first. */
   pending: Readonly<Record<string, readonly PendingRequest[]>>;
+  /** Latest manual send per pane. Keep the receipt even when its delta removed the pending block before the answer. */
+  manualSends?: Readonly<Record<string, { clientId: string; text: string; entryId?: string; runId?: string }>>;
   /** Counts each pane's own sends (natural submit B2): every view moves to the new request when it changes. */
   ownSubmits: Readonly<Record<string, number>>;
   /** A pane's view chosen by a click before the host has saved it (Default | Mighty, and the Mighty view); dropped once it has. */
@@ -308,10 +310,23 @@ export function applyPending(state: StoreState, message: PendingMessage): StoreS
   if (message.action === 'settle') return settlePending(state);
   const requests = state.pending[message.paneId] ?? [];
   switch (message.action) {
-    case 'add':
+    case 'add': {
+      const { clientId, text } = message.request;
+      const composer = state.composers[message.paneId];
+      const manualSends = { ...state.manualSends };
+      delete manualSends[message.paneId];
+      if (composer && !composer.attachmentsLoading && composer.attachments?.length === 0) {
+        manualSends[message.paneId] = { clientId, text };
+      }
+      state = { ...state, manualSends };
       // A new send takes the place of a failed one: its message has been read.
       return settlePending(bumpOwn(withPending(state, message.paneId, [...requests.filter((request) => request.phase !== 'failed'), message.request]), message.paneId));
+    }
     case 'answer': {
+      const sent = state.manualSends?.[message.paneId];
+      if (sent && sent.clientId === message.clientId && message.outcome === 'started' && message.entryId && message.runId) {
+        state = { ...state, manualSends: { ...state.manualSends, [message.paneId]: { ...sent, entryId: message.entryId, runId: message.runId } } };
+      }
       const known = requests.some((request) => request.clientId === message.clientId);
       let next = withPending(state, message.paneId, applyAnswer(requests, message.clientId, message.outcome, { entryId: message.entryId, runId: message.runId }, message.message, message.at));
       if (message.outcome === 'steered') next = { ...next, steered: { paneId: message.paneId, runId: message.runId ?? undefined, seq: (state.steered?.seq ?? 0) + 1 } };
@@ -435,6 +450,7 @@ export function forgetPanes(state: StoreState, gone: ReadonlySet<string>): Store
     activities: filterGone(state.activities),
     permissions: filterGone(state.permissions),
     composers: filterGone(state.composers),
+    ...(state.manualSends && { manualSends: filterGone(state.manualSends) }),
     cards: filterGone(state.cards),
     fills: filterGone(state.fills),
     mighty: filterGone(state.mighty),
