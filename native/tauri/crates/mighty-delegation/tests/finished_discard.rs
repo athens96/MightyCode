@@ -643,6 +643,7 @@ async fn a_real_workspace_build_goes_but_not_what_a_person_put_in_it() {
     }
     let child = research(&place, "built").await;
     let root = Path::new(&child.worktree_path);
+    #[allow(clippy::disallowed_methods, reason = "a check builds its workspace")]
     let build = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .args(["build", "--workspace", "--all-targets", "--offline"])
         .current_dir(root.join("app"))
