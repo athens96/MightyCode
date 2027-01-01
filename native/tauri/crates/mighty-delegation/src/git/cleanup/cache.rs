@@ -34,26 +34,75 @@ fn release(version: &str, short: bool) -> bool {
         && parts.all(|n| !n.is_empty() && (n == "0" || !n.starts_with('0')) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-pub(super) fn go_module(name: &str) -> bool {
-    let Some((module, version)) = name.strip_prefix(".go/pkg/mod/").and_then(|p| p.split_once('@')) else { return false };
-    !module.is_empty() && !module.ends_with('/') && !module.starts_with("cache/") && release(version, true)
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Go {
+    Local,
+    Root,
+    Package,
 }
 
-// The directory name and mode alone do not identify its contents. Recognize Go source by
-// its package clause, not arbitrary neighbors. Directory links are unlinked without descent.
-pub(super) fn go_entry(path: &Path, kind: fs::FileType) -> bool {
-    if kind.is_symlink() {
+pub(super) fn go_module(name: &str, path: &Path, parent: Option<Go>) -> Option<Go> {
+    if matches!(parent, Some(Go::Root | Go::Package)) {
+        return Some(Go::Package);
+    }
+    let (module, version) = name.strip_prefix(".go/pkg/mod/")?.split_once('@')?;
+    if module.is_empty() || module.ends_with('/') || module.starts_with("cache/") || !release(version, true) {
+        return None;
+    }
+    if !version.contains('.') {
+        return Some(Go::Local);
+    }
+    let manifest = path.join("go.mod");
+    if !fs::symlink_metadata(&manifest).ok()?.permissions().readonly() {
+        return None;
+    }
+    let text = small_text(&manifest)?;
+    let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+    if lines.next()?.split_whitespace().ne(["module", module]) {
+        return None;
+    }
+    // Only accept a simple module declaration with an optional Go language version.
+    if let Some(line) = lines.next() {
+        let version = line.strip_prefix("go ")?;
+        if !version.starts_with("1.")
+            || !matches!(version.split('.').count(), 2 | 3)
+            || !version.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            || lines.next().is_some()
+        {
+            return None;
+        }
+    }
+    Some(Go::Root)
+}
+
+pub(super) fn go_entry(module: Go, path: &Path, kind: fs::FileType) -> bool {
+    if module == Go::Local && kind.is_symlink() {
         return fs::symlink_metadata(path).is_ok_and(|m| super::is_directory_link(path, &m));
     }
-    if !kind.is_file() || !path.extension().is_some_and(|ext| ext == "go") || !plain(path) {
+    if !kind.is_file() || !plain(path) || module != Go::Local && !fs::symlink_metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return false;
+    }
+    if module == Go::Root && path.ends_with("go.mod") {
+        return true;
+    }
+    if !path.extension().is_some_and(|ext| ext == "go") {
         return false;
     }
     let mut prefix = Vec::new();
-    fs::File::open(path).and_then(|f| f.take(8192).read_to_end(&mut prefix)).is_ok()
-        && String::from_utf8_lossy(&prefix).lines().any(|line| {
-            let mut words = line.split_whitespace();
-            words.next() == Some("package") && words.next().is_some()
+    if fs::File::open(path).and_then(|f| f.take(8192).read_to_end(&mut prefix)).is_err() {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&prefix) else { return false };
+    let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("//"));
+    let Some(line) = lines.next() else { return false };
+    let mut words = line.split_whitespace();
+    words.next() == Some("package")
+        && words.next().is_some_and(|id| {
+            id.starts_with(|c: char| c.is_ascii_alphabetic()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
         })
+        && words.next().is_none()
+        && !text.contains('\0')
+        && lines.next().is_none_or(|s| matches!(s.split_whitespace().next(), Some("import" | "const" | "type" | "var" | "func")))
 }
 
 pub(super) fn go_download(name: &str) -> bool {
@@ -122,7 +171,7 @@ fn vite_files(dir: &Path) -> Option<HashSet<String>> {
 }
 
 pub(super) enum Cache<'a> {
-    Cargo(&'a Path),
+    Cargo(&'a Path, Option<String>),
     Npm { lock: Value, vite: HashSet<String> },
     Tauri,
     Unknown,
@@ -139,7 +188,10 @@ impl<'a> Cache<'a> {
                     s.starts_with("Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n")
                 })
             {
-                return Self::Cargo(root);
+                let package = small_text(&project.join("Cargo.toml"))
+                    .and_then(|text| text.parse::<toml::Table>().ok())
+                    .and_then(|manifest| Some(manifest.get("package")?.get("name")?.as_str()?.to_owned()));
+                return Self::Cargo(root, package);
             }
         } else if dir.ends_with("node_modules")
             && let Some(lock) = npm_lock(project, dir)
@@ -153,7 +205,7 @@ impl<'a> Cache<'a> {
 
     pub(super) fn generated(&self, relative: &str, path: &Path, kind: fs::FileType) -> bool {
         match self {
-            Self::Cargo(root) => cargo(root, relative, path, kind),
+            Self::Cargo(root, package) => cargo(root, relative, path, kind, package.as_deref()),
             Self::Npm { lock, vite } => {
                 kind.is_file() && relative.strip_prefix(".vite/deps/").is_some_and(|file| vite.contains(file))
                     || npm(lock, relative, path, kind)
@@ -176,7 +228,67 @@ impl<'a> Cache<'a> {
     }
 }
 
-fn cargo(root: &Path, relative: &str, path: &Path, kind: fs::FileType) -> bool {
+fn small_text(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    (meta.is_file() && !reparse_point(&meta) && meta.len() <= 65536).then(|| fs::read_to_string(path).ok())?
+}
+
+fn header(path: &Path, magic: &[u8]) -> bool {
+    let mut bytes = [0; 16];
+    plain(path) && fs::File::open(path).and_then(|mut f| f.read_exact(&mut bytes)).is_ok() && bytes.starts_with(magic)
+}
+
+fn base36(value: &str, width: usize) -> bool {
+    value.len() == width && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+// rustc names completed sessions after their lock and a content hash. Inspect each leaf independently.
+fn incremental(relative: &str, path: &Path, crate_name: &str) -> bool {
+    let Some((unit, rest)) = relative.split_once('/') else { return false };
+    if !unit.rsplit_once('-').is_some_and(|(name, hash)| name == crate_name && base36(hash, 13)) {
+        return false;
+    }
+    let session =
+        |name: &str| name.strip_prefix("s-").and_then(|s| s.split_once('-')).is_some_and(|(time, id)| base36(time, 10) && base36(id, 7));
+    let lock = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !reparse_point(&m) && m.len() == 0);
+    if let Some(stem) = rest.strip_suffix(".lock") {
+        return session(stem) && lock(path);
+    }
+    let Some((dir, file)) = rest.split_once('/') else { return false };
+    let Some((stem, hash)) = dir.rsplit_once('-') else { return false };
+    if !session(stem) || !base36(hash, 25) || file.contains('/') {
+        return false;
+    }
+    let Some(parent) = path.parent() else { return false };
+    if !lock(&parent.with_file_name(format!("{stem}.lock"))) || !header(&parent.join("dep-graph.bin"), b"RSIC\0\0") {
+        return false;
+    }
+    match file {
+        "dep-graph.bin" | "query-cache.bin" | "work-products.bin" => header(path, b"RSIC\0\0"),
+        "metadata.rmeta" => header(path, b"rust\0\0\0"),
+        _ => {
+            file.strip_suffix(".o").is_some_and(|id| base36(id, 25))
+                && (header(path, b"\x7fELF") || header(path, &[0xcf, 0xfa, 0xed, 0xfe]))
+        }
+    }
+}
+
+fn cargo_library(path: &Path) -> bool {
+    let lib = path.with_extension("rlib");
+    let Some(deps) = small_text(&path.with_extension("d")) else { return false };
+    if !plain(&lib) {
+        return false;
+    }
+    let Some(output) = fs::canonicalize(&lib).ok() else { return false };
+    let Some(project) = output.ancestors().nth(3) else { return false };
+    let mut archive = Vec::new();
+    deps == format!("{}: {}\n", output.display(), project.join("src/lib.rs").display())
+        && fs::File::open(lib).and_then(|f| f.take(65536).read_to_end(&mut archive)).is_ok()
+        && archive.starts_with(b"!<arch>\n")
+        && archive.windows(9).any(|w| w == b"lib.rmeta")
+}
+
+fn cargo(root: &Path, relative: &str, path: &Path, kind: fs::FileType, package: Option<&str>) -> bool {
     if matches!(relative, "CACHEDIR.TAG" | ".rustc_info.json" | "nextest/default/junit.xml") {
         return kind.is_file();
     }
@@ -192,6 +304,20 @@ fn cargo(root: &Path, relative: &str, path: &Path, kind: fs::FileType) -> bool {
     }
     if !kind.is_file() {
         return false;
+    }
+    if let Some(package) = package.filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))) {
+        if let Some(unit) = artifact.strip_prefix(".fingerprint/").and_then(|s| s.strip_suffix("/invoked.timestamp")) {
+            return unit.rsplit_once('-').is_some_and(|(name, hash)| name == package && hex(hash, 16))
+                && small_text(path)
+                    .is_some_and(|s| s.strip_suffix('\n').unwrap_or(&s) == "This file has an mtime of when this was started.");
+        }
+        let crate_name = package.replace('-', "_");
+        if let Some(rest) = artifact.strip_prefix("incremental/") {
+            return incremental(rest, path, &crate_name);
+        }
+        if artifact == format!("lib{crate_name}.rlib") || artifact == format!("lib{crate_name}.d") {
+            return cargo_library(path);
+        }
     }
     if let Some(dep) = artifact.strip_prefix("deps/") {
         return !dep.contains('/')

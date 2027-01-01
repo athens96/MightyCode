@@ -589,19 +589,19 @@ fn generated_file(name: &str, path: &Path, meta: &std::fs::Metadata, notes: bool
 /// links. Inspect individual files even in a read-only Go module directory.
 fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>) -> Option<()> {
     let name = name.strip_suffix('/').unwrap_or(name);
-    let mut pending = vec![(name.to_owned(), checked_path(root, name)?)];
+    let mut pending = vec![(name.to_owned(), checked_path(root, name)?, None)];
     let mut cache = cache::Cache::Unknown;
     // For large unknown trees a directory in the question is enough. Bound both the walk and its queue.
     let mut remaining = 4096;
     let directory = name;
-    while let Some((name, path)) = pending.pop() {
+    while let Some((name, path, parent)) = pending.pop() {
         let meta = std::fs::symlink_metadata(&path).ok()?;
         if reparse_point(&meta) {
             if !matches!(name.as_str(), "modules" | "node_modules") || !is_directory_link(&path, &meta) {
                 changed.push(name);
             }
         } else if meta.is_dir() {
-            let module = meta.permissions().readonly() && cache::go_module(&name);
+            let module = if meta.permissions().readonly() { cache::go_module(&name, &path, parent) } else { None };
             if name == directory {
                 cache = cache::Cache::at(root, &path);
             }
@@ -610,7 +610,7 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                 let child = format!("{name}/{}", entry.file_name().to_str()?);
                 // Object files are often numerous. Count only entries still needing inspection.
                 let kind = entry.file_type().ok()?;
-                if module && cache::go_entry(&entry.path(), kind)
+                if module.is_some_and(|m| cache::go_entry(m, &entry.path(), kind))
                     || build_object(&child) && kind.is_file()
                     || cache.generated(&child[directory.len() + 1..], &entry.path(), kind)
                 {
@@ -621,7 +621,7 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                     return Some(());
                 }
                 remaining -= 1;
-                pending.push((child, entry.path()));
+                pending.push((child, entry.path(), module));
             }
         } else if !generated_file(&name, &path, &meta, notes)? {
             changed.push(name);
@@ -1083,10 +1083,65 @@ pub fn worktree_exists(path: &str) -> bool {
     exists(path)
 }
 
-// The module's one check is Unix's (a symlink's target permissions); on Windows it would hold nothing but an unused import.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cargo_session_keeps_unrecognized_files() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let unit = root.join("target/debug/incremental/tiny-1gyr4fcx5u1ew");
+        let session = unit.join("s-hpm5fa9uvz-197jrml-5efwlyr3v4eccjp57tdhylrfs");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname='tiny'\nversion='0.1.0'\n").unwrap();
+        fs::write(
+            root.join("target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n",
+        )
+        .unwrap();
+        fs::write(unit.join("s-hpm5fa9uvz-197jrml.lock"), "").unwrap();
+        fs::write(session.join("dep-graph.bin"), b"RSIC\0\0\x1e1.100.0 (0e").unwrap();
+        for name in ["query-cache.bin", "budget.csv"] {
+            fs::write(session.join(name), "retain").unwrap();
+        }
+        std::os::unix::fs::symlink("dep-graph.bin", session.join("work-products.bin")).unwrap();
+        let mut files = Vec::new();
+        ignored_paths(root, "target", false, &mut files).unwrap();
+        files.sort();
+        assert_eq!(
+            files.iter().map(|f| f.rsplit('/').next().unwrap()).collect::<Vec<_>>(),
+            ["budget.csv", "query-cache.bin", "work-products.bin"]
+        );
+    }
+
+    #[test]
+    fn nested_go_source_requires_matching_readonly_module() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".go/pkg/mod/example.org/dep@v1.0.0");
+        let sub = dir.join("nested");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("main.go"), "package nested\n").unwrap();
+        fs::set_permissions(sub.join("main.go"), fs::Permissions::from_mode(0o444)).unwrap();
+        for (name, count) in [("example.org/other", 2), ("example.org/dep", 0)] {
+            let manifest = dir.join("go.mod");
+            fs::write(&manifest, format!("module {name}\n\ngo 1.21\n")).unwrap();
+            fs::set_permissions(&manifest, fs::Permissions::from_mode(0o444)).unwrap();
+            for p in [&sub, &dir] {
+                fs::set_permissions(p, fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            let mut files = Vec::new();
+            ignored_paths(tmp.path(), ".go", false, &mut files).unwrap();
+            for p in [&dir, &sub] {
+                fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            fs::remove_file(manifest).unwrap();
+            assert_eq!(files.len(), count, "{files:?}");
+        }
+    }
 
     /// P1-SEC-2: `unlink` and `remove_entry` must not call `set_permissions` on symlinks (which follows symlinks on Unix and alters
     /// the target's permissions).
