@@ -3722,6 +3722,7 @@
   "review.impact": "영향",
   "review.hold": "보류",
   "review.held": "보류 중 · 답변 대기",
+  "review.received": "{time}에 요청 받음",
   "review.seen": "이 목록에서 {time}에 처음 확인",
   "review.answerEffect": "선택한 답변을 에이전트에 보냅니다.",
   "review.folder": "해당 창에서 폴더 설정을 확인하세요.",

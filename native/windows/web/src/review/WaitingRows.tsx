@@ -39,20 +39,32 @@ function details(card: Decision, t: Translate) {
   }
 }
 
-function Preview({ pane }: { pane: PaneInfo }) {
+function Preview({ pane, expanded }: { pane: PaneInfo; expanded: boolean }) {
   const { t } = useServices();
   const card = useStoreSelector((state) => firstDecision(state.cards[pane.id]));
-  // This row is keyed by request. The shell does not give a request creation time.
+  const receivedAt = useStoreSelector((state) => state.permissions[pane.id]?.find((item) =>
+    item.runId === pane.id && item.id === pane.pendingRequestId)?.receivedAt);
+  const received = receivedAt ? Date.parse(receivedAt) : NaN;
+  // The fallback belongs only to this mounted request, never the age of its pane.
   const [seen] = useState(() => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
   if (pane.pendingRepoConfig) return <small>{t('review.folder')}</small>;
   if (!pane.pendingRequestId) return pane.wait ? <small>{pane.wait}</small> : null;
   const info = card && decisionId(card) === pane.pendingRequestId ? details(card, t) : null;
   return <>
     {!info && pane.wait && <small>{pane.wait}</small>}
-    {info?.target && <small title={info.target}>{info.target}</small>}
-    {info?.impact && <small title={info.impact}>{info.impact}</small>}
-    <small>{t('review.seen', { time: seen })}</small>
+    {!expanded && info?.target && <small title={info.target}>{info.target}</small>}
+    {!expanded && info?.impact && <small title={info.impact}>{info.impact}</small>}
+    <small>{Number.isFinite(received)
+      ? t('review.received', { time: new Date(received).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) })
+      : t('review.seen', { time: seen })}</small>
   </>;
+}
+
+// The selected row initially contains only the loading message. Reveal the
+// full detail once, after the host returns, without moving keyboard focus.
+function revealDecision(heading: HTMLDivElement | null) {
+  const detail = heading?.closest('.decision-detail');
+  if (detail && document.activeElement === detail) detail.scrollIntoView?.({ block: 'start' });
 }
 
 function rowKey(pane: PaneInfo) {
@@ -75,7 +87,9 @@ export function WaitingRows({ panes, onGone, close }: { panes: readonly PaneInfo
     if (live.length !== held.length) setHeld(live);
   }, [held, panes]);
   useLayoutEffect(() => {
-    if (selected) detail.current?.focus();
+    if (!selected) return;
+    detail.current?.focus({ preventScroll: true });
+    detail.current?.scrollIntoView?.({ block: 'nearest' });
   }, [selected]);
   const list = useRef<HTMLDivElement>(null);
   // Both shell and card pushes can retire a decision first. Restore neutral focus only when it was lost.
@@ -107,13 +121,12 @@ export function WaitingRows({ panes, onGone, close }: { panes: readonly PaneInfo
                 <Icon name={pane.pendingRepoConfig ? 'folder' : expanded ? 'chevron-down' : 'chevron-right'} size={14} />
                 <span className="decision-source"><strong>{pane.title}</strong>
                   {source && <small>{source}</small>}
-                  <Preview pane={pane} />
+                  <Preview pane={pane} expanded={expanded} />
                   {held.includes(key) && <small className="decision-held">{t('review.held')}</small>}</span>
                 <span className="decision-count">{pane.pendingRepoConfig ? t('repoConfig.title') : text.breakdown(decisionCounts(pane))}</span>
               </button>
               {expanded && chosen && (
                 <div className="decision-detail" ref={detail} tabIndex={-1} role="group" aria-label={chosen.title}>
-                  <strong>{[chosen.title, source].filter(Boolean).join(' · ')}</strong>
                   <Cards paneId={chosen.id} requestOnly={{
                     id: chosen.pendingRequestId, onGone: gone,
                     current: () => {
@@ -122,17 +135,23 @@ export function WaitingRows({ panes, onGone, close }: { panes: readonly PaneInfo
                     },
                     summary: (card, sending) => {
                       const info = details(card, t);
+                      // Keep the original labelled field (including its code formatting) when it already names the target.
+                      const targetInCard = card.kind === 'permission' && (card.headline === info.target ||
+                        card.summary === info.target || card.fields.some((field) => field.value === info.target));
                       return <>
-                        {info.reason && <div>{info.reason}</div>}
-                        <dl className="decision-facts">
-                          {info.target && <><dt>{t('review.target')}</dt><dd>{info.target}</dd></>}
+                        <div className="decision-heading" ref={revealDecision}>
+                          <strong>{[chosen.title, source].filter(Boolean).join(' · ')}</strong>
+                          <button type="button" className="work-link decision-hold" disabled={sending} title={t('review.held')} onClick={() => {
+                            if (chosen.pendingRequestId && !held.includes(key)) setHeld([...held, key]);
+                            select(null);
+                            trigger.current?.focus();
+                          }}>{t('review.hold')}</button>
+                        </div>
+                        {card.kind === 'permission' && info.reason && <div>{info.reason}</div>}
+                        {card.kind !== 'antigravity' && <dl className="decision-facts">
+                          {info.target && !targetInCard && <><dt>{t('review.target')}</dt><dd>{info.target}</dd></>}
                           {info.impact && <><dt>{t('review.impact')}</dt><dd>{info.impact}</dd></>}
-                        </dl>
-                        <button type="button" className="work-link decision-hold" disabled={sending} title={t('review.held')} onClick={() => {
-                          if (chosen.pendingRequestId && !held.includes(key)) setHeld([...held, key]);
-                          select(null);
-                          trigger.current?.focus();
-                        }}>{t('review.hold')}</button>
+                        </dl>}
                       </>;
                     },
                   }} />

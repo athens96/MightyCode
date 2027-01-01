@@ -3722,6 +3722,7 @@
   "review.impact": "影響",
   "review.hold": "保留",
   "review.held": "保留中・回答待ち",
+  "review.received": "{time} に受信",
   "review.seen": "この一覧で {time} に初めて確認",
   "review.answerEffect": "回答をエージェントに送信します。",
   "review.folder": "元のペインでフォルダー設定を確認してください。",

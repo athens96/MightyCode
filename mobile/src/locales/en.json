@@ -3722,6 +3722,7 @@
   "review.impact": "Effect",
   "review.hold": "Defer",
   "review.held": "Deferred · Awaiting reply",
+  "review.received": "Received at {time}",
   "review.seen": "First seen in this list at {time}",
   "review.answerEffect": "Your answer goes to the agent.",
   "review.folder": "Review folder settings in the original pane.",

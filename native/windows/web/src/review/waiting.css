@@ -56,3 +56,8 @@
 }
 .decision-layout:has(.decision-detail) .review-decision { flex-wrap: wrap; }
 .decision-layout:has(.decision-detail) .decision-count { flex-basis: 100%; max-width: none; text-align: start; }
+.decision-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.decision-heading .decision-hold { flex: none; }
+.decision-detail .card-details { flex-basis: auto; height: auto; min-height: 0; max-height: 180px; }
+.decision-detail .wait-card-footer .card-button { white-space: normal; max-width: 100%; }
+.decision-detail .cards, .decision-detail .wait-card { gap: var(--space-xs); }

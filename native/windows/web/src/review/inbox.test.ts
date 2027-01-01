@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ko from '@locales/ko.json';
 import { ServicesContext, type AppServices, useStoreSelector } from '../app/context';
+import { Cards } from '../cards/Cards';
 import type { Card, PermissionCard } from '../cards/types';
 import { translator } from '../i18n/locale';
 import type { PaneInfo, ShellModel } from '../shell/types';
@@ -147,4 +148,95 @@ it('rejects an answer racing a mirror disconnect', async () => {
   });
   expect(find('.decision-detail')).toBeNull();
   expect(call).toHaveBeenCalledTimes(1);
+});
+
+it('shares the in-flight lock with a reopened detail and the pane, including Defer', async () => {
+  const services = { store, bridge: { call }, t: translator([ko]) } as unknown as AppServices;
+  await act(async () => root.render(createElement(ServicesContext.Provider, { value: services },
+    createElement(Inbox), createElement('div', { id: 'original' }, createElement(Cards, { paneId: 'a' })))));
+  await click(row);
+  let finish!: () => void;
+  call.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  await click('.decision-detail [data-answer=allow]');
+  await click(row);
+  await click(row);
+  for (const selector of ['.decision-hold', '.decision-detail [data-answer=deny]', '#original [data-answer=deny]']) {
+    expect(find(selector).disabled).toBe(true);
+    await click(selector);
+  }
+  expect(find('.decision-held')).toBeNull();
+  expect(call.mock.calls.filter(([method]) => method !== 'cards')).toEqual([
+    ['permissionAnswer', { paneId: 'a', requestId: 'a', allow: true }],
+  ]);
+  await act(async () => finish());
+  expect(find('#original [data-answer=deny]').disabled).toBe(false);
+  call.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  await click('#original [data-answer=deny]');
+  expect(find('.decision-hold').disabled).toBe(true);
+  expect(find('.decision-detail [data-answer=allow]').disabled).toBe(true);
+  await act(async () => finish());
+});
+
+it('keeps plan feedback when the host returns null and then publishes a draft error', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const plan = { kind: 'plan', requestId: 'a', count: 1, received: '', plan: '# 확인', actionsOnly: true, sending: false } as const;
+  call.mockResolvedValueOnce([plan]);
+  await click(row);
+  await click('[data-answer=plan-revise-open]');
+  const input = host.querySelector('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '다시 확인');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click('[data-answer=plan-revise-send]');
+  expect(call).toHaveBeenCalledWith('planAnswer', { paneId: 'a', requestId: 'a', decision: 'revise', feedback: '다시 확인' });
+  await act(async () => push({ ...plan, error: '수정 실패' }));
+  expect(host.querySelector('textarea')?.value).toBe('다시 확인');
+  expect(find('[role=alert]').textContent).toBe('수정 실패');
+  expect(find('[data-answer=plan-revise-send]').disabled).toBe(false);
+  await act(async () => push());
+  expect(find('.decision-detail')).toBeNull();
+});
+
+it('requires a new Enter press after picking the last radio answer', async () => {
+  call.mockResolvedValueOnce([{ kind: 'questionnaire', requestId: 'a', count: 1, questions: [
+    { header: '색', question: '색상', multiSelect: false, options: [{ label: '파랑', description: '' }] },
+  ] }]);
+  await click(row);
+  find('[role=radio]').focus();
+  const enter = (repeat: boolean) => {
+    const event = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(event);
+    if (!event.defaultPrevented) (document.activeElement as HTMLButtonElement).click();
+  };
+  await act(async () => enter(false));
+  expect(document.activeElement).toBe(find('[data-answer=submit]'));
+  await act(async () => enter(true));
+  expect(call).toHaveBeenCalledTimes(1);
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+  await act(async () => enter(false));
+  expect(call.mock.calls.map(([method]) => method)).toEqual(['cards', 'questionnaireAnswer']);
+});
+
+it('uses only the received time of this pane and request, with a first-seen fallback', async () => {
+  const receive = (runId: string, id: string, receivedAt: string) => store.dispatch({ kind: 'permission', request: {
+    runId, id, receivedAt, state: 'pending', canAllow: true, canAnswerQuestions: false, canAnswerPlan: false,
+    toolUseId: '', toolName: 'Edit', inputJson: '{}', summary: '',
+  } });
+  const at = '2026-12-30T04:33:00Z';
+  await act(async () => { receive('b', 'a', at); receive('a', 'other', at); receive('a', 'a', 'invalid'); });
+  expect(find(row).textContent).toContain('처음 확인');
+  await act(async () => receive('a', 'a', at));
+  expect(find(row).textContent).toContain('요청 받음');
+  expect(find(row).textContent).not.toContain('처음 확인');
+  expect(find(row).textContent).toContain(new Date(at).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+});
+
+it('keeps the original field and shows each permission detail only once', async () => {
+  call.mockResolvedValueOnce([{ ...permission('a'), headline: '오타를 고칩니다', fields: [{ label: '파일', value: 'a.md', code: true }] }]);
+  await click(row);
+  const detail = find('.decision-detail');
+  for (const word of ['a.md', '오타 수정', '한 번만 적용']) expect(detail.textContent?.split(word)).toHaveLength(2);
+  expect(find('.card-field-code').textContent).toBe('a.md');
+  expect(find('.decision-facts').textContent).toContain('한 번만 적용');
 });

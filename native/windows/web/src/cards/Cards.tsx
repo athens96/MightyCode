@@ -6,6 +6,7 @@ import { useServices } from '../app/context';
 import { usePaneStoreSelector } from '../pane/shown';
 import { composing } from '../composer/keys';
 import { Markdown } from '../conversation/MarkdownView';
+import { finishAnswer, startAnswer, useAnswering } from './answering';
 import { decisionId, firstDecision, type Decision } from './decision';
 import { cardKey, forwardIndex, restoreIndex } from './keys';
 import * as draftOf from './questionnaire';
@@ -91,9 +92,6 @@ function usePaneCards(paneId: string, requireFresh: boolean) {
 
 const none: readonly Card[] = [];
 
-// Dashboard and Review may both be open, or one may reopen during an answer.
-const answering = new Set<string>();
-
 interface RequestOnly {
   id?: string;
   current(): boolean;
@@ -120,7 +118,8 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
     if (gone) requestOnly.onGone();
     else if (requestOnly && read === 'ready' && !pinned && key) setPinned(key);
   }, [gone, requestOnly, read, pinned, key]);
-  const [sending, setSending] = useState(false);
+  const pending = useAnswering(key);
+  const sending = pending || (request?.kind === 'plan' && request.sending) || (request?.kind === 'antigravity' && request.busy);
   const active = useRef(false);
   useLayoutEffect(() => {
     active.current = true;
@@ -131,19 +130,18 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
     return <div role="status" className="decision-message">{t(read === 'checking' ? 'myWork.checking' : 'myWork.desk.unavailable')}</div>;
   }
   // Read the store again at the point of dispatch. A push can precede React's next commit.
-  const reply: Reply = requestOnly && request && key ? async (method, args) => {
+  const reply: Reply = request && key ? async (method, args) => {
     const blocked = { ok: false as const, message: t('myWork.desk.unavailable') };
-    if (!active.current || !requestOnly.current() || firstDecision(store.getState().cards[paneId]) !== request) return blocked;
-    if (answering.has(key)) return blocked;
-    answering.add(key);
-    setSending(true);
+    if (!active.current || sending || (requestOnly && !requestOnly.current()) || firstDecision(store.getState().cards[paneId]) !== request) return blocked;
+    if (!startAnswer(key)) return blocked;
     try {
       const result = await send(method, args);
-      if (active.current && result.ok && typeof result.value !== 'string') requestOnly.onGone();
+      // planAnswer returns null even when the host sets draft.error. Wait for
+      // the request to disappear so a failed revision keeps its text and error.
+      if (active.current && result.ok && result.value === true) requestOnly?.onGone();
       return result;
     } finally {
-      answering.delete(key);
-      if (active.current) setSending(false);
+      finishAnswer(key);
     }
   } : send;
   // `hideBackground`: the Mighty view shows the background work in its progress panel, so the strip over the composer would repeat it.
@@ -157,7 +155,7 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
           case 'nextActions': return <NextActions key="next" paneId={paneId} card={card} call={call} />;
           case 'planHistory': return <PlanHistory key="history" card={card} />;
           case 'background': return hideBackground ? null : <Background key="background" card={card} call={call} />;
-          case 'terminalPrompt': return <TerminalPrompt key={card.promptId} card={card} reply={reply} />;
+          case 'terminalPrompt': return <TerminalPrompt key={card.promptId} card={card} reply={send} />;
           case 'repoConfig': return <RepoConfig key={card.id} card={card} call={call} />;
           case 'accountSwitch': return <AccountSwitch key="accountSwitch" card={card} call={call} />;
           default: return null;
@@ -165,10 +163,10 @@ export const Cards = memo(function Cards({ paneId, hideBackground = false, reque
       })}
       {request && (
         <KeyboardCard key={key}>
-          {request.kind === 'permission' && <Permission key={request.requestId} card={request} reply={reply} />}
-          {request.kind === 'questionnaire' && <Questionnaire paneId={paneId} key={JSON.stringify([paneId, request.requestId])} card={request} reply={reply} />}
-          {request.kind === 'plan' && <Plan key={request.requestId} card={request} reply={reply} />}
-          {request.kind === 'antigravity' && <Antigravity key={request.cardId} card={request} reply={reply} />}
+          {request.kind === 'permission' && <Permission summarized={!!requestOnly} key={request.requestId} card={request} reply={reply} locked={sending} />}
+          {request.kind === 'questionnaire' && <Questionnaire paneId={paneId} key={JSON.stringify([paneId, request.requestId])} card={request} reply={reply} locked={sending} />}
+          {request.kind === 'plan' && <Plan key={request.requestId} card={request} reply={reply} locked={sending} />}
+          {request.kind === 'antigravity' && <Antigravity key={request.cardId} card={request} reply={reply} locked={sending} />}
         </KeyboardCard>
       )}
       {error && <div className="card-error" role="alert">{error}</div>}
@@ -225,13 +223,18 @@ function KeyboardCard({ children }: { children: ReactNode }) {
     if ((event.key === 'Escape' || event.key === 'Tab') && host.current?.closest('[role=dialog]')) return;
     event.stopPropagation();
     const target = event.target as HTMLElement;
+    // Enter on a radio moves focus to Send. Its repeat must not trigger
+    // the browser's default button click on the newly focused control.
+    if (event.repeat && event.key === 'Enter' && target.closest('button')) {
+      event.preventDefault();
+      return;
+    }
     if (!target.dataset.answer || target.tagName === 'TEXTAREA') return;
     const list = answers().filter(enabled);
     const action = cardKey(event.key, target.getAttribute('role'), list.indexOf(target), list.length, event.altKey || event.ctrlKey || event.metaKey);
     if (!action) return;
     event.preventDefault();
     if (action.kind === 'move') { focusAt(list, action.index); return; }
-    if (event.repeat) return;
     flushSync(() => target.click());
     const all = answers();
     focusAt(all, forwardIndex(all.map((a) => a.dataset.answer ?? ''), all.map(enabled)));
@@ -393,11 +396,12 @@ function refused(result: Awaited<ReturnType<Reply>>, refusal: (words: string) =>
   return { ok: true };
 }
 
-const Permission = memo(function Permission({ card, reply }: { card: PermissionCard; reply: Reply }) {
+const Permission = memo(function Permission({ card, reply, locked = false, summarized }: { summarized?: boolean; card: PermissionCard; reply: Reply; locked?: boolean }) {
   const { t } = useServices();
   const [json, setJson] = useState(false);
   // The answer locks the card while its call runs (natural submit A3); the card goes when the host has it.
-  const { state, running, run } = usePendingAction();
+  const { state, running: local, run } = usePendingAction();
+  const running = locked || local;
   const answer = (allow: boolean, always = false) => void run(() => reply('permissionAnswer', { requestId: card.requestId, allow, ...(always ? { always: true } : {}) }));
   return (
     <div className="wait-card" data-card="permission" data-request-id={card.requestId}>
@@ -416,16 +420,16 @@ const Permission = memo(function Permission({ card, reply }: { card: PermissionC
           </div>
         ))}
         {card.summary && <div className="card-field-code">{card.summary}</div>}
-        {card.path && <div className="card-path">{card.path}</div>}
-        {card.reason && <div className="card-note">{card.reason}</div>}
+        {!summarized && card.path && <div className="card-path">{card.path}</div>}
+        {!summarized && card.reason && <div className="card-note">{card.reason}</div>}
         <button type="button" className="card-fold small" title={t('tooltip.card.rawJson')} aria-expanded={json} onClick={() => setJson(!json)}>
           <Icon name={json ? 'chevron-down' : 'chevron-right'} size={9} weight={2.6} className="card-chevron" />{card.rawJson}
         </button>
         {json && <pre className="card-json">{card.inputJson}</pre>}
       </div>
-      {card.cannotAllow && <div className="card-note">{card.cannotAllow}</div>}
+      {!summarized && card.cannotAllow && <div className="card-note">{card.cannotAllow}</div>}
       <div className="wait-card-footer">
-        <span className="card-hint">{card.onceOnly}</span>
+        <span className="card-hint">{(!summarized || card.cannotAllow) && card.onceOnly}</span>
         <Pending state={state} showsFailure={false} />
         <button type="button" className="card-button" title={t('tooltip.card.permissionDeny')} data-answer="deny" disabled={running} onClick={() => answer(false)}>{card.deny}</button>
         {card.allowAlways && <button type="button" className="card-button" title={t('sandbox.network.alwaysHelp')} data-answer="always" disabled={running || !card.canAllow} onClick={() => answer(true, true)}>{card.allowAlways}</button>}
@@ -440,11 +444,12 @@ const Permission = memo(function Permission({ card, reply }: { card: PermissionC
  * eight), the question's tiles (up to twelve, two a row where there is room) and its own-answer tile, or only the typed answer;
  * Cancel, Back and Next or Send answers. The host checks the answers.
  */
-export const Questionnaire = memo(function Questionnaire({ paneId = '', card, reply }: { paneId?: string; card: QuestionnaireCard; reply: Reply }) {
+export const Questionnaire = memo(function Questionnaire({ paneId = '', card, reply, locked = false }: { paneId?: string; card: QuestionnaireCard; reply: Reply; locked?: boolean }) {
   const { t } = useServices();
   const key = JSON.stringify([paneId, card.requestId]);
   const [draft, setDraft] = useState(() => draftOf.savedDraft(key, card.questions));
-  const { state, running: sending, run } = usePendingAction();
+  const { state, running, run } = usePendingAction();
+  const sending = locked || running;
   const [error, setError] = useState<string | null>(null);
   const questions = card.questions;
   const total = questions.length;
@@ -570,11 +575,11 @@ export const Questionnaire = memo(function Questionnaire({ paneId = '', card, re
   );
 });
 
-const Plan = memo(function Plan({ card, reply }: { card: PlanCard; reply: Reply }) {
+const Plan = memo(function Plan({ card, reply, locked = false }: { card: PlanCard; reply: Reply; locked?: boolean }) {
   const { t } = useServices();
   const { running, run } = usePendingAction();
   // The host's own flag (the decision on its way) and this card's call, one wait.
-  const sending = card.sending || running;
+  const sending = locked || card.sending || running;
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState('');
   const feedbackState = planFeedbackState(feedback);
@@ -651,11 +656,11 @@ const Plan = memo(function Plan({ card, reply }: { card: PlanCard; reply: Reply 
   );
 });
 
-const Antigravity = memo(function Antigravity({ card, reply }: { card: AntigravityCard; reply: Reply }) {
+const Antigravity = memo(function Antigravity({ card, reply, locked = false }: { card: AntigravityCard; reply: Reply; locked?: boolean }) {
   const { t } = useServices();
   const [reason, setReason] = useState<string | null>(null);
   const { running, run } = usePendingAction();
-  const busy = card.busy || running;
+  const busy = locked || card.busy || running;
   const answer = (decision: string) => run(async () => {
     setReason(null);
     return refused(await reply('antigravityAnswer', { cardId: card.cardId, decision }), setReason);

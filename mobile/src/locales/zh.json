@@ -3722,6 +3722,7 @@
   "review.impact": "影响",
   "review.hold": "暂缓",
   "review.held": "已暂缓 · 等待答复",
+  "review.received": "于 {time} 收到请求",
   "review.seen": "此列表首次显示于 {time}",
   "review.answerEffect": "将答复发送给智能体。",
   "review.folder": "在原窗格中检查文件夹设置。",
