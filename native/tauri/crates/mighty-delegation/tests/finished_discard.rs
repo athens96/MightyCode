@@ -1230,10 +1230,10 @@ async fn a_human_discards_a_worktree_with_a_read_only_folder() {
 /// Far longer than any step of these checks takes: only one that waits for what the check itself holds is cut off.
 const STUCK: Duration = Duration::from_secs(60);
 
-/// A repository whose children have a `target` folder, and in it a program Cargo made.
+/// A repository whose children have a `target` folder, and in it a program Cargo made; `node_modules` is ignored too.
 async fn place_with_builds() -> DelegationPlace {
     let place = place().await;
-    std::fs::write(Path::new(&place.repo()).join(".git/info/exclude"), ".mighty-delegation/\ntarget/\n").unwrap();
+    std::fs::write(Path::new(&place.repo()).join(".git/info/exclude"), ".mighty-delegation/\ntarget/\nnode_modules/\n").unwrap();
     place.commit(&place.repo(), "Cargo.toml", "[workspace]\n").await;
     place
 }
@@ -1347,12 +1347,25 @@ async fn a_folder_goes_while_a_merge_has_the_turn_and_its_branch_after_it() {
 #[tokio::test]
 async fn what_changes_after_the_check_keeps_the_child() {
     let _lane = lane::enter().await;
-    for change in ["new", "rewritten", "replaced"] {
+    for change in ["new", "rewritten", "replaced", "in a package"] {
         let place = place_with_builds().await;
+        place.commit(&place.repo(), "package.json", r#"{"name":"app"}"#).await;
         let child = research(&place, "slow").await;
         let debug = build(&child).join("debug");
+        // MC-634: every file of an installed package is in the stamp too.
+        let modules = Path::new(&child.worktree_path).join("node_modules");
+        let lock = serde_json::json!({"name":"app","lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"1.0.0"}}});
+        npm_installs(
+            &modules,
+            &[("pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#), ("pkg/lib/index.js", "dependency text")],
+            &lock,
+        );
         let f = over(place, vec![child.clone()], vec![]);
-        let changed = debug.join(if change == "new" { "notes.txt" } else { "app.exe" });
+        let changed = match change {
+            "new" => debug.join("notes.txt"),
+            "in a package" => modules.join("pkg/lib/index.js"),
+            _ => debug.join("app.exe"),
+        };
         let (looks, path, coordinator) = (Arc::new(AtomicUsize::new(0)), changed.clone(), f.coordinator.clone());
         f.host.set_state_gate(Some(move |asked: String| -> mighty_platform::BoxFuture<'static, ()> {
             if asked == "slow" {
