@@ -360,11 +360,14 @@ fn a_first_installs_entry_is_an_ordinary_user_entry() {
     assert!(entry.is_untouched_default());
     assert_eq!(book.render_for_run("any", None, DEFAULT_INJECT_MAX_BYTES).unwrap(), "- [user:multi-agent]: the app's text");
 
-    // Saving it again unchanged, editing and deleting are the person's: from then on it is as any other entry.
+    // Saving it again unchanged and editing are the person's: from then on it is as any other entry, deleted too.
     for touch in [
         |book: &mut SharedMemoryBook| drop(written(book, Some(DEFAULT_ENTRY_ID), DEFAULT_ENTRY_KEY, "the app's text")),
         |book: &mut SharedMemoryBook| drop(written(book, None, DEFAULT_ENTRY_KEY, "mine")),
-        |book: &mut SharedMemoryBook| drop(book.mark_deleted(DEFAULT_ENTRY_ID)),
+        |book: &mut SharedMemoryBook| {
+            written(book, Some(DEFAULT_ENTRY_ID), DEFAULT_ENTRY_KEY, "mine");
+            assert!(book.mark_deleted(DEFAULT_ENTRY_ID).unwrap().deleted && book.entries[0].deleted);
+        },
     ] {
         let mut book = first_install();
         touch(&mut book);
@@ -411,8 +414,9 @@ fn what_the_person_has_elsewhere_takes_the_place_of_a_first_installs_entry() {
     used.entries.iter_mut().for_each(|e| e.seq = 10 - e.seq);
     assert_eq!(pulled(&used, &mut first_install()).len(), 2, "in whichever order they come");
 
-    // Deleted there.
+    // Edited and then deleted there.
     let mut used = first_install();
+    written(&mut used, Some(DEFAULT_ENTRY_ID), DEFAULT_ENTRY_KEY, "edited");
     used.mark_deleted(DEFAULT_ENTRY_ID);
     let mut new = first_install();
     assert!(pulled(&used, &mut new).is_empty());
@@ -448,4 +452,76 @@ fn a_default_entry_outside_a_peers_scopes_stays() {
     let outcome = new.apply_incoming_scoped(used.entries, &BTreeMap::new(), &|scope| !scope.is_user());
     assert_eq!((outcome.applied, outcome.skipped), (0, 1));
     assert!(new.entries[0].is_untouched_default());
+}
+
+/// MC-633: one sync of `new` with the computer `used`, in the app's order: pull, keep what came as the shared base, push. How many
+/// conflicts it made.
+fn synced(new: &mut SharedMemoryBook, used: &mut SharedMemoryBook) -> usize {
+    let base = new.host_base_hashes.get("conn:used").cloned().unwrap_or_default();
+    let given = used.changes_since(0, None, None, true);
+    let pull = new.apply_incoming(given.entries.clone(), &base);
+    new.record_host_sync("conn:used", given.server_seq, &given.entries);
+    let push = used.apply_incoming(new.changes_since(0, None, None, true).entries, &new.host_base_hashes["conn:used"]);
+    pull.conflicts.len() + push.conflicts.len()
+}
+
+/// Deleting the app's own text on a new computer says nothing about what the person has on the one used before: that comes in as if
+/// the new one had never had the entry, and nothing goes back.
+#[test]
+fn deleting_an_untouched_default_entry_keeps_the_persons_own_on_another_computer() {
+    let own = |used: &mut SharedMemoryBook| drop(written(used, None, DEFAULT_ENTRY_KEY, "my own rules"));
+    let edited = |used: &mut SharedMemoryBook| {
+        *used = first_install();
+        written(used, Some(DEFAULT_ENTRY_ID), DEFAULT_ENTRY_KEY, "my own rules");
+    };
+    let deleted = |used: &mut SharedMemoryBook| {
+        let id = written(used, None, DEFAULT_ENTRY_KEY, "my own rules").id;
+        used.mark_deleted(&id);
+    };
+    let untouched = |used: &mut SharedMemoryBook| *used = first_install();
+    let cases: [(&str, &dyn Fn(&mut SharedMemoryBook), Option<&str>); 4] = [
+        ("their own", &own, Some("- [user:multi-agent]: my own rules")),
+        ("the default one, edited", &edited, Some("- [user:multi-agent]: my own rules")),
+        ("their own, deleted", &deleted, None),
+        ("the default one, untouched", &untouched, None),
+    ];
+    for (what, there, here) in cases {
+        let mut used = SharedMemoryBook::new("used", "Used Mac");
+        there(&mut used);
+        let before = used.entries.clone();
+        let mut new = first_install();
+        new.mark_deleted(DEFAULT_ENTRY_ID).unwrap();
+        for _ in 0..2 {
+            let conflicts = synced(&mut new, &mut used);
+            assert_eq!(used.entries, before, "{what}");
+            assert_eq!(conflicts, 0, "{what}");
+            assert_eq!(new.render_for_run("any", None, DEFAULT_INJECT_MAX_BYTES).as_deref(), here, "{what}");
+        }
+    }
+}
+
+/// It leaves the book with no trace to send, answers as any deletion does, and its key and id are free again.
+#[test]
+fn a_deleted_untouched_default_entry_is_out_of_the_book() {
+    let mut book = first_install();
+    let gone = book.mark_deleted(DEFAULT_ENTRY_ID).unwrap();
+    assert!(gone.deleted && gone.content.is_empty() && gone.id == DEFAULT_ENTRY_ID && !gone.is_untouched_default());
+    assert!(book.entries.is_empty() && book.changes_since(0, None, None, true).entries.is_empty());
+
+    let after = book.clone();
+    assert_eq!(book.mark_deleted(DEFAULT_ENTRY_ID), None, "there is nothing left to delete");
+    assert_eq!(book, after);
+
+    // One written after it (a page opened before the deletion still names the id) is the person's: given to the others, and so is its
+    // deletion.
+    for id in [None, Some(DEFAULT_ENTRY_ID)] {
+        let mut book = book.clone();
+        let mine = written(&mut book, id, DEFAULT_ENTRY_KEY, "mine");
+        let mut other = SharedMemoryBook::new("other", "Other Mac");
+        assert_eq!(synced(&mut other, &mut book), 0);
+        assert_eq!(other.entries[0].content, "mine");
+        book.mark_deleted(&mine.id).unwrap();
+        assert_eq!(synced(&mut other, &mut book), 0);
+        assert!(other.entries.len() == 1 && other.entries[0].deleted);
+    }
 }

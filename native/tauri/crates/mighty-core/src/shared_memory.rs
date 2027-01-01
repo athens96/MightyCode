@@ -21,8 +21,8 @@ pub const REDACTED_SECRET: &str = "[REDACTED_SECRET]";
 /// MC-630: the entry a first install starts with. One id on every computer, so a renamed one still meets the others' own.
 pub const DEFAULT_ENTRY_ID: &str = "default-multi-agent";
 pub const DEFAULT_ENTRY_KEY: &str = "multi-agent";
-/// The time of a default entry as the app wrote it. Every edit, deletion and conflict choice writes its own, so this one marks an
-/// entry nobody has touched.
+/// The time of a default entry as the app wrote it. Every edit and conflict choice writes its own, so this one marks an entry nobody
+/// has touched.
 const DEFAULT_ENTRY_TIME: &str = "1970-01-01T00:00:00.0000000+00:00";
 
 fn default_true() -> bool {
@@ -401,7 +401,8 @@ impl SharedMemoryBook {
         Ok((entry, redacted_total))
     }
 
-    /// Marks an entry deleted as a tombstone so deletions replicate incrementally across hosts.
+    /// Marks an entry deleted as a tombstone so deletions replicate incrementally across hosts. MC-633: an untouched default entry goes
+    /// out of the book instead: a tombstone of the app's own text would delete what the person wrote under that key on another computer.
     pub fn mark_deleted(&mut self, entry_id: &str) -> Option<SharedMemoryEntry> {
         let idx = self.entries.iter().position(|e| e.id == entry_id)?;
         if self.entries[idx].deleted {
@@ -411,6 +412,7 @@ impl SharedMemoryBook {
         let now = crate::time::now_o();
         let device_id = self.device_id.clone();
         let device_name = self.device_name.clone();
+        let untouched_default = self.entries[idx].is_untouched_default();
         let slot = &mut self.entries[idx];
         slot.deleted = true;
         slot.pinned = false;
@@ -422,6 +424,9 @@ impl SharedMemoryBook {
         slot.updated_by_device_name = device_name;
         slot.recompute_hash();
         let out = slot.clone();
+        if untouched_default {
+            self.entries.remove(idx);
+        }
         self.conflicts.retain(|c| c.entry_id != entry_id);
         Some(out)
     }
