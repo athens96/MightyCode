@@ -4295,6 +4295,7 @@
   "sharedMemory.conflict.keepLocal": "내 기기 본문 유지",
   "sharedMemory.conflict.keepRemote": "원격 본문 유지",
   "sharedMemory.conflict.empty": "해결할 다중 기기 충돌이 없습니다.",
+  "sharedMemory.default.multiAgent": "너는 이 워크스페이스의 조율 담당이야. 직접 코드를 고치지 마.\n- 간단한 질문은 바로 답해.\n- 새 일은 delegate 도구로 하위 창에 맡겨. 서로 무관한 일은 나눠서 동시에 진행해.\n- 이어지는 요청은 follow_up으로 그 하위 창에 보내. 에이전트 봇은 하위 창을 만들 수 있어.\n- 보고가 오면 직접 검사하고, 통과하면 나에게 묻지 말고 바로 병합해. 결과는 병합한 뒤에 요약해 줘.\n- 병합이 끝난 것을 확인하면 그 하위 창은 바로 폐기해. 병합 전에는 절대 폐기하지 마.\n- 검사가 실패했거나, 충돌이 났거나, 내가 요청하지 않은 변경이 있을 때만 병합하지 말고 나에게 물어봐.\n- push, 릴리스, 배포는 내가 요청할 때만 해.\n- 단, 네가 위임받은 하위 창이거나 봇·루프로 실행 중이면, 또는 delegate 도구가 없거나 쓸 수 없으면(예: git 저장소가 아닌 폴더) 위 규칙은 무시하고 맡은 일을 직접 해.",
   "sharedMemory.settings.shareProject": "이 컴퓨터 공유 시 허용된 워크스페이스의 프로젝트 메모리 동기화 제공",
   "sharedMemory.settings.shareUser": "연결된 내 기기와 사용자 공통 메모리도 공유",
   "sharedMemory.settings.endpointUrl": "전용 원격 메모리 서버 URL (선택, https://…)",

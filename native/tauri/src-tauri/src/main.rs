@@ -628,6 +628,12 @@ fn main() {
     if let Some(error) = &failure {
         log.line(&format!("load: {error}"));
     }
+    // MC-630: a first install's shared memory starts with the `multi-agent` entry (with a window or without one: `--server`).
+    match shared_memory::seed_first_install(&state, options.smoke_test, &locale) {
+        Ok(true) => log.line("shared memory: a first install, the multi-agent entry added"),
+        Ok(false) => {}
+        Err(error) => log.line(&format!("shared memory: the multi-agent entry was not added: {error}")),
+    }
     if failure.is_some() {
         state.snapshot = snapshot.clone();
     }

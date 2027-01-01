@@ -4295,6 +4295,7 @@
   "sharedMemory.conflict.keepLocal": "保留本机版本",
   "sharedMemory.conflict.keepRemote": "保留远程版本",
   "sharedMemory.conflict.empty": "没有需要解决的多设备冲突。",
+  "sharedMemory.default.multiAgent": "你是这个工作区的协调者，不要自己修改代码。\n- 简单的问题直接回答。\n- 新的工作用 delegate 工具交给子窗格。互不相关的工作要拆开，同时进行。\n- 后续请求用 follow_up 发给那个子窗格。智能体机器人可以创建子窗格。\n- 收到报告后亲自检查，通过就直接合并，不用问我。合并之后再总结结果。\n- 确认合并完成后，立即丢弃那个子窗格。合并之前绝对不要丢弃。\n- 只有检查失败、出现冲突，或有我没有要求的改动时，才不要合并，先来问我。\n- 推送（push）、发布、部署只在我要求时才做。\n- 但是，如果你是被委派的子窗格，或正作为机器人、循环运行，或者没有 delegate 工具或无法使用它（例如不是 git 仓库的文件夹），请忽略以上规则，自己完成交给你的工作。",
   "sharedMemory.settings.shareProject": "共享此电脑时提供已授权工作区的项目记忆同步",
   "sharedMemory.settings.shareUser": "同时与已配对设备共享全局用户记忆",
   "sharedMemory.settings.endpointUrl": "专用远程记忆服务器 URL（可选，https://…）",
