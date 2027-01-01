@@ -22,7 +22,6 @@
 .composer-input:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* MC-399. Keep the editor in place while the person chooses how to use the computer. */
-.composer-card.has-computer { container: chat-composer / inline-size; }
 .computer-fields {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm);
   font-size: var(--type-row); padding-bottom: var(--space-sm); border-bottom: var(--stroke-line) solid var(--line);
@@ -47,17 +46,26 @@
 .computer-note { flex: 1 0 100%; font-size: var(--type-small); color: var(--ink2); line-height: 1.4; }
 .computer-note strong { color: var(--accent); font-weight: 600; }
 .computer-note[data-warning="true"] { color: var(--wait-text); }
-.has-computer .composer-pills > .composer-pill:not(.compact) { flex-shrink: 1; min-width: 0; }
-@container chat-composer (max-width: 660px) {
+
+.composer-toolbar { display: flex; align-items: center; gap: var(--space-sm); height: var(--layout-toolbar); }
+/* One row at every width: the pills with words give way first (their text is cut with …), then names, gaps and discs get smaller.
+   `full-toolbar` is the desktop's own toolbar, which has the most in it; the web client's has fewer tools. */
+.composer-card { container: chat-composer / inline-size; }
+.composer-pills > .composer-pill:not(.compact) { flex-shrink: 1; min-width: 0; }
+@container chat-composer (max-width: 790px) {
   .composer-pill.computer-toggle { width: var(--layout-toolbar); padding: 0; justify-content: center; }
   .computer-toggle span { display: none; }
 }
-@container chat-composer (max-width: 560px) {
-  .has-computer .composer-toolbar, .has-computer .composer-pills { gap: var(--space-xs); }
-  .has-computer .composer-pills > .composer-pill:not(.compact) { padding: 0 var(--space-xs); gap: var(--space-xxs); }
+@container chat-composer (max-width: 620px) {
+  .full-toolbar .composer-toolbar, .full-toolbar .composer-pills { gap: var(--space-xs); }
+  .full-toolbar .composer-pills > .composer-pill:not(.compact) { padding: 0 var(--space-xs); gap: var(--space-xxs); }
 }
-
-.composer-toolbar { display: flex; align-items: center; gap: var(--space-sm); height: var(--layout-toolbar); }
+@container chat-composer (max-width: 420px) {
+  .full-toolbar .composer-toolbar { --disc: 22px; }
+  .full-toolbar .composer-toolbar, .full-toolbar .composer-pills { gap: var(--space-xxs); }
+  .full-toolbar .composer-toolbar .composer-pill.compact:not(.composer-busy-send), .full-toolbar .composer-pill.computer-toggle { width: var(--disc); height: var(--disc); }
+}
+@container chat-composer (max-width: 300px) { .full-toolbar .composer-toolbar { --disc: 20px; } }
 .composer-shell-title { flex: 1; min-width: 0; font-size: var(--type-pill); color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-toggle { display: inline-grid; place-items: center; width: 16px; height: var(--layout-toolbar); flex: none; border: 0; padding: 0; background: transparent; color: var(--ink2); cursor: default; }
 .composer-toggle.on { color: var(--accent); }
