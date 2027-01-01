@@ -438,6 +438,72 @@ describe('parallel work views', () => {
     expect(call).toHaveBeenLastCalledWith('selectSession', { id: 'root' });
   });
 
+  it('reveals the selected job beyond the first 80 on each visit without following timer ticks', async () => {
+    const title = '검사 90';
+    const children = Array.from({ length: 91 }, (_, i) => pane('check' + i, {
+      title: '검사 ' + i, tone: 'done', provider: 'codex', agentLabel: 'Codex',
+    }));
+    const group = [busy('root', 200), ...['a', 'b', 'c', 'd'].map(key => busy(key, 100)), ...children];
+    const runTiming = { startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:00:01Z' };
+    snapshot(group.map(({ id }) => ({ id, parentSessionId: id === 'root' ? undefined : 'root', runTiming })));
+    put({ panes: [...group, busy('single', 300)] }, []);
+    await page();
+    await click(id('dashboard-by-all'));
+    expect(all('.job-line')).toHaveLength(80);
+    await click(all('.job-head button').find(button => button.textContent === '완료 91'));
+    await click(all('.job-view > button')[0]);
+    await click(all('.job-line').at(-1));
+    const revealed: HTMLElement[] = [];
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function () { revealed.push(this); };
+    vi.useFakeTimers();
+    try {
+      for (const view of ['map', 'time', 'map', 'time']) {
+        revealed.length = 0;
+        await click(id('dashboard-by-' + view));
+        const map = view === 'map';
+        const selector = map ? '.job-branches .job-node' : '.job-name';
+        expect(all(selector)).toHaveLength(81);
+        const selected = all(selector + '[aria-pressed=true]');
+        expect(selected).toHaveLength(1);
+        expect(selected[0]!.querySelector('strong')?.textContent).toBe(title);
+        expect(selected[0]!.querySelector('.provider-mark')?.getAttribute('data-provider')).toBe('codex');
+        expect(all('.job-detail h3')[0]?.textContent).toBe(title);
+        expect(revealed).toEqual([map ? selected[0] : selected[0]!.closest('.job-track')]);
+        if (!map) {
+          const bar = all('.job-span[aria-pressed=true]')[0]!;
+          expect(bar.title).toContain(title);
+          expect(bar.title).toContain('1초');
+          expect(bar.getAttribute('aria-label')).toBe(bar.title);
+          expect(selected[0]!.querySelector('time')?.textContent).toBe('1초');
+        }
+        await act(async () => vi.advanceTimersByTime(5000));
+        expect(revealed).toHaveLength(1);
+      }
+      await click(id('dashboard-by-all'));
+      expect(all('.job-line')).toHaveLength(91);
+      expect(all('.job-line[aria-pressed=true] strong')[0]?.textContent).toBe(title);
+      await click(id('dashboard-by-time'));
+      const next = all('.job-name')[1]!;
+      next.focus();
+      revealed.length = 0;
+      await click(next);
+      expect(document.activeElement).toBe(next);
+      expect(revealed).toEqual([next.closest('.job-track')]);
+      expect(all('.job-name')).toHaveLength(80);
+      const select = all('.job-head select')[0] as HTMLSelectElement;
+      select.selectedIndex = [...select.options].findIndex(option => option.text.includes('title single'));
+      await act(async () => { select.dispatchEvent(new Event('change', { bubbles: true })); });
+      expect(revealed).toHaveLength(2);
+      expect(revealed[1]).toBe(all('.job-track')[0]);
+      expect(all('.job-detail h3')[0]?.textContent).toBe('title single');
+    } finally {
+      vi.useRealTimers();
+      if (original) HTMLElement.prototype.scrollIntoView = original;
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
   it('labels each round and human wait, with no stripe for an automatic decision', async () => {
     const start = '2026-01-01T00:00:00Z', finish = '2026-01-01T01:00:00Z';
     const record = { ...loop('one', 'root'), iterations: [{ n: 2, startedAt: start, finishedAt: finish, outcome: 'failed' }],
@@ -450,6 +516,10 @@ describe('parallel work views', () => {
     expect(all('.job-span-label').map(el => el.textContent)).toEqual(['반복 2 · 경과 시간', '승인·답변 대기']);
     expect(all('.job-span[data-wait=true]')).toHaveLength(1);
     await click(all('.job-span[data-wait=true]')[0]);
+    expect(all('.job-detail')[0]?.textContent).toContain('Review it');
+    await click(id('dashboard-by-map'));
+    await click(id('dashboard-by-time'));
+    expect(all('.job-span[aria-pressed=true]')[0]?.dataset.wait).toBe('true');
     expect(all('.job-detail')[0]?.textContent).toContain('Review it');
   });
 

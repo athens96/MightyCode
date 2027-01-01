@@ -1,6 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
 import { useOffers } from '../app/offers';
+import { ProviderMark } from '../conversation/ProviderMark';
+import { Icon } from '../icons/Icon';
 import type { Translate } from '../i18n/locale';
 import { openLoopDetail } from '../loops/events';
 import { formatElapsed, loopRowText } from '../loops/model';
@@ -14,6 +16,29 @@ export type WorkMode = 'map' | 'time' | 'all';
 type PickJob = (job: Job, span?: Span) => void;
 const batch = 80;
 
+// Keep the first pages intact and include at most one extra selection from a later page.
+function pageWithSelection<T>(items: T[], limit: number, selected?: T) {
+  const page = items.slice(0, limit);
+  if (selected && !page.includes(selected)) page.push(selected);
+  return page;
+}
+
+function useReveal<T extends HTMLElement>(key?: string) {
+  const target = useRef<T>(null);
+  useLayoutEffect(() => {
+    if (key) target.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [key]);
+  return target;
+}
+
+function Owner({ job, list }: { job: Job; list?: boolean }) {
+  const { t } = useServices();
+  const label = [job.loop && t('transcript.source.loop'), job.owner, list && job.place].filter(Boolean).join(' · ');
+  return <small title={label}>
+    {job.pane?.kind === 'claude' && <ProviderMark provider={job.pane.provider} size={12} />}{label}
+  </small>;
+}
+
 function Badge({ status }: { status: Status }) {
   const { t } = useServices();
   return <span className="job-badge" data-state={status}>{t('dashboard.job.' + status)}</span>;
@@ -21,12 +46,13 @@ function Badge({ status }: { status: Status }) {
 
 function Node({ job, selected, pick, list }: { job: Job; selected: boolean; pick: PickJob; list?: boolean }) {
   const { t } = useServices();
-  const { pane, loop } = job;
+  const target = useReveal<HTMLButtonElement>(selected ? job.key : undefined);
+  const { pane } = job;
   const progress = job.status === 'offline' ? undefined : pane?.now;
   return (
-    <button className={'job-node' + (list ? ' job-line' : '')} type="button" aria-pressed={selected} onClick={() => pick(job)}>
-      <strong>{job.title}</strong>
-      <small>{[loop && t('transcript.source.loop'), job.owner, list && job.place].filter(Boolean).join(' · ')}</small>
+    <button ref={target} className={'job-node' + (list ? ' job-line' : '')} type="button" aria-pressed={selected} onClick={() => pick(job)}>
+      <strong title={job.title}>{job.title}</strong>
+      <Owner job={job} list={list} />
       <Badge status={job.status} />
       {!list && progress && progress.total > 0 && <span className="job-progress">
         <progress max={progress.total} value={progress.done} />{t('dashboard.row.steps', { done: progress.done, total: progress.total })}
@@ -43,12 +69,13 @@ function spanLabel(span: Span, t: Translate) {
   return [round, t('dashboard.elapsed')].filter(Boolean).join(' · ');
 }
 
-function WorkMap({ root, children, current, pick, limit, more }: {
-  root: Job; children: Job[]; current: Job; pick: PickJob; limit: number; more: () => void;
+function WorkMap({ root, children, current, pick }: {
+  root: Job; children: Job[]; current: Job; pick: PickJob;
 }) {
   const { t } = useServices();
   const open = useOpenRow();
   const offers = useOffers();
+  const [limit, setLimit] = useState(batch);
   const parent = root.pane;
   const done = children.filter(job => job.status === 'done').length;
   const path = new Set<Job>();
@@ -56,20 +83,19 @@ function WorkMap({ root, children, current, pick, limit, more }: {
     path.add(job);
     if (job === root) break;
   }
-  const visible = children.slice(0, limit);
-  if (current !== root && !visible.includes(current)) visible.unshift(current);
+  const visible = pageWithSelection(children, limit, current === root ? undefined : current);
   return <section className={'job-panel job-tree' + (children.length ? ' grouped' : '')}>
     <Node job={root} selected={current === root} pick={pick} />
     {children.length ? <>
       <div className="job-branches">
         {visible.map(job => <div key={job.key} data-path={path.has(job)}>
-          {job.parent && job.parent !== root && <button type="button" className="job-ancestor" onClick={() => pick(job.parent!)}>
+          {job.parent && job.parent !== root && <button type="button" className="job-ancestor" title={job.parent.title} onClick={() => pick(job.parent!)}>
             ↳ {job.parent.title}
           </button>}
           <Node job={job} selected={current === job} pick={pick} />
           <span className="job-join" aria-hidden="true" />
         </div>)}
-        {children.length > limit && <button className="work-link" onClick={more}>{t('dashboard.more')}</button>}
+        {children.length > visible.length && <button className="work-link" onClick={() => setLimit(limit + batch)}>{t('dashboard.more')}</button>}
       </div>
       <div className="job-results">
         <strong>{t('dashboard.results')}</strong>
@@ -94,7 +120,7 @@ function Detail({ job, span, mode, switchTo }: { job: Job; span?: Span; mode: Wo
   useLayoutEffect(() => {
     if (mode !== 'all') return;
     panel.current?.focus({ preventScroll: true });
-    panel.current?.scrollIntoView?.({ block: 'start' });
+    panel.current?.scrollIntoView?.({ block: 'nearest' });
   }, [job.key, mode]);
   const steps = useStoreSelector(state => pane && state.shell?.dashboard?.steps?.[pane.id]);
   const words = [loop && loopRowText(loop, t).detail, pane?.now?.line, pane?.activity, job.result, loop?.stopDetail?.message,
@@ -149,7 +175,10 @@ function Timeline({ group, selected, spanId, pick, detail }: {
     max = Math.max(max, span.end);
   }
   const width = Math.max(1, max - min);
-  const current = rows.find(({ job, span }) => selected === job && (!spanId || span?.id === spanId))?.span;
+  const current = rows.find(({ job, span }) => selected === job && (!spanId || span?.id === spanId))
+    ?? rows.find(row => row.job === selected);
+  const visible = pageWithSelection(rows, limit, current);
+  const target = useReveal<HTMLDivElement>(selected.key + '/' + (current?.span?.id ?? ''));
   return <>
     <section className="job-panel job-chart">
       {min <= max ? <>
@@ -159,24 +188,30 @@ function Timeline({ group, selected, spanId, pick, detail }: {
           return <span key={n} title={time}>{time.slice(width >= 86400000 ? 5 : 11, width >= 86400000 ? 16 : 19)}</span>;
         })}</div>
       </> : <small>{t('dashboard.noTime')}</small>}
-      {rows.slice(0, limit).map(({ job, span }) => (
-        <div key={job.key + '/' + (span?.id ?? '')} className="job-track">
-          <button type="button" className="job-name" aria-pressed={job === selected && span === current} onClick={() => pick(job, span)}>
-            <strong>{job.title}</strong><small>{job.owner}</small>
-            {span && <span className="job-span-label">{spanLabel(span, t)}</span>}
+      {visible.map(row => {
+        const { job, span } = row;
+        const elapsed = span && formatElapsed(span.end - span.start, t);
+        const label = span && [job.title, spanLabel(span, t), elapsed, stamp(span.start), stamp(span.end)].join(' · ');
+        return <div key={job.key + '/' + (span?.id ?? '')} ref={row === current ? target : undefined} className="job-track">
+          <button type="button" className="job-name" aria-pressed={row === current} onClick={() => pick(job, span)}>
+            <strong title={job.title}>{job.title}</strong><Owner job={job} />
+            {span && <span className="job-duration" title={label}>
+              <span className="job-span-label">{span.wait && <Icon name="hourglass" size={12} />}{spanLabel(span, t)}</span>
+              <time>{elapsed}</time>
+            </span>}
           </button>
           <div className="job-rail">
-            {span ? <button type="button" className="job-span" data-wait={span.wait} aria-pressed={job === selected && span === current}
-              aria-label={[job.title, spanLabel(span, t), stamp(span.start), stamp(span.end)].join(' · ')}
+            {span ? <button type="button" className="job-span" data-wait={span.wait} aria-pressed={row === current}
+              aria-label={label} title={label}
               style={{ left: 'min(calc(100% - 3px), ' + (span.start - min) / width * 100 + '%)', width: (span.end - span.start) / width * 100 + '%' }}
-              onClick={() => pick(job, span)}>{formatElapsed(span.end - span.start, t)}</button> : <small>{t('dashboard.noTime')}</small>}
+              onClick={() => pick(job, span)}><span>{elapsed}</span></button> : <small>{t('dashboard.noTime')}</small>}
           </div>
-        </div>
-      ))}
-      {rows.length > limit && <button className="work-link" onClick={() => setLimit(limit + batch)}>{t('dashboard.more')}</button>}
+        </div>;
+      })}
+      {rows.length > visible.length && <button className="work-link" onClick={() => setLimit(limit + batch)}>{t('dashboard.more')}</button>}
       <div className="job-head"><span className="job-badge" data-state="running">{t('dashboard.elapsed')}</span><Badge status="waiting" /></div>
     </section>
-    {detail(current)}
+    {detail(current?.span)}
   </>;
 }
 
@@ -200,6 +235,7 @@ export function WorkViews({ mode, switchTo }: { mode: WorkMode; switchTo: (mode:
     const counts = new Map<Status, number>();
     for (const job of jobs) counts.set(job.status, (counts.get(job.status) ?? 0) + 1);
     const shown = jobs.filter(job => !filter || job.status === filter);
+    const visible = pageWithSelection(shown, limit, selected && shown.includes(selected) ? selected : undefined);
     return <div className="job-view">
       <div className="job-stack" aria-hidden="true">{states.map(state => counts.has(state) &&
         <span key={state} data-state={state} style={{flex: counts.get(state)}} />)}</div>
@@ -209,9 +245,9 @@ export function WorkViews({ mode, switchTo }: { mode: WorkMode; switchTo: (mode:
           {t(state ? 'dashboard.job.' + state : 'dashboard.by.all')} {state ? counts.get(state) ?? 0 : jobs.length}
         </button>)}</div>
       {!shown.length && <p>{t('dashboard.noJobs')}</p>}
-      {!!shown.length && <div className="job-panel job-list">{shown.slice(0, limit).map(job =>
+      {!!shown.length && <div className="job-panel job-list">{visible.map(job =>
         <Node list key={job.key} job={job} selected={job === selected} pick={pick} />)}</div>}
-      {shown.length > limit && <button className="work-link" onClick={() => setLimit(limit + batch)}>{t('dashboard.more')}</button>}
+      {shown.length > visible.length && <button className="work-link" onClick={() => setLimit(limit + batch)}>{t('dashboard.more')}</button>}
       {selected && shown.includes(selected) && detail(selected)}
     </div>;
   }
@@ -223,20 +259,20 @@ export function WorkViews({ mode, switchTo }: { mode: WorkMode; switchTo: (mode:
     <div className="job-head">
       <select aria-label={t('dashboard.root')} value={root.key} onChange={e => {
         const next = jobs.find(job => job.key === e.target.value);
-        if (next) { pick(next); setLimit(batch); }
+        if (next) pick(next);
       }}>
         {Array.from(groups.keys(), job => <option key={job.key} value={job.key}>{[job.place, job.title].filter(Boolean).join(' · ')}</option>)}
       </select>
       <button type="button" className="work-link" onClick={() => switchTo(mode === 'time' ? 'map' : 'time')}>
         {t(mode === 'time' ? 'dashboard.by.map' : 'dashboard.by.time')}</button>
     </div>
-    <div className="job-head"><h2>{root.loop?.title || root.title}</h2><small>{t('dashboard.summary', {
+    <div className="job-head"><h2 title={root.loop?.title || root.title}>{root.loop?.title || root.title}</h2><small>{t('dashboard.summary', {
       loops: group.filter(job => job.loop).length,
       agents: group.filter(job => job.status === 'running' && job.pane?.kind === 'claude' && (job.pane.now || job.pane.tone === 'run' || job.session?.status === 'running')).length,
       done: group.filter(job => job.status === 'done').length,
     })}</small></div>
     {mode === 'time' ? <Timeline key={root.key} group={group} selected={current} pick={pick} spanId={choice?.spanId} detail={span => detail(current, span)} /> : <>
-      <WorkMap root={root} children={children} current={current} pick={pick} limit={limit} more={() => setLimit(limit + batch)} />
+      <WorkMap key={root.key} root={root} children={children} current={current} pick={pick} />
       {detail(current)}
     </>}
   </div>;
