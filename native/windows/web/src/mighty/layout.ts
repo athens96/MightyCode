@@ -1,5 +1,6 @@
 // The Mighty diagram's layout, ported from Core/MightyGraphLayout.cs (itself the macOS MightyGraphLayout): pure, checked
 // against native/contracts/graph-vectors.json (splitsExecution off) and the Windows rules (splitsExecution on).
+import { reportGroups } from './reportGroups';
 import { newestRequestRun, quietNotice, reopenedWithReply, shownAgents, shownRuns } from './notice';
 import {
   CardHeight, CardWidth, DelegateGap, DelegateHeight, DelegateKind, DelegateRowGap, DelegateSuffix, DelegateWidth, MainKey, SideGap, StepCardHeight, StepKind,
@@ -161,7 +162,9 @@ export function latestResultID(runs: readonly MightyGraphRun[]): string | null {
 export function emptyResultIds(runs: readonly MightyGraphRun[], copyOf: (id: string) => { status?: string; awaiting?: unknown } | undefined,
   resultFilesRunID: string | null = null): Set<string> {
   const empty = new Set<string>();
+  const { summaries } = reportGroups(runs);
   for (const run of shownRuns(runs)) {
+    if (summaries.has(run.id)) continue;
     if (!hasResult(run) || run.id === resultFilesRunID) continue;
     if ((run.finalOutput ?? '').trim() !== '' || run.resultEntries.some((e) => e.kind !== 'user')) continue;
     const id = runNodeId(run, 'result');

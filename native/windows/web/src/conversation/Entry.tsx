@@ -8,6 +8,8 @@ import { Icon } from '../icons/Icon';
 import { parseQuestionnaire } from './questionnaire';
 import { requestSourceLabel } from './requestSource';
 import { leadingNotices } from './delegationNotice';
+import { ReportCard } from './ReportSummary';
+import { reportInput, type ReportSummary } from './reports';
 import { NoticeChip } from './NoticeChip';
 import { cachedOutput, outputKey, rememberOutput } from './activityOutput';
 import { imageBase, logImageUrl } from '../pictures/logImages';
@@ -15,6 +17,7 @@ import { usePaneStoreSelector } from '../pane/shown';
 
 export interface EntryProps {
   entry: LogEntry;
+  reports?: ReportSummary;
   paneId: string;
   /** The pane's agent, for a reply that does not name its own. */
   provider: string;
@@ -34,7 +37,14 @@ export interface EntryProps {
 export const Entry = memo(function Entry(props: EntryProps) {
   const { entry } = props;
   if (entry.activity) return <ToolChip {...props} activity={entry.activity} />;
-  if (entry.kind === 'user') return <UserBubble entry={entry} />;
+  if (entry.kind === 'user') {
+    if (!props.reports) return <UserBubble entry={entry} />;
+    const { rest } = leadingNotices(entry.text);
+    return <>
+      {rest && <UserBubble entry={{ ...entry, text: rest }} />}
+      <ReportCard reports={props.reports} open={props.expanded} onToggle={() => props.onToggle(entry.id)} />
+    </>;
+  }
   if (entry.kind === 'assistant' && !props.shell) return <Reply entry={entry} paneId={props.paneId} provider={entry.provider ?? props.provider} />;
   if (entry.kind === 'output' || entry.kind === 'assistant') {
     return <div className="entry entry-output" data-entry-kind="output"><CodeBlock text={entry.text} /></div>;
@@ -53,7 +63,7 @@ function UserBubble({ entry }: { entry: LogEntry }) {
   const time = entryTime(entry.timestamp, language());
   const from = requestSourceLabel(entry.source, t);
   // Held delegation notices lead the request they went with: each a chip (the agent's text in its tooltip), then the words.
-  const { notices, rest } = leadingNotices(entry.text);
+  const { notices, rest } = reportInput(entry.text, entry.source);
   return (
     <div className="entry entry-user" data-entry-kind="user">
       <div className="user-bubble">

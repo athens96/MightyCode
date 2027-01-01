@@ -3,6 +3,8 @@ import { Icon } from '../icons/Icon';
 import { providerLabel } from '../conversation/format';
 import { requestSourceLabel } from '../conversation/requestSource';
 import { useServices } from '../app/context';
+import { ReportCard, ReportInput } from '../conversation/ReportSummary';
+import type { ReportSummary } from '../conversation/reports';
 import { Entry } from '../conversation/Entry';
 import { HeightCache, estimateHeight, followsAfterScroll, layout, visibleRange, type ScrollPlace } from '../conversation/virtual';
 import { Markdown } from '../conversation/MarkdownView';
@@ -56,6 +58,8 @@ export interface BlockActions {
 
 /** What only some kinds draw; each part keeps its object while it does not change. */
 export interface BlockExtra {
+  reports?: ReportSummary;
+  previousReport?: boolean;
   input?: string;
   entries?: readonly LogEntry[];
   finalOutput?: string;
@@ -341,7 +345,7 @@ function Body({ recorded, ...props }: BlockProps & { recorded?: PresentedPlanRec
     case 'draft':
       return <div className="mighty-body mighty-draft-body">{extra.draft ? <div className="mighty-draft-text">{extra.draft}</div> : <div className="mighty-muted">{t('graph.block.draftHint')}</div>}</div>;
     case 'request':
-      return <div className="mighty-body"><div className="mighty-band">{extra.input}</div></div>;
+      return <div className="mighty-body"><div className="mighty-band"><ReportInput text={extra.input ?? ''} source={copy?.source} /></div></div>;
     case 'plan':
       return <div className="mighty-body"><div className="mighty-pad">{extra.markdown ? <Markdown text={extra.markdown} paneId={paneId} /> : null}</div></div>;
     case 'planRecord':
@@ -364,6 +368,10 @@ function Body({ recorded, ...props }: BlockProps & { recorded?: PresentedPlanRec
       const tail = run ? shownTail(copy?.outputTail, status, props.expanded) : [];
       const command = (extra.input ?? '').split(/\r?\n/).join(' ');
       const reply = run ? copy?.noticeReply : undefined;
+      const answer = any ? <Transcript entries={entries} paneId={paneId} provider={provider} running={running} />
+        : kind === 'result' && extra.finalOutput ? <div className="mighty-pad"><Markdown text={extra.finalOutput} paneId={paneId} answer /></div>
+          : run && tail.length > 0 && !terminal(status) ? null
+            : <div className="mighty-muted mighty-pad">{t(copy && copy.status !== '' && !['completed', 'error', 'stopped'].includes(copy.status) ? 'graph.block.waitingResponse' : 'graph.block.noResponse')}</div>;
       return (
         <div className="mighty-body">
           {label && <div className="mighty-background-kind" data-testid="mighty-background-kind">{label}</div>}
@@ -373,11 +381,9 @@ function Body({ recorded, ...props }: BlockProps & { recorded?: PresentedPlanRec
                 {command !== '' && <div className="mighty-run-command" title={extra.input} data-testid="mighty-run-command">{command}</div>}
                 {tail.length > 0 && <div className="mighty-run-tail" data-testid="mighty-run-output">{tail.map((line, index) => <div key={index}>{line === '' ? ' ' : line}</div>)}</div>}
               </div>
-            ) : extra.input && kind !== 'result' && kind !== 'work' && <div className="mighty-band" style={copy?.flow?.role ? { background: `color-mix(in srgb, ${inkVar(copy.flow.role.ink)} 6%, transparent)` } : undefined}>{extra.input}</div>}
-            {any ? <Transcript entries={entries} paneId={paneId} provider={provider} running={running} />
-              : kind === 'result' && extra.finalOutput ? <div className="mighty-pad"><Markdown text={extra.finalOutput} paneId={paneId} answer /></div>
-                : run && tail.length > 0 && !terminal(status) ? null
-                  : <div className="mighty-muted mighty-pad">{t(copy && copy.status !== '' && !['completed', 'error', 'stopped'].includes(copy.status) ? 'graph.block.waitingResponse' : 'graph.block.noResponse')}</div>}
+            ) : extra.input && kind !== 'result' && kind !== 'work' && <div className="mighty-band" style={copy?.flow?.role ? { background: `color-mix(in srgb, ${inkVar(copy.flow.role.ink)} 6%, transparent)` } : undefined}><ReportInput text={extra.input} /></div>}
+            {extra.reports && <ReportCard reports={extra.reports} />}
+            {extra.previousReport ? <details><summary>{t('queue.notice.previous')}</summary>{answer}</details> : answer}
             {kind === 'result' && extra.verify && <VerifyReceiptCard paneId={paneId} receipt={extra.verify} />}
             {kind === 'result' && !extra.verify && extra.verifyOffer && <VerifyRunButton paneId={paneId} />}
             {/* The 알림 대기 block's rows under the answer so far, measured with it: each awaited task and its word, then "알림 n/m". */}

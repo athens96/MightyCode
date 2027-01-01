@@ -3,6 +3,7 @@ import { shallowEqual, useServices } from '../app/context';
 import { usePaneShown, usePaneStoreSelector } from '../pane/shown';
 import { ReadAloudBar } from '../composer/ReadAloudBar';
 import type { AgentActivity, LogEntry, RunSession } from '../store/models';
+import { reportRows } from './reports';
 import { Entry, type EntryProps } from './Entry';
 import { providerIsBeta, providerLabel } from './format';
 import { ProviderMark } from './ProviderMark';
@@ -114,7 +115,9 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   useEffect(() => {
     if (earlier !== archive) setArchive(earlier);
   }, [earlier, archive]);
-  const logs = useMemo(() => earlier ? [...earlier.rows, ...session.logs] : session.logs, [earlier, session.logs]);
+  const allLogs = useMemo(() => earlier ? [...earlier.rows, ...session.logs] : session.logs, [earlier, session.logs]);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const { logs, summaries, owners } = useMemo(() => reportRows(allLogs, expanded), [allLogs, expanded]);
   // MC-329: the host's entries older than the window the page holds.
   const logsBefore = session.logsBefore ?? 0;
   const diskAvailable = shown && logsBefore === 0 && session.logs.length >= 400 && !earlier?.end;
@@ -128,8 +131,8 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   const loadDisk = async () => {
     if (!diskAvailable || readingDisk || !anchorId) return;
     const ticket = ++diskRequest.current;
-    const [pane, liveLogs, before] = [session.id, session.logs, logs[0]!.id];
-    const seen = new Set(logs.map((entry) => entry.id));
+    const [pane, liveLogs, before] = [session.id, session.logs, allLogs[0]!.id];
+    const seen = new Set(allLogs.map((entry) => entry.id));
     setReadingDisk(true);
     try {
       const rows = await bridge.call<LogEntry[]>('olderLogPage', { paneId: pane, before });
@@ -158,7 +161,6 @@ export const Conversation = memo(function Conversation({ session }: { session: R
   // Starts at the end: a pane opens on its newest entries.
   const [view, setView] = useState({ top: Number.MAX_SAFE_INTEGER, height: 600, width: 0 });
   const [version, setVersion] = useState(0);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [menu, setMenu] = useState<MenuState | null>(null);
   usePageOverlay(menu !== null);
   // MC-329: the first entry on screen and how far below the top it stood, kept in place when entries come or go before it.
@@ -296,6 +298,11 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     const entry = wantedEntry(session.id);
     const element = scroller.current;
     if (!entry || !element || !shown) return;
+    const owner = owners.get(entry);
+    if (owner && !expanded.has(owner)) {
+      setExpanded((current) => new Set(current).add(owner));
+      return;
+    }
     const step = revealStep(logs, entry, logsBefore);
     if (step.kind === 'older') { loadOlder(); return; }
     revealDone(session.id);
@@ -305,7 +312,7 @@ export const Conversation = memo(function Conversation({ session }: { session: R
     setView((current) => (current.top === element.scrollTop ? current : { ...current, top: element.scrollTop }));
     // Once drawn and measured, the row itself is put in the middle.
     requestAnimationFrame(() => element.querySelector<HTMLElement>(`[data-entry-id="${escapeCssAttr(entry)}"]`)?.scrollIntoView({ block: 'center' }));
-  }, [revealAsks, session.id, shown, logs, logsBefore, offsets, bodyTop, loadOlder]);
+  }, [revealAsks, session.id, shown, logs, owners, expanded, logsBefore, offsets, bodyTop, loadOlder]);
 
   const onScroll = useCallback(() => {
     const element = scroller.current;
@@ -397,6 +404,7 @@ export const Conversation = memo(function Conversation({ session }: { session: R
             key={entry.id}
             observe={observe}
             entry={entry}
+            reports={summaries.get(entry.id)}
             paneId={session.id}
             provider={session.provider}
             shell={shell}

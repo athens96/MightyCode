@@ -98,6 +98,50 @@ pub fn mobile_items(
 pub use crate::git::worktree::report_file_in;
 
 impl DelegationFile {
+    /// Only a report has an identity across notices. A failed attempt or a permission wait may
+    /// legitimately recur at the same revision. Keep all rows, including the original receipt.
+    pub(crate) fn reconcile_reports(&mut self) -> bool {
+        let received: HashSet<_> = self
+            .notices
+            .iter()
+            .filter(|n| {
+                n.kind == NoticeKind::Reported
+                    && n.lane == DeliveryLane::Delivered
+                    && n.report_revision > 0
+                    && n.receipt.as_ref().is_some_and(|r| !r.run_id.trim().is_empty())
+            })
+            .map(|n| (n.child_id.clone(), n.report_revision))
+            .collect();
+        let mut changed = false;
+        for n in &mut self.notices {
+            if n.kind == NoticeKind::Reported
+                && n.lane != DeliveryLane::Delivered
+                && received.contains(&(n.child_id.clone(), n.report_revision))
+            {
+                n.lane = DeliveryLane::Delivered;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// A busy parent can read and merge a report before it can take the queued pointer.
+    /// No synthetic run receipt: the parent processed this revision through the merge tool.
+    pub(crate) fn acknowledge_merge(&mut self, record: &crate::model::MergeRecord, revision: i32) {
+        if revision <= 0
+            || !self
+                .child(&record.child_id)
+                .is_some_and(|child| child.report_revision == revision && child.report_head.as_deref() == Some(&record.child_head))
+        {
+            return;
+        }
+        for n in &mut self.notices {
+            if n.kind == NoticeKind::Reported && n.child_id == record.child_id && n.report_revision == revision {
+                n.lane = DeliveryLane::Delivered;
+            }
+        }
+    }
+
     /// `HoldingPending`: this file with every notice and follow-up still pending held, or None when none was. At launch nothing is
     /// delivered on its own: what the last launch left pending waits for the human's next send or run next.
     pub fn holding_pending(&self) -> Option<DelegationFile> {

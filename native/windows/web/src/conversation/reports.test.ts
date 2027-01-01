@@ -1,0 +1,115 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import ko from '@locales/ko.json';
+import { ServicesContext, type AppServices } from '../app/context';
+import { translator } from '../i18n/locale';
+import { blockExtras } from '../mighty/extras';
+import { emptyResultIds, makeLayout, nodeId } from '../mighty/layout';
+import { reportGroups } from '../mighty/reportGroups';
+import type { AppSnapshot, LogEntry, MightyGraphRun } from '../store/models';
+import { Store } from '../store/store';
+import { Entry } from './Entry';
+import { reportRows } from './reports';
+
+const names = ['권한 검토', '루프 복구', '작업 현황', '모바일 상태', '파일 보호', '모바일 상태', '작업 현황', '파일 보호',
+  '캐시 검토', '파일 보호', '캐시 호환성', '소스 검토', '캐시 호환성', '캐시 호환성'];
+const notice = (id: string, child: string, revision: number) => `[Mighty Code notice ${id}] Your child ${child} reported revision ${revision}.`;
+const sequence = names.map((name, i) => notice('n' + i, 'c' + names.indexOf(name), names.slice(0, i + 1).filter((other) => other === name).length));
+const row = (id: string, text: string, kind: LogEntry['kind'] = 'user'): LogEntry => ({ id, text, kind, timestamp: '' });
+const run = (id: string, input: string): MightyGraphRun => ({
+  id, input, status: 'completed', finalOutput: 'answer ' + id, agents: [], rootEntries: [], resultEntries: [],
+});
+
+describe('request reports', () => {
+  it('renders one summary for fourteen deliveries with the eight real titles and per-child revisions', () => {
+    const entries = [row('ask', 'review'), ...sequence.flatMap((text, i) => [row('n' + i, text), row('a' + i, 'reply ' + i, 'assistant')])];
+    const { logs, summaries } = reportRows(entries, new Set());
+    expect(logs.map((e) => e.id)).toEqual(['ask', 'n13', 'a13']);
+    const summary = summaries.get('n13')!;
+    expect(summary.history.map((n) => n.raw)).toEqual(sequence);
+    expect(summary.latest.map((n) => n.revision)).toEqual([1, 1, 2, 2, 3, 1, 3, 1]);
+    const store = new Store();
+    const sessions = names.map((title, i) => ({ title, id: 'c' + i, logs: [] }));
+    store.dispatch({ kind: 'snapshot', snapshot: { sessions } as unknown as AppSnapshot });
+    const services = { store, t: translator([ko]) } as unknown as AppServices;
+    const element = createElement(Entry, { reports: summary, entry: logs[1]!, paneId: 'p', provider: 'codex', shell: false, live: false, expanded: true, onToggle: () => {} });
+    const html = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, element));
+    expect(html).toContain('창 8개에서 받은 알림 14건');
+    expect(html).toContain('3차 보고');
+    expect([...html.split('<ol>')[1]!.matchAll(/class="notice-chip-title">([^<]+)/g)].map((m) => m[1])).toEqual(names);
+    expect(reportRows(entries, new Set(['n13'])).logs).toEqual(entries);
+  });
+
+  it('keeps mixed sends, images, failures, tool output and new requests separate', () => {
+    const image = { ...row('img', 'photo', 'image'), images: [{ hash: 'image', mediaType: 'image/png', source: 'photo', width: 5, height: 5, bytes: 1 }] };
+    const entries = [
+      row('a', sequence[0]!), row('old', 'first answer', 'assistant'), image, row('b', sequence[1]!),
+      row('mixed', sequence[2] + '\n\nfollow up'), row('err', 'failure', 'error'), row('more', sequence[3]!),
+      row('ask', 'new request'), row('tool', sequence[0]!, 'output'), row('next', sequence[4]!),
+      { ...row('human', sequence[5]!), source: { kind: 'phone' } },
+    ];
+    const { logs, summaries, owners } = reportRows(entries, new Set());
+    expect([...summaries.keys()]).toEqual(['b', 'more', 'next']);
+    expect(logs).toEqual(entries.slice(2));
+    expect(owners.get('old')).toBe('b');
+    expect(reportRows(entries, new Set(['b'])).logs).toEqual(entries);
+    expect(reportRows([row('x', sequence[1] + ' my prompt')], new Set()).summaries.size).toBe(0);
+  });
+
+  it('keeps approval waits and unrelated failures until a newer report arrives from that child', () => {
+    const wait = "[Mighty Code notice w] Your child c0's run stopped waiting for permission: its agent refused actions it was not allowed to run, and its report revision is still 1. It has not failed. Call child_status to see the refused actions and its mode; once a human allows them on the child's card or changes its mode, send it a follow_up to carry on.";
+    const failure = '[Mighty Code notice f] Your child failed could not be started.';
+    const entries = [row('a', sequence[0]!), row('b', wait), row('c', failure), row('d', sequence[0]!)];
+    expect(reportRows(entries, new Set()).summaries.get('d')!.latest.map((n) => n.outcome)).toEqual(['waitingForPermission', 'failedToStart']);
+    const result = reportRows([...entries, row('e', notice('e', 'c0', 2))], new Set()).summaries.get('e')!;
+    expect(result.latest.map((n) => n.outcome)).toEqual(['reported', 'failedToStart']);
+    expect(result.history[1]!.raw).toBe(wait);
+  });
+
+  it('folds only recovered calls of this request and never copies tool output into the report', () => {
+    const tool = (id: string, state: string, call: string) => ({ ...row(id, '', 'system'),
+      activity: { id: call, state, kind: 'tool', provider: 'codex', summary: 'check', output: 'sensitive' } });
+    const entries = [row('a', sequence[0]!), tool('err', 'error', 'retry'), tool('other', 'error', 'open'),
+      tool('wait', 'waiting', 'approval'), tool('ok', 'completed', 'retry'), row('b', sequence[1]!),
+      row('new', 'next request'), tool('late', 'completed', 'open')];
+    const { logs, summaries } = reportRows(entries, new Set());
+    expect(logs.map((e) => e.id)).toEqual(['other', 'wait', 'ok', 'b', 'new', 'late']);
+    expect(JSON.stringify(summaries.get('b'))).not.toContain('sensitive');
+    expect(reportRows(entries, new Set(['b'])).logs).toEqual(entries);
+  });
+
+  it('keeps earlier attempts of a repeated test available without treating another command as recovery', () => {
+    const test = (id: string, summary: string, state: string) => ({ ...row(id, '', 'system'),
+      activity: { id, state, kind: 'command', provider: 'claude', summary } });
+    const entries = [row('ask', 'check'), test('first', 'npm test', 'error'), row('n', sequence[0]!),
+      test('second', 'npm test', 'error'), test('different', 'npm test -- auth', 'error'),
+      test('passed', 'npm test', 'completed'), row('text', 'next'), test('new', 'npm test -- auth', 'completed')];
+    expect(reportRows(entries, new Set()).logs.map((e) => e.id)).toEqual(['ask', 'n', 'different', 'passed', 'text', 'new']);
+    expect(reportRows(entries, new Set(['n'])).logs).toEqual(entries);
+  });
+
+  it('leaves room for the summary even when the final run returned no text', () => {
+    const result = { ...run('empty', sequence[1]!), finalOutput: '' };
+    expect(emptyResultIds([result], () => undefined).size).toBe(0);
+  });
+
+  it('joins queued runs and Claude steers without counting a mirrored notice twice or losing its request', () => {
+    const first = run('r', 'request');
+    first.agents.push({ id: 'agent', kind: 'steer', input: sequence[0]!, title: '', status: 'completed', entries: [] });
+    const runs = [first, { ...run('r:notice:1', sequence[0]!), noticeRun: true }, ...sequence.slice(1).map((text, i) => run('q' + i, text)),
+      run('r2', 'next request'), { ...run('bad', sequence[1]!), status: 'error' }, run('later', sequence[2]!)];
+    const { summaries, previous } = reportGroups(runs);
+    expect([...summaries.keys()]).toEqual(['q12', 'later']);
+    expect(summaries.get('q12')!.history.map((n) => n.raw)).toEqual(sequence);
+    expect(summaries.get('later')!.history).toHaveLength(2);
+    expect(previous.has('bad')).toBe(false);
+    expect(previous.has('q1')).toBe(true);
+    const layout = makeLayout(runs, '', false, new Set(), { splitsExecution: true });
+    const extras = blockExtras({ layout, runs, inputs: null, draft: '', planHistory: undefined, resultSize: undefined, planText: undefined, latest: null }, new Map());
+    expect([...extras.values()].filter((e) => e.reports)).toHaveLength(2);
+    expect(extras.get(nodeId('q1', 'result'))).toMatchObject({ previousReport: true, finalOutput: 'answer q1' });
+    expect(extras.get(nodeId('q12', 'result'))!.reports!.history.map((n) => n.raw)).toEqual(sequence);
+    expect(extras.get(nodeId('bad', 'result'))!.previousReport).toBeUndefined();
+  });
+});

@@ -276,8 +276,10 @@ impl Coordinator {
         options: CoordinatorOptions,
     ) -> Result<Coordinator, DelegationFileError> {
         let mut file = store.load()?;
-        if let Some(held) = file.holding_pending() {
-            file = held;
+        let reconciled = file.reconcile_reports();
+        let held = file.holding_pending();
+        if reconciled || held.is_some() {
+            file = held.unwrap_or(file);
             let _ = store.save(&file);
         }
         let (rows, _) = watch::channel(sidebar::rows(&file));

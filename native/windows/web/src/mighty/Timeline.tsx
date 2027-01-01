@@ -1,5 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useServices } from '../app/context';
+import { ReportCard, ReportInput } from '../conversation/ReportSummary';
+import type { ReportSummary } from '../conversation/reports';
+import { reportGroups } from './reportGroups';
 import { Entry } from '../conversation/Entry';
 import { Markdown } from '../conversation/MarkdownView';
 import type { LogEntry, MightyGraphRun, RunSession } from '../store/models';
@@ -61,7 +64,7 @@ function RowBody({ entries, paneId, provider, input }: { entries: readonly LogEn
   const onKeyDown = useReferenceKey(groupRun);
   return (
     <div className="timeline-body" onClick={onClick} onKeyDown={onKeyDown}>
-      {input && <div className="mighty-band">{input}</div>}
+      {input && <div className="mighty-band"><ReportInput text={input} /></div>}
       <div className="timeline-transcript">
         {shown.map((entry) => <Entry key={entry.id} entry={entry} paneId={paneId} provider={provider} shell={false} live={false} expanded={false} onToggle={toggle} />)}
       </div>
@@ -104,7 +107,8 @@ const Row = memo(function Row({ row, run, paneId, provider, open, onToggle, firs
   );
 });
 
-const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pending }: {
+const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pending, reports, previous }: {
+  reports?: ReportSummary; previous?: boolean;
   group: TimelineGroup; run: MightyGraphRun | undefined; paneId: string; provider: string; onOpenRow?: (nodeId: string) => void;
   /** A sent request's group before the host's: its 전송 중 (or failure) in place of the pill, and nothing to open yet. */
   pending?: PendingState;
@@ -124,11 +128,19 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
     });
     if (opening) onOpenRow?.(id);
   }, [onOpenRow]);
-  const prompt = group.input.split(/\r?\n/).join(' ').trim();
+  const prompt = group.input.trim();
   const resultTone = group.resultTone ?? 'done';
   const answer = group.result || run?.finalOutput;
   const onClick = useReferenceClick(groupRun);
   const onKeyDown = useReferenceKey(groupRun);
+  const body = answer && (
+    <div className="timeline-result-body" onClick={onClick} onKeyDown={onKeyDown}>
+      <div className={'timeline-result-text' + (group.resultFolds && !full ? ' folded' : '')}>
+        <Markdown text={answer} paneId={paneId} answer />
+      </div>
+      {group.resultFolds && <button type="button" className="mighty-link" title={t('tooltip.timeline.toggleResult')} onClick={() => setFull((f) => !f)}>{t(full ? 'phone.blocks.resultLess' : 'phone.blocks.resultMore')}</button>}
+    </div>
+  );
   // M/MightyGraphView.swift timelineGroup: the header, the rows while the request is open, and its result card either way.
   return (
     <section className="timeline-group" data-run-id={group.runId} data-testid="timeline-group" data-pending-request={pending ? group.runId : undefined}>
@@ -141,7 +153,7 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
           <span className="spacer" />
           {pending ? <Pending state={pending} /> : <span className={'mighty-pill tall tone-' + group.tone}>{group.statusWord}</span>}
         </span>
-        {prompt && <span className="timeline-prompt">{prompt}</span>}
+        {prompt && <span className="timeline-prompt"><ReportInput text={prompt} source={run?.source} /></span>}
         <span className="timeline-tally">{group.tally}</span>
       </button>
       {group.open && (
@@ -152,6 +164,7 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
           ))}
         </div>
       )}
+      {reports && <ReportCard reports={reports} />}
       {(group.result !== undefined || (group.resultNodeId && answer)) && (
         <div className={'timeline-result tone-' + resultTone} data-node-id={group.resultNodeId}>
           <div className="timeline-result-head">
@@ -161,14 +174,7 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
             <span className="spacer" />
             {group.resultCaption && <span className="timeline-result-caption">{group.resultCaption}</span>}
           </div>
-          {answer && (
-            <div className="timeline-result-body" onClick={onClick} onKeyDown={onKeyDown}>
-              <div className={'timeline-result-text' + (group.resultFolds && !full ? ' folded' : '')}>
-                <Markdown text={answer} paneId={paneId} answer />
-              </div>
-              {group.resultFolds && <button type="button" className="mighty-link" title={t('tooltip.timeline.toggleResult')} onClick={() => setFull((f) => !f)}>{t(full ? 'phone.blocks.resultLess' : 'phone.blocks.resultMore')}</button>}
-            </div>
-          )}
+          {previous && answer ? <details><summary>{t('queue.notice.previous')}</summary>{body}</details> : body}
         </div>
       )}
     </section>
@@ -192,6 +198,7 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
   const { bridge, t } = useServices();
   const scroller = useRef<HTMLDivElement>(null);
   const runs = useMemo(() => new Map(shownRuns([...older, ...(session.graphRuns ?? [])]).map((r) => [r.id, r])), [older, session.graphRuns]);
+  const { summaries, previous } = useMemo(() => reportGroups([...runs.values()]), [runs]);
   // The stand-in group stays until the host's groups hold the request's run (they come a moment after the run itself).
   const arrived = sent && sent.phase !== 'failed' ? runsFor(sent, session) : [];
   const held = arrived.length > 0 && (hostGroups ?? []).some((group) => arrived.includes(group.runId));
@@ -301,6 +308,7 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
       {/* No groups yet for a pane that has requests: they are on their way (the web reads them when the view is chosen, MC-538). */}
       {count === 0 ? <div className="mighty-muted mighty-pad" role="status">{t(groups === null && runs.size > 0 ? 'graph.rollUp.loading' : 'graph.timeline.empty')}</div>
         : groups!.map((group) => <Group key={group.runId} group={group} run={runs.get(group.runId)} paneId={session.id} provider={session.provider} onOpenRow={onOpenRow}
+          reports={summaries.get(group.runId)} previous={previous.has(group.runId)}
           pending={group.runId === pendingId ? pendingState : undefined} />)}
     </div>
   );
