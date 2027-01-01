@@ -1,7 +1,8 @@
-import { createElement } from 'react';
+import { createElement, Fragment } from 'react';
 import { RefreshControl } from 'react-native';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 import { parseBots } from '@/lib/bots';
+import { parseLoop } from '@/lib/loops';
 import { resetLanguage } from '@/lib/i18n';
 
 /** What a computer that does not answer does to a request: relay/transport.ts gives it up after this long. */
@@ -149,5 +150,96 @@ describe.each([
     expect(held()!.loading).toBe(false);
     await pass(60_000);
     expect(asks).toHaveLength(2);
+  });
+});
+
+describe('loop reads across actions (MC-617)', () => {
+  const poller = (hostId = 'mac', key = hostId) => createElement(LoopsPoller, { hostId, key });
+  const held = () => useLoopsStore.getState().hosts.mac!;
+  const loop = (state: string) => parseLoop({ id: 'one', state })!;
+  const list = (state: string) => ({ ...rawLoops, loops: state ? [loop(state)] : [] });
+  const answer = (index: number, state: string) => act(async () => mockLoops[index]!.answer(list(state)));
+
+  it.each([
+    ['', 'running'],
+    ['running', 'paused'],
+    ['paused', 'running'],
+    ['running', 'stopped'],
+    ['stopped', ''],
+  ])('keeps %s → %s through an old list and a timed-out refresh', async (before, after) => {
+    const store = useLoopsStore.getState();
+    if (before) store.apply('mac', list(before), 0);
+    await draw(poller());
+    await act(async () => {
+      if (after) store.applyRecord('mac', loop(after));
+      else store.removeRecord('mac', 'one');
+      refreshLoops('mac');
+    });
+    expect(mockLoops).toHaveLength(1);
+    await answer(0, before);
+    expect(held()).toMatchObject({ data: list(after), loading: false });
+    await pass(101);
+    expect(mockLoops).toHaveLength(2);
+    expect(held()).toMatchObject({ data: list(after), loading: true });
+    await pass(TIMEOUT_MS);
+    expect(held()).toMatchObject({ data: list(after), loading: false });
+    expect(held().error).toBeTruthy();
+    await act(async () => refreshLoops('mac'));
+    await answer(2, 'passed');
+    expect(held()).toMatchObject({ data: list('passed'), revision: 1, loading: false });
+    expect(held().error).toBeUndefined();
+  });
+
+  it('discards an entry removed before the first list arrived', async () => {
+    await draw(poller());
+    useLoopsStore.getState().removeRecord('mac', 'one');
+    await answer(0, 'stopped');
+    expect(held().data).toBeUndefined();
+    expect(held().loading).toBe(false);
+  });
+
+  it('ignores a pre-action timeout only on the changed computer', async () => {
+    await draw(createElement(Fragment, null, poller(), poller('other')));
+    useLoopsStore.getState().applyRecord('mac', loop('paused'));
+    await pass(TIMEOUT_MS);
+    expect(held()).toMatchObject({ data: list('paused'), loading: false });
+    expect(held().error).toBeUndefined();
+    expect(useLoopsStore.getState().hosts.other!.error).toBeTruthy();
+  });
+
+  it('lets only the latest co-mounted read reset the revision after a restart', async () => {
+    await act(async () => revise(9));
+    await draw(createElement(Fragment, null, poller(), poller('mac', 'detail')));
+    await answer(0, 'running');
+    await act(async () => refreshLoops('mac'));
+    await act(async () => revise(1));
+    expect(mockLoops).toHaveLength(3);
+    await answer(2, 'paused');
+    await answer(1, 'running');
+    expect(held()).toMatchObject({ data: list('paused'), revision: 1, loading: false });
+    await pass(101);
+    expect(mockLoops).toHaveLength(3);
+  });
+
+  it('keeps the newer read loading when the first screen leaves', async () => {
+    const detail = poller('mac', 'detail');
+    await draw(createElement(Fragment, null, poller(), detail));
+    await act(async () => revise(2));
+    await draw(createElement(Fragment, null, null, detail));
+    expect(mockLoops.map(({ signal }) => signal.aborted)).toEqual([true, false]);
+    expect(held().loading).toBe(true);
+    await answer(1, 'running');
+    expect(held()).toMatchObject({ revision: 2, loading: false });
+  });
+
+  it('does not end loading for a replacement connection when the old one answers', async () => {
+    await draw(poller());
+    mockClient = mockOther;
+    await draw(poller());
+    await answer(0, 'running');
+    expect(held().loading).toBe(true);
+    expect(held().data).toBeUndefined();
+    await answer(1, 'paused');
+    expect(held()).toMatchObject({ data: list('paused'), loading: false });
   });
 });
