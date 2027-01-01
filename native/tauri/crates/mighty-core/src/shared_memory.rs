@@ -18,6 +18,12 @@ pub const MAX_MEMORY_ENTRIES: usize = 1000;
 pub const MAX_ENTRY_CONTENT_BYTES: usize = 32 * 1024;
 pub const MAX_CONFLICTS: usize = 200;
 pub const REDACTED_SECRET: &str = "[REDACTED_SECRET]";
+/// MC-630: the entry a first install starts with. One id on every computer, so a renamed one still meets the others' own.
+pub const DEFAULT_ENTRY_ID: &str = "default-multi-agent";
+pub const DEFAULT_ENTRY_KEY: &str = "multi-agent";
+/// The time of a default entry as the app wrote it. Every edit, deletion and conflict choice writes its own, so this one marks an
+/// entry nobody has touched.
+const DEFAULT_ENTRY_TIME: &str = "1970-01-01T00:00:00.0000000+00:00";
 
 fn default_true() -> bool {
     true
@@ -119,6 +125,12 @@ pub struct SharedMemoryEntry {
 impl SharedMemoryEntry {
     pub fn recompute_hash(&mut self) {
         self.content_hash = compute_entry_hash(self);
+    }
+
+    /// MC-630: a first install's entry nobody has edited or deleted. It stays on its computer: never sent to another one, and another
+    /// computer's entry takes its place without a conflict.
+    pub fn is_untouched_default(&self) -> bool {
+        self.id == DEFAULT_ENTRY_ID && self.updated_at == DEFAULT_ENTRY_TIME
     }
 }
 
@@ -239,6 +251,29 @@ impl SharedMemoryBook {
             host_base_hashes: BTreeMap::new(),
             settings: SharedMemorySettings::default(),
         }
+    }
+
+    /// MC-630: a first install's book: the `multi-agent` entry for every project (`content` in the app's language), one the person edits
+    /// or deletes as any other.
+    pub fn for_first_install(device_name: &str, content: &str) -> Result<Self, String> {
+        let mut book = Self::new(crate::wire::new_id(), device_name);
+        book.upsert(UpsertMemoryInput {
+            id: Some(DEFAULT_ENTRY_ID.into()),
+            scope: MemoryScope::User,
+            key: DEFAULT_ENTRY_KEY.into(),
+            title: DEFAULT_ENTRY_KEY.into(),
+            content: content.into(),
+            tags: Vec::new(),
+            auto_inject: true,
+            pinned: false,
+        })?;
+        book.entries[0].updated_at = DEFAULT_ENTRY_TIME.into();
+        Ok(book)
+    }
+
+    /// Whether `data_dir` holds a book or its backup, readable or not ([`Self::load_or_new`] gives a new book for both).
+    pub fn is_on_disk(data_dir: &Path) -> bool {
+        [SHARED_MEMORY_FILE, SHARED_MEMORY_BACKUP_FILE].iter().any(|name| !crate::store::absent(&data_dir.join(name)))
     }
 
     /// Loads `<data_dir>/shared-memory.json` (falling back to `.bak` on corruption), or initializes a fresh book.
@@ -413,7 +448,7 @@ impl SharedMemoryBook {
         let mut matching: Vec<SharedMemoryEntry> = self
             .entries
             .iter()
-            .filter(|entry| entry.seq > since_seq)
+            .filter(|entry| entry.seq > since_seq && !entry.is_untouched_default())
             .filter(|entry| match &entry.scope {
                 MemoryScope::User => include_user,
                 MemoryScope::Project { workspace_id, project_slug } => {
@@ -451,7 +486,7 @@ impl SharedMemoryBook {
         let mut outcome = ApplyOutcome::default();
 
         for mut remote in incoming {
-            if !allowed(&remote.scope) {
+            if !allowed(&remote.scope) || remote.is_untouched_default() {
                 outcome.skipped += 1;
                 continue;
             }
@@ -468,10 +503,15 @@ impl SharedMemoryBook {
             remote.tags = normalize_tags(&remote.tags);
             remote.recompute_hash();
 
-            let existing_idx = self.find_entry_index(Some(&remote.id), &remote.scope, &remote.key);
+            let mut existing_idx = self.find_entry_index(Some(&remote.id), &remote.scope, &remote.key);
             if existing_idx.is_some_and(|idx| !allowed(&self.entries[idx].scope)) {
                 outcome.skipped += 1;
                 continue;
+            }
+            // MC-630: what someone wrote or deleted elsewhere comes in as if this computer's default entry had never been there.
+            if let Some(idx) = existing_idx.filter(|idx| self.entries[*idx].is_untouched_default()) {
+                self.entries.remove(idx);
+                existing_idx = None;
             }
             let Some(idx) = existing_idx else {
                 if self.entries.len() >= MAX_MEMORY_ENTRIES {
