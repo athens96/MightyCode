@@ -173,7 +173,7 @@ async fn sign_in_headers(
     if own.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization")) {
         return own;
     }
-    let url = server.url.clone().unwrap_or_default();
+    let Some(url) = server.url.clone().filter(|u| !u.trim().is_empty()) else { return own };
     let mut token = None;
     if let Some(saved) = agent_context::hub_oauth_token(&host.data_dir, &server.name, &url) {
         let fresh = saved.expires_at_ms.is_none_or(|at| at > now_ms() + 45_000);
@@ -304,6 +304,7 @@ mod tests {
             scope: "user".into(),
             transport: transport.into(),
             target: url.unwrap_or("cmd").into(),
+            target_id: String::new(),
             url: url.map(str::to_string),
             command: None,
             args: vec![],
@@ -357,6 +358,9 @@ mod tests {
         .to_string();
         assert_eq!(agent_context::claude_mcp_access_token(&blob, "tracker", "").as_deref(), Some("tok"));
         assert_eq!(agent_context::claude_mcp_access_token(&blob, "other", "https://T.dev/mcp").as_deref(), Some("tok"));
+        for other in ["https://other.dev/mcp", "https://t.dev/MCP/", "https://t.dev/mcp/?scope=A"] {
+            assert!(agent_context::claude_mcp_access_token(&blob, "tracker", other).is_none());
+        }
         assert_eq!(agent_context::claude_mcp_access_token(&blob, "old", ""), None, "expired");
     }
 }

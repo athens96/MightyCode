@@ -124,6 +124,7 @@ export function AgentContextPanel({
       setServerDiverged(Boolean(res.diverged));
       setBuiltinServers(res.builtinMcpServers ?? []);
       setExternalServers(res.externalMcpServers ?? []);
+      setRemoveConfirmKey(null);
       setClaudeHooks(res.claudeHooks ?? []);
 
       const targetName = preserveSelected ?? selectedFile;
@@ -423,6 +424,7 @@ export function AgentContextPanel({
         name: server.name,
         scope: server.scope,
         providers: server.providers,
+        targetId: server.targetId,
       });
       if (res?.files) {
         applyPayload(res, currentFile.name, true);
@@ -873,37 +875,29 @@ export function AgentContextPanel({
                           </div>
 
                           <div className="agent-ctx-srv-actions">
-                            {isHttp && srv.url && (
-                              srv.oauthConnected ? (
-                                <span
-                                  className="agent-ctx-oauth-pill connected"
-                                  data-testid={'mcp-oauth-connected-' + srv.name}
-                                >
-                                  <Icon name="circle-check" size={11} weight={2} />
-                                  <span>{t('agentContext.oauthConnected')}</span>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="btn small"
-                                  data-testid={'mcp-oauth-login-' + srv.name}
-                                  disabled={busy}
-                                  onClick={() => {
-                                    void handleOAuthLogin(srv.name, srv.url!, srv.key);
-                                  }}
-                                >
-                                  <Icon name="globe" size={12} weight={2} />
-                                  <span>
-                                    {isOAuthBusy ? t('dialog.loading') : t('agentContext.oauthLogin')}
-                                  </span>
-                                </button>
-                              )
+                            {isHttp && srv.oauthConnected && (
+                              <span className="agent-ctx-oauth-pill connected" data-testid={'mcp-oauth-connected-' + srv.name}>
+                                <Icon name="circle-check" size={11} weight={2} />
+                                <span>{t('agentContext.oauthConnected')} · {srv.credentialProviders.map((p) => PROVIDER_DISPLAY_NAMES[p]).join(', ')}</span>
+                              </span>
+                            )}
+                            {isHttp && srv.url && srv.credentialProviders.length < srv.providers.length && (
+                              <button
+                                type="button"
+                                className="btn small"
+                                data-testid={'mcp-oauth-login-' + srv.name}
+                                disabled={busy || !isValidMcpHttpUrl(srv.url)}
+                                onClick={() => void handleOAuthLogin(srv.name, srv.url!, srv.key)}
+                              >
+                                <Icon name="globe" size={12} weight={2} />
+                                <span>{isOAuthBusy ? t('dialog.loading') : t('agentContext.oauthLogin')}</span>
+                              </button>
                             )}
                             <button
                               type="button"
                               className="btn small"
                               data-testid={'mcp-remove-' + srv.key}
-                              aria-label={t('agentContext.removeServer')}
+                              aria-label={removeLabel}
                               title={removeLabel}
                               disabled={busy}
                               onClick={() => {
@@ -1013,7 +1007,8 @@ export function AgentContextPanel({
                   <label htmlFor="agent-ctx-mcp-url">{t('agentContext.field.url')}</label>
                   <input
                     id="agent-ctx-mcp-url"
-                    type="url"
+                    type="password"
+                    autoComplete="new-password"
                     className="dialog-field mono"
                     data-testid="mcp-field-url"
                     placeholder="https://example.com/mcp"
@@ -1040,7 +1035,8 @@ export function AgentContextPanel({
                   <label htmlFor="agent-ctx-mcp-cmd">{t('agentContext.field.command')}</label>
                   <input
                     id="agent-ctx-mcp-cmd"
-                    type="text"
+                    type="password"
+                    autoComplete="new-password"
                     className="dialog-field mono"
                     data-testid="mcp-field-command"
                     placeholder="npx"

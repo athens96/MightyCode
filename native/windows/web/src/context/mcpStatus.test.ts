@@ -7,6 +7,7 @@ import { translator } from '../i18n/locale';
 import { emptyState, Store, type StoreState } from '../store/store';
 import type { LogEntry, RunSession } from '../store/models';
 import { AgentContextPanel } from './AgentContextPanel';
+import { agentContextTarget, groupExternalMcpServers } from './agentContextModel';
 import { requestStatus } from './mcpStatus';
 import ko from '@locales/ko.json';
 
@@ -17,6 +18,39 @@ const pane = (...logs: LogEntry[]) => ({
   id: 'p', workspaceId: 'w', provider: 'codex', kind: 'agent', logs: [log('ask', 1, 'user'), ...logs],
 } as RunSession);
 const status = (...logs: LogEntry[]) => requestStatus(pane(...logs), 'mightywork', 'codex');
+
+const startup = '2026-12-12T00:05:09.682371Z  WARN codex_mcp_startup: MCP server unavailable server_name="mightywork" reason="startup still pending; omitted from this turn"';
+
+it('preserves the instructions entry and opens connections only for an explicit MCP tab', () => {
+  const detail = { workspaceId: 'workspace', paneId: 'pane' };
+  expect(agentContextTarget(detail, 'other', 'other')).toEqual({ ...detail, tab: 'instructions' });
+  expect(agentContextTarget({ ...detail, tab: 'mcp' }, 'other', 'other')).toEqual({ ...detail, tab: 'mcp' });
+  expect(agentContextTarget({ paneId: null }, 'active', 'pane')).toEqual({ workspaceId: 'active', paneId: null, tab: 'instructions' });
+  expect(agentContextTarget(undefined, 'active', 'pane')).toEqual({ workspaceId: 'active', paneId: 'pane', tab: 'instructions' });
+});
+
+it('recognizes the actual Codex stderr warning and its ANSI and unprefixed variants only for the named server', () => {
+  for (const line of [startup, startup.slice(startup.indexOf('MCP server')),
+    startup.replace('WARN', '\x1b[33mWARN\x1b[0m').replace('server_name=', '\x1b[2mserver_name\x1b[0m\x1b[2m=\x1b[0m')]) {
+    const entry = log(line, 2, 'output');
+    expect(status(entry)).toMatchObject({ connection: 'starting', turn: 'excluded' });
+    expect(requestStatus(pane(entry), 'work', 'codex').connection).toBe('unknown');
+    expect(status(log(line, 2, 'assistant'), log(line, 3, 'user')).connection).toBe('unknown');
+    expect(status(log(line, 2, 'assistant')).connection).toBe('unknown');
+    expect(status(log('search results: ' + line, 2, 'output')).connection).toBe('unknown');
+    expect(status({ ...entry, provider: 'claude' }).connection).toBe('unknown');
+  }
+});
+
+it('distinguishes a sign-in challenge from a transport error without retaining diagnostic text', () => {
+  const trace = (reason: string) => log(startup.replace('startup still pending; omitted from this turn', reason), 2, 'output');
+  const auth = trace('MCP startup failed: handshaking with MCP server failed: Auth required /private/secret');
+  const failure = trace('connection refused /private/secret --token secret');
+  expect(status(auth)).toMatchObject({ connection: 'auth', turn: 'unavailable' });
+  expect(status(failure)).toMatchObject({ connection: 'failed', turn: 'unavailable' });
+  expect(status(auth, log('mcp: mightywork ready', 3))).toMatchObject({ connection: 'ready', turn: 'unconfirmed' });
+  expect(JSON.stringify([status(auth), status(failure)])).not.toContain('secret');
+});
 
 describe('request signals', () => {
   it('keeps the omission after startup completes', () => {
@@ -46,6 +80,8 @@ describe('request signals', () => {
       activity: { id: 't', kind: 'tool', summary: 'secret', provider: 'codex', state, toolName } });
     expect(status(call('mightywork.read'), call('mightywork.read'), call('mightywork.search'), call('mightywork.write', 'error')))
       .toMatchObject({ connection: 'ready', tools: 2, turn: 'used' });
+    expect(status(call('mightywork.read'), log('mcp: mightywork disconnected', 3)))
+      .toMatchObject({ connection: 'failed', turn: 'used', tools: 1 });
     expect(status(call('mightywork.write', 'error')).connection).toBe('unknown');
     const claude = { ...pane(), provider: 'claude', logs: [log('ask', 1, 'user'), call('mcp__mightywork__list_tasks')]
       .map((e) => ({ ...e, provider: 'claude', activity: e.activity && { ...e.activity, provider: 'claude' } })) };
@@ -94,6 +130,53 @@ it('switches provider rows, hides sensitive details and starts OAuth only on dem
     await act(async () => resolve({ externalMcpServers: [{ ...server, name: 'outdated' }] }));
     expect(document.body.innerHTML).not.toContain('outdated');
     expect(document.querySelector('.agent-ctx-link')?.textContent).toContain(ko['agentContext.link.unknown']);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('separates different addresses and arguments without using the secret as a row key', () => {
+  const rows = groupExternalMcpServers([
+    server, { ...server, provider: 'claude', url: server.url + '2', oauthConnected: true },
+    { ...server, transport: 'stdio', url: undefined, command: 'cmd', args: ['secret a'] },
+    { ...server, transport: 'stdio', url: undefined, command: 'cmd', args: ['secret', 'a'] },
+  ]);
+  expect(rows).toHaveLength(4);
+  expect(rows[0]?.oauthConnected).toBe(false);
+  expect(rows[1]?.credentialProviders).toEqual(['claude']);
+  expect(new Set(rows.map((row) => row.key)).size).toBe(4);
+  expect(rows.map((row) => row.key).join()).not.toContain('secret');
+});
+
+it('uses only the selected provider and destination for login and confirmed removal', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('div'));
+  const selected = { ...server, targetId: 'abc' };
+  const data = { ...snapshot, files: [], externalMcpServers: [
+    { ...server, provider: 'claude', url: server.url + '2', targetId: 'xyz', oauthConnected: true }, selected,
+  ] };
+  const call = vi.fn().mockResolvedValue(data);
+  const store = new Store({ ...emptyState, snapshot: { sessions: [pane(log(startup, 2, 'output'))] } } as StoreState);
+  const services = { bridge: { call }, store, t: translator([ko]) } as unknown as AppServices;
+  try {
+    await act(async () => root.render(createElement(ServicesContext.Provider, { value: services },
+      createElement(AgentContextPanel, { open: true, workspaceId: 'w', paneId: 'p', initialTab: 'mcp', onClose: () => {} }))));
+    expect(document.querySelector('.agent-ctx-link')?.textContent).toContain(ko['agentContext.link.excluded']);
+    const cards = document.querySelectorAll('[data-testid^="external-mcp-"]');
+    expect(cards).toHaveLength(2);
+    expect(cards[0]?.textContent).toContain('Claude Code');
+    expect(cards[1]?.textContent).toContain('Codex');
+    expect(cards[1]?.textContent).not.toContain(ko['agentContext.oauthConnected']);
+    await act(async () => cards[1]!.querySelector<HTMLButtonElement>('[data-testid^="mcp-oauth-login-"]')!.click());
+    expect(call).toHaveBeenCalledWith('agentContextMcpOAuthLogin', { name: server.name, url: server.url });
+    const remove = cards[1]!.querySelector<HTMLButtonElement>('[data-testid^="mcp-remove-"]')!;
+    await act(async () => remove.click());
+    expect(document.body.innerHTML).not.toMatch(/secret|codex_mcp_startup|example\.org/);
+    expect(remove.textContent).not.toContain('claude');
+    await act(async () => remove.click());
+    expect(call).toHaveBeenCalledWith('agentContextMcpRemove', {
+      workspaceId: 'w', name: server.name, scope: 'user', providers: ['codex'], targetId: 'abc',
+    });
   } finally {
     await act(async () => root.unmount());
   }

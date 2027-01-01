@@ -13,8 +13,25 @@ const unknownStatus: McpStatus = { connection: 'unknown', turn: 'unconfirmed', t
 
 // The run manager keeps stderr as output and Codex item warnings as localized system lines.
 // Accept only a named MCP diagnostic. Never pass its detail, activity output or arguments to the view.
-function diagnostic(line: string, name: string): Signal | undefined {
-  const text = line.trim().replace(/^Codex [^·]{1,32} · /, '').replace(/^WARN(?:ING)?:\s*/i, '');
+function failure(reason: string): Signal | undefined {
+  if (/\b(?:auth(?:entication|orization)? required|requires? (?:authentication|authorization)|needs? (?:auth|login)|login required|401 unauthorized|invalid_token)\b/i.test(reason)) return 'auth';
+  if (/^(?:failed|connection failed|disconnected|timed out|error connecting|startup failed)\b/i.test(reason)) return 'failed';
+}
+
+function diagnostic(line: string, name: string, provider: string): Signal | undefined {
+  const text = line.replace(/\x1b\[[\d;:]*m/g, '').trim()
+    .replace(/^Codex [^·]{1,32} · /, '')
+    .replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\s+/, '')
+    .replace(/^(?:WARN(?:ING)?|ERROR|INFO):?\s+/i, '');
+  if (provider === 'codex') {
+    const trace = /^(?:codex_mcp_startup:\s*)?MCP server unavailable\s+server_name="([\w.-]+)"\s+reason="((?:[^"\\]|\\.)*)"/.exec(text);
+    if (trace && trace[1] === name) {
+      const reason = trace[2]!;
+      if (/^startup still pending; omitted from this turn\b/i.test(reason)) return 'omitted';
+      if (/^startup still pending\b/i.test(reason)) return 'starting';
+      return failure(reason) ?? 'failed';
+    }
+  }
   const omitted = /^MCP startup still pending; omitted from this turn:\s*(.+)$/i.exec(text);
   if (omitted) {
     return omitted[1]!.split(',').some((s) => s.trim().replace(/^[`'"]|[`'"]$/g, '') === name) ? 'omitted' : undefined;
@@ -25,8 +42,7 @@ function diagnostic(line: string, name: string): Signal | undefined {
   if (/^startup still pending; omitted from this turn\b/i.test(status)) return 'omitted';
   if (/^(?:ready|connected)\b/i.test(status)) return 'ready';
   if (/^(?:starting|startup still pending|pending)\b/i.test(status)) return 'starting';
-  if (/\b(?:auth(?:entication|orization)? required|needs? (?:auth|login)|login required|401 unauthorized)\b/i.test(status)) return 'auth';
-  if (/^(?:failed|connection failed|disconnected|timed out)\b/i.test(status)) return 'failed';
+  return failure(status);
 }
 
 // Count distinct successful calls as a lower bound. A ready notification alone cannot establish
@@ -46,6 +62,7 @@ export function requestStatus(session: RunSession | undefined, name: string, pro
   let omitted = false;
   for (let i = start + 1; i < logs.length; i++) {
     const entry = logs[i]!;
+    if (entry.kind !== 'system' && entry.kind !== 'output' && entry.kind !== 'error') continue;
     const at = Date.parse(entry.timestamp);
     const activity = entry.activity;
     if (!(at >= since && at <= until) || (entry.provider ?? activity?.provider) !== provider) continue;
@@ -57,8 +74,8 @@ export function requestStatus(session: RunSession | undefined, name: string, pro
       if (!prefix || (tool.startsWith('mcp__') && tool.slice(prefix.length).includes('__')) || !/^[\w-]+$/.test(tool.slice(prefix.length))) continue;
       tools.add(tool.slice(prefix.length));
       signal = 'ready';
-    } else if (entry.kind === 'system' || entry.kind === 'output' || entry.kind === 'error') {
-      signal = diagnostic(entry.text, name);
+    } else {
+      signal = diagnostic(entry.text, name, provider);
     }
     if (!signal) continue;
     if (signal === 'omitted') omitted = true;
@@ -66,7 +83,7 @@ export function requestStatus(session: RunSession | undefined, name: string, pro
     observedAt = at;
     connection = signal === 'omitted' ? 'starting' : signal;
   }
-  const turn = omitted ? 'excluded' : connection === 'auth' || connection === 'failed' ? 'unavailable'
-    : tools.size && connection === 'ready' ? 'used' : 'unconfirmed';
+  const turn = tools.size ? 'used' : omitted ? 'excluded'
+    : connection === 'auth' || connection === 'failed' ? 'unavailable' : 'unconfirmed';
   return { connection, turn, tools: tools.size, observedAt };
 }

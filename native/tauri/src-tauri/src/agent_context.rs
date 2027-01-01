@@ -96,6 +96,8 @@ pub struct ExternalMcpServerState {
     pub scope: String,
     pub transport: String,
     pub target: String,
+    #[serde(default)]
+    pub target_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,6 +111,18 @@ pub struct ExternalMcpServerState {
     /// MC-98: the HTTP headers its config writes out (`headers`, Codex's `http_headers`), `${…}` ones left out; never sent to the page.
     #[serde(skip)]
     pub headers: SecretHeaders,
+}
+
+// Process-local comparison key. Do not use the command, arguments or endpoint as a UI identifier.
+fn target_id(url: Option<&str>, command: Option<&str>, args: &[String]) -> String {
+    use std::hash::{BuildHasher, RandomState};
+    static KEYS: OnceLock<RandomState> = OnceLock::new();
+    let key = KEYS.get_or_init(RandomState::new);
+    let identity = match url {
+        Some(endpoint) => key.hash_one(("http", endpoint)),
+        None => key.hash_one(("stdio", command, args)),
+    };
+    format!("{identity:016x}")
 }
 
 /// MC-98: header pairs whose values are secrets: kept for the app's own MCP calls, never serialized, their values never printed.
@@ -528,9 +542,24 @@ pub fn builtin_mcp_servers(host: &Host) -> Vec<BuiltinMcpServerState> {
     let delegation_active = crate::settings::general::delegation_on(host) && host.delegation_live();
     let providers = vec!["claude".to_string(), "codex".to_string()];
     vec![
-        BuiltinMcpServerState { name: "mighty-terminal".into(), active: true, providers: providers.clone(), tool_count: 4 },
-        BuiltinMcpServerState { name: "mighty-delegation".into(), active: delegation_active, providers: providers.clone(), tool_count: 6 },
-        BuiltinMcpServerState { name: "mighty-workspace".into(), active: cross_workspace, providers, tool_count: 4 },
+        BuiltinMcpServerState {
+            name: "mighty-terminal".into(),
+            active: true,
+            providers: providers.clone(),
+            tool_count: mighty_delegation::agent_io::tools::ALL.len(),
+        },
+        BuiltinMcpServerState {
+            name: "mighty-delegation".into(),
+            active: delegation_active,
+            providers: providers.clone(),
+            tool_count: mighty_delegation::mcp::delegation::MANIFEST.len(),
+        },
+        BuiltinMcpServerState {
+            name: "mighty-workspace".into(),
+            active: cross_workspace,
+            providers,
+            tool_count: mighty_delegation::mcp::workspace::MANIFEST.len(),
+        },
     ]
 }
 
@@ -538,13 +567,34 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-fn normalize_url_key(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_ascii_lowercase()
+// The hub keeps the configured address verbatim, including path case, query values and trailing slashes.
+fn same_endpoint(left: &str, right: &str) -> bool {
+    !left.trim().is_empty() && left.trim() == right.trim()
+}
+
+// Claude's legacy records allow aliases with different host case or a final slash.
+// Never trim slashes from a query value or canonicalize the path.
+fn same_claude_endpoint(left: &str, right: &str) -> bool {
+    fn parts(raw: &str) -> Option<(&str, &str)> {
+        let raw = raw.trim();
+        let (scheme, rest) = raw.split_once("://")?;
+        if !matches!(scheme, "https" | "http") || raw.contains('\\') {
+            return None;
+        }
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        if end == 0 || rest[..end].contains('@') {
+            return None;
+        }
+        let (origin, tail) = raw.split_at(scheme.len() + 3 + end);
+        let path = if tail.contains(['?', '#']) { tail } else { tail.strip_suffix('/').unwrap_or(tail) };
+        Some((origin, path))
+    }
+    matches!((parts(left), parts(right)), (Some((a, p)), Some((b, q))) if a.eq_ignore_ascii_case(b) && p == q)
 }
 
 struct OAuthTokenIndex {
     hub_tokens: Vec<StoredMcpOAuthToken>,
-    claude_entries: Vec<(String, String)>,
+    claude_entries: Vec<String>,
 }
 
 impl OAuthTokenIndex {
@@ -578,9 +628,8 @@ impl OAuthTokenIndex {
                 let expires = entry.get("expiresAt").and_then(Value::as_f64).map(|n| n as i64).unwrap_or(i64::MAX);
                 let has_refresh = entry.get("refreshToken").and_then(Value::as_str).is_some_and(|r| !r.trim().is_empty());
                 if expires > now + 15_000 || has_refresh {
-                    let s_name = entry.get("serverName").and_then(Value::as_str).unwrap_or("").to_string();
                     let s_url = entry.get("serverUrl").and_then(Value::as_str).unwrap_or("").to_string();
-                    claude_entries.push((s_name, s_url));
+                    claude_entries.push(s_url);
                 }
             }
         };
@@ -598,22 +647,15 @@ impl OAuthTokenIndex {
         OAuthTokenIndex { hub_tokens, claude_entries }
     }
 
-    fn has_token(&self, name: &str, url: Option<&str>, has_inline_auth: bool) -> bool {
+    fn has_token(&self, url: Option<&str>, has_inline_auth: bool) -> bool {
         if has_inline_auth {
             return true;
         }
         let Some(url) = url.filter(|u| !u.trim().is_empty()) else {
             return false;
         };
-        let norm_url = normalize_url_key(url);
-        if self
-            .hub_tokens
-            .iter()
-            .any(|t| t.server_name == name || (!t.server_url.is_empty() && normalize_url_key(&t.server_url) == norm_url))
-        {
-            return true;
-        }
-        self.claude_entries.iter().any(|(s_name, s_url)| s_name == name || (!s_url.is_empty() && normalize_url_key(s_url) == norm_url))
+        self.hub_tokens.iter().any(|t| same_endpoint(&t.server_url, url))
+            || self.claude_entries.iter().any(|address| same_claude_endpoint(address, url))
     }
 }
 
@@ -682,7 +724,7 @@ fn parse_json_mcp_servers(
             parts.extend(args.iter().cloned());
             ("stdio".to_string(), parts.join(" "))
         };
-        let oauth_connected = oauth.has_token(name, url.as_deref(), has_inline_auth);
+        let oauth_connected = oauth.has_token(url.as_deref(), has_inline_auth);
         let headers = literal_headers(entry.get("headers").and_then(Value::as_object).into_iter().flatten().map(|(k, v)| (k, v.as_str())));
         result.push(ExternalMcpServerState {
             provider: provider.to_string(),
@@ -690,6 +732,7 @@ fn parse_json_mcp_servers(
             scope: scope.to_string(),
             transport,
             target,
+            target_id: target_id(url.as_deref(), command.as_deref(), &args),
             url,
             command,
             args,
@@ -736,7 +779,7 @@ fn parse_toml_mcp_servers(path: &Path, scope: &str, source: &str, oauth: &OAuthT
             parts.extend(args.iter().cloned());
             ("stdio".to_string(), parts.join(" "))
         };
-        let oauth_connected = oauth.has_token(name, url.as_deref(), false);
+        let oauth_connected = oauth.has_token(url.as_deref(), false);
         let headers =
             literal_headers(entry.get("http_headers").and_then(toml::Value::as_table).into_iter().flatten().map(|(k, v)| (k, v.as_str())));
         result.push(ExternalMcpServerState {
@@ -745,6 +788,7 @@ fn parse_toml_mcp_servers(path: &Path, scope: &str, source: &str, oauth: &OAuthT
             scope: scope.to_string(),
             transport,
             target,
+            target_id: target_id(url.as_deref(), command.as_deref(), &args),
             url,
             command,
             args,
@@ -1163,6 +1207,23 @@ fn gemini_mcp_json_value(spec: &McpUpsertSpec) -> Value {
     }
 }
 
+fn check_removal_target(
+    servers: &[ExternalMcpServerState],
+    name: &str,
+    scope: &str,
+    providers: &[String],
+    expected: &str,
+) -> Result<(), String> {
+    // One provider can have two config files for a scope. Never remove both when their destinations differ.
+    for provider in providers {
+        let mut entries = servers.iter().filter(|s| s.name == name && s.scope == scope && s.provider == *provider).peekable();
+        if entries.peek().is_none() || entries.any(|s| s.target_id != expected) {
+            return Err("MCP target changed or ambiguous.".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn remove_mcp_configs(
     name: &str,
     scope: &str,
@@ -1256,29 +1317,34 @@ fn save_mcp_to_toolkit(host: &Host, name: &str, spec: &McpUpsertSpec) -> Result<
     Ok(())
 }
 
-/// MC-98: the MCP hub's own sign-in for the server `name` (or its `url`), as kept in [`MCP_OAUTH_TOKENS_FILE`], expired or not.
+/// MC-98: the MCP hub's own sign-in for this endpoint, preferring its own name, as kept in [`MCP_OAUTH_TOKENS_FILE`], expired or not.
 pub fn hub_oauth_token(data_dir: &Path, name: &str, url: &str) -> Option<StoredMcpOAuthToken> {
     let bytes = std::fs::read(data_dir.join(MCP_OAUTH_TOKENS_FILE)).ok()?;
     let book = serde_json::from_slice::<McpOAuthTokenBook>(&bytes).ok()?;
-    let url = normalize_url_key(url);
-    let found = book.tokens.get(name).cloned();
-    found
-        .or_else(|| book.tokens.into_values().find(|t| !t.server_url.is_empty() && normalize_url_key(&t.server_url) == url))
-        .filter(|t| !t.access_token.trim().is_empty())
+    book.tokens
+        .into_values()
+        .filter(|t| !t.access_token.trim().is_empty() && same_endpoint(&t.server_url, url))
+        .min_by_key(|t| t.server_name != name)
 }
 
 /// MC-98: an access token Claude Code itself keeps for the MCP server `name` (or its `url`) in `blob` (its credentials' JSON), still
 /// good for a minute.
 pub fn claude_mcp_access_token(blob: &str, name: &str, url: &str) -> Option<String> {
     let root = serde_json::from_str::<Value>(blob).ok()?;
-    let url = normalize_url_key(url);
     let now = Utc::now().timestamp_millis();
-    root.get("mcpOAuth")?.as_object()?.values().find_map(|entry| {
-        let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let ours = text("serverName") == name || (!text("serverUrl").is_empty() && normalize_url_key(&text("serverUrl")) == url);
-        let expires = entry.get("expiresAt").and_then(Value::as_f64).map_or(i64::MAX, |n| n as i64);
-        (ours && expires > now + 60_000).then(|| text("accessToken")).filter(|t| !t.is_empty())
-    })
+    root.get("mcpOAuth")?
+        .as_object()?
+        .values()
+        .filter_map(|entry| {
+            let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or("").trim();
+            let named = text("serverName") == name;
+            // Legacy name-only inspection has no destination. HTTP callers always supply one.
+            let ours = if url.is_empty() { named } else { same_claude_endpoint(text("serverUrl"), url) };
+            let expires = entry.get("expiresAt").and_then(Value::as_f64).map_or(i64::MAX, |n| n as i64);
+            (ours && expires > now + 60_000 && !text("accessToken").is_empty()).then(|| (!named, text("accessToken")))
+        })
+        .min_by_key(|(alias, _)| *alias)
+        .map(|(_, token)| token.to_string())
 }
 
 /// MC-98: Claude Code's credentials' JSON (the OS keychain's, else `~/.claude/.credentials.json`), for [`claude_mcp_access_token`].
@@ -1291,9 +1357,28 @@ pub fn claude_credentials_blob() -> Option<String> {
 }
 
 pub fn save_mcp_oauth_token(data_dir: &Path, record: StoredMcpOAuthToken) -> Result<(), String> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let book_path = data_dir.join(MCP_OAUTH_TOKENS_FILE);
-    let mut book = std::fs::read(&book_path).ok().and_then(|b| serde_json::from_slice::<McpOAuthTokenBook>(&b).ok()).unwrap_or_default();
-    book.tokens.insert(record.server_name.clone(), record.clone());
+    let mut book: McpOAuthTokenBook = match std::fs::read(&book_path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Invalid MCP token store.")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => McpOAuthTokenBook::default(),
+        Err(_) => return Err("Cannot read MCP token store.".into()),
+    };
+    // Retain the old name key. A collision gets an opaque key, reused on refresh.
+    let key = book
+        .tokens
+        .iter()
+        .find(|(_, t)| t.server_name == record.server_name && same_endpoint(&t.server_url, &record.server_url))
+        .map(|(k, _)| k.clone())
+        .unwrap_or_else(|| {
+            if book.tokens.contains_key(&record.server_name) {
+                format!("{}:{}", record.server_name, uuid::Uuid::new_v4())
+            } else {
+                record.server_name.clone()
+            }
+        });
+    book.tokens.insert(key, record);
     let mut bytes = serde_json::to_vec_pretty(&book).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     atomic_write_bytes(&book_path, &bytes, true)?;
@@ -1513,7 +1598,13 @@ fn build_context_payload(host: &Host, ws: &Workspace) -> Result<AgentContextPayl
     let (files, diverged) = read_instruction_files(&root)?;
     let builtin_mcp_servers = builtin_mcp_servers(host);
     let scan_paths = ScanPaths::from_host(host);
-    let external_mcp_servers = scan_external_mcp_servers(Some(&root), &scan_paths);
+    let mut external_mcp_servers = scan_external_mcp_servers(Some(&root), &scan_paths);
+    for server in &mut external_mcp_servers {
+        server.target.clear();
+        server.command = None;
+        server.args.clear();
+        server.bearer_token_env_var = None;
+    }
     let claude_hooks = scan_claude_hooks(Some(&root), scan_paths.home_dir.as_deref());
     Ok(AgentContextPayload {
         workspace_path: ws.path().to_string(),
@@ -1656,6 +1747,8 @@ pub fn register(methods: &mut Registry) {
         let scope = validate_scope(text(&args, "scope").unwrap_or("user"))?;
         let providers = validate_providers(&string_list(&args, "providers"))?;
 
+        let expected_target = text(&args, "targetId").map(str::to_owned);
+
         let ws_opt = if scope == "project" {
             let ws = resolve_local_workspace(&host, ws_id.as_deref())?;
             let root = PathBuf::from(ws.path());
@@ -1675,6 +1768,10 @@ pub fn register(methods: &mut Registry) {
             let scan_paths = ScanPaths::from_host(&host);
             let root_buf =
                 ws_opt.as_ref().map(|w| PathBuf::from(w.path())).or_else(|| optional_local_workspace_path(&host, ws_id.as_deref()));
+            if let Some(expected) = expected_target {
+                let current = scan_external_mcp_servers(root_buf.as_deref(), &scan_paths);
+                check_removal_target(&current, &name, scope, &providers, &expected)?;
+            }
             remove_mcp_configs(&name, scope, &providers, root_buf.as_deref(), &scan_paths, allow_user_cleanup)?;
             if let Some(ws) = ws_opt {
                 let payload = build_context_payload(&host, &ws)?;
@@ -1896,6 +1993,84 @@ mod tests {
         assert_eq!(validate_bearer_env_var(Some("DOCS_TOKEN")).unwrap().as_deref(), Some("DOCS_TOKEN"));
         assert!(validate_bearer_env_var(Some("sk-live-secret-token")).is_err());
         assert!(validate_bearer_env_var(Some("9INVALID")).is_err());
+    }
+
+    #[test]
+    fn claude_scan_and_lookup_agree_on_endpoint_and_expiry() {
+        let data = temp_dir("mcp-claude");
+        let url = "https://example.invalid/Docs?team=A";
+        let blob = json!({"mcpOAuth": {
+            "one": {"serverName": "docs", "serverUrl": url, "accessToken": "synthetic"},
+            "two": {"serverName": "docs", "serverUrl": "https://b.invalid", "accessToken": "expired", "expiresAt": 1},
+            "three": {"serverName": "docs", "accessToken": "missing-url"}
+        }})
+        .to_string();
+        let paths = ScanPaths { data_dir: data.clone(), home_dir: None, codex_home: None, claude_keychain_blob: Some(blob.clone()) };
+        let index = OAuthTokenIndex::load(&paths);
+        assert!(index.has_token(Some(url), false));
+        assert_eq!(claude_mcp_access_token(&blob, "docs", url).as_deref(), Some("synthetic"));
+        for other in ["https://b.invalid", "https://example.invalid/docs?team=A", "https://example.invalid/Docs?team=a"] {
+            assert!(!index.has_token(Some(other), false));
+            assert!(claude_mcp_access_token(&blob, "docs", other).is_none());
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn removal_checks_the_selected_provider_and_rejects_changed_or_ambiguous_targets() {
+        let oauth = OAuthTokenIndex { hub_tokens: vec![], claude_entries: vec![] };
+        let entries = |provider: &str, url: &str| {
+            let config = json!({"mcpServers":{"docs":{"url": url}}});
+            parse_json_mcp_servers(config.as_object().unwrap(), provider, "user", "mock", &oauth)
+        };
+        let mut servers = entries("claude", "https://a.invalid/docs");
+        let expected = servers[0].target_id.clone();
+        servers.extend(entries("gemini", "https://b.invalid/docs"));
+        let check = |all: &[ExternalMcpServerState], p: &str| check_removal_target(all, "docs", "user", &[p.into()], &expected);
+        assert!(check(&servers, "claude").is_ok());
+        assert!(check(&servers, "gemini").is_err());
+        assert!(check(&servers, "codex").is_err());
+        servers.extend(entries("claude", "https://b.invalid/docs"));
+        assert!(check(&servers, "claude").is_err());
+    }
+
+    #[test]
+    fn oauth_records_are_isolated_by_address_and_survive_refresh() {
+        let data = temp_dir("mcp-identity");
+        let first = "https://example.invalid/Docs?project=A";
+        let second = "https://example.invalid/Docs?project=B";
+        let record = |url: &str, token: &str| StoredMcpOAuthToken {
+            server_name: "docs".into(),
+            server_url: url.into(),
+            access_token: token.into(),
+            ..Default::default()
+        };
+        std::fs::write(data.join(MCP_OAUTH_TOKENS_FILE), serde_json::to_vec(&json!({"tokens":{"docs":record(first, "one")}})).unwrap())
+            .unwrap();
+        let paths = ScanPaths { data_dir: data.clone(), home_dir: None, codex_home: None, claude_keychain_blob: None };
+        assert!(!same_endpoint("https://example.invalid/docs/", "https://example.invalid/docs"));
+        let index = OAuthTokenIndex::load(&paths);
+        assert!(index.has_token(Some(first), false));
+        for other in [
+            second,
+            "https://example.invalid/docs?project=A",
+            "https://example.invalid/Docs?project=a",
+            "https://example.invalid/Docs?project=A/",
+            "https://other.invalid/Docs?project=A",
+            "",
+        ] {
+            assert!(!index.has_token(Some(other), false));
+            assert!(hub_oauth_token(&data, "docs", other).is_none());
+        }
+        save_mcp_oauth_token(&data, record(second, "two")).unwrap();
+        save_mcp_oauth_token(&data, record(second, "updated")).unwrap();
+        assert_eq!(hub_oauth_token(&data, "docs", second).unwrap().access_token, "updated");
+        assert_eq!(hub_oauth_token(&data, "docs", first).unwrap().access_token, "one");
+        assert_eq!(hub_oauth_token(&data, "alias", first).unwrap().access_token, "one");
+        let saved: McpOAuthTokenBook = serde_json::from_slice(&std::fs::read(data.join(MCP_OAUTH_TOKENS_FILE)).unwrap()).unwrap();
+        assert_eq!(saved.tokens.len(), 2);
+        assert_eq!(saved.tokens["docs"].access_token, "one");
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

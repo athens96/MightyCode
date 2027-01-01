@@ -3,6 +3,7 @@
 // window's shortcuts (section 8) over them.
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { shallowEqual, useServices, useStoreSelector } from '../app/context';
+import { agentContextTarget, type AgentContextTarget } from '../context/agentContextModel';
 import type { ShellModel } from './types';
 import { escapeCssAttr } from '../app/cssEscape';
 import { ErrorBoundary } from '../app/ErrorBoundary';
@@ -255,7 +256,7 @@ export function Shell() {
     workspaceId: null,
     paneId: null,
   });
-  const [agentContextState, setAgentContextState] = useState<{ open: boolean; workspaceId: string | null; paneId?: string | null; tab?: 'instructions' | 'mcp' }>({
+  const [agentContextState, setAgentContextState] = useState<AgentContextTarget & { open: boolean }>({
     open: false,
     workspaceId: null,
   });
@@ -343,13 +344,8 @@ export function Shell() {
       });
     };
     const onOpenContext = (event: Event) => {
-      const detail = (event as CustomEvent<{ workspaceId?: string | null; paneId?: string | null; tab?: 'instructions' | 'mcp' }>).detail;
-      setAgentContextState({
-        open: true,
-        paneId: resolveEventPaneId(detail?.paneId, currentPaneId()),
-        tab: detail?.tab ?? (detail?.paneId ? 'mcp' : 'instructions'),
-        workspaceId: detail?.workspaceId ?? currentWorkspaceId(),
-      });
+      const detail = (event as CustomEvent<AgentContextTarget>).detail;
+      setAgentContextState({ open: true, ...agentContextTarget(detail, currentWorkspaceId(), currentPaneId()) });
     };
     const onOpenMemory = (event: Event) => {
       const detail = (event as CustomEvent<{ workspaceId?: string | null; draft?: string }>).detail;
