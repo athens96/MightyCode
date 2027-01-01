@@ -310,6 +310,10 @@ triggers:
 
 ![[settings-tools]]
 
+### 工具连接 {#mcp-connections}
+
+在工具菜单中打开 {{ui:agentContext.open}} → {{ui:agentContext.tab.mcp}}。选择服务器和智能体，查看此窗格最近一次请求的连接和使用情况。仅统计成功调用的不同工具。因启动延迟而排除的工具即使稍后连接也不会加入本次请求。需要认证时，请通过智能体或 HTTP 服务器的 {{ui:agentContext.oauthLogin}} 登录。刷新只重新读取设置，不会启动服务器或重发请求。
+
 ### 电脑操作工具 {#computer-use}
 {{ui:settings.components.groupTools}}分组里有四个公开工具，让智能体操作屏幕或浏览器。每个工具由 CLI 和技能（告诉智能体怎么用的文件）组成，技能会一起放进 Claude、Codex 和 Gemini 的技能文件夹。{{platform:windows}} 在 Windows 上只复制固定提交的文件，不运行脚本。所有版本都已固定，不用 `@latest`。做同一件事的工具默认只装一个，因为两个会让智能体混淆。
 

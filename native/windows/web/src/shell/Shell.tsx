@@ -255,7 +255,7 @@ export function Shell() {
     workspaceId: null,
     paneId: null,
   });
-  const [agentContextState, setAgentContextState] = useState<{ open: boolean; workspaceId: string | null }>({
+  const [agentContextState, setAgentContextState] = useState<{ open: boolean; workspaceId: string | null; paneId?: string | null; tab?: 'instructions' | 'mcp' }>({
     open: false,
     workspaceId: null,
   });
@@ -343,9 +343,11 @@ export function Shell() {
       });
     };
     const onOpenContext = (event: Event) => {
-      const detail = (event as CustomEvent<{ workspaceId?: string | null }>).detail;
+      const detail = (event as CustomEvent<{ workspaceId?: string | null; paneId?: string | null; tab?: 'instructions' | 'mcp' }>).detail;
       setAgentContextState({
         open: true,
+        paneId: resolveEventPaneId(detail?.paneId, currentPaneId()),
+        tab: detail?.tab ?? (detail?.paneId ? 'mcp' : 'instructions'),
         workspaceId: detail?.workspaceId ?? currentWorkspaceId(),
       });
     };
@@ -517,6 +519,9 @@ export function Shell() {
       {agentContextState.open && (
         <Suspense fallback={null}>
           <LazyAgentContextPanel
+            key={JSON.stringify([agentContextState.workspaceId ?? activeWorkspaceId, agentContextState.paneId])}
+            paneId={agentContextState.paneId}
+            initialTab={agentContextState.tab}
             open={agentContextState.open}
             workspaceId={agentContextState.workspaceId ?? activeWorkspaceId}
             onClose={() => setAgentContextState((prev) => ({ ...prev, open: false }))}
