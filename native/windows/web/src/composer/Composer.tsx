@@ -1,3 +1,4 @@
+import { useComposition } from './composition';
 import { DraftWorkbench } from './DraftWorkbench';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { atDraft, onFirstLine, onLastLine, requestHistory, walkDown, walkUp, type HistoryWalk } from './history';
@@ -101,7 +102,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
   /** What the last send did (SendResult.outcome), on the card for the web smoke. */
   const [outcome, setOutcome] = useState<string | null>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const [composing, setComposing] = useState(false);
+  const { composing, handlers: composition } = useComposition();
   const sending = useRef(false);
   /** The draft not yet written to the host, and its timer. */
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -746,8 +747,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
             title={t('composer.inputShortcuts')}
             onChange={(event) => { walk.current = atDraft; setCaret(event.target.selectionStart ?? event.target.value.length); change(event.target.value); }}
             onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
-            onCompositionStart={() => setComposing(true)}
-            onCompositionEnd={() => setComposing(false)}
+            {...composition}
             onKeyDown={keyDown}
             onPaste={paste}
           />
@@ -770,7 +770,8 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           )}
           {shown && !usingComputer && session.kind !== 'shell' && offers.has('send') && offers.has('updateDraft') && (
             <DraftWorkbench target={{ paneId, workspaceId: session.workspaceId, provider: session.provider }} draft={text}
-              blocked={heldDraft || accepting || composing || voice.phase !== 'idle'}
+              blocked={heldDraft || accepting || voice.phase !== 'idle'} composing={composing}
+              endComposition={() => { editor.current?.blur(); composition.onBlur(); }}
               apply={value => {
                 walk.current = atDraft;
                 change(value);

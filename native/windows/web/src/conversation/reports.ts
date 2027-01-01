@@ -42,22 +42,34 @@ export function isAnswer(entry: LogEntry) {
     && entry.phase !== 'partialAnswer' && !!entry.text.trim() && !parseQuestionnaire(entry.text);
 }
 
-/** Project loaded rows only. The original array remains the source for paging, search and reopening history. */
-export function reportRows(entries: readonly LogEntry[], opened: ReadonlySet<string>) {
+/**
+ * Project loaded rows only. The original array remains the source for paging, search and reopening history.
+ * `opened` holds request keys. The card moves to every new notice, and a request's own row leaves the window or comes late with
+ * older rows, so no row id can name a request: its rows carry the key it was first seen with (`known`, the last pass's `keys`).
+ */
+export function reportRows(entries: readonly LogEntry[], opened: ReadonlySet<string>, known?: ReadonlyMap<string, string>) {
+  const keys = new Map<string, string>();
+  /** The request key of each card, by the row that holds it. */
+  const requests = new Map<string, string>();
   const summaries = new Map<string, ReportSummary>();
   const owners = new Map<string, string>();
   const hidden = new Set<string>();
   let history: DelegationNotice[] = [];
   let turns: LogEntry[] = [];
+  let rows: string[] = [];
   let anchor: LogEntry | undefined;
   const finish = () => {
+    // Prefixed: a tool row can be the first, and its own id opens its output.
+    const seen = rows.find((id) => known?.has(id));
+    const key = (seen && known?.get(seen)) ?? 'reports:' + rows[0];
+    for (const id of rows) keys.set(id, key);
     if (!anchor) return;
-    const id = anchor.id;
-    summaries.set(id, summarizeReports(history));
+    requests.set(anchor.id, key);
+    summaries.set(anchor.id, summarizeReports(history));
     for (const entry of turns) {
       if (entry === anchor) continue;
-      owners.set(entry.id, id);
-      if (!opened.has(id)) hidden.add(entry.id);
+      owners.set(entry.id, key);
+      if (!opened.has(key)) hidden.add(entry.id);
     }
   };
   // A successful unrelated call (even to the same tool) cannot settle a failure.
@@ -75,6 +87,7 @@ export function reportRows(entries: readonly LogEntry[], opened: ReadonlySet<str
   };
   for (const entry of entries) {
     if (entry.activity) {
+      rows.push(entry.id);
       const activity = entry.activity;
       if (activity.state === 'waiting') interrupted = true;
       if (activity.id.trim() && activity.state === 'error') {
@@ -100,6 +113,7 @@ export function reportRows(entries: readonly LogEntry[], opened: ReadonlySet<str
         failures.clear();
         history = [];
         turns = [];
+        rows = [];
         anchor = undefined;
       } else {
         turns.push(entry);
@@ -111,8 +125,9 @@ export function reportRows(entries: readonly LogEntry[], opened: ReadonlySet<str
     } else if (isAnswer(entry)) {
       replies.push(entry);
     }
+    rows.push(entry.id);
   }
   endTurn();
   finish();
-  return { summaries, owners, logs: hidden.size ? entries.filter((entry) => !hidden.has(entry.id)) : entries };
+  return { summaries, requests, owners, keys, logs: hidden.size ? entries.filter((entry) => !hidden.has(entry.id)) : entries };
 }

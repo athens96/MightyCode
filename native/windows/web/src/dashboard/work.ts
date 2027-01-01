@@ -89,7 +89,10 @@ export function jobsOf({ shell, snapshot, loops, remoteLoops }: Input): Job[] {
     if (job && matches && current && !job.loop) {
       job.loop = loop;
       job.loopKey = loopKey;
-      if (job.status !== 'offline' && (job.status !== 'waiting' || disconnected)) job.status = state;
+      // First that holds: offline; waiting (the pane's own card, or the loop's proposal); running (the pane or the loop); the loop's
+      // state. A person can work in the pane while its loop is paused, so a paused loop names only a pane at rest.
+      const kept = job.status === 'offline' || (!disconnected && (job.status === 'waiting' || (job.status === 'running' && state !== 'waiting')));
+      if (!kept) job.status = state;
       job.at = finish || date(loop.startedAt);
     } else {
       history.push({

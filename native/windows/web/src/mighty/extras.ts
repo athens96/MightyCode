@@ -2,7 +2,7 @@
 // memoized on them draws again only when what it shows changed. Pure.
 import type { PlanRecord, GraphBlockSize, MightyGraphRun } from '../store/models';
 import type { BlockExtra } from './Block';
-import { ImagesSuffix, PlanRecordSuffix, runOf, suffixOf, type Layout } from './layout';
+import { ImagesSuffix, PlanRecordSuffix, reportCards, runOf, suffixOf, type Layout } from './layout';
 import { runSteps, stepEntries, stepSuffix } from './flow';
 import type { MightyInputs } from './types';
 import { reportGroups } from './reportGroups';
@@ -35,7 +35,9 @@ export interface ExtrasInput {
 }
 
 export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSize, planText, latest, blockSizes, changedRuns, emptyResults, verify }: ExtrasInput, previous: ReadonlyMap<string, BlockExtra>): Map<string, BlockExtra> {
-  const { summaries, previous: intermediate, attachments } = reportGroups(runs);
+  const groups = reportGroups(runs);
+  const { previous: intermediate, attachments } = groups;
+  const cards = reportCards(runs, groups);
   const byRun = new Map(runs.map((r) => [r.id, r]));
   // A run whose file lookup found nothing and one not looked up yet draw the same: an empty list is no list, so the lookup
   // coming back empty does not draw every settled result again.
@@ -71,7 +73,6 @@ export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSi
         const own = node.id !== latest && blockSizes?.[node.id] !== undefined;
         const fitted = node.id === latest ? layout.fittedResultID === node.id && !resultSize : !own;
         extra = { entries: run?.resultEntries, finalOutput: run?.finalOutput, files, filesOpen: inputs?.resultFilesRunID === run?.id, fitted, measure: !own };
-        if (run && summaries.has(run.id)) extra.reports = summaries.get(run.id);
         if (run && intermediate.has(run.id)) extra.previousReport = true;
         // The request's last result gathers what each of its steps changed (its 결과물 list, rollup.ts).
         const progress = run && run.status === 'completed' ? rollUp(runs, run) : [];
@@ -96,6 +97,8 @@ export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSi
       case 'execution': extra = { execution: inputs?.executionCards[node.id] }; break;
       case 'history': extra = { history: inputs?.history }; break;
     }
+    const reports = cards.get(node.id);
+    if (reports) extra.reports = reports;
     const before = previous.get(node.id);
     // The host's pushed data (files, an execution's card, the history state, a gallery) arrives as new objects whenever any
     // part of the inputs changed: a part equal by value keeps the object the block was drawn with.

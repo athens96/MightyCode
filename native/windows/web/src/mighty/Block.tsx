@@ -348,6 +348,7 @@ function Body({ recorded, ...props }: BlockProps & { recorded?: PresentedPlanRec
     case 'request':
       return <div className="mighty-body">
         <div className="mighty-band"><ReportInput text={extra.input ?? ''} source={copy?.source} attached={!!extra.attachedRequest} /></div>
+        {extra.reports && <ReportCard reports={extra.reports} />}
         {extra.attachedRequest && <Pictures entry={extra.attachedRequest} paneId={paneId} />}
       </div>;
     case 'plan':
