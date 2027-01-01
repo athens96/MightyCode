@@ -465,6 +465,9 @@ fn synced(new: &mut SharedMemoryBook, used: &mut SharedMemoryBook) -> usize {
     pull.conflicts.len() + push.conflicts.len()
 }
 
+/// What the person did on the computer used before.
+type Did<'a> = &'a dyn Fn(&mut SharedMemoryBook);
+
 /// Deleting the app's own text on a new computer says nothing about what the person has on the one used before: that comes in as if
 /// the new one had never had the entry, and nothing goes back.
 #[test]
@@ -479,7 +482,7 @@ fn deleting_an_untouched_default_entry_keeps_the_persons_own_on_another_computer
         used.mark_deleted(&id);
     };
     let untouched = |used: &mut SharedMemoryBook| *used = first_install();
-    let cases: [(&str, &dyn Fn(&mut SharedMemoryBook), Option<&str>); 4] = [
+    let cases: [(&str, Did, Option<&str>); 4] = [
         ("their own", &own, Some("- [user:multi-agent]: my own rules")),
         ("the default one, edited", &edited, Some("- [user:multi-agent]: my own rules")),
         ("their own, deleted", &deleted, None),
