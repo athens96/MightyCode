@@ -1,9 +1,12 @@
 //! What Cargo and rustc wrote in a `target` folder, told by what they leave with it rather than by a list of the workspace's members
 //! (MC-629). Cargo 1.100 keeps a unit in `build/<package>/<hash>/`; before it, in `.fingerprint/`, `deps/` and `build/<package>-<hash>/`.
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+
+use serde_json::Value;
 
 use super::cache::{Entry, hex, json, plain, small_text, text};
 use super::reparse_point;
@@ -13,16 +16,46 @@ pub(super) struct Target<'a> {
     /// The crates an incremental folder may be of: the package's own and every one Cargo has a fingerprint of here (libraries, binaries,
     /// integration tests, examples, build scripts).
     crates: HashSet<String>,
+    seen: RefCell<Seen>,
+}
+
+/// MC-635: what many files of one walk ask for, each looked up the first time only, so that the walk's work grows with the files and
+/// not with their square.
+#[derive(Default)]
+struct Seen {
+    /// The programs and libraries in the folder last asked for, by their name with every `-` as `_`.
+    programs: Option<(PathBuf, HashMap<String, Vec<PathBuf>>)>,
+    dep_infos: HashMap<PathBuf, Option<DepInfo>>,
+    /// Whether the worktree has a place, and no link there.
+    places: HashMap<PathBuf, bool>,
+}
+
+/// Cargo's dep-info for an output beside it.
+#[derive(Clone)]
+struct DepInfo {
+    output: PathBuf,
+    /// The output is a program, and no library.
+    program: bool,
+    /// A library that can be built again: every source is still in the worktree, one of them in Rust.
+    own: bool,
 }
 
 impl<'a> Target<'a> {
-    /// The `target` folder `dir` in the worktree `root`, when Cargo's own tag is in it.
+    /// The `target` folder `dir` in the worktree `root`, when Cargo's own tag is in it. Cargo tags only a folder it makes itself: one
+    /// with no tag, which another program made first (nextest, for its report: MC-635), is Cargo's when its notes on rustc are in it
+    /// and a profile with its lock file and a unit's fingerprint.
     pub(super) fn at(root: &'a Path, dir: &Path) -> Option<Self> {
         let manifest = dir.parent()?.join("Cargo.toml");
-        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
-        if !dir.ends_with("target") || !plain(&manifest) || !text(&dir.join("CACHEDIR.TAG"), 1023)?.starts_with(tag) {
+        if !dir.ends_with("target") || !plain(&manifest) {
             return None;
         }
+        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
+        let place = dir.join("CACHEDIR.TAG");
+        let mut made = match fs::symlink_metadata(&place) {
+            Err(error) if error.kind() == ErrorKind::NotFound && rustc_info(&dir.join(".rustc_info.json")) => false,
+            _ if text(&place, 1023)?.starts_with(tag) => true,
+            _ => return None,
+        };
         let mut crates = HashSet::new();
         let package = small_text(&manifest).and_then(|text| text.parse::<toml::Table>().ok());
         if let Some(name) = package.as_ref().and_then(|manifest| manifest.get("package")?.get("name")?.as_str()) {
@@ -30,11 +63,14 @@ impl<'a> Target<'a> {
         }
         for profile in ["debug", "release"].map(|name| dir.join(name)).iter().filter(|profile| folder(profile)) {
             let units = folders(&profile.join("build")).flat_map(|package| folders(&package)).map(|unit| unit.join("fingerprint"));
+            let locked = empty(&profile.join(".cargo-lock"));
             for unit in units.chain(folders(&profile.join(".fingerprint"))) {
-                crates.extend(fingerprints(&unit).iter().filter_map(|stem| unit_target(stem)).map(|name| name.replace('-', "_")));
+                let stems = fingerprints(&unit);
+                made |= locked && !stems.is_empty();
+                crates.extend(stems.iter().filter_map(|stem| unit_target(stem)).map(|name| name.replace('-', "_")));
             }
         }
-        Some(Self { root, crates })
+        made.then(|| Self { root, crates, seen: RefCell::default() })
     }
 
     /// `known`: the folder it is in was an [`Entry::Folder`].
@@ -67,7 +103,7 @@ impl<'a> Target<'a> {
             [".fingerprint", _, name] => known && fingerprint_file(path, name),
             ["incremental", _, name] => known && name.strip_suffix(".lock").is_some_and(session) && empty(path),
             ["incremental", _, _, name] => known && session_file(path, name),
-            ["deps", name] => dependency(name, &[8, 16]),
+            ["deps", name] => dependency(path, name),
             [".cargo-artifact-lock" | ".cargo-build-lock" | ".cargo-lock"] => true,
             // Tauri copies bundled resources into the profile. Only identical copies are expendable.
             ["pets", ..] => {
@@ -76,7 +112,7 @@ impl<'a> Target<'a> {
                     && fs::metadata(&source).is_ok_and(|m| m.len() <= 8 << 20 && fs::metadata(path).is_ok_and(|p| p.len() == m.len()))
                     && fs::read(source).is_ok_and(|bytes| fs::read(path).is_ok_and(|copy| copy == bytes))
             }
-            ["examples", name] => dependency(name, &[16]) || self.output(path, name),
+            ["examples", name] => dependency(path, name) || self.output(path, name),
             [name] => self.output(path, name),
             _ => false,
         })
@@ -90,27 +126,48 @@ impl<'a> Target<'a> {
     /// it, and that dep-info.
     fn output(&self, path: &Path, name: &str) -> bool {
         if let Some(stem) = name.strip_suffix(".d") {
-            return match self.dep_info(path, stem) {
-                Some((output, "" | ".exe", _)) => executable(&output),
-                Some((_, _, sources)) => self.own(sources),
-                None => false,
-            };
+            return self.dep_info(path, stem).is_some_and(|info| if info.program { executable(&info.output) } else { info.own });
         }
         let Some((stem, end)) = artifact(name) else { return false };
         let made = match end {
             "" | ".exe" => return executable(path),
-            ".pdb" => return debug_info(path, stem),
+            ".pdb" => return self.debug_info(path, stem),
             ".rlib" => rust_library(path),
             ".a" | ".lib" | ".dll.a" | ".dll.lib" => header(path, b"!<arch>\n"),
             ".dll.exp" => object(path),
             _ => executable(path),
         };
-        made && self.dep_info(&path.with_file_name(format!("{stem}.d")), stem).is_some_and(|(_, _, sources)| self.own(sources))
+        made && self.dep_info(&path.with_file_name(format!("{stem}.d")), stem).is_some_and(|info| info.own)
     }
 
-    /// Cargo's dep-info for an output of that stem beside it, `<output>: <source> ...` on one line with the spaces in a path escaped: the
-    /// output, its ending and the sources relative to the worktree (None when one is elsewhere).
-    fn dep_info(&self, path: &Path, stem: &str) -> Option<(PathBuf, &'static str, Option<Vec<PathBuf>>)> {
+    /// A `.pdb` beside what it is of, whose name it has with every `-` as `_`.
+    fn debug_info(&self, path: &Path, stem: &str) -> bool {
+        let Some(dir) = path.parent().filter(|_| header(path, b"Microsoft C/C++ ")) else { return false };
+        let mut seen = self.seen.borrow_mut();
+        if seen.programs.as_ref().is_none_or(|(listed, _)| listed != dir) {
+            let mut programs: HashMap<String, Vec<PathBuf>> = HashMap::new();
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                if let Some((name, ".exe" | ".dll")) = entry.file_name().to_str().and_then(artifact) {
+                    programs.entry(name.replace('-', "_")).or_default().push(entry.path());
+                }
+            }
+            seen.programs = Some((dir.to_owned(), programs));
+        }
+        let programs = seen.programs.as_ref().and_then(|(_, programs)| programs.get(stem));
+        programs.is_some_and(|programs| programs.iter().any(|program| executable(program)))
+    }
+
+    fn dep_info(&self, path: &Path, stem: &str) -> Option<DepInfo> {
+        if let Some(info) = self.seen.borrow().dep_infos.get(path) {
+            return info.clone();
+        }
+        let info = self.read_dep_info(path, stem);
+        self.seen.borrow_mut().dep_infos.insert(path.to_owned(), info.clone());
+        info
+    }
+
+    /// Cargo's dep-info for an output of that stem beside it, `<output>: <source> ...` on one line with the spaces in a path escaped.
+    fn read_dep_info(&self, path: &Path, stem: &str) -> Option<DepInfo> {
         let text = text(path, 4 << 20)?;
         let rule = text.strip_suffix('\n').filter(|rule| !rule.contains(char::is_control))?.replace("\\ ", "\t");
         let (output, sources) = rule.split_once(": ")?;
@@ -127,16 +184,14 @@ impl<'a> Target<'a> {
         {
             return None;
         }
-        let sources = sources.split(' ').map(|source| Some(Path::new(&source.replace('\t', " ")).strip_prefix(root).ok()?.to_owned()));
-        Some((beside, end, sources.collect()))
-    }
-
-    /// Whether a library can be built again: every source is still in the worktree, one of them in Rust.
-    fn own(&self, sources: Option<Vec<PathBuf>>) -> bool {
-        sources.is_some_and(|sources| {
-            sources.iter().any(|source| source.extension().is_some_and(|end| end == "rs"))
-                && sources.iter().all(|source| self.holds(source))
-        })
+        let program = matches!(end, "" | ".exe");
+        // A source named again and again is one source.
+        let sources: HashSet<&str> = if program { HashSet::new() } else { sources.split(' ').collect() };
+        let own = sources.iter().any(|source| Path::new(source).extension().is_some_and(|end| end == "rs"))
+            && sources
+                .iter()
+                .all(|source| Path::new(&source.replace('\t', " ")).strip_prefix(root).is_ok_and(|relative| self.holds(relative)));
+        Some(DepInfo { output: beside, program, own })
     }
 
     /// Whether the worktree has the file or folder `relative` with no link on the way. `include_str!` leaves `..` in the middle of it.
@@ -148,7 +203,13 @@ impl<'a> Target<'a> {
                 Component::Normal(name) => {
                     place.push(name);
                     depth += 1;
-                    if !fs::symlink_metadata(&place).is_ok_and(|m| !reparse_point(&m)) {
+                    let known = self.seen.borrow().places.get(&place).copied();
+                    let there = known.unwrap_or_else(|| {
+                        let there = fs::symlink_metadata(&place).is_ok_and(|m| !reparse_point(&m));
+                        self.seen.borrow_mut().places.insert(place.clone(), there);
+                        there
+                    });
+                    if !there {
                         return false;
                     }
                 }
@@ -198,6 +259,22 @@ fn fingerprinted(dir: &Path, stem: &str) -> bool {
         && plain(&dir.join(format!("{stem}.json")))
 }
 
+/// `.rustc_info.json`, where Cargo keeps what rustc answered to its questions: each answer as it came, its version among them.
+fn rustc_info(path: &Path) -> bool {
+    let answer = |(question, said): (&String, &Value)| {
+        question.parse::<u64>().is_ok()
+            && said["success"].is_boolean()
+            && ["status", "stdout", "stderr"].iter().all(|name| said[name].is_string())
+    };
+    let version =
+        |said: &Value| said["stdout"].as_str().is_some_and(|text| text.starts_with("rustc ") && text.contains("\nbinary: rustc\n"));
+    json(path).is_some_and(|info| {
+        info["rustc_fingerprint"].is_u64()
+            && info["successes"].is_object()
+            && info["outputs"].as_object().is_some_and(|said| said.iter().all(answer) && said.values().any(version))
+    })
+}
+
 fn started(dir: &Path) -> bool {
     small_text(&dir.join("invoked.timestamp"))
         .is_some_and(|text| text.strip_suffix('\n').unwrap_or(&text) == "This file has an mtime of when this was started.")
@@ -234,19 +311,35 @@ fn script_unit(path: &Path, name: &str) -> bool {
 fn script_file(path: &Path, name: &str) -> bool {
     matches!(name, "invoked.timestamp" | "output" | "root-output" | "stderr")
         || name.starts_with("build-script-") && executable(path)
-        || name.starts_with("build_script_") && dependency(name, &[16])
+        || name.starts_with("build_script_") && dependency(path, name)
 }
 
-/// A file in `deps/`, named after its unit's hash, which is `widths` long.
-fn dependency(name: &str, widths: &[usize]) -> bool {
-    name.rsplit_once('-').is_some_and(|(_, suffix)| {
-        let (hash, end) = suffix.split_once('.').unwrap_or((suffix, ""));
-        widths.iter().any(|width| hex(hash, *width))
-            && (matches!(
-                end,
-                "" | "rlib" | "rmeta" | "d" | "so" | "dylib" | "dll" | "exe" | "pdb" | "a" | "lib" | "dll.a" | "dll.lib" | "dll.exp"
-            ) || end.strip_suffix(".rcgu.o").and_then(|unit| unit.split('.').next()).is_some_and(|unit| base36(unit, 25)))
-    })
+/// A file in `deps/`, `<crate>-<hash of the unit>.<ending>`. A name without an ending is one a person may give a file too, so that one
+/// must be the program it stands for (MC-635).
+fn dependency(path: &Path, name: &str) -> bool {
+    let (unit, end) = name.split_once('.').unwrap_or((name, ""));
+    hashed(unit)
+        && match end {
+            "" => executable(path),
+            "rlib" | "rmeta" | "d" | "so" | "dylib" | "dll" | "exe" | "pdb" | "a" | "lib" | "dll.a" | "dll.lib" | "dll.exp" => true,
+            _ => end.strip_suffix(".rcgu.o").is_some_and(|part| codegen_unit(part, unit)),
+        }
+}
+
+/// rustc's name for a part of the code of `unit`: its hash, which an id of the run may follow, or without incremental builds
+/// `<crate>.<hash of the crate>-cgu.<number>`, that hash with no leading zeros (Cargo before 1.100 has them in `deps/`).
+fn codegen_unit(part: &str, unit: &str) -> bool {
+    match part.split('.').collect::<Vec<_>>()[..] {
+        [name, hash, number] if hash.ends_with("-cgu") => {
+            let hash = &hash[..hash.len() - 4];
+            unit.rsplit_once('-').is_some_and(|(of, _)| of == name)
+                && hex(hash, hash.len().clamp(1, 16))
+                && !number.is_empty()
+                && number.bytes().all(|b| b.is_ascii_digit())
+        }
+        [id, ..] => base36(id, 25),
+        [] => false,
+    }
 }
 
 fn base36(value: &str, width: usize) -> bool {
@@ -316,16 +409,6 @@ fn executable(path: &Path) -> bool {
     b.starts_with(ELF) || b.starts_with(MACH_O) || b.starts_with(b"MZ")
 }
 
-/// A `.pdb` beside what it is of, whose name it has with every `-` as `_`.
-fn debug_info(path: &Path, stem: &str) -> bool {
-    let of = |entry: fs::DirEntry| {
-        let name = entry.file_name();
-        let Some((name, ".exe" | ".dll")) = name.to_str().and_then(artifact) else { return false };
-        name.replace('-', "_") == stem && executable(&entry.path())
-    };
-    header(path, b"Microsoft C/C++ ") && path.parent().and_then(|dir| fs::read_dir(dir).ok()).is_some_and(|dir| dir.flatten().any(of))
-}
-
 /// An archive with rustc's `lib.rmeta`, which comes after an index of any size.
 fn rust_library(path: &Path) -> bool {
     let find = || -> Option<bool> {
@@ -349,14 +432,17 @@ fn rust_library(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
-    use crate::git::cleanup::ignored_paths;
+    use crate::git::cleanup::{Limit, ignored_paths, inspect, look_into};
 
     const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
     const HASH: &str = "0123456789abcdef";
     const SESSION: &str = "s-hpm5fa9uvz-197jrml";
     const DONE: &str = "s-hpm5fa9uvz-197jrml-5efwlyr3v4eccjp57tdhylrfs";
     const OBJECT: &str = "629iqj3aujek2smau4qt32hna.o";
+    const INFO: &str = r#"{"rustc_fingerprint":2395103636456030336,"outputs":{"4932843678350050392":{"success":true,"status":"","code":0,"stdout":"rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\nhost: aarch64-apple-darwin\n","stderr":""}},"successes":{}}"#;
 
     fn put(root: &Path, name: &str, bytes: impl AsRef<[u8]>) {
         let path = root.join(name);
@@ -621,6 +707,169 @@ mod tests {
             put(root, name, "total");
         }
         assert_eq!(left(root), kept);
+    }
+
+    /// MC-635: Cargo puts no tag in a `target` folder that was there before it, as it is when nextest made it for its report.
+    #[test]
+    fn a_folder_made_before_cargo_is_a_build_by_what_only_cargo_writes() {
+        let tmp = workspace();
+        let root = tmp.path();
+        let print = "target/debug/build/alpha-lib/0123456789abcdef/fingerprint";
+        fs::remove_file(root.join("target/CACHEDIR.TAG")).unwrap();
+        put(root, "target/nextest/default/junit.xml", "<testsuites/>");
+        put(root, "target/.rustc_info.json", INFO);
+        put(root, "target/debug/.cargo-lock", "");
+        compiled(root, "renamed-1gyr4fcx5u1ew");
+        fingerprint(root, print, "lib-renamed");
+        assert_eq!(left(root), [""; 0]);
+        let kept = ["target/budget.csv", "target/debug/notes.txt", "target/nextest/default/notes.txt"];
+        for name in kept {
+            put(root, name, "total");
+        }
+        assert_eq!(left(root), kept);
+        for name in kept {
+            fs::remove_file(root.join(name)).unwrap();
+        }
+        // Without one of them it is a folder that is called so.
+        let hash = format!("{print}/lib-renamed");
+        for (name, text) in [
+            ("target/.rustc_info.json", None),
+            ("target/.rustc_info.json", Some("{}")),
+            ("target/.rustc_info.json", Some(r#"{"rustc_fingerprint":1,"outputs":{},"successes":{}}"#)),
+            ("target/.rustc_info.json", Some(r#"{"rustc_fingerprint":1,"outputs":{"1":{"stdout":"rustc"}},"successes":{}}"#)),
+            ("target/debug/.cargo-lock", None),
+            ("target/debug/.cargo-lock", Some("mine")),
+            (&hash, None),
+            (&hash, Some("mine")),
+            ("target/CACHEDIR.TAG", Some("Signature: 8a477f597d28d172789f06886806bc55\n")),
+        ] {
+            let was = fs::read(root.join(name)).ok();
+            match text {
+                Some(text) => put(root, name, text),
+                None => fs::remove_file(root.join(name)).unwrap(),
+            }
+            let files = left(root);
+            assert!(files.contains(&format!("{print}/invoked.timestamp")), "{name} {text:?}: {files:?}");
+            match was {
+                Some(was) => put(root, name, was),
+                None => fs::remove_file(root.join(name)).unwrap(),
+            }
+        }
+        assert_eq!(left(root), [""; 0]);
+    }
+
+    /// MC-635: a unit's hash is 16 digits, and a date at the end of a name is none.
+    #[test]
+    fn a_file_in_deps_is_known_by_more_than_digits_at_its_end() {
+        let tmp = workspace();
+        let root = tmp.path();
+        let deps = "target/debug/deps";
+        for end in [
+            "02pruq71ogknolqyyhopn2lqr.1r2wvuw.rcgu.o",
+            "02pruq71ogknolqyyhopn2lqr.rcgu.o",
+            // Cargo before 1.100 without incremental builds; the crate's hash has no leading zeros.
+            "renamed.2d7f9430a5be78c2-cgu.0.rcgu.o",
+            "renamed.a8cd34165fc5d47-cgu.12.rcgu.o",
+            "d",
+            "rmeta",
+        ] {
+            put(root, &format!("{deps}/renamed-{HASH}.{end}"), "compiled");
+        }
+        for name in ["deps/renamed", "examples/show"] {
+            put(root, &format!("target/debug/{name}-{HASH}"), [MACH_O, &[0; 28]].concat());
+        }
+        assert_eq!(left(root), [""; 0]);
+        let mut kept = [
+            "examples/notes-0123456789abcdef",
+            "deps/notes-0123456789abcdef",
+            "deps/notes-20270102",
+            "deps/notes-20270102.a",
+            "deps/notes-20270102.d",
+            "deps/notes-20270102.rlib",
+            "deps/renamed-0123456789abcdef.notes.2d7f9430a5be78c2-cgu.0.rcgu.o",
+            "deps/renamed-0123456789abcdef.renamed.2d7f9430a5be78c2-cgu.x.rcgu.o",
+            "deps/renamed-0123456789abcdef.renamed.notes-cgu.0.rcgu.o",
+            "deps/renamed-0123456789abcdef.renamed.rcgu.o",
+        ]
+        .map(|name| format!("target/debug/{name}"))
+        .to_vec();
+        for name in &kept {
+            put(root, name, "month,total\n2027-01,120000\n");
+        }
+        // Also one that is a program: no unit has a hash so short.
+        kept.push(format!("{deps}/tool-20270102"));
+        put(root, kept.last().unwrap(), [MACH_O, &[0; 28]].concat());
+        kept.sort();
+        assert_eq!(left(root), kept);
+    }
+
+    /// MC-635: a folder is listed, a dep-info read and a source looked up once for a walk, however many outputs ask for it. What is
+    /// there only since the first look shows it, and no clock is needed.
+    #[test]
+    fn a_walk_looks_up_once_what_many_outputs_ask_for() {
+        let tmp = workspace();
+        let root = tmp.path();
+        put(root, "crates/alpha-lib/src/lib.rs", "");
+        let spelled = fs::canonicalize(root).unwrap();
+        let at = |parts: &[&str]| parts.iter().fold(spelled.clone(), |at, part| at.join(part)).to_str().unwrap().replace(' ', "\\ ");
+        let source = at(&["crates", "alpha-lib", "src", "lib.rs"]);
+        let library = |name: &str| {
+            put(root, &format!("target/debug/{name}.so"), [ELF, &[0; 28]].concat());
+            put(root, &format!("target/debug/{name}.a"), b"!<arch>\n");
+            put(root, &format!("target/debug/{name}.d"), format!("{}: {source}\n", at(&["target", "debug", &format!("{name}.so")])));
+        };
+        let program = |name: &str| {
+            put(root, &format!("target/debug/{name}.exe"), b"MZ\x90\0");
+            put(root, &format!("target/debug/{name}.pdb"), b"Microsoft C/C++ MSF 7.00\r\n");
+        };
+        let walk = || {
+            let target = Target::at(root, &root.join("target")).unwrap();
+            move |name: &str| {
+                let path = root.join("target/debug").join(name);
+                let kind = fs::symlink_metadata(&path).unwrap().file_type();
+                target.entry(&format!("debug/{name}"), &path, kind, false)
+            }
+        };
+        program("one");
+        library("libone");
+        library("libtwo");
+        let entry = walk();
+        assert_eq!([entry("one.pdb"), entry("libone.so")], [Entry::Generated, Entry::Generated]);
+        program("two");
+        fs::remove_file(root.join("target/debug/libone.d")).unwrap();
+        fs::remove_file(root.join("crates/alpha-lib/src/lib.rs")).unwrap();
+        assert_eq!(entry("two.pdb"), Entry::Unknown, "the folder is listed once");
+        assert_eq!(entry("libone.a"), Entry::Generated, "the dep-info is read once");
+        assert_eq!(entry("libtwo.so"), Entry::Generated, "the source is looked up once");
+        let entry = walk();
+        assert_eq!([entry("two.pdb"), entry("libone.a"), entry("libtwo.so")], [Entry::Generated, Entry::Unknown, Entry::Unknown]);
+    }
+
+    /// MC-635: a look has an end, and what is known counts, also what is passed over with everything in it.
+    #[test]
+    fn a_look_ends_at_a_count_of_all_entries_and_at_a_time() {
+        let tmp = workspace();
+        let root = tmp.path();
+        fingerprint(root, "target/debug/build/alpha-lib/0123456789abcdef/fingerprint", "lib-renamed");
+        for at in 0..50 {
+            put(root, &format!("target/debug/build/alpha-lib/0123456789abcdef/out/{at}.o"), "");
+        }
+        put(root, "other/notes.txt", "");
+        let look = |names: &[&str], entries, within| {
+            let limit = Limit { entries, until: Instant::now() + Duration::from_secs(within) };
+            look_into(root, &names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), false, limit).unwrap()
+        };
+        let (stamp, files) = look(&["target/"], 1000, 3600);
+        assert!(files.is_empty() && stamp.entries == 63, "{stamp:?} {files:?}");
+        assert_eq!(look(&["target/"], 63, 3600), (stamp, vec![]));
+        assert_eq!(look(&["target/"], 62, 3600).1, ["target/"]);
+        assert_eq!(look(&["target/", "other/"], 63, 3600).1, ["other/"], "the count is for all folders together");
+        assert_eq!(look(&["target/debug/build/alpha-lib/0123456789abcdef/out/", "other/"], 40, 3600).1.last().unwrap(), "other/");
+        assert_eq!(look(&["target/", "other/"], 1000, 3600).1, ["other/notes.txt"]);
+        assert_eq!(look(&["target/"], 1000, 0).1, ["target/"]);
+        let mut files = vec![];
+        inspect(root, "target/", false, Instant::now(), &mut files).unwrap();
+        assert_eq!(files, ["target/"], "nor does the reading go on");
     }
 
     /// The walk's limit is for what it does not know.

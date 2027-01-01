@@ -416,8 +416,9 @@ impl Coordinator {
                         return;
                     }
                 };
-                // A card's merge or undo is changing the pane's checkout: no run starts there now, and the item is offered again later.
-                if route == DeliveryRoute::Queue && self.flags().card_panes.contains(&item.session_id) {
+                // A card's merge or undo is changing the pane's checkout, or a discard removing it: no run starts there now, and the item
+                // is offered again later.
+                if route == DeliveryRoute::Queue && self.flags().holds_pane(&item.session_id) {
                     return;
                 }
                 let run = if route == DeliveryRoute::Steer {
