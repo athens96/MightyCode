@@ -175,7 +175,7 @@ When you first install the app, the {{ui:sharedMemory.tab.user}} tab of {{ui:sha
 - It also says to do the work directly when the agent is a child pane, a bot or a loop, or cannot use the `delegate` tool (for example, in a folder that is not a git repository).
 - To edit or delete it, open {{ui:sharedMemory.open}} from the {{ui:header.tools}} menu in the [workspace header](layout.md#header-tools). To keep it without sending it, turn off {{ui:sharedMemory.autoInject}}. Once deleted, it does not come back.
 - It is written in the app's language at the first start, and changing the app's language later does not change it. Updating an app you already use does not add it.
-- If you sync user memory with another device, the `multi-agent` entry you wrote or deleted there replaces this one, as long as you have not touched this one.
+- If you sync user memory with another device, the `multi-agent` entry you wrote there (even if you deleted it later) replaces this one, as long as you have not touched this one. Deleting this one untouched removes it from this device only.
 
 ## Codex and Antigravity {#agents}
 Mighty Orchestration works in Codex and Antigravity panes too. By default a child runs its parent's agent: a Codex pane's children are Codex panes, and an Antigravity pane's are Antigravity panes.
