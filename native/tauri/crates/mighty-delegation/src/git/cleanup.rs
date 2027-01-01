@@ -603,8 +603,7 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                 changed.push(name);
             }
         } else if meta.is_dir() {
-            let module = if meta.permissions().readonly() { cache::go_module(root, &name, &path) } else { None };
-            if module == Some(cache::Go::Verified) {
+            if meta.permissions().readonly() && cache::go_module(root, &name, &path).is_some() {
                 continue;
             }
             if name == directory {
@@ -615,8 +614,7 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                 let child = format!("{name}/{}", entry.file_name().to_str()?);
                 // Object files are often numerous. Count only entries still needing inspection.
                 let kind = entry.file_type().ok()?;
-                if module == Some(cache::Go::Local) && cache::local_go_entry(&entry.path(), kind) || build_object(&child) && kind.is_file()
-                {
+                if build_object(&child) && kind.is_file() {
                     continue;
                 }
                 let seen = cache.entry(&child[directory.len() + 1..], &entry.path(), kind, known);

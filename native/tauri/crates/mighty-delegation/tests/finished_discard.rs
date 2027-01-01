@@ -489,21 +489,36 @@ async fn a_read_only_ignored_folder_goes_with_its_worktree() {
     use std::os::unix::fs::PermissionsExt as _;
     let _lane = lane::enter().await;
     let place = place().await;
-    std::fs::write(Path::new(&place.repo()).join(".git/info/exclude"), ".mighty-delegation/\n.go/\n").unwrap();
+    std::fs::write(Path::new(&place.repo()).join(".git/info/exclude"), ".mighty-delegation/\n.go/\nmodules\n").unwrap();
     let child = research(&place, "gocache").await;
     let outside = place.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(Path::new(&outside).join("keep.txt"), "keep").unwrap();
     std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let cache = Path::new(&child.worktree_path).join(".go/pkg/mod/dep@v1");
-    std::fs::create_dir_all(&cache).unwrap();
-    std::fs::write(cache.join("dep.go"), "package dep\n").unwrap();
-    std::os::unix::fs::symlink(&outside, cache.join("linked")).unwrap();
-    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::os::unix::fs::symlink(&outside, Path::new(&child.worktree_path).join("modules")).unwrap();
+    let modules = Path::new(&child.worktree_path).join(".go/pkg/mod");
+    let module = modules.join("example.org/dep@v1.0.0");
+    let stamps = modules.join("cache/download/example.org/dep/@v");
+    for (path, text) in [
+        (module.join("go.mod"), "module example.org/dep\n\ngo 1.21\n"),
+        (module.join("dep.go"), "package dep\n"),
+        (module.join("nested/main.go"), "package nested\n\nfunc Value() int { return 1 }\n"),
+        (stamps.join("v1.0.0.ziphash"), "h1:B0BaJ07gB2gaBV5f7sdMEd2K4xsC4L0V+mfFKwq/Ya8="),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    let set_mode = |mode| {
+        for folder in [module.join("nested"), module.clone()] {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set_mode(0o555);
     let f = over(place, vec![child.clone()], vec![]);
     let answer = f.discard("gocache").await;
-    if cache.exists() {
-        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if module.exists() {
+        set_mode(0o755);
     }
     assert!(answer.discarded.is_some(), "{answer:?}");
     assert!(!Path::new(&child.worktree_path).exists() && f.place.mighty_branches().await.is_empty());
@@ -587,17 +602,18 @@ async fn generated_caches_do_not_hide_their_neighbors() {
         ".go/pkg/mod/cache/download/example.org/dep/@v/report.csv",
         ".go/pkg/mod/project@v1-notes/report.csv",
         ".go/pkg/mod/project@v1.2.3/customer.csv",
+        ".go/pkg/mod/project@v1/main.go",
         "app/node_modules/personal/notes.csv",
         "lib/target/debug/deps/report.csv",
         "lib/target/final.csv",
         "src-tauri/gen/schemas/own.json",
     ];
     for name in keep {
-        put(name, "result");
+        put(name, if name.ends_with(".go") { "package main\n\n// written by hand\nfunc main() {}\n" } else { "result" });
     }
     #[cfg(unix)]
     let set_mode = |mode| {
-        for folder in ["project@v1-notes", "project@v1.2.3"] {
+        for folder in ["project@v1-notes", "project@v1.2.3", "project@v1"] {
             std::fs::set_permissions(root.join(".go/pkg/mod").join(folder), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
         }
     };

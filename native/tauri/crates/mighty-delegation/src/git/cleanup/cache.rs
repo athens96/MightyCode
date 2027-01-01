@@ -27,30 +27,20 @@ pub(super) fn hex(value: &str, size: usize) -> bool {
     value.len() == size && value.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-// Accept the short module version used by local caches and canonical numeric releases.
-// A suffix such as "-notes" is ambiguous even on a read-only directory.
-fn release(version: &str, short: bool) -> bool {
+// Canonical numeric releases only: a suffix such as "-notes" is ambiguous even on a read-only directory, and a short version such as
+// "v1" has no recorded hash to be held to (MC-634).
+fn release(version: &str) -> bool {
     let Some(numbers) = version.strip_prefix('v') else { return false };
-    let mut parts = numbers.split('.');
-    let count = parts.clone().count();
-    (count == 3 || short && count == 1)
-        && parts.all(|n| !n.is_empty() && (n == "0" || !n.starts_with('0')) && n.bytes().all(|b| b.is_ascii_digit()))
+    numbers.split('.').count() == 3
+        && numbers.split('.').all(|n| !n.is_empty() && (n == "0" || !n.starts_with('0')) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-#[derive(PartialEq)]
-pub(super) enum Go {
-    Local,
-    Verified,
-}
-
-pub(super) fn go_module(root: &Path, name: &str, path: &Path) -> Option<Go> {
+/// The read-only folder at `path`, when every file in it is as in the hash Go keeps of the module it unpacked there.
+pub(super) fn go_module(root: &Path, name: &str, path: &Path) -> Option<()> {
     let unit = name.strip_prefix(".go/pkg/mod/")?;
     let (module, version) = unit.split_once('@')?;
-    if module.is_empty() || module.ends_with('/') || module.starts_with("cache/") || !release(version, true) {
+    if module.is_empty() || module.ends_with('/') || module.starts_with("cache/") || !release(version) {
         return None;
-    }
-    if !version.contains('.') {
-        return Some(Go::Local);
     }
     let stamp = super::checked_path(root, &format!(".go/pkg/mod/cache/download/{module}/@v/{version}.ziphash"))?;
     let expected = small_text(&stamp)?;
@@ -58,7 +48,7 @@ pub(super) fn go_module(root: &Path, name: &str, path: &Path) -> Option<Go> {
     if hash.len() != 44 || unit.contains(char::is_control) {
         return None;
     }
-    (go_hash(path, unit, module)? == hash).then_some(Go::Verified)
+    (go_hash(path, unit, module)? == hash).then_some(())
 }
 
 // Go dirhash.Hash1 sorts slash-separated names, then hashes one checksum line per file.
@@ -112,37 +102,13 @@ fn go_hash(path: &Path, unit: &str, module: &str) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD.encode(hash.finalize()))
 }
 
-pub(super) fn local_go_entry(path: &Path, kind: fs::FileType) -> bool {
-    if kind.is_symlink() {
-        return fs::symlink_metadata(path).is_ok_and(|m| super::is_directory_link(path, &m));
-    }
-    if !kind.is_file() || !plain(path) || !path.extension().is_some_and(|ext| ext == "go") {
-        return false;
-    }
-    let mut prefix = Vec::new();
-    if fs::File::open(path).and_then(|f| f.take(8192).read_to_end(&mut prefix)).is_err() {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(&prefix) else { return false };
-    let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("//"));
-    let Some(line) = lines.next() else { return false };
-    let mut words = line.split_whitespace();
-    words.next() == Some("package")
-        && words.next().is_some_and(|id| {
-            id.starts_with(|c: char| c.is_ascii_alphabetic()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        })
-        && words.next().is_none()
-        && !text.contains('\0')
-        && lines.next().is_none_or(|s| matches!(s.split_whitespace().next(), Some("import" | "const" | "type" | "var" | "func")))
-}
-
 pub(super) fn go_download(name: &str) -> bool {
     let Some((module, file)) = name.strip_prefix(".go/pkg/mod/cache/download/").and_then(|p| p.split_once("/@v/")) else { return false };
     !module.is_empty()
         && !module.contains('@')
         && file
             .rsplit_once('.')
-            .is_some_and(|(version, ext)| matches!(ext, "zip" | "ziphash" | "info" | "mod" | "lock") && release(version, false))
+            .is_some_and(|(version, ext)| matches!(ext, "zip" | "ziphash" | "info" | "mod" | "lock") && release(version))
 }
 
 // scripts/install-web.mjs creates the manifest only in a temporary directory. In that case
