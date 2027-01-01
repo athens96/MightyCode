@@ -230,3 +230,12 @@ ol.md-list > .md-item::before { content: attr(data-marker); left: 0; }
 .report-summary .notice-chip { flex-wrap: wrap; }
 .report-summary .notice-chip-words, .report-summary .notice-chip-title { white-space: normal; }
 .notice-chip.outcome-waitingForPermission .notice-chip-mark { color: var(--wait-text); }
+.report-attention { display: flex; flex-wrap: wrap; gap: var(--space-xs); color: var(--wait-text); }
+.report-attention strong {
+  padding: var(--space-xxs) var(--space-sm); border: var(--stroke-line) solid currentColor;
+  border-radius: var(--radius-segment); font-size: var(--type-pill);
+}
+.report-attention .report-failed { color: var(--err-text); }
+.report-summary .notice-chip.outcome-waitingForPermission .notice-chip-words,
+.report-summary .notice-chip.outcome-endedWithoutReport .notice-chip-words { color: var(--wait-text); }
+.report-summary .notice-chip.outcome-failedToStart .notice-chip-words { color: var(--err-text); }

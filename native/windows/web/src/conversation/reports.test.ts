@@ -7,7 +7,8 @@ import { translator } from '../i18n/locale';
 import { blockExtras } from '../mighty/extras';
 import { emptyResultIds, makeLayout, nodeId } from '../mighty/layout';
 import { reportGroups } from '../mighty/reportGroups';
-import type { AppSnapshot, LogEntry, MightyGraphRun } from '../store/models';
+import type { AppSnapshot, LogEntry, MightyGraphRun, RunSession } from '../store/models';
+import { Timeline } from '../mighty/Timeline';
 import { Store } from '../store/store';
 import { Entry } from './Entry';
 import { reportRows } from './reports';
@@ -44,7 +45,7 @@ describe('request reports', () => {
   it('keeps mixed sends, images, failures, tool output and new requests separate', () => {
     const image = { ...row('img', 'photo', 'image'), images: [{ hash: 'image', mediaType: 'image/png', source: 'photo', width: 5, height: 5, bytes: 1 }] };
     const entries = [
-      row('a', sequence[0]!), row('old', 'first answer', 'assistant'), image, row('b', sequence[1]!),
+      row('a', sequence[0]!), row('old', 'first answer', 'assistant'), image, row('b', sequence[1]!), row('replacement', 'second answer', 'assistant'),
       row('mixed', sequence[2] + '\n\nfollow up'), row('err', 'failure', 'error'), row('more', sequence[3]!),
       row('ask', 'new request'), row('tool', sequence[0]!, 'output'), row('next', sequence[4]!),
       { ...row('human', sequence[5]!), source: { kind: 'phone' } },
@@ -80,13 +81,68 @@ describe('request reports', () => {
   });
 
   it('keeps earlier attempts of a repeated test available without treating another command as recovery', () => {
-    const test = (id: string, summary: string, state: string) => ({ ...row(id, '', 'system'),
-      activity: { id, state, kind: 'command', provider: 'claude', summary } });
-    const entries = [row('ask', 'check'), test('first', 'npm test', 'error'), row('n', sequence[0]!),
-      test('second', 'npm test', 'error'), test('different', 'npm test -- auth', 'error'),
+    const test = (id: string, summary: string, state: string, call = id) => ({ ...row(id, '', 'system'),
+      activity: { id: call, state, kind: 'command', provider: 'claude', summary } });
+    const entries = [row('ask', 'check'), test('first', 'npm test', 'error', 'passed'), row('n', sequence[0]!),
+      test('second', 'npm test', 'error', 'passed'), test('different', 'npm test -- auth', 'error'),
       test('passed', 'npm test', 'completed'), row('text', 'next'), test('new', 'npm test -- auth', 'completed')];
     expect(reportRows(entries, new Set()).logs.map((e) => e.id)).toEqual(['ask', 'n', 'different', 'passed', 'text', 'new']);
     expect(reportRows(entries, new Set(['n'])).logs).toEqual(entries);
+  });
+
+  it('does not treat the same command in another call as a retry of an earlier failure', () => {
+    const test = (id: string, state: string) => ({ ...row(id, '', 'system'),
+      activity: { id, state, kind: 'command', provider: 'claude', summary: 'npm test' } });
+    const entries = [row('ask', 'test both folders'), test('folder-a', 'error'), test('folder-b', 'completed'), row('n', sequence[0]!)];
+    expect(reportRows(entries, new Set()).logs).toEqual(entries);
+  });
+
+  it('keeps the latest answer through unanswered notices, commentary, rejection and a later user request', () => {
+    const failure = '[Mighty Code notice f] Your child failed could not be started.';
+    const entries = [row('ask', 'test'), row('a', sequence[0]!), row('result', '[result](report.md)', 'assistant'),
+      row('b', sequence[1]!), row('blank', '   ', 'assistant'), { ...row('comment', 'checking', 'assistant'), phase: 'commentary' as const },
+      row('c', failure), row('refusal', 'permission refused', 'assistant'), row('error', 'denied', 'error'), row('ask2', 'next')];
+    const { logs, summaries } = reportRows(entries, new Set());
+    expect(logs.map((e) => e.id)).toEqual(['ask', 'result', 'blank', 'comment', 'c', 'refusal', 'error', 'ask2']);
+    expect(summaries.get('c')!.history).toHaveLength(3);
+    expect(reportRows(entries, new Set(['c'])).logs).toEqual(entries);
+  });
+
+  it('uses one request per attachment or mixed prompt and retains the last real graph result', () => {
+    const image = { hash: 'abc', mediaType: 'image/png', source: 'photo', width: 5, height: 5, bytes: 1 };
+    const attached = { ...row('u', sequence[1]!), images: [image], source: { kind: 'agent' } };
+    const mixed = row('mixed', sequence[2] + '\n\ncheck another file');
+    const entries = [row('a', sequence[0]!), attached, mixed, row('b', sequence[3]!)];
+    const runs = entries.map((e) => ({ ...run(e.id, e.text), rootEntries: [e] }));
+    const graph = reportGroups(runs);
+    expect(graph.attachments.get('u')).toBe(attached);
+    const layout = makeLayout(runs, '', false, new Set(), { splitsExecution: true });
+    const extras = blockExtras({ layout, runs, inputs: null, draft: '', planHistory: undefined, resultSize: undefined, planText: undefined, latest: null }, new Map());
+    expect(extras.get(nodeId('u', 'request'))?.attachedRequest).toBe(attached);
+    expect([...graph.summaries.keys()]).toEqual(['a', 'u', 'b']);
+    expect([...graph.summaries.values()]).toEqual([...reportRows(entries, new Set()).summaries.values()]);
+    const failed = '[Mighty Code notice f] Your child failed could not be started.';
+    const later = [run('answer', sequence[0]!), { ...run('blank', sequence[1]!), finalOutput: '' },
+      { ...run('error', sequence[2]!), status: 'error' }, run('rejection', failed)];
+    expect(reportGroups(later).previous.size).toBe(0);
+    expect([...reportGroups([...later, run('replacement', sequence[3]!)]).previous]).toEqual(['answer']);
+  });
+
+  it('renders a separate timeline group for an image send and counts an echoed notice once per request', () => {
+    const image = { hash: 'abc', mediaType: 'image/png', source: 'photo', width: 5, height: 5, bytes: 1 };
+    const attached = { ...row('img', sequence[1]!), images: [image] };
+    const runs = [run('a', sequence[0]!), run('echo', sequence[0]!), { ...run('img', sequence[1]!), rootEntries: [attached] }];
+    const session = { id: 'parent', provider: 'claude', graphRuns: runs } as RunSession;
+    const groups = runs.map((r, i) => ({ runId: r.id, ordinal: i + 1, title: 'Request', status: 'completed',
+      statusWord: '', tone: 'done', input: r.input, tally: '', open: false, older: false, rows: [], resultFolds: false, result: r.finalOutput }));
+    const services = { store: new Store(), t: translator([ko]) } as unknown as AppServices;
+    const element = createElement(Timeline, { session, groups, older: [] });
+    const html = renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, element));
+    expect(html.match(/창 1개에서 받은 알림 1건/g)).toHaveLength(2);
+    expect(html).toContain('첨부 파일만 전송');
+    expect(html).toContain('class="thumbnails"');
+    const chat = reportRows([row('a', sequence[0]!), row('echo', sequence[0]!), attached], new Set());
+    expect([...chat.summaries.values()].map((summary) => summary.history.length)).toEqual([1, 1]);
   });
 
   it('leaves room for the summary even when the final run returned no text', () => {

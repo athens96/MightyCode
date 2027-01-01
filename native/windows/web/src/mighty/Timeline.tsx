@@ -3,7 +3,7 @@ import { useServices } from '../app/context';
 import { ReportCard, ReportInput } from '../conversation/ReportSummary';
 import type { ReportSummary } from '../conversation/reports';
 import { reportGroups } from './reportGroups';
-import { Entry } from '../conversation/Entry';
+import { Entry, Pictures } from '../conversation/Entry';
 import { Markdown } from '../conversation/MarkdownView';
 import type { LogEntry, MightyGraphRun, RunSession } from '../store/models';
 import type { TimelineGroup, TimelineRow } from './types';
@@ -107,8 +107,8 @@ const Row = memo(function Row({ row, run, paneId, provider, open, onToggle, firs
   );
 });
 
-const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pending, reports, previous }: {
-  reports?: ReportSummary; previous?: boolean;
+const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pending, reports, previous, attachedRequest }: {
+  reports?: ReportSummary; previous?: boolean; attachedRequest?: LogEntry;
   group: TimelineGroup; run: MightyGraphRun | undefined; paneId: string; provider: string; onOpenRow?: (nodeId: string) => void;
   /** A sent request's group before the host's: its 전송 중 (or failure) in place of the pill, and nothing to open yet. */
   pending?: PendingState;
@@ -153,9 +153,10 @@ const Group = memo(function Group({ group, run, paneId, provider, onOpenRow, pen
           <span className="spacer" />
           {pending ? <Pending state={pending} /> : <span className={'mighty-pill tall tone-' + group.tone}>{group.statusWord}</span>}
         </span>
-        {prompt && <span className="timeline-prompt"><ReportInput text={prompt} source={run?.source} /></span>}
+        {prompt && <span className="timeline-prompt"><ReportInput text={prompt} source={run?.source} attached={!!attachedRequest} /></span>}
         <span className="timeline-tally">{group.tally}</span>
       </button>
+      {attachedRequest && <Pictures entry={attachedRequest} paneId={paneId} />}
       {group.open && (
         <div className="timeline-rows">
           {group.rows.map((row, index) => (
@@ -198,7 +199,7 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
   const { bridge, t } = useServices();
   const scroller = useRef<HTMLDivElement>(null);
   const runs = useMemo(() => new Map(shownRuns([...older, ...(session.graphRuns ?? [])]).map((r) => [r.id, r])), [older, session.graphRuns]);
-  const { summaries, previous } = useMemo(() => reportGroups([...runs.values()]), [runs]);
+  const { summaries, previous, attachments } = useMemo(() => reportGroups([...runs.values()]), [runs]);
   // The stand-in group stays until the host's groups hold the request's run (they come a moment after the run itself).
   const arrived = sent && sent.phase !== 'failed' ? runsFor(sent, session) : [];
   const held = arrived.length > 0 && (hostGroups ?? []).some((group) => arrived.includes(group.runId));
@@ -308,7 +309,7 @@ export function Timeline({ session, groups: hostGroups, older, history, onOpenRo
       {/* No groups yet for a pane that has requests: they are on their way (the web reads them when the view is chosen, MC-538). */}
       {count === 0 ? <div className="mighty-muted mighty-pad" role="status">{t(groups === null && runs.size > 0 ? 'graph.rollUp.loading' : 'graph.timeline.empty')}</div>
         : groups!.map((group) => <Group key={group.runId} group={group} run={runs.get(group.runId)} paneId={session.id} provider={session.provider} onOpenRow={onOpenRow}
-          reports={summaries.get(group.runId)} previous={previous.has(group.runId)}
+          reports={summaries.get(group.runId)} previous={previous.has(group.runId)} attachedRequest={attachments.get(group.runId)}
           pending={group.runId === pendingId ? pendingState : undefined} />)}
     </div>
   );

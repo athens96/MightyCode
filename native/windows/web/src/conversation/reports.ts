@@ -8,7 +8,9 @@ export interface ReportSummary {
 }
 
 /** Revision numbers belong to a child, never to the order in which the parent received pointers. */
-export function summarizeReports(history: DelegationNotice[]): ReportSummary {
+export function summarizeReports(received: DelegationNotice[]): ReportSummary {
+  // A steer can be mirrored by a notice turn. Distinct delivery ids at one revision stay distinct.
+  const history = [...new Map(received.map((notice) => [notice.raw, notice])).values()];
   const children = new Map<string, DelegationNotice>();
   const revisions = new Map<string, number>();
   for (const notice of history) {
@@ -22,22 +24,22 @@ export function summarizeReports(history: DelegationNotice[]): ReportSummary {
   return { history, latest: [...children.values()] };
 }
 
-export function reportInput(text: string, source?: RequestSource) {
+export function reportInput(text: string, source?: RequestSource, attached = false) {
   const { notices, rest } = leadingNotices(text);
   // A held batch can lead a human send. Even an attachment-only send starts a new request.
   if (source && source.kind !== 'agent' && !rest.trim()) return { notices: [], rest: text, automatic: false };
-  const automatic = notices.length > 0 && !rest.trim();
+  const automatic = notices.length > 0 && !rest.trim() && !attached;
   return { notices, rest, automatic };
 }
 
-// Test retries normally get new activity ids. Only match a complete standalone test
-// command, never a generic tool name, truncated preview or compound shell script.
+// Command summaries do not identify the working directory or prove a retry.
 function retryKey(activity: AgentActivity) {
-  const command = activity.summary.trim();
-  const test = activity.kind === 'command'
-    && /^(?:(?:npm|pnpm|yarn|bun|go|cargo) test|cargo nextest run|(?:npx )?(?:vitest|jest|pytest)|python3? -m (?:pytest|unittest))(?: [\w./:@=-]+)*$/.test(command)
-    && !command.endsWith('...');
-  return JSON.stringify([activity.provider, activity.kind, activity.toolName, command, test ? null : activity.id]);
+  return JSON.stringify([activity.provider, activity.kind, activity.toolName, activity.summary, activity.id]);
+}
+
+export function isAnswer(entry: LogEntry) {
+  return entry.kind === 'assistant' && !entry.activity && !entry.images?.length && entry.phase !== 'commentary'
+    && entry.phase !== 'partialAnswer' && !!entry.text.trim() && !parseQuestionnaire(entry.text);
 }
 
 /** Project loaded rows only. The original array remains the source for paging, search and reopening history. */
@@ -60,11 +62,22 @@ export function reportRows(entries: readonly LogEntry[], opened: ReadonlySet<str
   };
   // A successful unrelated call (even to the same tool) cannot settle a failure.
   const failures = new Map<string, LogEntry[]>();
+  // Fold a result only when the same request actually has another answer.
+  let lastResult: LogEntry[] = [];
   let replies: LogEntry[] = [];
+  let interrupted = false;
+  const endTurn = () => {
+    if (!interrupted && replies.length) {
+      turns.push(...lastResult);
+      lastResult = replies;
+    }
+    replies = [];
+  };
   for (const entry of entries) {
     if (entry.activity) {
       const activity = entry.activity;
-      if (activity.id && activity.state === 'error') {
+      if (activity.state === 'waiting') interrupted = true;
+      if (activity.id.trim() && activity.state === 'error') {
         const key = retryKey(activity);
         const attempts = failures.get(key) ?? [];
         attempts.push(entry);
@@ -78,24 +91,28 @@ export function reportRows(entries: readonly LogEntry[], opened: ReadonlySet<str
       continue;
     }
     if (entry.kind === 'user') {
-      const input = reportInput(entry.text, entry.source);
-      if (!input.automatic || entry.images?.length) {
+      endTurn();
+      const input = reportInput(entry.text, entry.source, !!entry.images?.length);
+      interrupted = input.notices.some((notice) => notice.outcome !== 'reported');
+      if (!input.automatic) {
+        lastResult = [];
         finish();
         failures.clear();
         history = [];
         turns = [];
         anchor = undefined;
       } else {
-        turns.push(...replies);
         turns.push(entry);
       }
-      replies = [];
       history.push(...input.notices);
       if (input.notices.length) anchor = entry;
-    } else if (entry.kind === 'assistant' && entry.phase !== 'commentary' && !parseQuestionnaire(entry.text)) {
+    } else if (entry.kind === 'error') {
+      interrupted = true;
+    } else if (isAnswer(entry)) {
       replies.push(entry);
     }
   }
+  endTurn();
   finish();
   return { summaries, owners, logs: hidden.size ? entries.filter((entry) => !hidden.has(entry.id)) : entries };
 }

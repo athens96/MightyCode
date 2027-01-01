@@ -35,7 +35,7 @@ export interface ExtrasInput {
 }
 
 export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSize, planText, latest, blockSizes, changedRuns, emptyResults, verify }: ExtrasInput, previous: ReadonlyMap<string, BlockExtra>): Map<string, BlockExtra> {
-  const { summaries, previous: intermediate } = reportGroups(runs);
+  const { summaries, previous: intermediate, attachments } = reportGroups(runs);
   const byRun = new Map(runs.map((r) => [r.id, r]));
   // A run whose file lookup found nothing and one not looked up yet draw the same: an empty list is no list, so the lookup
   // coming back empty does not draw every settled result again.
@@ -46,7 +46,10 @@ export function blockExtras({ layout, runs, inputs, draft, planHistory, resultSi
     const suffix = suffixOf(node.id) ?? '';
     let extra: BlockExtra = {};
     switch (node.kind) {
-      case 'request': extra = { input: run?.input }; break;
+      case 'request':
+        extra = { input: run?.input };
+        if (run && attachments.has(run.id)) extra.attachedRequest = attachments.get(run.id);
+        break;
       case 'work': extra = { entries: run?.rootEntries }; break;
       case 'step': {
         // What the main session recorded during the step: in the request and in the notice turns after it (macOS FlowSteps.entries).

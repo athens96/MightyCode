@@ -5,7 +5,7 @@ import { requestSourceLabel } from '../conversation/requestSource';
 import { useServices } from '../app/context';
 import { ReportCard, ReportInput } from '../conversation/ReportSummary';
 import type { ReportSummary } from '../conversation/reports';
-import { Entry } from '../conversation/Entry';
+import { Entry, Pictures } from '../conversation/Entry';
 import { HeightCache, estimateHeight, followsAfterScroll, layout, visibleRange, type ScrollPlace } from '../conversation/virtual';
 import { Markdown } from '../conversation/MarkdownView';
 import { ProviderMark } from '../conversation/ProviderMark';
@@ -59,6 +59,7 @@ export interface BlockActions {
 /** What only some kinds draw; each part keeps its object while it does not change. */
 export interface BlockExtra {
   reports?: ReportSummary;
+  attachedRequest?: LogEntry;
   previousReport?: boolean;
   input?: string;
   entries?: readonly LogEntry[];
@@ -345,7 +346,10 @@ function Body({ recorded, ...props }: BlockProps & { recorded?: PresentedPlanRec
     case 'draft':
       return <div className="mighty-body mighty-draft-body">{extra.draft ? <div className="mighty-draft-text">{extra.draft}</div> : <div className="mighty-muted">{t('graph.block.draftHint')}</div>}</div>;
     case 'request':
-      return <div className="mighty-body"><div className="mighty-band"><ReportInput text={extra.input ?? ''} source={copy?.source} /></div></div>;
+      return <div className="mighty-body">
+        <div className="mighty-band"><ReportInput text={extra.input ?? ''} source={copy?.source} attached={!!extra.attachedRequest} /></div>
+        {extra.attachedRequest && <Pictures entry={extra.attachedRequest} paneId={paneId} />}
+      </div>;
     case 'plan':
       return <div className="mighty-body"><div className="mighty-pad">{extra.markdown ? <Markdown text={extra.markdown} paneId={paneId} /> : null}</div></div>;
     case 'planRecord':
