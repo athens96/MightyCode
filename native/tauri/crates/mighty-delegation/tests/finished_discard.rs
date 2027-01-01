@@ -963,6 +963,8 @@ fn npm_links(at: &Path, text: &str) {
                 target.push(part);
             }
         }
+        // `mklink` reads what follows a `/` in a path as a switch.
+        let at: std::path::PathBuf = at.components().collect();
         let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(at).arg(target).output().unwrap();
         assert!(made.status.success(), "{made:?}");
     }
