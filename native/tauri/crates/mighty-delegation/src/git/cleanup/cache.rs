@@ -296,7 +296,10 @@ impl<'a> Npm<'a> {
         if kind.is_dir() && listed.is_object() {
             return if self.packages.contains_key(relative) { Entry::Folder } else { Entry::Unknown };
         }
-        if kind.is_symlink() && (self.member(listed, path) || self.command(relative, path)) || kind.is_file() && self.tool_file(relative) {
+        if kind.is_symlink() && self.member(listed, path)
+            || kind.is_file() && self.tool_file(relative)
+            || self.command(relative, path, kind)
+        {
             return Entry::Generated;
         }
         // The package it is in. Packages a bundle brought along without the lock naming them count as part of the one they came with.
@@ -336,14 +339,22 @@ impl<'a> Npm<'a> {
     }
 
     /// A command's link, in this folder's `.bin` or that of a package's own `node_modules`, goes when it leads to the file the lock has for
-    /// the command.
-    fn command(&self, relative: &str, path: &Path) -> bool {
+    /// the command. So do the files npm writes instead on Windows (`x`, `x.cmd` and `x.ps1`), as long as npm was the last to write them.
+    fn command(&self, relative: &str, path: &Path, kind: fs::FileType) -> bool {
         let Some((modules, command)) = relative.rsplit_once(".bin/") else { return false };
         if !modules.is_empty() && !modules.ends_with("/node_modules/") {
             return false;
         }
-        fs::read_link(path).is_ok_and(|link| {
-            let Some(target) = link.to_str().and_then(|s| s.strip_prefix("../")) else { return false };
+        let (command, started) = if kind.is_symlink() {
+            (command, fs::read_link(path).ok().and_then(|link| Some(link.to_str()?.strip_prefix("../")?.to_owned())))
+        } else if kind.is_file() && !changed_since(path, self.written) {
+            let text = small_text(path).unwrap_or_default().replace('\\', "/");
+            let started = text.split_once("/../").and_then(|(_, rest)| rest.split_once('"'));
+            (command.trim_end_matches(".cmd").trim_end_matches(".ps1"), started.map(|(target, _)| target.to_owned()))
+        } else {
+            return false;
+        };
+        started.is_some_and(|target| {
             if command.is_empty() || command.contains('/') || target.split('/').any(|p| matches!(p, "" | "." | "..")) {
                 return false;
             }
@@ -361,7 +372,7 @@ impl<'a> Npm<'a> {
             // A member's commands are with the folder its link leads to.
             let (listed, place) = match self.linked(listed) {
                 Some(member) => (&packages[listed["resolved"].as_str().unwrap_or_default()], super::checked_path(&member, file)),
-                None => (listed, super::checked_path(folder, target)),
+                None => (listed, super::checked_path(folder, &target)),
             };
             listed["bin"][command] == file && place.is_some_and(|p| plain(&p))
         })

@@ -916,6 +916,35 @@ async fn an_aliased_package_goes_and_one_under_a_wrong_name_stays() {
     assert!(f.discard("alias").await.discarded.is_some());
 }
 
+/// MC-634: on Windows npm writes three files for a command instead of a link. Here as npm's cmd-shim 8 writes them, shortened.
+#[tokio::test]
+async fn npms_command_files_go_and_a_persons_stay() {
+    let _lane = lane::enter().await;
+    let (f, root) = npm_project("shims", r#"{"name":"app"}"#, &[]).await;
+    let modules = root.join("node_modules");
+    let lock = serde_json::json!({"name":"app","lockfileVersion":3,"packages":{
+        "node_modules/@org/pkg":{"version":"1.0.0","bin":{"parse":"bin/cli.js","other":"bin/other.js"}}
+    }});
+    let installed = [
+        ("@org/pkg/package.json", r#"{"name":"@org/pkg","version":"1.0.0"}"#),
+        ("@org/pkg/bin/cli.js", "command\n"),
+        (".bin/parse", "#!/bin/sh\nexec node  \"$basedir/../@org/pkg/bin/cli.js\" \"$@\"\n"),
+        (".bin/parse.cmd", "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\..\\@org\\pkg\\bin\\cli.js\" %*\r\n"),
+        (".bin/parse.ps1", "#!/usr/bin/env pwsh\n& \"node$exe\"  \"$basedir/../@org/pkg/bin/cli.js\" $args\n"),
+    ];
+    npm_installs(&modules, &installed, &lock);
+    assert_eq!(f.coordinator.worktree_leftovers("shims").await, Some(vec![]));
+    // One of a person's, one that starts another file than the lock has for it, one changed since the install.
+    std::fs::write(modules.join(".bin/mine.cmd"), installed[3].1).unwrap();
+    std::fs::write(modules.join(".bin/other.cmd"), installed[3].1).unwrap();
+    npm_installs(&modules, &[], &lock);
+    std::fs::write(modules.join(".bin/parse.ps1"), format!("{}echo mine\n", installed[4].1)).unwrap();
+    assert_eq!(
+        f.coordinator.worktree_leftovers("shims").await.unwrap(),
+        ["node_modules/.bin/mine.cmd", "node_modules/.bin/other.cmd", "node_modules/.bin/parse.ps1"]
+    );
+}
+
 /// A folder link as npm makes one: relative, or on Windows a junction, which needs no right to make links.
 #[allow(clippy::disallowed_methods, reason = "the check's own mklink, no child of the app")]
 fn npm_links(at: &Path, text: &str) {
