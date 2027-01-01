@@ -17,6 +17,9 @@ function blockFiles(event: DragEvent) {
 
 const icons = { studio: 'sparkles', sequence: 'clipboard-list' } as const satisfies Record<Mode, string>;
 
+/** Where one clause of a request ends. A comma or full stop right between two digits is the number's own (1,000), never an end. */
+const clauseEnd = /(?:[\n、;；]|(?<!\p{Nd})[,，。]|[,，。](?!\p{Nd}))+|\.\s+| (?:and|then) /iu;
+
 interface Props {
   target: Target;
   draft: string;
@@ -64,7 +67,7 @@ function WorkbenchDialog({ mode, target, draft, blocked, apply, close }: Omit<Pr
   const { saved } = opening;
   const previous = saved.studio;
   const [parts] = useState(() => {
-    const lines = saved.source.split(/(?:[\n,，、;；。]+|\.\s+| (?:and|then) )/i)
+    const lines = saved.source.split(clauseEnd)
       .map(line => line.trim()).filter(Boolean);
     // Keep every clause without mounting thousands of fields for a pasted document.
     return lines.length > 12 ? [...lines.slice(0, 11), lines.slice(11).join('\n')] : lines;

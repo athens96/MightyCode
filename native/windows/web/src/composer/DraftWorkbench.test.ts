@@ -158,6 +158,19 @@ describe('composer draft workbench', () => {
     expect(call).not.toHaveBeenCalledWith('send', expect.anything());
   });
 
+  it.each([
+    ['Render 1,000 rows without jank, then 2,500,000', ['Render 1,000 rows without jank', '2,500,000']],
+    ['Add 1.5 px. Keep 10. 20 rows stay', ['Add 1.5 px', 'Keep 10', '20 rows stay']],
+    ['行を1，000件，列を１，０００件。余白は1。5倍。確認', ['行を1，000件', '列を１，０００件', '余白は1。5倍', '確認']],
+    ['Steps 1, 2,, 3; v2,last,4 and 5\n6', ['Steps 1', '2', '3', 'v2', 'last', '4', '5', '6']],
+    ['5개, 1、2', ['5개', '1', '2']],
+  ])('splits %j into its clauses and never inside a number', async (draft, steps) => {
+    mount(draft);
+    await click('Work plan');
+    expect(Array.from(document.querySelectorAll<HTMLTextAreaElement>('.wb-step textarea'), field => field.value)).toEqual(steps);
+    await click('Cancel');
+  });
+
   it('protects IME, cancel, hidden panes and external draft fills', async () => {
     const { show, store } = mount('');
     input(editor(), ko['composer.studio.title']);
