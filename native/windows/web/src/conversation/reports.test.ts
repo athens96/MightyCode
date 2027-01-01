@@ -145,6 +145,63 @@ describe('request reports', () => {
     expect([...chat.summaries.values()].map((summary) => summary.history.length)).toEqual([1, 1]);
   });
 
+  describe('the diagram card of a request while its newest report is worked on', () => {
+    const wait = "[Mighty Code notice w] Your child c7's run stopped waiting for permission: its agent refused actions it was not allowed to run, and its report revision is still 0. It has not failed. Call child_status to see the refused actions and its mode; once a human allows them on the child's card or changes its mode, send it a follow_up to carry on.";
+    const working = (id: string, input: string): MightyGraphRun => ({ ...run(id, input), status: 'running', finalOutput: undefined });
+    /** Every block that holds a card, in either view of the diagram, with how many notices it counts. */
+    const cards = (runs: MightyGraphRun[]) => {
+      const emptyResults = emptyResultIds(runs, () => undefined);
+      const [plain, roles] = [null, { opened: new Set<string>() }].map((fanOut) => {
+        const layout = makeLayout(runs, '', runs.some((r) => r.status === 'running'), new Set(), { splitsExecution: true, fanOut, emptyResults });
+        const extras = blockExtras({ layout, runs, inputs: null, draft: '', planHistory: undefined, resultSize: undefined, planText: undefined, latest: null, emptyResults }, new Map());
+        return layout.nodes.flatMap(({ id, compact }) => {
+          const { reports, empty } = extras.get(id)!;
+          // A folded card and an empty result draw no body: a summary there would be seen by nobody.
+          if (reports) expect({ id, compact, empty }).toEqual({ id, compact: undefined, empty: undefined });
+          return reports ? [[id, reports.history.length]] : [];
+        });
+      });
+      expect(roles).toEqual(plain);
+      return plain;
+    };
+
+    it('stays on the last answered block and moves once, to the new answer', () => {
+      const first = [run('ask', 'split'), run('r1', sequence[0]!)];
+      expect(cards([first[0]!, working('r1', sequence[0]!)])).toEqual([[nodeId('ask', 'result'), 1]]);
+      expect(cards(first)).toEqual([[nodeId('r1', 'result'), 1]]);
+      const later = [...first, working('r2', wait)];
+      expect(cards(later)).toEqual([[nodeId('r1', 'result'), 2]]);
+      expect(cards([...later, working('r3', sequence[1]!)])).toEqual([[nodeId('r1', 'result'), 3]]);
+      expect(cards([...first, run('r2', wait)])).toEqual([[nodeId('r2', 'result'), 2]]);
+      // Ended, with a block of its own still under way: no result block yet.
+      const ending = { ...run('r2', wait), agents: [{ id: 'x', kind: 'agent', title: '', input: '', status: 'running', entries: [] }] } as unknown as MightyGraphRun;
+      expect(cards([...first, ending])).toEqual([[nodeId('r1', 'result'), 2]]);
+    });
+
+    it('opens an answer of no words to hold it', () => {
+      const silent = { ...run('ask', 'split'), finalOutput: '' };
+      expect(cards([silent, working('r1', sequence[0]!)])).toEqual([[nodeId('ask', 'result'), 1]]);
+      expect([...emptyResultIds([silent, run('next', 'else')], () => undefined)]).toEqual([nodeId('ask', 'result')]);
+    });
+
+    it('is on the request itself while nothing of it is answered, a steered one and one that begins the loaded runs', () => {
+      const steered = working('ask', 'split');
+      steered.agents.push({ id: 's', kind: 'steer', input: sequence[0]!, title: '', status: 'completed', entries: [] });
+      const echoed = { ...run('ask:notice:1', sequence[0]!), noticeRun: true, finalOutput: '' };
+      expect(cards([steered, echoed])).toEqual([[nodeId('ask', 'request'), 1]]);
+      expect(cards([working('r1', sequence[0]!)])).toEqual([[nodeId('r1', 'request'), 1]]);
+    });
+
+    it('keeps one card for each request, and the folds and the timeline as they were', () => {
+      const runs = [run('ask', 'split'), run('r1', sequence[0]!), run('r2', sequence[1]!), run('ask2', 'else'), working('r3', sequence[2]!)];
+      expect(cards(runs)).toEqual([[nodeId('r2', 'result'), 2], [nodeId('ask2', 'result'), 1]]);
+      const { summaries, previous, requests } = reportGroups(runs);
+      expect([...summaries.keys()]).toEqual(['r2', 'r3']);
+      expect([...previous]).toEqual(['ask', 'r1']);
+      expect(requests.get('r3')).toEqual({ id: 'ask2', summary: 'r3', answer: 'ask2' });
+    });
+  });
+
   it('leaves room for the summary even when the final run returned no text', () => {
     const result = { ...run('empty', sequence[1]!), finalOutput: '' };
     expect(emptyResultIds([result], () => undefined).size).toBe(0);
