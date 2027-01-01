@@ -617,6 +617,73 @@ async fn generated_caches_do_not_hide_their_neighbors() {
     assert!(f.discard("caches").await.discarded.is_some());
 }
 
+/// MC-629: what this machine's own Cargo leaves of a workspace with no package at its root goes without a question; what a person put
+/// in the same folders does not.
+#[tokio::test]
+async fn a_real_workspace_build_goes_but_not_what_a_person_put_in_it() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let repo = place.repo();
+    std::fs::write(Path::new(&repo).join(".git/info/exclude"), ".mighty-delegation/\ntarget/\n").unwrap();
+    for (name, text) in [
+        ("app/Cargo.toml", "[workspace]\nmembers = ['crates/*']\nresolver = '3'\n"),
+        ("app/words/hello world.txt", "hello"),
+        ("app/crates/alpha-lib/Cargo.toml", "[package]\nname = 'alpha-lib'\nedition = '2024'\n[lib]\nname = 'renamed'\n"),
+        ("app/crates/alpha-lib/build.rs", "fn main() { println!(\"cargo:rerun-if-changed=../../words\") }\n"),
+        ("app/crates/alpha-lib/src/lib.rs", "pub const WORDS: &str = include_str!(\"../../../words/hello world.txt\");\n"),
+        ("app/crates/alpha-lib/tests/it_says.rs", "#[test]\nfn hello() {\n    assert_eq!(renamed::WORDS, \"hello\");\n}\n"),
+        ("app/crates/alpha-lib/examples/show.rs", "fn main() { println!(\"{}\", renamed::WORDS) }\n"),
+        (
+            "app/crates/beta/Cargo.toml",
+            "[package]\nname = 'beta'\nedition = '2024'\n[[bin]]\nname = 'Beta-Tool'\npath = 'main.rs'\n[dependencies]\nalpha-lib = { path = '../alpha-lib' }\n",
+        ),
+        ("app/crates/beta/main.rs", "fn main() { println!(\"{}\", renamed::WORDS) }\n"),
+    ] {
+        place.commit(&repo, name, text).await;
+    }
+    let child = research(&place, "built").await;
+    let root = Path::new(&child.worktree_path);
+    let build = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["build", "--workspace", "--all-targets", "--offline"])
+        .current_dir(root.join("app"))
+        .envs([("CARGO_INCREMENTAL", "1"), ("CARGO_TARGET_DIR", "target")])
+        .env_remove("CARGO_BUILD_TARGET")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .output();
+    let build = match build {
+        Ok(build) => build,
+        Err(error) => return mighty_test_skip::skipped!("cargo did not start: {error}"),
+    };
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    std::fs::remove_file(root.join("app/Cargo.lock")).unwrap();
+    let units: Vec<_> = std::fs::read_dir(root.join("app/target/debug/incremental")).unwrap().map(|unit| unit.unwrap().path()).collect();
+    for name in ["renamed-", "it_says-", "show-", "build_script_build-", "Beta_Tool-"] {
+        let made = units.iter().any(|unit| unit.file_name().unwrap().to_str().unwrap().starts_with(name));
+        assert!(made, "{name}: {units:?}");
+    }
+    let f = over(place, vec![child.clone()], vec![]);
+    assert_eq!(f.coordinator.worktree_leftovers("built").await, Some(vec![]));
+
+    let session = std::fs::read_dir(&units[0]).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).unwrap();
+    let mut keep: Vec<_> = [session, units[0].clone()].iter().map(|dir| dir.join("budget.csv")).collect();
+    keep.extend(
+        ["debug/incremental/budget.csv", "debug/notes.txt", "debug/build/budget.csv"].map(|name| root.join("app/target").join(name)),
+    );
+    for path in &keep {
+        std::fs::write(path, "month,total\n").unwrap();
+    }
+    let mut names: Vec<_> = keep.iter().map(|path| path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/")).collect();
+    names.sort();
+    assert_eq!(f.coordinator.worktree_leftovers("built").await, Some(names));
+    f.refuses("built", Code::DiscardHumanOnly).await;
+    for path in &keep {
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "month,total\n");
+        std::fs::remove_file(path).unwrap();
+    }
+    assert!(f.discard("built").await.discarded.is_some());
+}
+
 #[tokio::test]
 async fn a_lockfile_only_install_keeps_unknown_files_and_mismatched_commands() {
     let _lane = lane::enter().await;
