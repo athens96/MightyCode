@@ -754,7 +754,17 @@ pub async fn changed_paths(git: &dyn Machine, worktree: &str) -> Option<Vec<Stri
     }
     let status = run(
         git,
-        &["-c", "core.fileMode=true", "status", "--porcelain", "--ignored", "--untracked-files=normal", "--ignore-submodules=none"],
+        &[
+            "-c",
+            "core.fileMode=true",
+            "-c",
+            "core.symlinks=true",
+            "status",
+            "--porcelain",
+            "--ignored",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
         worktree,
         STEP_TIMEOUT,
     )

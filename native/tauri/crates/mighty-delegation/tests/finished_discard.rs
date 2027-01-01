@@ -586,6 +586,7 @@ async fn generated_caches_do_not_hide_their_neighbors() {
     let keep = [
         ".go/pkg/mod/cache/download/example.org/dep/@v/report.csv",
         ".go/pkg/mod/project@v1-notes/report.csv",
+        ".go/pkg/mod/project@v1.2.3/customer.csv",
         "app/node_modules/personal/notes.csv",
         "lib/target/debug/deps/report.csv",
         "lib/target/final.csv",
@@ -595,13 +596,17 @@ async fn generated_caches_do_not_hide_their_neighbors() {
         put(name, "result");
     }
     #[cfg(unix)]
-    let notes = root.join(".go/pkg/mod/project@v1-notes");
+    let set_mode = |mode| {
+        for folder in ["project@v1-notes", "project@v1.2.3"] {
+            std::fs::set_permissions(root.join(".go/pkg/mod").join(folder), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        }
+    };
     #[cfg(unix)]
-    std::fs::set_permissions(&notes, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    set_mode(0o555);
     let files = f.coordinator.worktree_leftovers("caches").await.unwrap();
     f.refuses("caches", Code::DiscardHumanOnly).await;
     #[cfg(unix)]
-    std::fs::set_permissions(&notes, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    set_mode(0o755);
     assert_eq!(files, keep);
     for name in keep {
         std::fs::remove_file(root.join(name)).unwrap();
@@ -610,6 +615,51 @@ async fn generated_caches_do_not_hide_their_neighbors() {
     assert!(f.coordinator.worktree_leftovers("caches").await.unwrap().iter().any(|p| p == "app/node_modules/pkg/index.js"));
     put("app/node_modules/pkg/package.json", r#"{"name":"pkg","version":"1.0.0"}"#);
     assert!(f.discard("caches").await.discarded.is_some());
+}
+
+#[tokio::test]
+async fn a_lockfile_only_install_keeps_unknown_files_and_mismatched_commands() {
+    let _lane = lane::enter().await;
+    let place = place().await;
+    let repo = place.repo();
+    std::fs::write(Path::new(&repo).join(".git/info/exclude"), "node_modules/\ndist/\n").unwrap();
+    let mut lock = serde_json::json!({"name":"web","version":"1","lockfileVersion":3,"packages":{
+        "":{"name":"web","version":"1"}, "node_modules/@org/pkg":{"version":"2","bin":{"parse":"cli.js"}}
+    }});
+    place.commit(&repo, "package-lock.json", &lock.to_string()).await;
+    lock["packages"].as_object_mut().unwrap().remove("");
+    let child = research(&place, "web").await;
+    let root = Path::new(&child.worktree_path);
+    let modules = root.join("node_modules");
+    std::fs::create_dir_all(modules.join("@org/pkg")).unwrap();
+    std::fs::write(modules.join(".package-lock.json"), lock.to_string()).unwrap();
+    std::fs::write(modules.join("@org/pkg/package.json"), r#"{"name":"@org/pkg","version":"2"}"#).unwrap();
+    std::fs::write(modules.join("@org/pkg/cli.js"), "command").unwrap();
+    let f = over(place, vec![child.clone()], vec![]);
+    assert_eq!(f.coordinator.worktree_leftovers("web").await, Some(vec![]));
+    #[cfg(unix)]
+    {
+        std::fs::create_dir(modules.join(".bin")).unwrap();
+        let link = modules.join(".bin/parse");
+        for target in ["../@org/pkg/cli.js", "../@org/pkg/other.js", "../@org/pkg/../pkg/cli.js"] {
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let files = f.coordinator.worktree_leftovers("web").await.unwrap();
+            if target == "../@org/pkg/cli.js" {
+                assert!(files.is_empty());
+            } else {
+                assert_eq!(files, ["node_modules/.bin/parse"]);
+                f.refuses("web", Code::DiscardHumanOnly).await;
+            }
+            std::fs::remove_file(&link).unwrap();
+        }
+    }
+    std::fs::create_dir(root.join("dist")).unwrap();
+    std::fs::write(root.join("dist/index.js"), "output").unwrap();
+    std::fs::write(modules.join("mine.csv"), "user").unwrap();
+    assert_eq!(f.coordinator.worktree_leftovers("web").await.unwrap(), ["dist/index.js", "node_modules/mine.csv"]);
+    lock["version"] = "3".into();
+    std::fs::write(modules.join(".package-lock.json"), lock.to_string()).unwrap();
+    assert!(f.coordinator.worktree_leftovers("web").await.unwrap().iter().any(|p| p == "node_modules/@org/pkg/cli.js"));
 }
 
 #[cfg(unix)]
@@ -638,6 +688,13 @@ async fn hidden_mode_and_kind_changes_keep_identical_blobs() {
     std::fs::write(root.join("link"), "file-0.txt").unwrap();
     assert_eq!(f.coordinator.worktree_leftovers("mode").await, Some(vec!["link".into()]));
     f.refuses("mode", Code::TrackedChanges).await;
+
+    // Even an ordinary index entry can hide this conversion when symlinks are disabled.
+    f.place.git_in(folder, &["update-index", "--no-skip-worktree", "link"]).await;
+    f.place.fixture_git(&["config", "--local", "core.symlinks", "false"]).await;
+    assert_eq!(f.coordinator.worktree_leftovers("mode").await, Some(vec!["link".into()]));
+    f.refuses("mode", Code::TrackedChanges).await;
+    assert_eq!(f.place.fixture_git(&["config", "core.symlinks"]).await, "false");
 }
 
 /// MC-607: an edit git was told not to look at is an uncommitted edit all the same.

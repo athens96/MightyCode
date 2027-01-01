@@ -1,5 +1,7 @@
 //! Exceptions for generated content inside a Git-ignored directory. Unknown siblings still go on the list.
+use std::collections::HashSet;
 use std::fs;
+use std::io::Read as _;
 use std::path::Path;
 
 use serde_json::Value;
@@ -37,6 +39,23 @@ pub(super) fn go_module(name: &str) -> bool {
     !module.is_empty() && !module.ends_with('/') && !module.starts_with("cache/") && release(version, true)
 }
 
+// The directory name and mode alone do not identify its contents. Recognize Go source by
+// its package clause, not arbitrary neighbors. Directory links are unlinked without descent.
+pub(super) fn go_entry(path: &Path, kind: fs::FileType) -> bool {
+    if kind.is_symlink() {
+        return fs::symlink_metadata(path).is_ok_and(|m| super::is_directory_link(path, &m));
+    }
+    if !kind.is_file() || !path.extension().is_some_and(|ext| ext == "go") || !plain(path) {
+        return false;
+    }
+    let mut prefix = Vec::new();
+    fs::File::open(path).and_then(|f| f.take(8192).read_to_end(&mut prefix)).is_ok()
+        && String::from_utf8_lossy(&prefix).lines().any(|line| {
+            let mut words = line.split_whitespace();
+            words.next() == Some("package") && words.next().is_some()
+        })
+}
+
 pub(super) fn go_download(name: &str) -> bool {
     let Some((module, file)) = name.strip_prefix(".go/pkg/mod/cache/download/").and_then(|p| p.split_once("/@v/")) else { return false };
     !module.is_empty()
@@ -46,9 +65,65 @@ pub(super) fn go_download(name: &str) -> bool {
             .is_some_and(|(version, ext)| matches!(ext, "zip" | "ziphash" | "info" | "mod" | "lock") && release(version, false))
 }
 
+// scripts/install-web.mjs creates the manifest only in a temporary directory. In that case
+// require the installed lock to agree with the project lock's root and every installed version.
+fn npm_lock(project: &Path, dir: &Path) -> Option<Value> {
+    let lock = json(&dir.join(".package-lock.json"))?;
+    let packages = lock["packages"].as_object()?;
+    if lock["lockfileVersion"] != 3 || lock["name"].as_str()?.is_empty() {
+        return None;
+    }
+    let manifest = project.join("package.json");
+    match fs::symlink_metadata(&manifest) {
+        Ok(_) => {
+            if json(&manifest)?["name"] != lock["name"] {
+                return None;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let source = json(&project.join("package-lock.json"))?;
+            let root = &source["packages"][""];
+            if source["lockfileVersion"] != 3
+                || root["name"] != lock["name"]
+                || lock["version"].as_str()?.is_empty()
+                || root["version"] != lock["version"]
+                || !packages.iter().all(|(name, pkg)| pkg["version"].is_string() && source["packages"][name]["version"] == pkg["version"])
+            {
+                return None;
+            }
+        }
+        Err(_) => return None,
+    }
+    Some(lock)
+}
+
+// Vite lists optimized dependency filenames and shared chunks. Keep files absent from that manifest.
+fn vite_files(dir: &Path) -> Option<HashSet<String>> {
+    let meta = json(&super::checked_path(dir, ".vite/deps/_metadata.json")?)?;
+    let mut files = HashSet::new();
+    for group in ["optimized", "chunks"] {
+        for entry in meta[group].as_object()?.values() {
+            let file = entry["file"].as_str()?;
+            if !file.ends_with(".js") || file.contains(['/', '\\']) {
+                return None;
+            }
+            files.insert(file.to_owned());
+            files.insert(format!("{file}.map"));
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
+    files.insert("_metadata.json".into());
+    if json(&dir.join(".vite/deps/package.json")) == Some(serde_json::json!({"type":"module"})) {
+        files.insert("package.json".into());
+    }
+    Some(files)
+}
+
 pub(super) enum Cache<'a> {
     Cargo(&'a Path),
-    Npm(Value),
+    Npm { lock: Value, vite: HashSet<String> },
     Tauri,
     Unknown,
 }
@@ -67,14 +142,9 @@ impl<'a> Cache<'a> {
                 return Self::Cargo(root);
             }
         } else if dir.ends_with("node_modules")
-            && let Some(manifest) = json(&project.join("package.json")).or_else(|| json(&project.join("package-lock.json")))
-            && let Some(lock) = json(&dir.join(".package-lock.json"))
-            && manifest["name"].is_string()
-            && manifest["name"] == lock["name"]
-            && lock["lockfileVersion"] == 3
-            && lock["packages"].is_object()
+            && let Some(lock) = npm_lock(project, dir)
         {
-            return Self::Npm(lock);
+            return Self::Npm { lock, vite: vite_files(dir).unwrap_or_default() };
         } else if dir.ends_with("src-tauri/gen") && plain(&project.join("tauri.conf.json")) {
             return Self::Tauri;
         }
@@ -84,7 +154,10 @@ impl<'a> Cache<'a> {
     pub(super) fn generated(&self, relative: &str, path: &Path, kind: fs::FileType) -> bool {
         match self {
             Self::Cargo(root) => cargo(root, relative, path, kind),
-            Self::Npm(lock) => npm(lock, relative, path, kind),
+            Self::Npm { lock, vite } => {
+                kind.is_file() && relative.strip_prefix(".vite/deps/").is_some_and(|file| vite.contains(file))
+                    || npm(lock, relative, path, kind)
+            }
             Self::Tauri => {
                 kind.is_file()
                     && matches!(
@@ -142,7 +215,6 @@ fn cargo(root: &Path, relative: &str, path: &Path, kind: fs::FileType) -> bool {
         return plain(&path.with_extension(""));
     }
     // Only native executables in Cargo's output slots, never arbitrary files in the profile.
-    use std::io::Read as _;
     let mut magic = [0; 4];
     !binary.contains('/')
         && !binary.trim_end_matches(".exe").contains('.')
@@ -161,13 +233,21 @@ fn npm(lock: &Value, relative: &str, path: &Path, kind: fs::FileType) -> bool {
         && let Some(command) = relative.strip_prefix(".bin/")
     {
         return fs::read_link(path).is_ok_and(|link| {
-            let Ok(target) = link.strip_prefix("..") else { return false };
-            let Some(target) = target.to_str() else { return false };
-            // Scoped packages have two path components, e.g. @expo/cli.
-            let Some(end) = target.match_indices('/').nth(usize::from(target.starts_with('@'))) else { return false };
-            let package = &target[..end.0];
-            let file = &target[end.0 + 1..];
-            !target.split('/').any(|part| part == "..") && lock["packages"][format!("node_modules/{package}")]["bin"][command] == file
+            let Some(target) = link.to_str().and_then(|s| s.strip_prefix("../")) else { return false };
+            if command.is_empty() || command.contains('/') || target.split('/').any(|p| matches!(p, "" | "." | "..")) {
+                return false;
+            }
+            // Scoped commands point into @scope/package, not just @scope.
+            let Some((first, rest)) = target.split_once('/') else { return false };
+            let (package, file) = if first.starts_with('@') {
+                let Some((name, file)) = rest.split_once('/') else { return false };
+                (format!("{first}/{name}"), file)
+            } else {
+                (first.to_owned(), rest)
+            };
+            let Some(modules) = path.parent().and_then(Path::parent) else { return false };
+            lock["packages"][format!("node_modules/{package}")]["bin"][command] == file
+                && super::checked_path(modules, target).is_some_and(|p| plain(&p))
         });
     }
     kind.is_file()

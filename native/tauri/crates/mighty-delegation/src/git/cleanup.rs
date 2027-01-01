@@ -586,7 +586,7 @@ fn generated_file(name: &str, path: &Path, meta: &std::fs::Metadata, notes: bool
 }
 
 /// MC-615: Git can collapse an entire ignored directory into one record. Inspect its children without following
-/// links. Skip versioned Go module trees, never the whole .go, build or notes directory.
+/// links. Inspect individual files even in a read-only Go module directory.
 fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>) -> Option<()> {
     let name = name.strip_suffix('/').unwrap_or(name);
     let mut pending = vec![(name.to_owned(), checked_path(root, name)?)];
@@ -601,9 +601,7 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                 changed.push(name);
             }
         } else if meta.is_dir() {
-            if meta.permissions().readonly() && cache::go_module(&name) {
-                continue;
-            }
+            let module = meta.permissions().readonly() && cache::go_module(&name);
             if name == directory {
                 cache = cache::Cache::at(root, &path);
             }
@@ -612,7 +610,10 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                 let child = format!("{name}/{}", entry.file_name().to_str()?);
                 // Object files are often numerous. Count only entries still needing inspection.
                 let kind = entry.file_type().ok()?;
-                if build_object(&child) && kind.is_file() || cache.generated(&child[directory.len() + 1..], &entry.path(), kind) {
+                if module && cache::go_entry(&entry.path(), kind)
+                    || build_object(&child) && kind.is_file()
+                    || cache.generated(&child[directory.len() + 1..], &entry.path(), kind)
+                {
                     continue;
                 }
                 if remaining == 0 {
@@ -649,12 +650,16 @@ async fn changes(git: &Git, worktree: &str, notes: bool) -> Option<(bool, Vec<St
     }
     let mut changed = hidden_changes(git, worktree).await?;
     let mut tracked = !changed.is_empty();
-    // On Unix a repository may have been initialized on a filesystem without executable bits.
+    // Check Unix modes and link types even if the repository was initialized without support for either.
     let args = [
         #[cfg(unix)]
         "-c",
         #[cfg(unix)]
         "core.fileMode=true",
+        #[cfg(unix)]
+        "-c",
+        #[cfg(unix)]
+        "core.symlinks=true",
         "status",
         "--porcelain",
         "-z",
