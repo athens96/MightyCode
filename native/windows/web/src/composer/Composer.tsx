@@ -167,8 +167,9 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
     // MC-69: an empty editor is one line, whatever its placeholder says (a long placeholder must not make it taller for a moment).
     if (text.length === 0) return;
     // A pane can be mounted before it is measurable. Keep its natural row instead of collapsing the draft.
+    // One line of words stands as the empty editor does: whole pixels would move it by a fraction at the first letter (MC-631).
     const height = element.scrollHeight;
-    if (height > 0) element.style.height = Math.min(height, line * maxLines + 4) + 'px';
+    if (height > element.offsetHeight + 1) element.style.height = Math.min(height, line * maxLines + 4) + 'px';
   }, [text, shown]);
 
   // The palette follows the draft; the host's rows are read when it first opens and again once they are 30 s old.
@@ -663,7 +664,7 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
       )}
       <ComposerCard paneId={paneId} kind="login" />
       <div
-        className={'composer-card' + (dropping ? ' dropping' : '') + (computer.available || usingComputer ? ' has-computer' : '')}
+        className={'composer-card' + (dropping ? ' dropping' : '') + (offers.has('openIssues') ? ' full-toolbar' : '')}
         data-testid="composer"
         data-last-outcome={outcome ?? undefined}
         onDragOver={(event) => { if (event.dataTransfer.types.includes('Files') && state?.attachmentsAllowed) { event.preventDefault(); setDropping(true); } }}
@@ -729,23 +730,6 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
           onDismissPermission={voice.dismissPermission}
           onDismissError={voice.dismissError}
         />
-        {shown && !usingComputer && session.kind !== 'shell' && offers.has('send') && offers.has('updateDraft') && text.trim() && (
-          <DraftWorkbench target={{ paneId, workspaceId: session.workspaceId, provider: session.provider }} draft={text}
-            blocked={heldDraft || accepting || composing || voice.phase !== 'idle'}
-            apply={value => {
-              walk.current = atDraft;
-              change(value);
-              flushDraft();
-              setCaret(value.length);
-              requestAnimationFrame(() => {
-                const input = editor.current;
-                if (input && input.value === value && input.getClientRects().length) {
-                  input.focus();
-                  input.setSelectionRange(value.length, value.length);
-                }
-              });
-            }} />
-        )}
         {usingComputer && <ComputerFields computer={computer} disabled={accepting} focusEditor={() => editor.current?.focus()} />}
         {offers.has('send') && (
           <textarea
@@ -783,6 +767,23 @@ export const Composer = memo(function Composer({ session }: { session: RunSessio
             >
               <Icon name="list-todo" size={14} weight={1.75} />
             </button>
+          )}
+          {shown && !usingComputer && session.kind !== 'shell' && offers.has('send') && offers.has('updateDraft') && (
+            <DraftWorkbench target={{ paneId, workspaceId: session.workspaceId, provider: session.provider }} draft={text}
+              blocked={heldDraft || accepting || composing || voice.phase !== 'idle'}
+              apply={value => {
+                walk.current = atDraft;
+                change(value);
+                flushDraft();
+                setCaret(value.length);
+                requestAnimationFrame(() => {
+                  const input = editor.current;
+                  if (input && input.value === value && input.getClientRects().length) {
+                    input.focus();
+                    input.setSelectionRange(value.length, value.length);
+                  }
+                });
+              }} />
           )}
           {(computer.available || usingComputer) && (
             <button type="button" className={'composer-pill computer-toggle' + (usingComputer ? ' on' : '')}

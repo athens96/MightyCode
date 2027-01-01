@@ -67,6 +67,7 @@
   "composer.studio.apply": "下書きに反映",
   "composer.studio.limit": "入力上限を超えています。内容を短くしてください。",
   "composer.studio.changed": "入力内容またはペインが変わりました。開き直してください。",
+  "composer.workbench.empty": "{name} · 先に入力欄に依頼を書いてください",
   "composer.sequence.title": "実行計画",
   "composer.sequence.scope": "作業範囲",
   "composer.sequence.defaultScope": "関連ファイルのみ変更します。削除や外部送信の前に確認し、デプロイは除きます。",

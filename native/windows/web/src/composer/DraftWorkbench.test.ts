@@ -69,6 +69,42 @@ function mount(draft: string, offers?: Offers) {
 }
 
 describe('composer draft workbench', () => {
+  it('keeps both buttons in the toolbar, off and with a hint, while the draft is empty', () => {
+    mount('');
+    const card = query('.composer-card');
+    const rows = () => Array.from(card.children).map(row => row.className);
+    const entries = () => ['studio', 'sequence'].map(key => query<HTMLButtonElement>(`.composer-toolbar [data-testid="composer-${key}"]`));
+    const before = { rows: rows(), entries: entries() };
+    const hints = ['AI design studio · Write a request first', 'Work plan · Write a request first'];
+    const expectOff = () => {
+      expect(entries().map(b => b.disabled)).toEqual([true, true]);
+      expect(entries().map(b => b.title)).toEqual(hints);
+      // The words around a disabled button show its tooltip: the button itself takes no pointer.
+      expect(entries().map(b => b.parentElement!.title)).toEqual(hints);
+    };
+    expectOff();
+    input(editor(), 'a');
+    expect(entries()).toEqual(before.entries);
+    expect(entries().map(b => b.disabled)).toEqual([false, false]);
+    expect(entries().map(b => b.title)).toEqual(['AI design studio', 'Work plan']);
+    expect(rows()).toEqual(before.rows);
+    for (const text of [' \n', '']) {
+      input(editor(), text);
+      expectOff();
+      expect(rows()).toEqual(before.rows);
+    }
+    expect(entries().map(b => b.getAttribute('aria-label'))).toEqual(['AI design studio', 'Work plan']);
+  });
+
+  it('closes the dialog when the draft is emptied from outside', async () => {
+    const { store } = mount('One, Two');
+    await click('Work plan');
+    act(() => store.dispatch({ kind: 'fill', paneId: 'a', text: '', quiet: true }));
+    expect(query('.wb-dialog')).toBeNull();
+    input(editor(), 'Three');
+    expect(query('.wb-dialog')).toBeNull();
+  });
+
   it('compares quota layouts, uses configured names only, and waits for an explicit send', async () => {
     const original = '  Quota and remote tasks\n ';
     const { call } = mount(original);
