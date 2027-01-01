@@ -589,19 +589,22 @@ fn generated_file(name: &str, path: &Path, meta: &std::fs::Metadata, notes: bool
 /// links. Inspect individual files even in a read-only Go module directory.
 fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>) -> Option<()> {
     let name = name.strip_suffix('/').unwrap_or(name);
-    let mut pending = vec![(name.to_owned(), checked_path(root, name)?, None)];
+    let mut pending = vec![(name.to_owned(), checked_path(root, name)?)];
     let mut cache = cache::Cache::Unknown;
     // For large unknown trees a directory in the question is enough. Bound both the walk and its queue.
     let mut remaining = 4096;
     let directory = name;
-    while let Some((name, path, parent)) = pending.pop() {
+    while let Some((name, path)) = pending.pop() {
         let meta = std::fs::symlink_metadata(&path).ok()?;
         if reparse_point(&meta) {
             if !matches!(name.as_str(), "modules" | "node_modules") || !is_directory_link(&path, &meta) {
                 changed.push(name);
             }
         } else if meta.is_dir() {
-            let module = if meta.permissions().readonly() { cache::go_module(&name, &path, parent) } else { None };
+            let module = if meta.permissions().readonly() { cache::go_module(root, &name, &path) } else { None };
+            if module == Some(cache::Go::Verified) {
+                continue;
+            }
             if name == directory {
                 cache = cache::Cache::at(root, &path);
             }
@@ -610,7 +613,7 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                 let child = format!("{name}/{}", entry.file_name().to_str()?);
                 // Object files are often numerous. Count only entries still needing inspection.
                 let kind = entry.file_type().ok()?;
-                if module.is_some_and(|m| cache::go_entry(m, &entry.path(), kind))
+                if module == Some(cache::Go::Local) && cache::local_go_entry(&entry.path(), kind)
                     || build_object(&child) && kind.is_file()
                     || cache.generated(&child[directory.len() + 1..], &entry.path(), kind)
                 {
@@ -621,7 +624,7 @@ fn ignored_paths(root: &Path, name: &str, notes: bool, changed: &mut Vec<String>
                     return Some(());
                 }
                 remaining -= 1;
-                pending.push((child, entry.path(), module));
+                pending.push((child, entry.path()));
             }
         } else if !generated_file(&name, &path, &meta, notes)? {
             changed.push(name);
@@ -1117,19 +1120,25 @@ mod tests {
     }
 
     #[test]
-    fn nested_go_source_requires_matching_readonly_module() {
+    fn readonly_go_patch_is_kept_until_original_hash_matches() {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join(".go/pkg/mod/example.org/dep@v1.0.0");
+        let modules = tmp.path().join(".go/pkg/mod");
+        let dir = modules.join("example.org/dep@v1.0.0");
         let sub = dir.join("nested");
+        let file = sub.join("main.go");
+        let stamp = modules.join("cache/download/example.org/dep/@v/v1.0.0.ziphash");
         fs::create_dir_all(&sub).unwrap();
-        fs::write(sub.join("main.go"), "package nested\n").unwrap();
-        fs::set_permissions(sub.join("main.go"), fs::Permissions::from_mode(0o444)).unwrap();
-        for (name, count) in [("example.org/other", 2), ("example.org/dep", 0)] {
-            let manifest = dir.join("go.mod");
-            fs::write(&manifest, format!("module {name}\n\ngo 1.21\n")).unwrap();
-            fs::set_permissions(&manifest, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+        fs::write(dir.join("go.mod"), "module example.org/dep\n\ngo 1.21\n").unwrap();
+        fs::write(dir.join("dep.go"), "package dep\n").unwrap();
+        for p in [dir.join("go.mod"), dir.join("dep.go")] {
+            fs::set_permissions(p, fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        let check = |value, clean: bool| {
+            fs::write(&file, format!("package nested\n\nfunc Value() int {{ return {value} }}\n")).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
             for p in [&sub, &dir] {
                 fs::set_permissions(p, fs::Permissions::from_mode(0o555)).unwrap();
             }
@@ -1138,9 +1147,20 @@ mod tests {
             for p in [&dir, &sub] {
                 fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
             }
-            fs::remove_file(manifest).unwrap();
-            assert_eq!(files.len(), count, "{files:?}");
-        }
+            fs::remove_file(&file).unwrap();
+            assert_eq!(files.is_empty(), clean, "{files:?}");
+            assert_eq!(files.iter().any(|s| s.ends_with("/nested/main.go")), !clean);
+        };
+        check(1, false);
+        let hash = "h1:B0BaJ07gB2gaBV5f7sdMEd2K4xsC4L0V+mfFKwq/Ya8=";
+        fs::write(&stamp, hash).unwrap();
+        check(1, true);
+        check(2, false);
+        check(1, true);
+        fs::remove_file(&stamp).unwrap();
+        fs::write(tmp.path().join("outside"), hash).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), &stamp).unwrap();
+        check(1, false);
     }
 
     /// P1-SEC-2: `unlink` and `remove_entry` must not call `set_permissions` on symlinks (which follows symlinks on Unix and alters

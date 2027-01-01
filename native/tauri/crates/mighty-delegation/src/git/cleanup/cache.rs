@@ -4,7 +4,9 @@ use std::fs;
 use std::io::Read as _;
 use std::path::Path;
 
+use base64::Engine as _;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::reparse_point;
 
@@ -34,58 +36,86 @@ fn release(version: &str, short: bool) -> bool {
         && parts.all(|n| !n.is_empty() && (n == "0" || !n.starts_with('0')) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 pub(super) enum Go {
     Local,
-    Root,
-    Package,
+    Verified,
 }
 
-pub(super) fn go_module(name: &str, path: &Path, parent: Option<Go>) -> Option<Go> {
-    if matches!(parent, Some(Go::Root | Go::Package)) {
-        return Some(Go::Package);
-    }
-    let (module, version) = name.strip_prefix(".go/pkg/mod/")?.split_once('@')?;
+pub(super) fn go_module(root: &Path, name: &str, path: &Path) -> Option<Go> {
+    let unit = name.strip_prefix(".go/pkg/mod/")?;
+    let (module, version) = unit.split_once('@')?;
     if module.is_empty() || module.ends_with('/') || module.starts_with("cache/") || !release(version, true) {
         return None;
     }
     if !version.contains('.') {
         return Some(Go::Local);
     }
-    let manifest = path.join("go.mod");
-    if !fs::symlink_metadata(&manifest).ok()?.permissions().readonly() {
+    let stamp = super::checked_path(root, &format!(".go/pkg/mod/cache/download/{module}/@v/{version}.ziphash"))?;
+    let expected = small_text(&stamp)?;
+    let hash = expected.strip_prefix("h1:")?;
+    if hash.len() != 44 || unit.contains(char::is_control) {
         return None;
     }
-    let text = small_text(&manifest)?;
-    let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
-    if lines.next()?.split_whitespace().ne(["module", module]) {
-        return None;
-    }
-    // Only accept a simple module declaration with an optional Go language version.
-    if let Some(line) = lines.next() {
-        let version = line.strip_prefix("go ")?;
-        if !version.starts_with("1.")
-            || !matches!(version.split('.').count(), 2 | 3)
-            || !version.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            || lines.next().is_some()
-        {
-            return None;
-        }
-    }
-    Some(Go::Root)
+    (go_hash(path, unit, module)? == hash).then_some(Go::Verified)
 }
 
-pub(super) fn go_entry(module: Go, path: &Path, kind: fs::FileType) -> bool {
-    if module == Go::Local && kind.is_symlink() {
+// Go dirhash.Hash1 sorts slash-separated names, then hashes one checksum line per file.
+// On any uncertainty the ordinary ignored-file walk lists the module's contents instead.
+fn go_hash(path: &Path, unit: &str, module: &str) -> Option<String> {
+    let mut remaining = 4096usize;
+    let mut bytes = 32u64 << 20;
+    let mut pending = vec![(path.to_owned(), unit.to_owned())];
+    let mut files = Vec::new();
+    let mut manifest = false;
+    while let Some((dir, prefix)) = pending.pop() {
+        for entry in fs::read_dir(&dir).ok()? {
+            remaining = remaining.checked_sub(1)?;
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            if reparse_point(&meta) || !meta.permissions().readonly() || name.contains(char::is_control) {
+                return None;
+            }
+            let full = format!("{prefix}/{name}");
+            if meta.is_dir() {
+                pending.push((path, full));
+                continue;
+            }
+            let is_manifest = prefix == unit && name == "go.mod";
+            if !meta.is_file() || !(is_manifest || name.ends_with(".go")) {
+                return None;
+            }
+            bytes = bytes.checked_sub(meta.len())?;
+            let mut content = Vec::new();
+            fs::File::open(path).ok()?.take(meta.len() + 1).read_to_end(&mut content).ok()?;
+            if content.len() as u64 != meta.len() {
+                return None;
+            }
+            if is_manifest {
+                let line = std::str::from_utf8(&content).ok()?.lines().find(|s| !s.trim().is_empty())?;
+                manifest = line.split_whitespace().eq(["module", module]);
+            }
+            files.push((full, Sha256::digest(content)));
+        }
+    }
+    if !manifest {
+        return None;
+    }
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut hash = Sha256::new();
+    for (name, digest) in files {
+        hash.update(format!("{digest:x}  {name}\n"));
+    }
+    Some(base64::engine::general_purpose::STANDARD.encode(hash.finalize()))
+}
+
+pub(super) fn local_go_entry(path: &Path, kind: fs::FileType) -> bool {
+    if kind.is_symlink() {
         return fs::symlink_metadata(path).is_ok_and(|m| super::is_directory_link(path, &m));
     }
-    if !kind.is_file() || !plain(path) || module != Go::Local && !fs::symlink_metadata(path).is_ok_and(|m| m.permissions().readonly()) {
-        return false;
-    }
-    if module == Go::Root && path.ends_with("go.mod") {
-        return true;
-    }
-    if !path.extension().is_some_and(|ext| ext == "go") {
+    if !kind.is_file() || !plain(path) || !path.extension().is_some_and(|ext| ext == "go") {
         return false;
     }
     let mut prefix = Vec::new();
