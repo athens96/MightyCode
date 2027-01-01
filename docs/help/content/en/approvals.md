@@ -5,6 +5,8 @@ section: approvals
 ---
 When an agent needs your decision, a card appears in its pane. Answer it and the work goes on. The same requests also show up in Work status, on Mighty Pet and on your phone.
 
+Select a pane in **{{ui:review.inbox}}** under {{ui:review.open}} or in Work status. Check the target and effect of the first request in that pane and answer on its card. The list shows when the request arrived or, if unavailable, when it first appeared in this list. **{{ui:review.hold}}** returns to the list without answering. The marker lasts until you close this view. The request stays pending. Review folder settings in the original pane and bot runs in notifications.
+
 ## Approve a permission {#permission}
 When the agent wants to do something outside its permission (run a command, change a file and so on), an approval card appears.
 

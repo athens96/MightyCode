@@ -170,7 +170,7 @@ describe('composer draft workbench', () => {
     await click('List');
     expect(query('.wb-generic').textContent).toContain('results');
     await click('Close and open MCP settings');
-    expect(open.mock.calls[0]?.[0].detail).toEqual({ workspaceId: 'ws', paneId: 'a' });
+    expect(open.mock.calls[0]?.[0].detail).toEqual({ workspaceId: 'ws', paneId: 'a', tab: 'mcp' });
     expect(editor().value).toBe('Search, results');
     expect(query('.wb-dialog')).toBeNull();
     expect(call.mock.calls.map(([key]) => key)).toEqual(['slashCommands', 'agentContextGet']);

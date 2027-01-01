@@ -1081,3 +1081,35 @@ async fn the_rows_wait_for_a_new_watcher_and_a_watcher_never_holds_the_coordinat
         "the watcher gets the change once it lets go"
     );
 }
+
+#[tokio::test]
+async fn restart_suppresses_only_receipted_report_copies() {
+    let _lane = lane::enter().await;
+    let made = |base: &Path| {
+        let report = |id, revision, lane| Notice::new(id, "c1", revision, NoticeKind::Reported, lane);
+        DelegationFile::of(
+            vec![child_in(base, "c1", ChildState::Reported)],
+            vec![
+                report("seen", 2, DeliveryLane::Delivered).with_receipt(DeliveryReceipt::new(&now(), DeliveryRoute::Queue, "parent-run")),
+                report("duplicate", 2, DeliveryLane::Pending),
+                report("held-copy", 2, DeliveryLane::Held),
+                report("unconfirmed", 1, DeliveryLane::Delivered).with_receipt(DeliveryReceipt::new(&now(), DeliveryRoute::Queue, "")),
+                report("older", 1, DeliveryLane::Pending),
+                Notice::new("wait", "c1", 2, NoticeKind::WaitingForPermission, DeliveryLane::Pending),
+                Notice::new("failed", "c1", 2, NoticeKind::FailedToStart, DeliveryLane::Held),
+                report("new", 3, DeliveryLane::Pending),
+            ],
+            vec![FollowUp::new("follow", "c1", "retry", DeliveryLane::Pending)],
+            vec![],
+            vec![],
+        )
+    };
+    let fixture = Fixture::new(Some(Finished), Some(&made));
+    assert_eq!(fixture.held_ids("parent"), ["older", "wait", "failed", "new"]);
+    assert_eq!(fixture.held_ids("c1"), ["follow"]);
+    assert_eq!(fixture.loaded().notices.len(), 8);
+    assert_eq!(fixture.coordinator.send("next request", "parent", None).await, released("run-1", &["older", "wait", "failed", "new"]));
+    assert!(fixture.host.taken()[0].input.ends_with("next request"));
+    fixture.coordinator.deliver_pending().await;
+    assert_eq!(fixture.host.taken().len(), 1);
+}

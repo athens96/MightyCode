@@ -173,7 +173,7 @@ async fn sign_in_headers(
     if own.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization")) {
         return own;
     }
-    let url = server.url.clone().unwrap_or_default();
+    let Some(url) = server.url.clone().filter(|u| !u.trim().is_empty()) else { return own };
     let mut token = None;
     if let Some(saved) = agent_context::hub_oauth_token(&host.data_dir, &server.name, &url) {
         let fresh = saved.expires_at_ms.is_none_or(|at| at > now_ms() + 45_000);
@@ -304,6 +304,7 @@ mod tests {
             scope: "user".into(),
             transport: transport.into(),
             target: url.unwrap_or("cmd").into(),
+            target_id: String::new(),
             url: url.map(str::to_string),
             command: None,
             args: vec![],
@@ -350,13 +351,30 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_s_own_token_is_found_by_name_or_address() {
+    fn claude_alias_preserves_host_case_compatibility_but_not_a_changed_path() {
+        let blob = json!({"mcpOAuth": {
+            "a": {"serverName":"primary", "serverUrl":"https://t.dev/mcp/", "accessToken":"synthetic"},
+            "b": {"serverName":"root", "serverUrl":"https://root.invalid/", "accessToken":"synthetic"}
+        }})
+        .to_string();
+        for alias in ["https://T.dev/mcp/", "https://root.invalid"] {
+            assert!(agent_context::claude_mcp_access_token(&blob, "alias", alias).is_some());
+        }
+        for changed in ["https://T.dev/mcp", "https://t.dev/mcp/?team=A", "https://t.dev/Mcp/"] {
+            assert!(agent_context::claude_mcp_access_token(&blob, "alias", changed).is_none());
+        }
+    }
+
+    #[test]
+    fn claude_token_requires_the_correct_path_even_with_a_matching_name() {
         let later = chrono::Utc::now().timestamp_millis() + 3_600_000;
         let blob = json!({"mcpOAuth": {"a|1": {"serverName": "tracker", "serverUrl": "https://t.dev/mcp/", "accessToken": "tok",
-            "expiresAt": later}, "b|2": {"serverName": "old", "accessToken": "gone", "expiresAt": 1}}})
+            "expiresAt": later}, "b|2": {"serverName": "old", "serverUrl": "https://t.dev/old", "accessToken": "gone", "expiresAt": 1}}})
         .to_string();
-        assert_eq!(agent_context::claude_mcp_access_token(&blob, "tracker", "").as_deref(), Some("tok"));
-        assert_eq!(agent_context::claude_mcp_access_token(&blob, "other", "https://T.dev/mcp").as_deref(), Some("tok"));
-        assert_eq!(agent_context::claude_mcp_access_token(&blob, "old", ""), None, "expired");
+        assert_eq!(agent_context::claude_mcp_access_token(&blob, "tracker", "https://t.dev/mcp/").as_deref(), Some("tok"));
+        for other in ["", "https://t.dev/mcp", "https://other.dev/mcp", "https://t.dev/MCP/", "https://t.dev/mcp/?scope=A"] {
+            assert!(agent_context::claude_mcp_access_token(&blob, "tracker", other).is_none());
+        }
+        assert_eq!(agent_context::claude_mcp_access_token(&blob, "old", "https://t.dev/old"), None, "expired");
     }
 }

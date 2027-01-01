@@ -143,7 +143,7 @@ function ReviewDialog() {
         status={queue ? t('review.summary', { count: queue.count }) : ''}>
         <section className="review-waiting" aria-label={text.title}>
           <div className="work-heading">
-            <strong>{text.title}</strong>
+            <strong>{t('review.inbox')}</strong>
             <span className="work-summary" role="status">{decisionLabel(summary, text) || (approvals > 0 ? '' : text.empty)}</span>
             <div className="work-links"><BotApprovals close={close} /></div>
           </div>

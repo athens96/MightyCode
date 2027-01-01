@@ -250,7 +250,7 @@ impl Coordinator {
         };
         let outcome = Box::pin(merge::card_merge(self.inner.worktrees.git(), &followed.git(), &checkout, &locale)).await;
         let ChildMergeOutcome::Merged(record) = &outcome else { return outcome };
-        self.keep_merge(record);
+        self.keep_merge(record, None);
         let context = self.prune_context().await;
         // The merge stands and stays on record in memory; the human hears that the file could not be saved, and the next save writes it.
         let mut state = self.lock();
@@ -300,9 +300,9 @@ impl Coordinator {
     }
 
     /// `KeepMerge`: a merge that is made goes on record — with its child merged, or all the same should the child have moved on.
-    pub(crate) fn keep_merge(&self, record: &MergeRecord) {
+    pub(crate) fn keep_merge(&self, record: &MergeRecord, parent_revision: Option<i32>) {
         let mut state = self.lock();
-        let next = match state.file.recording_merge(record) {
+        let mut next = match state.file.recording_merge(record) {
             Some(next) => next,
             None if state.file.child(&record.child_id).is_some() => {
                 let mut next = DelegationFile::clone(&state.file);
@@ -311,6 +311,9 @@ impl Coordinator {
             }
             None => return,
         };
+        if let Some(revision) = parent_revision {
+            next.acknowledge_merge(record, revision);
+        }
         self.keep(&mut state, next);
     }
 

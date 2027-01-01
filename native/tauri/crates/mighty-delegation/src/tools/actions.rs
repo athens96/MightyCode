@@ -42,7 +42,7 @@ impl Coordinator {
             ChildMergeOutcome::Merged(record) | ChildMergeOutcome::MergedUnsaved(record, _) => {
                 // The merge is made, so it is on record before anything else can run here, and stays so even should the disk refuse it
                 // now; the next save writes it, and the parent hears so.
-                self.keep_merge(&record);
+                self.keep_merge(&record, Some(followed.report_revision));
                 let context = self.prune_context().await;
                 let mut state = self.lock();
                 let file = crate::store::DelegationFile::clone(&state.file);

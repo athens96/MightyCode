@@ -48,7 +48,7 @@ export function DesignTools({ target, selected, select, close }: {
     </label>
     {context && <button type="button" className="composer-text-button" onClick={() => {
       close();
-      window.dispatchEvent(new CustomEvent('mighty:open-agent-context', { detail: { workspaceId, paneId } }));
+      window.dispatchEvent(new CustomEvent('mighty:open-agent-context', { detail: { workspaceId, paneId, tab: 'mcp' } }));
     }}>{t('composer.studio.manage')}</button>}
   </div>;
 }
