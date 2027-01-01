@@ -10,9 +10,10 @@ use std::path::PathBuf;
 
 use mighty_core::retention::{RetentionPolicy, sweep_profile_dir};
 use mighty_core::shared_memory::{
-    CachedRemoteSessionDigest, CachedRemoteState, CachedRemoteWorkspace, CachedSessionLine, ConflictResolution, DEFAULT_INJECT_MAX_BYTES,
-    MemoryScope, REDACTED_SECRET, SHARED_MEMORY_BACKUP_FILE, SHARED_MEMORY_FILE, SharedMemoryBook, UpsertMemoryInput, infer_project_slug,
-    list_cached_remote_states, read_cached_remote_state, sanitize_secrets, sha256_hex, write_cached_remote_state,
+    CachedRemoteSessionDigest, CachedRemoteState, CachedRemoteWorkspace, CachedSessionLine, ConflictResolution, DEFAULT_ENTRY_ID,
+    DEFAULT_ENTRY_KEY, DEFAULT_INJECT_MAX_BYTES, MemoryScope, REDACTED_SECRET, SHARED_MEMORY_BACKUP_FILE, SHARED_MEMORY_FILE,
+    SharedMemoryBook, SharedMemoryEntry, UpsertMemoryInput, infer_project_slug, list_cached_remote_states, read_cached_remote_state,
+    sanitize_secrets, sha256_hex, write_cached_remote_state,
 };
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -320,4 +321,131 @@ fn persistence_remote_cache_git_slug_and_retention_gc_protection_work_together()
     assert_eq!(list_cached_remote_states(&dir).len(), 1);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── MC-630: the entry a first install starts with ────────────────────────────────────────────────────────────────────────
+
+fn first_install() -> SharedMemoryBook {
+    SharedMemoryBook::for_first_install("New Mac", "the app's text").unwrap()
+}
+
+fn written(book: &mut SharedMemoryBook, id: Option<&str>, key: &str, content: &str) -> SharedMemoryEntry {
+    let input = UpsertMemoryInput {
+        id: id.map(str::to_string),
+        scope: MemoryScope::User,
+        key: key.into(),
+        title: key.into(),
+        content: content.into(),
+        tags: vec![],
+        auto_inject: true,
+        pinned: false,
+    };
+    book.upsert(input).unwrap().0
+}
+
+/// What `to` has after pulling everything `from` gives out, as a first sync (no shared base).
+fn pulled(from: &SharedMemoryBook, to: &mut SharedMemoryBook) -> Vec<(String, String)> {
+    let delta = from.changes_since(0, None, None, true);
+    let outcome = to.apply_incoming(delta.entries, &BTreeMap::new());
+    assert!(outcome.conflicts.is_empty() && to.conflicts.is_empty(), "no conflict");
+    to.entries.iter().filter(|e| !e.deleted).map(|e| (e.key.clone(), e.content.clone())).collect()
+}
+
+#[test]
+fn a_first_installs_entry_is_an_ordinary_user_entry() {
+    let book = first_install();
+    let [entry] = book.entries.as_slice() else { panic!("one entry") };
+    assert_eq!((entry.key.as_str(), entry.title.as_str(), entry.content.as_str()), ("multi-agent", "multi-agent", "the app's text"));
+    assert!(entry.scope.is_user() && entry.auto_inject && !entry.pinned && entry.tags.is_empty() && !entry.deleted);
+    assert!(entry.is_untouched_default());
+    assert_eq!(book.render_for_run("any", None, DEFAULT_INJECT_MAX_BYTES).unwrap(), "- [user:multi-agent]: the app's text");
+
+    // Saving it again unchanged, editing and deleting are the person's: from then on it is as any other entry.
+    for touch in [
+        |book: &mut SharedMemoryBook| drop(written(book, Some(DEFAULT_ENTRY_ID), DEFAULT_ENTRY_KEY, "the app's text")),
+        |book: &mut SharedMemoryBook| drop(written(book, None, DEFAULT_ENTRY_KEY, "mine")),
+        |book: &mut SharedMemoryBook| drop(book.mark_deleted(DEFAULT_ENTRY_ID)),
+    ] {
+        let mut book = first_install();
+        touch(&mut book);
+        assert_eq!(book.entries.len(), 1);
+        assert!(!book.entries[0].is_untouched_default());
+        assert_eq!(book.changes_since(0, None, None, true).entries.len(), 1, "given to the other computers");
+    }
+}
+
+/// The new computer's own text never wins, makes a conflict or stays beside what the person has on the computer used before, however
+/// long ago that was written.
+#[test]
+fn what_the_person_has_elsewhere_takes_the_place_of_a_first_installs_entry() {
+    let own = |content: &str| vec![("multi-agent".to_string(), content.to_string())];
+
+    // An entry of the person's own with the key, written before the app had a default one (another id, an old time).
+    let mut used = SharedMemoryBook::new("used", "Used Mac");
+    written(&mut used, None, DEFAULT_ENTRY_KEY, "my own rules");
+    used.entries[0].updated_at = "2026-11-22T10:00:00Z".into();
+    let mut new = first_install();
+    assert_eq!(pulled(&used, &mut new), own("my own rules"));
+    assert_eq!(new.entries[0].id, used.entries[0].id);
+    assert_eq!(pulled(&new, &mut used), own("my own rules"), "and nothing comes back");
+
+    // The default entry, edited there.
+    let mut used = first_install();
+    written(&mut used, Some(DEFAULT_ENTRY_ID), DEFAULT_ENTRY_KEY, "edited");
+    let mut new = first_install();
+    assert_eq!(pulled(&used, &mut new), own("edited"));
+    // A later edit on the new computer goes back as an ordinary one.
+    let base = BTreeMap::from([(DEFAULT_ENTRY_ID.to_string(), used.entries[0].content_hash.clone())]);
+    written(&mut new, Some(DEFAULT_ENTRY_ID), DEFAULT_ENTRY_KEY, "edited again");
+    let outcome = used.apply_incoming(new.changes_since(0, None, None, true).entries, &base);
+    assert!(outcome.conflicts.is_empty());
+    assert_eq!(used.entries[0].content, "edited again");
+
+    // Edited under another key, beside an entry of the person's own with the first one.
+    let mut used = first_install();
+    written(&mut used, Some(DEFAULT_ENTRY_ID), "orchestrator", "renamed");
+    let renamed = ("orchestrator".to_string(), "renamed".to_string());
+    assert_eq!(pulled(&used, &mut first_install()), vec![renamed.clone()], "no second copy under the old key");
+    written(&mut used, None, DEFAULT_ENTRY_KEY, "my own rules");
+    assert_eq!(pulled(&used, &mut first_install()), vec![renamed, own("my own rules").remove(0)]);
+    used.entries.iter_mut().for_each(|e| e.seq = 10 - e.seq);
+    assert_eq!(pulled(&used, &mut first_install()).len(), 2, "in whichever order they come");
+
+    // Deleted there.
+    let mut used = first_install();
+    used.mark_deleted(DEFAULT_ENTRY_ID);
+    let mut new = first_install();
+    assert!(pulled(&used, &mut new).is_empty());
+    assert!(new.entries[0].deleted);
+    assert_eq!(new.render_for_run("any", None, DEFAULT_INJECT_MAX_BYTES), None);
+}
+
+/// Untouched, it is given to no other computer: one that never had it stays without it, and two first installs each keep their own
+/// language. One that arrives all the same (an older app reading this book sends it) is passed over.
+#[test]
+fn an_untouched_default_entry_stays_on_its_computer() {
+    let new = first_install();
+    let mut used = SharedMemoryBook::new("used", "Used Mac");
+    assert!(pulled(&new, &mut used).is_empty());
+    let mut other = SharedMemoryBook::for_first_install("Other Mac", "앱의 문구").unwrap();
+    assert_eq!(pulled(&new, &mut other)[0].1, "앱의 문구");
+
+    written(&mut used, None, DEFAULT_ENTRY_KEY, "my own rules");
+    for book in [&mut used, &mut other] {
+        let before = book.entries.clone();
+        let outcome = book.apply_incoming(new.entries.clone(), &BTreeMap::new());
+        assert_eq!((outcome.applied, outcome.skipped, outcome.conflicts.len()), (0, 1, 0));
+        assert_eq!(book.entries, before);
+    }
+}
+
+/// A peer that may not touch user entries does not replace the default one either.
+#[test]
+fn a_default_entry_outside_a_peers_scopes_stays() {
+    let mut used = first_install();
+    written(&mut used, Some(DEFAULT_ENTRY_ID), DEFAULT_ENTRY_KEY, "edited");
+    let mut new = first_install();
+    let outcome = new.apply_incoming_scoped(used.entries, &BTreeMap::new(), &|scope| !scope.is_user());
+    assert_eq!((outcome.applied, outcome.skipped), (0, 1));
+    assert!(new.entries[0].is_untouched_default());
 }

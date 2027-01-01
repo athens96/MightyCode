@@ -13,12 +13,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use mighty_core::locale::Locale;
 use mighty_core::model::{AppSnapshot, Workspace};
 use mighty_core::shared_memory::{
     self, CachedRemoteSessionDigest, CachedRemoteState, CachedRemoteWorkspace, ConflictResolution, DEFAULT_INJECT_MAX_BYTES, MemoryScope,
     SharedMemoryBook, SharedMemoryEntry, UpsertMemoryInput, infer_project_slug, infer_remote_project_slug, list_cached_remote_states,
     normalize_slug, read_cached_remote_state, render_entries_for_run, write_cached_remote_state,
 };
+use mighty_core::store::Store;
 use mighty_platform::HttpsRequest;
 use mighty_remote::remote::memory::{
     CHANGES_PATH, DEFAULT_CHANGES_LIMIT, MemoryChangesWire, MemoryHost, MemoryPushReplyWire, MemoryPushWire, PUSH_PATH,
@@ -92,6 +94,19 @@ fn with_book<T>(host: &Host, run: impl FnOnce(&mut SharedMemoryBook) -> T) -> T 
         guard.loaded = true;
     }
     run(&mut guard.book)
+}
+
+/// MC-630: a first install's shared memory starts with the `multi-agent` entry, in the language the app starts in. main.rs calls it
+/// right after the state loaded, before anything reads the book; the file it saves is why no later start adds it again. True when it
+/// was added. A read-only run or a smoke (the help capture and the perf scenario are smokes) adds nothing.
+pub fn seed_first_install(store: &Store, smoke: bool, locale: &Locale) -> std::io::Result<bool> {
+    if smoke || !store.writes() || !store.is_first_install() || SharedMemoryBook::is_on_disk(store.directory()) {
+        return Ok(false);
+    }
+    SharedMemoryBook::for_first_install(&default_device_name(), &locale.get("sharedMemory.default.multiAgent"))
+        .map_err(std::io::Error::other)?
+        .save(store.directory())?;
+    Ok(true)
 }
 
 pub fn book_snapshot(host: &Host) -> SharedMemoryBook {
@@ -564,7 +579,7 @@ fn merge_cache_memory_entries(
     }
     for entry in &book.entries {
         let relevant = match &entry.scope {
-            MemoryScope::User => book.settings.share_user_memory,
+            MemoryScope::User => book.settings.share_user_memory && !entry.is_untouched_default(),
             MemoryScope::Project { workspace_id, project_slug } => {
                 ws_ids.contains(workspace_id.as_str()) || (!project_slug.is_empty() && slugs.contains(&normalize_slug(project_slug)))
             }
@@ -750,7 +765,7 @@ fn prepare_outgoing_for_host(
     let mut outgoing = Vec::new();
 
     for entry in &book.entries {
-        if base_hashes.get(&entry.id).is_some_and(|h| h == &entry.content_hash) {
+        if entry.is_untouched_default() || base_hashes.get(&entry.id).is_some_and(|h| h == &entry.content_hash) {
             continue;
         }
         match &entry.scope {
@@ -1312,6 +1327,146 @@ mod tests {
         };
         entry.recompute_hash();
         entry
+    }
+
+    /// A file's name and what it holds.
+    type Given<'a> = (&'a str, &'a [u8]);
+
+    /// A profile folder holding `files`, and whether a start there added the first install's entry.
+    fn start(files: &[Given], writes: bool, smoke: bool, language: &str) -> (std::path::PathBuf, bool) {
+        let dir = std::env::temp_dir().join(format!("mighty-first-install-{}", mighty_core::wire::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, bytes) in files {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        let seeded = start_in(&dir, writes, smoke, language);
+        (dir, seeded)
+    }
+
+    fn start_in(dir: &Path, writes: bool, smoke: bool, language: &str) -> bool {
+        let locale = Locale::new(language);
+        let mut store = Store::new(dir.to_path_buf(), None, writes);
+        let _ = store.load(&locale);
+        seed_first_install(&store, smoke, &locale).unwrap()
+    }
+
+    /// MC-630: a first install has the entry in the app's language, in every agent's context and under 1,500 bytes of it.
+    #[test]
+    fn a_first_install_has_the_multi_agent_entry_in_the_apps_language() {
+        for language in mighty_core::locale::LANGUAGES {
+            let (dir, seeded) = start(&[], true, false, language);
+            assert!(seeded, "{language}");
+            let text = mighty_core::locale::catalogue(language).get("sharedMemory.default.multiAgent").expect(language);
+            let book = SharedMemoryBook::load_or_new(&dir, "");
+            assert!(book.entries.len() == 1 && book.entries[0].content == *text && book.entries[0].is_untouched_default());
+            let context = render_entries_for_run(&book.entries, "w", None, DEFAULT_INJECT_MAX_BYTES).unwrap();
+            assert_eq!(context, format!("- [user:multi-agent]: {text}"));
+            assert!(context.len() <= 1500, "{language}: {} bytes", context.len());
+
+            // The next starts find the book, whatever the person did with the entry and even before the app saved its state.
+            assert!(!start_in(&dir, true, false, "en"));
+            let mut book = SharedMemoryBook::load_or_new(&dir, "");
+            book.mark_deleted(&book.entries[0].id.clone()).unwrap();
+            book.save(&dir).unwrap();
+            assert!(!start_in(&dir, true, false, language));
+            assert!(SharedMemoryBook::load_or_new(&dir, "").entries[0].deleted);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn no_other_start_touches_the_shared_memory() {
+        let state = br#"{"version":1,"workspaces":[],"sessions":[]}"#.as_slice();
+        let (nul, junk) = (b"\0\0\0".as_slice(), b"{".as_slice());
+        let used: [(&str, &[Given]); 9] = [
+            ("a state", &[("workspace-state.json", state)]),
+            ("a state's backup", &[("workspace-state.json.bak", state)]),
+            ("a damaged state", &[("workspace-state.json", nul)]),
+            ("a state that does not read", &[("workspace-state.json", junk)]),
+            ("a damaged backup alone", &[("workspace-state.json.bak", nul)]),
+            ("a backup that does not read alone", &[("workspace-state.json.bak", junk)]),
+            ("a damaged book", &[("shared-memory.json", nul)]),
+            ("an empty book file", &[("shared-memory.json", b"")]),
+            ("a book's damaged backup alone", &[("shared-memory.json.bak", junk)]),
+        ];
+        let books = |dir: &Path| ["shared-memory.json", "shared-memory.json.bak"].map(|name| std::fs::read(dir.join(name)).ok());
+        for (what, files) in used {
+            let (dir, seeded) = start(files, true, false, "ko");
+            assert!(!seeded, "{what}");
+            let before = ["shared-memory.json", "shared-memory.json.bak"]
+                .map(|name| files.iter().find(|(file, _)| *file == name).map(|(_, bytes)| bytes.to_vec()));
+            assert_eq!(books(&dir), before, "{what}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        // An empty profile of a read-only run, and of a smoke (which may write its own profile).
+        for (writes, smoke) in [(false, false), (true, true), (false, true)] {
+            let (dir, seeded) = start(&[], writes, smoke, "ko");
+            assert!(!seeded && books(&dir) == [None, None], "writes {writes}, smoke {smoke}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// The data of the app before its rename makes no first install, nor does a book that cannot be looked into.
+    #[test]
+    fn older_data_and_a_link_to_nowhere_are_no_first_install() {
+        let (legacy, _) = start(&[("workspace-state.json", br#"{"version":1,"workspaces":[],"sessions":[]}"#)], false, false, "ko");
+        let locale = Locale::new("ko");
+        let mut store = Store::new(legacy.join("new"), Some(legacy.clone()), true);
+        store.load(&locale).unwrap();
+        assert!(!seed_first_install(&store, false, &locale).unwrap());
+        #[cfg(unix)]
+        {
+            let dir = legacy.join("linked");
+            std::fs::create_dir(&dir).unwrap();
+            std::os::unix::fs::symlink(dir.join("gone"), dir.join("shared-memory.json")).unwrap();
+            assert!(!start_in(&dir, true, false, "ko"));
+        }
+        std::fs::remove_dir_all(legacy).unwrap();
+    }
+
+    /// A book that cannot be saved is an error, which main.rs logs and goes on.
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_that_cannot_be_saved_is_an_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, _) = start(&[], false, false, "ko");
+        let locale = Locale::new("ko");
+        let mut store = Store::new(dir.clone(), None, true);
+        store.load(&locale).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = std::fs::write(dir.join("probe"), "").is_err();
+        let seeded = seed_first_install(&store, false, &locale);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        if !refused {
+            mighty_test_skip::skipped!("this user writes into a read-only folder");
+            return;
+        }
+        assert!(seeded.is_err());
+    }
+
+    /// MC-630: a push and a connection's offline cache leave the untouched default entry out, and take it once the person edited it.
+    #[test]
+    fn a_push_and_the_cache_leave_the_untouched_default_entry_out() {
+        let mut book = SharedMemoryBook::for_first_install("New Mac", "the app's text").unwrap();
+        book.settings.share_user_memory = true;
+        assert!(prepare_outgoing_for_host(&book, "conn:a", None, None).2.is_empty());
+        assert!(merge_cache_memory_entries(None, &book, &[]).is_empty());
+        let mut edited = book.entries[0].clone();
+        edited.content = "mine".into();
+        book.upsert(UpsertMemoryInput {
+            id: Some(edited.id),
+            scope: edited.scope,
+            key: edited.key,
+            title: edited.title,
+            content: edited.content,
+            tags: edited.tags,
+            auto_inject: true,
+            pinned: false,
+        })
+        .unwrap();
+        assert_eq!(prepare_outgoing_for_host(&book, "conn:a", None, None).2.len(), 1);
+        assert_eq!(merge_cache_memory_entries(None, &book, &[]).len(), 1);
     }
 
     /// MC-526: only a saved loop point is switched or deleted from the loop screens; switching keeps the rest of it.

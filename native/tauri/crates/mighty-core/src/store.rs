@@ -1294,6 +1294,11 @@ fn private_folder(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether nothing at all is at `path`: a file that cannot be read, or a link to nowhere, is something.
+pub(crate) fn absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
 /// Where a load's state came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadSource {
@@ -1817,6 +1822,12 @@ impl Store {
 
     pub fn is_loaded(&self) -> bool {
         self.loaded
+    }
+
+    /// MC-630: asked right after the load: nobody has used this profile. No state file, no backup of one (one that does not read counts
+    /// as there, though the load then says [`LoadSource::Empty`]) and nothing from before the rename.
+    pub fn is_first_install(&self) -> bool {
+        self.loaded && self.source == Some(LoadSource::Empty) && absent(&self.state_path()) && absent(&self.backup_path())
     }
 
     /// C# `LoadAsync`. On failure the store stays unloaded and refuses every save. `locale` is the language the notes are written

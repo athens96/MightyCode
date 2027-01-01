@@ -234,3 +234,19 @@ fn outgoing_entries_split_into_batches_that_each_fit_one_push() {
     one.id = "a".into();
     assert_eq!(push_base_hashes(&[one], Some(&all)).len(), 1, "only the batch's own hashes are sent");
 }
+
+/// MC-630: a first install as the host. Its untouched default entry is not in what a peer pulls; the peer's own (an older app's push
+/// too, which names no base) takes its place without a conflict.
+#[test]
+fn a_hosts_untouched_default_entry_gives_way_to_a_peers() {
+    let mut book = SharedMemoryBook::for_first_install("Host", "the app's text").unwrap();
+    book.settings.share_user_memory = true;
+    assert!(changes(&book, 0, 10).entries.is_empty());
+
+    let mut entry = peer_entry("their-own", MemoryScope::User, "multi-agent", "my own rules");
+    entry.updated_at = "2026-11-22T10:00:00Z".into();
+    let reply = pushed(&mut book, vec![entry]);
+    assert_eq!((reply.applied, reply.conflicts.len()), (1, 0));
+    let kept: Vec<_> = changes(&book, 0, 10).entries.into_iter().map(|e| (e.id, e.content)).collect();
+    assert_eq!(kept, [("their-own".to_string(), "my own rules".to_string())]);
+}
