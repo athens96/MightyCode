@@ -552,6 +552,27 @@
   font-size: var(--type-mono);
 }
 
+.agent-ctx-covered { position: relative; }
+.agent-ctx-form-field .agent-ctx-covered .dialog-field { padding-right: calc(var(--dialog-button-height) + var(--space-xxs)); }
+/* WebView2 draws an eye of its own on a password field. */
+.agent-ctx-covered .dialog-field::-ms-reveal { display: none; }
+.agent-ctx-eye {
+  position: absolute;
+  inset: var(--space-xxs) var(--space-xxs) var(--space-xxs) auto;
+  width: calc(var(--dialog-button-height) - 2 * var(--space-xxs));
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-file-row);
+  background: transparent;
+  color: var(--ink2);
+  cursor: default;
+}
+.agent-ctx-eye:hover { background: var(--track); color: var(--ink); }
+.agent-ctx-eye[aria-pressed="true"] { color: var(--accent); }
+.agent-ctx-eye:focus-visible { outline: var(--stroke-focus) solid var(--accent); }
+
 .agent-ctx-target-checks {
   display: flex;
   flex-direction: column;
