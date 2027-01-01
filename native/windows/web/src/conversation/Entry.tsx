@@ -7,7 +7,8 @@ import { ProviderMark } from './ProviderMark';
 import { Icon } from '../icons/Icon';
 import { parseQuestionnaire } from './questionnaire';
 import { requestSourceLabel } from './requestSource';
-import { leadingNotices } from './delegationNotice';
+import { ReportCard } from './ReportSummary';
+import { reportInput, type ReportSummary } from './reports';
 import { NoticeChip } from './NoticeChip';
 import { cachedOutput, outputKey, rememberOutput } from './activityOutput';
 import { imageBase, logImageUrl } from '../pictures/logImages';
@@ -15,6 +16,7 @@ import { usePaneStoreSelector } from '../pane/shown';
 
 export interface EntryProps {
   entry: LogEntry;
+  reports?: ReportSummary;
   paneId: string;
   /** The pane's agent, for a reply that does not name its own. */
   provider: string;
@@ -34,7 +36,13 @@ export interface EntryProps {
 export const Entry = memo(function Entry(props: EntryProps) {
   const { entry } = props;
   if (entry.activity) return <ToolChip {...props} activity={entry.activity} />;
-  if (entry.kind === 'user') return <UserBubble entry={entry} />;
+  if (entry.kind === 'user') {
+    const input = reportInput(entry.text, entry.source, !!entry.images?.length);
+    return <>
+      {(!props.reports || !input.automatic) && <UserBubble entry={entry} paneId={props.paneId} input={input} />}
+      {props.reports && <ReportCard reports={props.reports} open={props.expanded} onToggle={() => props.onToggle(entry.id)} />}
+    </>;
+  }
   if (entry.kind === 'assistant' && !props.shell) return <Reply entry={entry} paneId={props.paneId} provider={entry.provider ?? props.provider} />;
   if (entry.kind === 'output' || entry.kind === 'assistant') {
     return <div className="entry entry-output" data-entry-kind="output"><CodeBlock text={entry.text} /></div>;
@@ -48,17 +56,18 @@ function language(): string {
 }
 
 /** The request: an ink bubble over the right 85%, where it was sent from (MC-523) and its time under the words. */
-function UserBubble({ entry }: { entry: LogEntry }) {
+function UserBubble({ entry, paneId, input }: { entry: LogEntry; paneId: string; input: ReturnType<typeof reportInput> }) {
   const { t } = useServices();
   const time = entryTime(entry.timestamp, language());
   const from = requestSourceLabel(entry.source, t);
-  // Held delegation notices lead the request they went with: each a chip (the agent's text in its tooltip), then the words.
-  const { notices, rest } = leadingNotices(entry.text);
+  // Mixed sends already have a report card. Only a reopened automatic row needs its own chips.
+  const { notices, rest, automatic } = input;
   return (
     <div className="entry entry-user" data-entry-kind="user">
       <div className="user-bubble">
-        {notices.length > 0 && <div className="user-notices">{notices.map((notice, index) => <NoticeChip key={index} notice={notice} />)}</div>}
+        {automatic && <div className="user-notices">{notices.map((notice, index) => <NoticeChip key={index} notice={notice} />)}</div>}
         {(notices.length === 0 || rest.length > 0) && <div className="user-text" data-text="">{rest}</div>}
+        {!!entry.images?.length && <Pictures entry={entry} paneId={paneId} />}
         {(from || time) && (
           <div className="user-time">
             {from && <span className="user-from" title={t('transcript.source.sentFrom', { source: from })}>{from}</span>}{from && time ? '  ·  ' : ''}{time}
@@ -200,13 +209,13 @@ function StatusLine({ entry }: { entry: LogEntry }) {
 }
 
 /** The pictures an entry shows, then their source in small grey type. */
-function Pictures({ entry, paneId }: { entry: LogEntry; paneId: string }) {
+export function Pictures({ entry, paneId }: { entry: LogEntry; paneId: string }) {
   return (
     <div className="entry entry-image" data-entry-kind="image">
       <div className="thumbnails">
         {(entry.images ?? []).map((image, index) => <Thumbnail key={image.hash + index} image={image} paneId={paneId} />)}
       </div>
-      {lines(entry.text).map((line, index) => <div key={index} className="image-caption" data-text="">{line}</div>)}
+      {entry.kind === 'image' && lines(entry.text).map((line, index) => <div key={index} className="image-caption" data-text="">{line}</div>)}
     </div>
   );
 }

@@ -21,7 +21,7 @@ use indexmap::IndexMap;
 
 use crate::coordinator::Coordinator;
 use crate::host::{DelegationPaneActivity, DelegationPaneState};
-use crate::model::{DeliveryLane, DeliveryReceipt, DeliveryRoute, FollowUp, Notice, NoticeKind};
+use crate::model::{DeliveryLane, DeliveryReceipt, DeliveryRoute, FollowUp, MergeKind, Notice, NoticeKind};
 use crate::providers;
 use crate::request::{DelegationReasonCode, delegation_names};
 use crate::store::DelegationFile;
@@ -98,6 +98,52 @@ pub fn mobile_items(
 pub use crate::git::worktree::report_file_in;
 
 impl DelegationFile {
+    /// Only a report has an identity across notices. A failed attempt or a permission wait may
+    /// legitimately recur at the same revision. Keep all rows, including the original receipt.
+    pub(crate) fn reconcile_reports(&mut self) -> bool {
+        let received: HashSet<_> = self
+            .notices
+            .iter()
+            .filter(|n| {
+                n.kind == NoticeKind::Reported
+                    && n.lane == DeliveryLane::Delivered
+                    && n.report_revision > 0
+                    && n.receipt.as_ref().is_some_and(|r| !r.run_id.trim().is_empty())
+            })
+            .map(|n| (n.child_id.clone(), n.report_revision))
+            .collect();
+        let mut changed = false;
+        for n in &mut self.notices {
+            if n.kind == NoticeKind::Reported
+                && n.lane != DeliveryLane::Delivered
+                && received.contains(&(n.child_id.clone(), n.report_revision))
+            {
+                n.lane = DeliveryLane::Delivered;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// A busy parent can read and merge a report before it can take the queued pointer.
+    /// The verified final revision supersedes earlier reports from that child, including
+    /// pointers held across launches. Preserve the records and any actual receipts.
+    pub(crate) fn acknowledge_merge(&mut self, record: &crate::model::MergeRecord, revision: i32) {
+        if record.kind != MergeKind::ToolFastForward
+            || revision <= 0
+            || !self
+                .child(&record.child_id)
+                .is_some_and(|child| child.report_revision == revision && child.report_head.as_deref() == Some(&record.child_head))
+        {
+            return;
+        }
+        for n in &mut self.notices {
+            if n.kind == NoticeKind::Reported && n.child_id == record.child_id && (1..=revision).contains(&n.report_revision) {
+                n.lane = DeliveryLane::Delivered;
+            }
+        }
+    }
+
     /// `HoldingPending`: this file with every notice and follow-up still pending held, or None when none was. At launch nothing is
     /// delivered on its own: what the last launch left pending waits for the human's next send or run next.
     pub fn holding_pending(&self) -> Option<DelegationFile> {
@@ -504,5 +550,46 @@ impl Drop for DeliveringFlag<'_> {
         if self.armed {
             self.coordinator.lock().is_delivering = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ChildRecord, MergeRecord};
+
+    #[test]
+    fn only_a_matching_parent_merge_acknowledges_positive_revisions_through_its_own() {
+        let child = ChildRecord {
+            report_head: Some("head".into()),
+            report_revision: 3,
+            ..ChildRecord::make("c", "parent", "folder", "main", "base", "auto", "key")
+        };
+        let record = MergeRecord::new("c", MergeKind::ToolFastForward, "main", "base", "head", "head");
+        let mut file = DelegationFile::of(
+            vec![child],
+            vec![
+                Notice::new("first", "c", 1, NoticeKind::Reported, DeliveryLane::Held),
+                Notice::new("latest", "c", 3, NoticeKind::Reported, DeliveryLane::Pending),
+                Notice::new("zero", "c", 0, NoticeKind::Reported, DeliveryLane::Pending),
+                Notice::new("later", "c", 4, NoticeKind::Reported, DeliveryLane::Pending),
+                Notice::new("other", "other", 1, NoticeKind::Reported, DeliveryLane::Held),
+                Notice::new("wait", "c", 1, NoticeKind::WaitingForPermission, DeliveryLane::Held),
+                Notice::new("failed", "c", 2, NoticeKind::FailedToStart, DeliveryLane::Pending),
+                Notice::new("ended", "c", 3, NoticeKind::EndedWithoutReport, DeliveryLane::Held),
+            ],
+            vec![FollowUp::new("f", "c", "continue", DeliveryLane::Held)],
+            vec![],
+            vec![],
+        );
+        let mut expected = file.clone();
+        file.acknowledge_merge(&record, 2);
+        file.acknowledge_merge(&MergeRecord { child_head: "other".into(), ..record.clone() }, 3);
+        file.acknowledge_merge(&MergeRecord { kind: MergeKind::CardFastForward, ..record.clone() }, 3);
+        assert_eq!(file, expected);
+        file.acknowledge_merge(&record, 3);
+        expected.notices[0].lane = DeliveryLane::Delivered;
+        expected.notices[1].lane = DeliveryLane::Delivered;
+        assert_eq!(file, expected);
     }
 }

@@ -668,6 +668,68 @@ mod checks {
         std::fs::write(report_file_in(&child.worktree_path), text).unwrap();
     }
 
+    #[tokio::test]
+    async fn a_parent_that_already_merged_the_pending_revision_does_not_run_again() {
+        let _lane = lane::enter().await;
+        let fixture = reports(None).await;
+        let child = running_child(&fixture).await;
+        let id = &child.id;
+        let head = commit_work(&fixture, &child, "first").await;
+        write_report(&child, "ready");
+        fixture.host.set_pane("parent", Running, Some("parent-run"), "codex", Some(&fixture.place.repo()));
+        let run = format!("first-{id}");
+        fixture.coordinator.child_run_ended(id, &run, ChildRunEnd::Finished).await.unwrap();
+        assert_eq!(fixture.notices(id)[0].lane, DeliveryLane::Pending);
+        assert!(fixture.call("merge", &[("child", id), ("expected_head", &child.base_commit)]).await.merged.is_none());
+        assert_eq!(fixture.notices(id)[0].lane, DeliveryLane::Pending);
+        assert!(fixture.call("merge", &[("child", id), ("expected_head", &head)]).await.merged.is_some());
+        fixture.set_parent("auto", "parent-run", Finished);
+        fixture.coordinator.deliver_pending().await;
+        assert!(fixture.host.taken().is_empty());
+        assert!(fixture.relaunch().held_items("parent").is_empty());
+    }
+
+    #[tokio::test]
+    async fn merging_and_discarding_the_last_follow_up_retires_earlier_pointers_across_restart() {
+        let _lane = lane::enter().await;
+        for lane in [DeliveryLane::Pending, DeliveryLane::Held] {
+            let fixture = reports(None).await;
+            let child = running_child(&fixture).await;
+            let id = &child.id;
+            let activity = if lane == DeliveryLane::Pending { Running } else { Idle };
+            fixture.host.set_pane("parent", activity, Some("parent-run"), "codex", Some(&fixture.place.repo()));
+            let mut run = format!("first-{id}");
+            for revision in 1..=3 {
+                let text = format!("revision-{revision}");
+                let head = commit_work(&fixture, &child, &text).await;
+                write_report(&child, &text);
+                fixture.host.set_claude(id, Finished, Some(&run));
+                fixture.coordinator.child_run_ended(id, &run, ChildRunEnd::Finished).await.unwrap();
+                assert_eq!(fixture.call("child_status", &[("child", id)]).await.status.unwrap().revision, revision);
+                assert!(fixture.notices(id).iter().all(|n| n.lane == lane));
+                if revision < 3 {
+                    let follow = fixture.call("follow_up", &[("child", id), ("text", "revise")]).await.follow_up.unwrap();
+                    assert_eq!(follow.lane, DeliveryLane::Delivered);
+                    run = fixture.child(id).awaited_run_id.unwrap();
+                } else {
+                    assert!(fixture.call("merge", &[("child", id), ("expected_head", &child.base_commit)]).await.merged.is_none());
+                    assert!(fixture.notices(id).iter().all(|n| n.lane == lane));
+                    assert!(fixture.call("merge", &[("child", id), ("expected_head", &head)]).await.merged.is_some());
+                }
+            }
+            assert!(fixture.call("discard", &[("child", id)]).await.discarded.is_some());
+            fixture.set_parent("auto", "parent-run", Finished);
+            fixture.coordinator.deliver_pending().await;
+            assert!(fixture.host.taken().iter().all(|item| item.session_id == *id));
+            let restarted = fixture.relaunch();
+            assert!(restarted.held_items("parent").is_empty());
+            assert_eq!(restarted.send("next request", "parent", None).await, mighty_delegation::delivery::DelegationRelease::NothingHeld);
+            assert_eq!(fixture.loaded().notices.iter().map(|n| n.report_revision).collect::<Vec<_>>(), [1, 2, 3]);
+            assert!(fixture.loaded().notices.iter().all(|n| n.lane == DeliveryLane::Delivered));
+            assert_eq!(fixture.loaded().follow_ups.len(), 2);
+        }
+    }
+
     /// "delegation: run ends record report revisions and send one notice each"
     #[tokio::test]
     async fn run_ends_record_report_revisions_and_send_one_notice_each() {
